@@ -2045,12 +2045,17 @@ def _best_k_big(vals, pk, k_max, far, is_paired, allow_zero_minor):
             best = c
             bk = -1
     for k in range(k_max + 1):
+        # Every value costs at least k + 1 bits and the parameter at least 1,
+        # so from here on no k can cost less than best: the answer is final.
+        if n * (k + 1) + 1 >= best:
+            break
         dz = 2 * (pk - k) - 1 if k < pk else 2 * (k - pk)
         c = dz + 1 if dz < 8 else far
         for v in vals:
             if c >= best:
                 break
-            c += _cost_big(v, k)
+            q = v >> k
+            c += q + 1 + k if q < 6 else 2 * (q - 2).bit_length() + 3 + k
         if c < best:
             best = c
             bk = k
@@ -2301,19 +2306,6 @@ def slow_encode(e, g, prec, zp, mp, checksum):
                 best_mode = mode
         return best_mode
 
-    def put_vals(vals, ks):
-        qs = [v >> k for v, k in zip(vals, ks)]
-        ns = [(q - 2).bit_length() - 1 if q >= 6 else 0 for q in qs]
-        for q, n in zip(qs, ns):
-            c = q if q < 6 else n + 4
-            e.put(c + 1, 1)
-        for v, k in zip(vals, ks):
-            if k:
-                e.put(k, v & ((1 << k) - 1))
-        for q, n in zip(qs, ns):
-            if n:
-                e.put(n, q - 2 - (1 << n))
-
     def emit_path(p, mode):
         if p.kind == 0 or (p.kind == 1 and open_rings):
             e.put(1, p.closed)
@@ -2335,10 +2327,11 @@ def slow_encode(e, g, prec, zp, mp, checksum):
                     a = z1[j]
                     b = z2[j]
                     if a or b:
-                        put_vals([a, b - 1 if a == 0 else b], [0, 0])
+                        e.put_pair(a, b - 1 if a == 0 else b, 0, 0)
             elif k >= 0:
+                put_pair = e.put_pair
                 for j in range(cnt):
-                    put_vals([z1[j], z2[j]], [k, k])
+                    put_pair(z1[j], z2[j], k, k)
             for x in range(nx):
                 ex = []
                 for j in range(1 + t * BLOCK, min(p.m, 1 + (t + 1) * BLOCK)):
@@ -2352,7 +2345,7 @@ def slow_encode(e, g, prec, zp, mp, checksum):
                 xk[x] = ek if ek > 0 else 0
                 if ek >= 0:
                     for v in ex:
-                        put_vals([v], [ek])
+                        e.put_single(v, ek)
         cur['lat'] = p.pts[p.m - 1][0]
         cur['lng'] = p.pts[p.m - 1][1]
 
