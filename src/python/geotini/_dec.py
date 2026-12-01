@@ -9,39 +9,45 @@ against every refusal rule, and a string it refuses gets its code from _ref.
 
 How the bits are read: the base64 text becomes bytes in C (bytes.translate
 and binascii.a2b_base64), and a chunk of them becomes one int with
-int.from_bytes. Sixty-four bits at position p are then
-``(B >> (S - p)) & M64``; CPython's right shift only copies the digits it
-keeps, so that costs the same anywhere in a chunk. The chunk moves forward
-every 1,024 bits or so, at a path or block boundary.
+int.from_bytes. Bits at position p are then ``(B >> (S - p)) & mask``;
+CPython's right shift only copies the digits it keeps, so a read costs the
+same anywhere in a chunk. The chunk moves forward every 1,024 bits or so, at
+a path or block boundary.
 
-Rice-T6 pairs with both classes under 6 (almost all of them) are read with
-one lookup on the next 11 bits, in a table made for the block's parameter.
+The hot loops (paired modes 0, 1 and 4, a block at a time):
+
+- A pair whose classes are both under 6 and fit in 11 bits (almost all of
+  them) is one lookup on the next 11 bits, in a table made for the block's
+  parameter k: both quotients, already shifted, and the bits it takes.
+- Unzigzag is a list lookup for values under 2^13 (k up to 10).
+- A block is checked once against the largest step its parameter allows;
+  when no coordinate can leave 32 bits inside it, the loop skips the 32-bit
+  wrapping, and only a pair outside the table sends the rest of the block
+  to the general loop.
+- Constants are literals, so the loops load no globals.
 """
 
 import binascii
 
-from ._error import GeotiniError
-from ._ref import crc32c, cos2_int, div_slope
+from ._ref import cos2_int, crc32c, div_slope
 from ._ref import decode as _ref_decode
 
-_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+_ALPHABET_BYTES = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 _TO_STD = bytes.maketrans(b'-_', b'+/')
 # 'A' is 0 in base64: 32 of them after the text give 24 zero bytes, so a
 # 64-bit read just past the end of the string reads zeros.
 _PAD = b'A' * 40
+_PADS = tuple(_PAD[:(-n) % 4 + 32] for n in range(4))  # by len(s) & 3: whole groups of 4
 _POW = tuple(float(10 ** p) for p in range(16))
 _KI = (0, 0, 0, 0, 0, 3, 6, 9, 13, 16, 19, 23, 26, 29, 33, 36)
 _TYPES = ('Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon', 'GeometryCollection')
 _T2 = (0, 1, 2, 5)
 _S2 = (3, 4, 6)
 _S3 = (0, 3, 4, 5, 6)
-_COS2 = (4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048, 1658, 1270, 913, 601, 345, 156, 39, 16)
 
 M64 = (1 << 64) - 1
-M32 = 0xFFFFFFFF
-B32 = 0x80000000
 _CHUNK = 512      # bytes per chunk
-_REFILL = 1024    # bits read from a chunk before it moves at the next boundary
+_REFILL = 1024    # bits read from a chunk before it moves, at the next boundary
 
 # Anchors for precisions 0 to 7: latitude at [p], longitude at [8 + p],
 # as (N, b, T, offset, max).
@@ -72,6 +78,8 @@ def _pair_table():
 
 _TJ = _pair_table()
 _TK = [None] * 25
+_UZ = []
+_UZK = 10  # the largest k whose table values (under 6 * 2^k) all fit in _UZ
 
 
 def _k_table(k):
@@ -81,6 +89,12 @@ def _k_table(k):
         kk = 2 * k
         t = _TK[k] = [None if e is None else (e[0] << k, e[1] << k, e[2] + kk) for e in _TJ]
     return t
+
+
+def _unzig_table():
+    if not _UZ:
+        _UZ.extend([(z >> 1) ^ -(z & 1) for z in range(1 << 13)])
+    return _UZ
 
 
 class _Bail(Exception):
@@ -105,12 +119,12 @@ class _D(object):
 
 def _pair_slow(B, S, p, k1, k2):
     """A Rice-T6 pair the table doesn't cover, with the maxBits checks of an ordinary string."""
-    w = (B >> (S - p)) & M64
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
     c1 = 64 - w.bit_length()
     if c1 > 35 - k1:
         _bail()
     p += c1 + 1
-    w = (B >> (S - p)) & M64
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
     c2 = 64 - w.bit_length()
     if c2 > 35 - k2:
         _bail()
@@ -137,11 +151,11 @@ def _pair_slow(B, S, p, k1, k2):
 
 def _single(B, S, p, k):
     """A single Rice-T6 value with parameter k: (z, p)."""
-    w = (B >> (S - p)) & M64
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
     c = 64 - w.bit_length()
     if c < 6:
-        p += c + 1
-        return (c << k) | ((B >> (S + 64 - p - k)) & ((1 << k) - 1)), p + k
+        p += c + 1 + k
+        return (c << k) | ((B >> (S + 64 - p)) & ((1 << k) - 1)), p
     if c > 35 - k:
         _bail()
     p += c + 1
@@ -158,7 +172,7 @@ def _single(B, S, p, k):
 
 def _param(B, S, p, prev, lo):
     """A Rice parameter of an ordinary string (width 5, kMax 24): (k, p)."""
-    w = (B >> (S - p)) & M64
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
     x = 64 - w.bit_length()
     if x < 8:
         k = prev + ((x >> 1) ^ -(x & 1))
@@ -178,7 +192,7 @@ def _position(d, p):
     """The next position into d.lat, d.lng; returns p."""
     B = d.B
     S = d.S
-    w = (B >> (S - p)) & M64
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
     if d.started:
         if not w >> 63:
             return p + 1
@@ -189,46 +203,47 @@ def _position(d, p):
         p += n
         if not ((a | b) >> (n - 1)):
             _bail()
-        d.lat = (((d.lat + ((a >> 1) ^ -(a & 1))) + B32) & M32) - B32
-        d.lng = (((d.lng + ((b >> 1) ^ -(b & 1))) + B32) & M32) - B32
+        d.lat = ((d.lat + ((a >> 1) ^ -(a & 1)) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+        d.lng = ((d.lng + ((b >> 1) ^ -(b & 1)) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
         return p
     d.started = 1
-    prec = d.prec
-    for s in (0, 1):
-        n, b, t, off, mx = _AN[(s << 3) + prec]
-        v = (B >> (S + 64 - p - b)) & ((1 << b) - 1)
-        p += b
-        if v >= t:
-            v = (v << 1) + ((B >> (S + 63 - p)) & 1) - t
-            p += 1
-            if v >= n:
-                _bail()
-        v -= off
-        if v > mx:
-            v -= n
-        elif v < -mx:
-            v += n
-        if s:
-            d.lng = v
-        else:
-            d.lat = v
+    d.lat, d.lng, p = _anchor(B, S, p, d.prec)
     return p
 
 
+def _anchor(B, S, p, prec):
+    """The first position of a string: (lat, lng, p)."""
+    n, b, t, off, mx = _AN[prec]
+    v = (B >> (S + 64 - p - b)) & ((1 << b) - 1)
+    p += b
+    if v >= t:
+        v = (v << 1) + ((B >> (S + 63 - p)) & 1) - t
+        p += 1
+        if v >= n:
+            _bail()
+    v -= off
+    lat = v - n if v > mx else v + n if v < -mx else v
+    n, b, t, off, mx = _AN[8 + prec]
+    v = (B >> (S + 64 - p - b)) & ((1 << b) - 1)
+    p += b
+    if v >= t:
+        v = (v << 1) + ((B >> (S + 63 - p)) & 1) - t
+        p += 1
+        if v >= n:
+            _bail()
+    v -= off
+    return lat, v - n if v > mx else v + n if v < -mx else v, p
+
+
 def _count(d, p):
-    w = (d.B >> (d.S - p)) & M64
+    w = (d.B >> (d.S - p)) & 0xFFFFFFFFFFFFFFFF
     z = 64 - w.bit_length()
     if z > 23:
         _bail()
     return ((w >> (60 - 2 * z)) & ((1 << (z + 4)) - 1)) - 8, p + 2 * z + 4
 
 
-def _mode(d, p):
-    w = (d.B >> (d.S + 60 - p)) & 15
-    # The mode's prefix code on the next 4 bits: (mode, bits).
-    return _MODES[w]
-
-
+# The mode's prefix code from the next 4 bits: (mode, bits).
 _MODES = tuple((0, 2) if w < 4 else (1, 2) if w < 8 else (2, 2) if w < 12 else (3, 3) if w < 14
                else (4 + (w & 1), 4) for w in range(16))
 
@@ -241,30 +256,41 @@ def _path(d, mode, kind, geo):
         _bail()
     if p - d.base > _REFILL:
         d.fill(p)
+    B = d.B
+    S = d.S
     if kind == 0 or (kind == 1 and d.open_rings):
-        closed = (d.B >> (d.S + 63 - p)) & 1
+        closed = (B >> (S + 63 - p)) & 1
         p += 1
     else:
         closed = 1 if kind == 1 else 0
-    m, p = _count(d, p)
+    # The count, inline: z zeros, then z + 4 bits holding count + 8.
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
+    z = 64 - w.bit_length()
+    if z > 23:
+        _bail()
+    m = ((w >> (60 - 2 * z)) & ((1 << (z + 4)) - 1)) - 8
+    p += 2 * z + 4
     if m == 0:
         if closed:
             _bail()
         d.p = p
         return []
-    split = mode == 2 or mode == 3 or mode == 5
-    if m - 1 > ((end - p) if split else 4 * (end - p)):
+    if m - 1 > ((end - p) if mode in (2, 3, 5) else 4 * (end - p)):
         _bail()
-    p = _position(d, p)
+    if d.started:
+        p = _position(d, p)
+    else:
+        d.started = 1
+        d.lat, d.lng, p = _anchor(B, S, p, d.prec)
     f = d.f
-    lat = d.lat
-    lng = d.lng
-    out = [[lng / f, lat / f] if geo else [lat / f, lng / f]]
+    out = [[d.lng / f, d.lat / f] if geo else [d.lat / f, d.lng / f]]
     if m > 1:
         if mode < 2:
-            p = _paired(d, p, out, m, mode, geo)
+            p = _paired(d, p, out, m, -mode, geo)
         elif mode == 4:
             p = _ema(d, p, out, m, geo)
+        elif mode == 3 and m == 4 and closed:
+            p = _ortho4(d, p, out, geo)
         else:
             p = _split(d, p, out, m, closed, mode, geo)
     if closed:
@@ -274,8 +300,8 @@ def _path(d, mode, kind, geo):
     return out
 
 
-def _paired(d, p, out, m, mode, geo):
-    """Modes 0 (delta) and 1 (d2), points 1 to m - 1."""
+def _paired(d, p, out, m, lin, geo):
+    """Modes 0 (delta, lin 0) and 1 (d2, lin -1), points 1 to m - 1."""
     B = d.B
     S = d.S
     base = d.base
@@ -284,9 +310,10 @@ def _paired(d, p, out, m, mode, geo):
     lat = d.lat
     lng = d.lng
     k = d.k1
-    lin = mode == 1
     va = vb = 0
     ap = out.append
+    uz = _UZ or _unzig_table()
+    tj = _TJ
     o = 1
     while o < m:
         if p > end:
@@ -299,31 +326,96 @@ def _paired(d, p, out, m, mode, geo):
         cnt = m - o if m - o < 16 else 16
         o += cnt
         k, p = _param(B, S, p, k, -2)
-        if k >= 0:
-            tk = _k_table(k)
+        j = 0
+        if 0 <= k <= _UZK:
+            tk = _TK[k] or _k_table(k)
             mk = (1 << k) - 1
             m2k = (1 << (k + k)) - 1
-            for _ in range(cnt):
-                w = (B >> (S - p)) & M64
-                t = tk[w >> 53]
+            e = S + 64
+            s53 = S + 53
+            # No coordinate can leave 32 bits in this block while every pair
+            # comes from the table (|residual| < 3 * 2^k, k <= 10): 16 steps
+            # of d2 move at most 16 |v| + 136 * 3 * 2^k, and
+            # 2,012,000,000 + 16 * 2^23 + 408 * 2^10 < 2^31.
+            if (-2012000000 < lat < 2012000000 and -2012000000 < lng < 2012000000
+                    and -8388608 < va < 8388608 and -8388608 < vb < 8388608):
+                if geo:
+                    for j in range(cnt):
+                        t = tk[(B >> (s53 - p)) & 2047]
+                        if t is None:
+                            # A pair outside the table: wrap this point, and
+                            # stay in this loop if the bound still holds.
+                            z1, z2, p = _pair_slow(B, S, p, k, k)
+                            va = (va & lin) + ((z1 >> 1) ^ -(z1 & 1))
+                            vb = (vb & lin) + ((z2 >> 1) ^ -(z2 & 1))
+                            lat = ((lat + va + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            lng = ((lng + vb + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            ap([lng / f, lat / f])
+                            if (-2012000000 < lat < 2012000000 and -2012000000 < lng < 2012000000
+                                    and -8388608 < va < 8388608 and -8388608 < vb < 8388608):
+                                continue
+                            j += 1
+                            break
+                        a1, a2, used = t
+                        p += used
+                        w = (B >> (e - p)) & m2k
+                        va = (va & lin) + uz[a1 | (w >> k)]
+                        vb = (vb & lin) + uz[a2 | (w & mk)]
+                        lat += va
+                        lng += vb
+                        ap([lng / f, lat / f])
+                    else:
+                        continue
+                else:
+                    for j in range(cnt):
+                        t = tk[(B >> (s53 - p)) & 2047]
+                        if t is None:
+                            # A pair outside the table: wrap this point, and
+                            # stay in this loop if the bound still holds.
+                            z1, z2, p = _pair_slow(B, S, p, k, k)
+                            va = (va & lin) + ((z1 >> 1) ^ -(z1 & 1))
+                            vb = (vb & lin) + ((z2 >> 1) ^ -(z2 & 1))
+                            lat = ((lat + va + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            lng = ((lng + vb + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            ap([lat / f, lng / f])
+                            if (-2012000000 < lat < 2012000000 and -2012000000 < lng < 2012000000
+                                    and -8388608 < va < 8388608 and -8388608 < vb < 8388608):
+                                continue
+                            j += 1
+                            break
+                        a1, a2, used = t
+                        p += used
+                        w = (B >> (e - p)) & m2k
+                        va = (va & lin) + uz[a1 | (w >> k)]
+                        vb = (vb & lin) + uz[a2 | (w & mk)]
+                        lat += va
+                        lng += vb
+                        ap([lat / f, lng / f])
+                    else:
+                        continue
+        if k >= 0:
+            # The general loop: any pair, and 32-bit wrapping.
+            mk = (1 << k) - 1
+            m2k = (1 << (k + k)) - 1
+            kk = k + k
+            e = S + 64
+            for _ in range(j, cnt):
+                t = tj[(B >> (S + 53 - p)) & 2047]
                 if t is None:
                     z1, z2, p = _pair_slow(B, S, p, k, k)
                 else:
-                    a1, a2, used = t
-                    w = (w >> (64 - used)) & m2k
-                    z1 = a1 | (w >> k)
-                    z2 = a2 | (w & mk)
-                    p += used
-                if lin:
-                    va += (z1 >> 1) ^ -(z1 & 1)
-                    vb += (z2 >> 1) ^ -(z2 & 1)
-                    lat = ((lat + va + B32) & M32) - B32
-                    lng = ((lng + vb + B32) & M32) - B32
-                else:
-                    lat = ((lat + ((z1 >> 1) ^ -(z1 & 1)) + B32) & M32) - B32
-                    lng = ((lng + ((z2 >> 1) ^ -(z2 & 1)) + B32) & M32) - B32
+                    z1, z2, used = t
+                    p += used + kk
+                    w = (B >> (e - p)) & m2k
+                    z1 = (z1 << k) | (w >> k)
+                    z2 = (z2 << k) | (w & mk)
+                va = (va & lin) + ((z1 >> 1) ^ -(z1 & 1))
+                vb = (vb & lin) + ((z2 >> 1) ^ -(z2 & 1))
+                lat = ((lat + va + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                lng = ((lng + vb + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                 ap([lng / f, lat / f] if geo else [lat / f, lng / f])
             continue
+        # k = -1, a sparse block, or k = -2, all zero.
         mask = 0
         if k == -1:
             mask = (B >> (S + 64 - p - cnt)) & ((1 << cnt) - 1)
@@ -333,31 +425,26 @@ def _paired(d, p, out, m, mode, geo):
         k = 0
         for j in range(cnt - 1, -1, -1):
             if (mask >> j) & 1:
-                w = (B >> (S - p)) & M64
-                t = _TJ[w >> 53]
+                t = tj[(B >> (S + 53 - p)) & 2047]
                 if t is None:
                     z1, z2, p = _pair_slow(B, S, p, 0, 0)
                 else:
                     z1, z2, used = t
                     p += used
                 if z1 == 0:
-                    if z2 == M32:
+                    if z2 == 0xFFFFFFFF:
                         _bail()
                     z2 += 1
-                ra = (z1 >> 1) ^ -(z1 & 1)
-                rb = (z2 >> 1) ^ -(z2 & 1)
+                va = (va & lin) + ((z1 >> 1) ^ -(z1 & 1))
+                vb = (vb & lin) + ((z2 >> 1) ^ -(z2 & 1))
             else:
-                ra = rb = 0
-            if lin:
-                va += ra
-                vb += rb
-                ra = va
-                rb = vb
-            lat = ((lat + ra + B32) & M32) - B32
-            lng = ((lng + rb + B32) & M32) - B32
+                va &= lin
+                vb &= lin
+            lat = ((lat + va + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            lng = ((lng + vb + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             ap([lng / f, lat / f] if geo else [lat / f, lng / f])
-    d.lat = lat
-    d.lng = lng
+    d.lat = ((lat + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    d.lng = ((lng + 0x80000000) & 0xFFFFFFFF) - 0x80000000
     d.k1 = k
     return p
 
@@ -374,6 +461,8 @@ def _ema(d, p, out, m, geo):
     k = d.k1
     va = vb = 0
     ap = out.append
+    uz = _UZ or _unzig_table()
+    tj = _TJ
     o = 1
     while o < m:
         if p > end:
@@ -385,39 +474,111 @@ def _ema(d, p, out, m, geo):
             base = d.base
         cnt = m - o if m - o < 16 else 16
         k, p = _param(B, S, p, k, -2)
-        mask = 0
-        if k >= 0:
-            tk = _k_table(k)
+        # The path's first step sets the average; take it in the general loop.
+        j = 1 if o == 1 else 0
+        o += cnt
+        if j == 0 and 0 <= k <= _UZK:
+            tk = _TK[k] or _k_table(k)
             mk = (1 << k) - 1
             m2k = (1 << (k + k)) - 1
+            e = S + 64
+            s53 = S + 53
+            # The same bound as in _paired: ema moves less than d2.
+            if (-2012000000 < lat < 2012000000 and -2012000000 < lng < 2012000000
+                    and -8388608 < va < 8388608 and -8388608 < vb < 8388608):
+                if geo:
+                    for j in range(cnt):
+                        t = tk[(B >> (s53 - p)) & 2047]
+                        if t is None:
+                            z1, z2, p = _pair_slow(B, S, p, k, k)
+                            x = va + ((z1 >> 1) ^ -(z1 & 1))
+                            y = vb + ((z2 >> 1) ^ -(z2 & 1))
+                            va = (((va + x + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 1
+                            vb = (((vb + y + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 1
+                            lat = ((lat + x + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            lng = ((lng + y + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            ap([lng / f, lat / f])
+                            if (-2012000000 < lat < 2012000000 and -2012000000 < lng < 2012000000
+                                    and -8388608 < va < 8388608 and -8388608 < vb < 8388608):
+                                continue
+                            j += 1
+                            break
+                        a1, a2, used = t
+                        p += used
+                        w = (B >> (e - p)) & m2k
+                        x = va + uz[a1 | (w >> k)]
+                        y = vb + uz[a2 | (w & mk)]
+                        va = (va + x) >> 1
+                        vb = (vb + y) >> 1
+                        lat += x
+                        lng += y
+                        ap([lng / f, lat / f])
+                    else:
+                        continue
+                else:
+                    for j in range(cnt):
+                        t = tk[(B >> (s53 - p)) & 2047]
+                        if t is None:
+                            z1, z2, p = _pair_slow(B, S, p, k, k)
+                            x = va + ((z1 >> 1) ^ -(z1 & 1))
+                            y = vb + ((z2 >> 1) ^ -(z2 & 1))
+                            va = (((va + x + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 1
+                            vb = (((vb + y + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 1
+                            lat = ((lat + x + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            lng = ((lng + y + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                            ap([lat / f, lng / f])
+                            if (-2012000000 < lat < 2012000000 and -2012000000 < lng < 2012000000
+                                    and -8388608 < va < 8388608 and -8388608 < vb < 8388608):
+                                continue
+                            j += 1
+                            break
+                        a1, a2, used = t
+                        p += used
+                        w = (B >> (e - p)) & m2k
+                        x = va + uz[a1 | (w >> k)]
+                        y = vb + uz[a2 | (w & mk)]
+                        va = (va + x) >> 1
+                        vb = (vb + y) >> 1
+                        lat += x
+                        lng += y
+                        ap([lat / f, lng / f])
+                    else:
+                        continue
+        else:
+            j = 0
+        # The general loop: any pair, sparse and zero blocks, 32-bit wrapping.
+        mask = 0
+        if k >= 0:
+            mk = (1 << k) - 1
+            m2k = (1 << (k + k)) - 1
+            kk = k + k
+            e = S + 64
             mask = (1 << cnt) - 1
         elif k == -1:
             mask = (B >> (S + 64 - p - cnt)) & ((1 << cnt) - 1)
             p += cnt
             if not mask:
                 _bail()
-        for j in range(cnt - 1, -1, -1):
-            if (mask >> j) & 1:
-                w = (B >> (S - p)) & M64
+        for i in range(cnt - 1 - j, -1, -1):
+            if (mask >> i) & 1:
+                t = tj[(B >> (S + 53 - p)) & 2047]
                 if k > 0:
-                    t = tk[w >> 53]
                     if t is None:
                         z1, z2, p = _pair_slow(B, S, p, k, k)
                     else:
-                        a1, a2, used = t
-                        w = (w >> (64 - used)) & m2k
-                        z1 = a1 | (w >> k)
-                        z2 = a2 | (w & mk)
-                        p += used
+                        z1, z2, used = t
+                        p += used + kk
+                        w = (B >> (e - p)) & m2k
+                        z1 = (z1 << k) | (w >> k)
+                        z2 = (z2 << k) | (w & mk)
                 else:
-                    t = _TJ[w >> 53]
                     if t is None:
                         z1, z2, p = _pair_slow(B, S, p, 0, 0)
                     else:
                         z1, z2, used = t
                         p += used
                     if k == -1 and z1 == 0:
-                        if z2 == M32:
+                        if z2 == 0xFFFFFFFF:
                             _bail()
                         z2 += 1
                 x = va + ((z1 >> 1) ^ -(z1 & 1))
@@ -425,26 +586,21 @@ def _ema(d, p, out, m, geo):
             else:
                 x = va
                 y = vb
-            if o == 1:
-                va = ((x + B32) & M32) - B32
-                vb = ((y + B32) & M32) - B32
+            if o - cnt + (cnt - 1 - i) == 1:
+                va = ((x + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                vb = ((y + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             else:
-                va = (((va + x + B32) & M32) - B32) >> 1
-                vb = (((vb + y + B32) & M32) - B32) >> 1
-            o += 1
-            lat = ((lat + x + B32) & M32) - B32
-            lng = ((lng + y + B32) & M32) - B32
+                va = (((va + x + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 1
+                vb = (((vb + y + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 1
+            lat = ((lat + x + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            lng = ((lng + y + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             ap([lng / f, lat / f] if geo else [lat / f, lng / f])
         if k < 0:
             k = 0
-    d.lat = lat
-    d.lng = lng
+    d.lat = ((lat + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    d.lng = ((lng + 0x80000000) & 0xFFFFFFFF) - 0x80000000
     d.k1 = k
     return p
-
-
-def _i32(x):
-    return ((x + B32) & M32) - B32
 
 
 def _frame(ua, ub, c2):
@@ -462,6 +618,78 @@ def _frame(ua, ub, c2):
     if abs(ua) >= abs(va):
         return sw_u, s_u, 1, div_slope(va, ua)
     return sw_u, s_u, 0, div_slope(ua, va)
+
+
+def _pair_at(B, S, p, ka, kb):
+    """A Rice-T6 pair with parameters (ka, kb): (z1, z2, p)."""
+    t = _TJ[(B >> (S + 53 - p)) & 2047]
+    if t is None:
+        return _pair_slow(B, S, p, ka, kb)
+    c1, c2, used = t
+    p += used + ka + kb
+    w = (B >> (S + 64 - p)) & ((1 << (ka + kb)) - 1)
+    return (c1 << ka) | (w >> kb), (c2 << kb) | (w & ((1 << kb) - 1)), p
+
+
+def _ortho4(d, p, out, geo):
+    """Mode 3 on a closed path of 4 coded points: the 5-point rectangle of most buildings."""
+    B = d.B
+    S = d.S
+    f = d.f
+    lat = d.lat
+    lng = d.lng
+    c2 = cos2_int(lat, d.prec)
+    k1, p = _param(B, S, p, d.k1, 0)
+    bk2, p = _param(B, S, p, d.k2, -1)
+    z1, z2, p = _pair_at(B, S, p, k1, k1)
+    da1 = (z1 >> 1) ^ -(z1 & 1)
+    db1 = (z2 >> 1) ^ -(z2 & 1)
+    ua = da1
+    ub = db1
+    while ua >= 262144 or ua <= -262144 or ub >= 262144 or ub <= -262144:
+        ua >>= 1
+        ub >>= 1
+    va = -((c2 * ub + 2048) >> 12)
+    if abs(ua) >= abs(va):
+        sw_v = 1
+        s_v = div_slope(va, ua)
+    else:
+        sw_v = 0
+        s_v = div_slope(ua, va)
+    if bk2 < 0:
+        z1, p = _single(B, S, p, k1)
+        e = ea = eb = 0
+    else:
+        z1, z2, p = _pair_at(B, S, p, k1, bk2)
+        e = (z2 >> 1) ^ -(z2 & 1)
+        za, zb, p = _pair_at(B, S, p, bk2, bk2)
+        ea = (za >> 1) ^ -(za & 1)
+        eb = (zb >> 1) ^ -(zb & 1)
+    dM = (z1 >> 1) ^ -(z1 & 1)
+    dm = ((((((dM * s_v + 0x80000000) & 0xFFFFFFFF) + 2048) & 0xFFFFFFFF) - 0x80000000 >> 12) + e)
+    dm = ((dm + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    if sw_v:
+        da = dm
+        db = dM
+    else:
+        da = dM
+        db = dm
+    lat = ((lat + da1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    lng = ((lng + db1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    p1 = [lng / f, lat / f] if geo else [lat / f, lng / f]
+    lat = ((lat + da + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    lng = ((lng + db + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    p2 = [lng / f, lat / f] if geo else [lat / f, lng / f]
+    lat = ((lat + ea - da1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    lng = ((lng + eb - db1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+    out.append(p1)
+    out.append(p2)
+    out.append([lng / f, lat / f] if geo else [lat / f, lng / f])
+    d.lat = lat
+    d.lng = lng
+    d.k1 = k1
+    d.k2 = bk2 if bk2 > 0 else 0
+    return p
 
 
 def _split(d, p, out, m, closed, mode, geo):
@@ -505,6 +733,7 @@ def _split(d, p, out, m, closed, mode, geo):
         if not (i == 0 and n == 1):
             bk2, p = _param(B, S, p, k2, -1)
             k2 = bk2 if bk2 > 0 else 0
+        e64 = S + 64
         for idx in range(i, i + cnt):
             # The residuals of this step: (z1, z2) with their parameters.
             corner = closing and idx == n - 1
@@ -516,17 +745,15 @@ def _split(d, p, out, m, closed, mode, geo):
             else:
                 ka = bk2 if corner else k1
                 kb = k1 if idx == 0 else bk2
-                w = (B >> (S - p)) & M64
-                t = tj[w >> 53]
+                t = tj[(B >> (S + 53 - p)) & 2047]
                 if t is None:
                     z1, z2, p = _pair_slow(B, S, p, ka, kb)
                 else:
-                    c1, cb, used = t
-                    used += ka + kb
-                    w = (w >> (64 - used)) & ((1 << (ka + kb)) - 1)
-                    z1 = (c1 << ka) | (w >> kb)
-                    z2 = (cb << kb) | (w & ((1 << kb) - 1))
-                    p += used
+                    z1, z2, used = t
+                    p += used + ka + kb
+                    w = (B >> (e64 - p)) & ((1 << (ka + kb)) - 1)
+                    z1 = (z1 << ka) | (w >> kb)
+                    z2 = (z2 << kb) | (w & ((1 << kb) - 1))
             if idx == 0:
                 da = (z1 >> 1) ^ -(z1 & 1)
                 db = (z2 >> 1) ^ -(z2 & 1)
@@ -545,12 +772,13 @@ def _split(d, p, out, m, closed, mode, geo):
                     g = (dM >> 31) if dM else 0
             elif not ortho:
                 if mode == 2:
-                    dM = _i32(~(z1 >> 3)) if (z1 & 7) == 7 else z1 - (z1 >> 3)
-                    dM = _i32((dM ^ g) - g)
+                    dM = ~(z1 >> 3) if (z1 & 7) == 7 else z1 - (z1 >> 3)
+                    dM = ((((dM ^ g) - g) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                 else:
-                    dM = _i32(pm + ((z1 >> 1) ^ -(z1 & 1)))
+                    dM = ((pm + ((z1 >> 1) ^ -(z1 & 1)) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                 e = (z2 >> 1) ^ -(z2 & 1)
-                dm = _i32((_i32(_i32(dM * s) + 2048) >> 12) + e)
+                dm = (((dM * s + 0x80000000) & 0xFFFFFFFF) + 2048) & 0xFFFFFFFF
+                dm = ((((dm - 0x80000000) >> 12) + e + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                 if sw:
                     da = dm
                     db = dM
@@ -558,8 +786,8 @@ def _split(d, p, out, m, closed, mode, geo):
                     da = dM
                     db = dm
                 pm = dM
-                adm = abs(dm)
-                adM = abs(dM)
+                adm = -dm if dm < 0 else dm
+                adM = -dM if dM < 0 else dM
                 if adm > adM:
                     sw = ~sw
                     s = div_slope(dM, dm)
@@ -568,31 +796,33 @@ def _split(d, p, out, m, closed, mode, geo):
                     ds = div_slope(e, dM)
                     if adM < 4:
                         ds >>= 1
-                    s = _i32(s + ds)
+                    s = ((s + ds + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                 if pm:
                     g = pm >> 31
             elif corner:
                 ea = (z1 >> 1) ^ -(z1 & 1)
                 eb = (z2 >> 1) ^ -(z2 & 1)
-                if m == 4:
-                    da = _i32(ea - da1)
-                    db = _i32(eb - db1)
-                else:
-                    cw = sw_v if next_v else sw_u
-                    cs = s_v if next_v else s_u
-                    pa = (cs >> 4) if cw else 256
-                    pb = 256 if cw else (cs >> 4)
-                    wb = (c2s * pb + 128) >> 8
-                    den = pa * pa + wb * pb
-                    num = _i32(lat0 - lat) * pa + _i32(lng0 - lng) * wb
-                    da = _i32(_i32(int(num * pa / den)) + ea)
-                    db = _i32(_i32(int(num * pb / den)) + eb)
-            else:
                 cw = sw_v if next_v else sw_u
                 cs = s_v if next_v else s_u
+                pa = (cs >> 4) if cw else 256
+                pb = 256 if cw else (cs >> 4)
+                wb = (c2s * pb + 128) >> 8
+                den = pa * pa + wb * pb
+                num = ((((lat0 - lat) + 0x80000000) & 0xFFFFFFFF) - 0x80000000) * pa + \
+                    ((((lng0 - lng) + 0x80000000) & 0xFFFFFFFF) - 0x80000000) * wb
+                da = ((int(num * pa / den) + 0x80000000) & 0xFFFFFFFF) - 0x80000000 + ea
+                db = ((int(num * pb / den) + 0x80000000) & 0xFFFFFFFF) - 0x80000000 + eb
+            else:
+                if next_v:
+                    cw = sw_v
+                    cs = s_v
+                else:
+                    cw = sw_u
+                    cs = s_u
                 dM = (z1 >> 1) ^ -(z1 & 1)
                 e = (z2 >> 1) ^ -(z2 & 1)
-                dm = _i32((_i32(_i32(dM * cs) + 2048) >> 12) + e)
+                dm = (((dM * cs + 0x80000000) & 0xFFFFFFFF) + 2048) & 0xFFFFFFFF
+                dm = ((((dm - 0x80000000) >> 12) + e + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                 if cw:
                     da = dm
                     db = dM
@@ -607,25 +837,28 @@ def _split(d, p, out, m, closed, mode, geo):
                         ow = sw_v
                         os_ = s_v
                     if ow:
-                        oerr = _i32(da - (_i32(_i32(db * os_) + 2048) >> 12))
+                        oerr = (((db * os_ + 0x80000000) & 0xFFFFFFFF) + 2048) & 0xFFFFFFFF
+                        oerr = ((da - ((oerr - 0x80000000) >> 12) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                     else:
-                        oerr = _i32(db - (_i32(_i32(da * os_) + 2048) >> 12))
+                        oerr = (((da * os_ + 0x80000000) & 0xFFFFFFFF) + 2048) & 0xFFFFFFFF
+                        oerr = ((db - ((oerr - 0x80000000) >> 12) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
                     stayed = abs(e) <= abs(oerr)
                     was_u = (not stayed) if next_v else stayed
                 else:
                     was_u = not next_v
                 next_v = 1 if was_u else 0
-                ada = abs(da)
-                adb = abs(db)
+                ada = -da if da < 0 else da
+                adb = -db if db < 0 else db
                 if ada < 262144 and adb < 262144 and ada + adb > max_l1:
                     max_l1 = ada + adb
                     if was_u:
                         sw_u, s_u, sw_v, s_v = _frame(da, db, c2)
                     else:
-                        q = abs(_i32(da << 12)) // c2
+                        # -div32(da << 12, c2): |da| < 2^18, so da << 12 stays in 32 bits.
+                        q = (ada << 12) // c2
                         sw_u, s_u, sw_v, s_v = _frame(db, q if da < 0 else -q, c2)
-            lat = ((lat + da + B32) & M32) - B32
-            lng = ((lng + db + B32) & M32) - B32
+            lat = ((lat + da + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            lng = ((lng + db + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             ap([lng / f, lat / f] if geo else [lat / f, lng / f])
         i += cnt
     d.lat = lat
@@ -684,7 +917,7 @@ def _body(d, typ, depth):
             p = d.p
         d.p = p
         return {'type': 'GeometryCollection', 'geometries': members}
-    mode, used = _mode(d, p)
+    mode, used = _MODES[(d.B >> (d.S + 60 - p)) & 15]
     d.p = p + used
     if typ == 1:
         c = _path(d, mode, 0, True)
@@ -707,13 +940,21 @@ def _body(d, typ, depth):
 def _start(s, line):
     """Header of s into a new _D, or None when _ref.py should decode it."""
     n = len(s)
-    if not n or s.strip(_ALPHABET):
+    raw = s.encode('ascii')
+    if not n or raw.translate(None, _ALPHABET_BYTES):
         return None
-    raw = s.encode('ascii').translate(_TO_STD)
+    data = binascii.a2b_base64(raw.translate(_TO_STD) + _PADS[n & 3])
     d = _D()
-    d.data = binascii.a2b_base64(raw + _PAD[:(-n) % 4 + 32])
-    d.fill(0)
-    w = d.B >> d.S
+    d.data = data
+    if len(data) <= _CHUNK:
+        d.B = B = int.from_bytes(data, 'big')
+        d.S = S = (len(data) << 3) - 64
+        d.base = 0
+    else:
+        d.fill(0)
+        B = d.B
+        S = d.S
+    w = B >> S
     end = 6 * n
     open_rings = 0
     if not w >> 63:
@@ -749,10 +990,9 @@ def _start(s, line):
         if o & 2:
             if n < 9:
                 return None
-            tail = d.data[(n - 6) * 6 // 8:]
-            at = (n - 6) * 6 & 7
-            tail = (int.from_bytes(tail[:6], 'big') >> (48 - at - 36)) & ((1 << 36) - 1)
-            if tail & 15 or (tail >> 4) != crc32c(s[:-6].encode('ascii')):
+            at = (n - 6) * 6
+            tail = (int.from_bytes(data[at >> 3:(at >> 3) + 6], 'big') >> (12 - (at & 7))) & 0xFFFFFFFFF
+            if tail & 15 or (tail >> 4) != crc32c(raw[:-6]):
                 return None
             end -= 36
     else:
@@ -772,15 +1012,6 @@ def _start(s, line):
     return d
 
 
-def _finish(d):
-    p = d.p
-    left = d.end - p
-    if left < 0 or left > 5:
-        _bail()
-    if left and (d.B >> (d.S + 64 - p - left)) & ((1 << left) - 1):
-        _bail()
-
-
 def fast_decode(s, line):
     """The fast decoder alone: the value, or _Bail when it leaves s to _ref.py."""
     d = _start(s, line)
@@ -788,17 +1019,27 @@ def fast_decode(s, line):
         _bail()
     if line:
         p = d.p
-        mode, used = _mode(d, p)
+        mode, used = _MODES[(d.B >> (d.S + 60 - p)) & 15]
         d.p = p + used
         g = _path(d, mode, 0, False)
     else:
         g = _body(d, d.typ, 0)
-    _finish(d)
+    # After the geometry: fewer than 6 bits, all zero.
+    p = d.p
+    left = d.end - p
+    if left < 0 or left > 5 or (left and (d.B >> (d.S + 64 - p - left)) & ((1 << left) - 1)):
+        _bail()
     return g
 
 
 def decode(s):
-    """A geotini string to a GeoJSON geometry dict."""
+    """Decode a geotini string to a GeoJSON geometry dict.
+
+    Coordinates come back in GeoJSON order, [lng, lat], then z and m when the
+    string has them, each the integer in the string divided by 10^precision.
+    Raises GeotiniError, with a ``code`` from SPEC.md section 14, for a string
+    that isn't valid, and TypeError for anything that isn't a str.
+    """
     if not isinstance(s, str):
         raise TypeError('Expected a str, got %s' % type(s).__name__)
     try:
@@ -809,7 +1050,10 @@ def decode(s):
 
 
 def decode_line(s):
-    """A geotini LineString to [[lat, lng], ...]."""
+    """Decode a geotini LineString to [[lat, lng], ...], polyline order.
+
+    Any other geometry type is refused with GeotiniError code WRONG_TYPE.
+    """
     if not isinstance(s, str):
         raise TypeError('Expected a str, got %s' % type(s).__name__)
     try:
