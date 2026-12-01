@@ -1,0 +1,69 @@
+{
+  "name": "@duoquote/geotini",
+  "version": "0.1.0",
+  "description": "A compact, URL-safe text encoding for whole GeoJSON geometries: points, lines, polygons with holes, multi-geometries and collections, with optional Z and M. Lossless at the precision you pick, and no dependencies.",
+  "keywords": [
+    "geojson",
+    "geometry",
+    "encoding",
+    "compression",
+    "polyline",
+    "encoded polyline",
+    "polygon",
+    "multipolygon",
+    "base64url",
+    "url-safe",
+    "twkb",
+    "gis",
+    "geospatial",
+    "maps",
+    "bun",
+    "deno",
+    "typescript",
+    "zero dependencies"
+  ],
+  "license": "MIT",
+  "author": "Güven Değirmenci",
+  "homepage": "https://github.com/Duoquote/geotini/tree/main/js#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Duoquote/geotini.git",
+    "directory": "js"
+  },
+  "bugs": "https://github.com/Duoquote/geotini/issues",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/geotini.js"
+    },
+    "./reference": {
+      "types": "./types/reference.d.ts",
+      "default": "./src/reference.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./src/geotini.js",
+  "types": "./types/index.d.ts",
+  "files": [
+    "src",
+    "types"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node test/run.js",
+    "test:bun": "bun test/run.js",
+    "test:deno": "deno run -A test/run.js"
+  },
+  "devDependencies": {
+    "@duoquote/polytini": "^0.1.13",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
