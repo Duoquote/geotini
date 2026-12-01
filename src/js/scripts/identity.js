@@ -56,6 +56,11 @@ const geo = (label, g, o) => same(label, G.encode, C.encode, G.decode, C.decode,
 const geoRef = (label, g, o) => same(label, GR.encode, CR.encode, GR.decode, CR.decode, g, o);
 const line = (label, l, o) => same(label, G.encodeLine, C.encodeLine, G.decodeLine, C.decodeLine, l, o);
 const lineRef = (label, l, o) => same(label, GR.encodeLine, CR.encodeLine, GR.decodeLine, CR.decodeLine, l, o);
+// Cairn's encodeLine takes zPrecision and mPrecision from precision, a bug
+// geotini fixed: its encodeLine writes what encode writes for the same
+// LineString, so lines with Z or M are compared with Cairn's encode.
+const asGeo = (pts) => ({ type: 'LineString', coordinates: pts.map(([a, b, ...r]) => [b, a, ...r]) });
+const lineZM = (label, l, o) => same(label, G.encodeLine, (pts, opt) => C.encode(asGeo(pts), opt), G.decodeLine, C.decodeLine, l, o);
 const FAVORS = [undefined, 'size', 'speed'];
 const withOpts = (o, extra) => (typeof o === 'number' ? { precision: o, ...extra } : { ...o, ...extra });
 
@@ -148,7 +153,7 @@ for (let p = 0; p <= 15; p++) {
   }
 }
 line('edge empty', [], 5);
-line('edge 3d', [[1, 2, 3], [4, 5, 6]], { precision: 5, zPrecision: 2 });
+lineZM('edge 3d', [[1, 2, 3], [4, 5, 6]], { precision: 5, zPrecision: 2 });
 
 // 5. The synthetic corpus of the test suite.
 for (const { name, options, geometry } of corpus()) {

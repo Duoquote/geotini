@@ -11,8 +11,9 @@ The first release of `@duoquote/geotini`: an encoder and decoder for the geotini
 - `@duoquote/geotini/reference`: the plain, bit-by-bit codec, which decodes the same strings to the same numbers and refuses the same ones with the same codes.
 - Adapters, each its own import, none importing its library: `/leaflet`, `/maplibre`, `/mapbox`, `/openlayers`, `/deckgl`, `/turf` and `/google`.
 
-The codec is a port of an earlier internal one, and writes byte-identical strings for the same input and options (`scripts/identity.js` compares 275,013 of them). What changed on the way:
+The codec is a port of an earlier internal one, and writes byte-identical strings for the same input and options (`scripts/identity.js` compares 275,013 of them), except where a fix below changes a string. What changed on the way:
 
 - Errors: the fast decoder threw `INVALID` for most refusals. It now reports the specific code, the one a decoder reading bit by bit would report, and the reference codec uses the same names. On a million random, mutated and cut strings, the two codecs agreed on every code.
 - `decodeLine` applied the bounds rule after allocating the output array. A forged count of 134 million took 140 to 175 ms per string on Bun; now it's refused before anything is allocated.
 - A bundle that only imports `encode` no longer includes the base64 decoder and its runtime checks: 13,453 bytes gzipped instead of 14,671.
+- `encodeLine` ignored `zPrecision` and `mPrecision` for `[lat, lng, z]` and `[lat, lng, z, m]` points and used `precision` for all of them, so `{ precision: 5, zPrecision: 2 }` wrote the same string as `{ precision: 5, zPrecision: 5 }`. It now honours both, like `encode`, and writes the same string `encode` writes for that LineString. Lines with only `[lat, lng]` are unchanged.

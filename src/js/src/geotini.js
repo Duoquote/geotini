@@ -2309,5 +2309,5 @@ export function encodeLine(points, options) {
     const p = points[i]; if (p == null || !(p.length >= 2)) throw new TypeError('Invalid point');
     coordinates.push(p.length === 2 ? [p[1], p[0]] : [p[1], p[0], ...p.slice(2)]);
   }
-  return slowEncode({ type: 'LineString', coordinates }, prec, prec, prec, checksum);
+  return slowEncode({ type: 'LineString', coordinates }, prec, OP_ZP < 0 ? prec : OP_ZP, OP_MP < 0 ? prec : OP_MP, checksum);
 }

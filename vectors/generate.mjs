@@ -207,6 +207,22 @@ corpus().forEach(({ geometry, options }, i) => {
   if (s) addDecode(s, 'geometry');
 });
 
+// Regression cases, added after the sets above so that the invalid
+// strings below, cut and mutated from the cases before this point, stay
+// the same.
+const sampled = encodeCases.length;
+
+// encodeLine with Z and M at their own precisions, which it must honour
+// exactly like encode. It used to take both from precision.
+const lineZ = [[50, 14, 300], [50.001, 14.001, 301], [50.002, 14.0015, 299.75]];
+const lineZM = Array.from({ length: 70 }, (_, i) => [52.5 + i * 0.00005, 13.4 + i * 0.0001, 34.5 + (i % 9) * 0.25, 1700000000 + i * 5]);
+for (const [x, favor] of [[0, undefined], [2, undefined], [2, 'size'], [3, 'speed'], [9, undefined], [15, undefined]]) {
+  addEncode('line', lineZ, { precision: 5, zPrecision: x, favor, checksum: x === 3 });
+}
+for (const [z, m] of [[1, 0], [2, 3], [0, 0], [6, 1]]) addEncode('line', lineZM, { precision: 6, zPrecision: z, mPrecision: m });
+addEncode('line', lineZM.slice(0, 5), { precision: 7, zPrecision: 2, mPrecision: 0, favor: 'size' });
+addEncode('line', lineZM.slice(0, 3).map((p) => p.slice(0, 3)), { precision: 12, zPrecision: 3 });
+
 // ---------------------------------------------------------------- invalid
 
 const codeOf = (fn, s) => { try { fn(s); return null; } catch (e) { return e.code; } };
@@ -257,7 +273,7 @@ for (const [s, why] of built) addInvalid(s, why);
 // Every cut of some valid strings, and random, mutated and extended ones.
 const r = rng(0x6e07);
 const A = Ref.ALPHABET;
-const valid = encodeCases.map((c) => c.string).filter((s) => s.length < 300);
+const valid = encodeCases.slice(0, sampled).map((c) => c.string).filter((s) => s.length < 300);
 for (let i = 0; i < valid.length; i += 40) for (let cut = 0; cut < valid[i].length; cut += Math.max(1, Math.floor(valid[i].length / 12))) addInvalid(valid[i].slice(0, cut));
 for (let i = 0; i < 600; i++) {
   const s = valid[Math.floor(r() * valid.length)], pos = Math.floor(r() * s.length), op = i % 4;

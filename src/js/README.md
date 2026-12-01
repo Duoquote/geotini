@@ -44,7 +44,7 @@ decodeLine('JXO9tgHjZgAJOtsCSe-KJgFAo4');                           // [[38.5, -
 |---|---|
 | `encode(geometry, options?)` | A GeoJSON geometry (or a Feature's geometry) to a string. `[lng, lat]`, then `z` and `m`. |
 | `decode(str)` | A string back to a GeoJSON geometry. The precision travels in the string. |
-| `encodeLine(points, options?)` | `[lat, lng]` points to a LineString string. |
+| `encodeLine(points, options?)` | `[lat, lng]` points to a LineString string. `[lat, lng, z]` and `[lat, lng, z, m]` work too, with the same options as `encode`. |
 | `decodeLine(str)` | A LineString string to `[lat, lng]` points. Other types throw `WRONG_TYPE`. |
 | `GeotiniError` | What decoding throws, with a `code`. |
 

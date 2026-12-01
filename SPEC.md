@@ -448,7 +448,7 @@ Any string that follows sections 2 to 15 decodes the same everywhere. But an enc
 
 There are three normative encoders, chosen with the `favor` option: the default, `favor: "size"` and `favor: "speed"`. Each has two entry points with slightly different choices for the same line: a GeoJSON geometry (`encode`), and a list of `[lat, lng]` points written as a LineString (`encodeLine`). For example, `encodeLine` uses its short-line path for up to 18 points and `encode` for up to 17, so on 32 of 102,954 real lines the two give different, equally valid strings.
 
-The algorithm is defined by the default codec of the JavaScript implementation, `src/js/src/geotini.js`, and `vectors/encode.json` holds 1,721 strings that every implementation must reproduce exactly. The outline below is a map of that code, not a replacement for it. Where they differ, the code wins and the outline has a bug.
+The algorithm is defined by the default codec of the JavaScript implementation, `src/js/src/geotini.js`, and `vectors/encode.json` holds 1,732 strings that every implementation must reproduce exactly. The outline below is a map of that code, not a replacement for it. Where they differ, the code wins and the outline has a bug.
 
 The reference encoder in `src/js/src/reference.js` isn't normative. It tries every mode and Rice parameter, so it sometimes writes a shorter string than the default encoder.
 
