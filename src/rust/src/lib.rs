@@ -40,6 +40,11 @@ mod source;
 mod tables;
 mod text;
 
+// The README's examples run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 #[cfg(feature = "geo-types")]
 mod geo_types_impl;
 #[cfg(feature = "geojson")]

@@ -116,19 +116,27 @@ impl Writer {
         self.n = 0;
     }
 
-    /// Writes the low `bits <= 56` bits of `v`.
+    /// Writes the low `bits <= 56` bits of `v`. Fewer than 32 bits wait in
+    /// the accumulator, so the buffer grows 4 bytes at a time.
     #[inline(always)]
     pub fn put(&mut self, bits: u32, v: u64) {
         debug_assert!(bits <= 56 && v >> bits == 0, "put({bits}, {v})");
+        if bits > 32 {
+            self.put32(bits - 32, v >> 32);
+            self.put32(32, v & 0xffff_ffff);
+        } else {
+            self.put32(bits, v);
+        }
+    }
+
+    #[inline(always)]
+    fn put32(&mut self, bits: u32, v: u64) {
+        // n < 32 and bits <= 32, so nothing is shifted out.
         self.acc = (self.acc << bits) | v;
         self.n += bits;
         if self.n >= 32 {
             self.n -= 32;
             self.buf.extend_from_slice(&((self.acc >> self.n) as u32).to_be_bytes());
-        }
-        while self.n >= 8 {
-            self.n -= 8;
-            self.buf.push((self.acc >> self.n) as u8);
         }
     }
 
@@ -144,10 +152,10 @@ impl Writer {
     pub fn write_text(&mut self, out: &mut String) {
         let total = self.buf.len() * 8 + self.n as usize;
         let chars = total.div_ceil(6);
-        if self.n > 0 {
-            self.buf.push((self.acc << (8 - self.n)) as u8);
-            self.n = 0;
-        }
+        // The last 0 to 31 bits, padded with zeros to whole bytes.
+        let tail = ((self.acc << (32 - self.n)) as u32).to_be_bytes();
+        self.buf.extend_from_slice(&tail[..(self.n as usize).div_ceil(8)]);
+        self.n = 0;
         let len = self.buf.len();
         self.buf.extend_from_slice(&[0, 0]);
         self.text.clear();
