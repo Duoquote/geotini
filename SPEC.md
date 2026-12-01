@@ -6,7 +6,7 @@ Geotini is a compact, URL-safe text encoding for whole GeoJSON geometries: `Poin
 
 This document is complete enough to write a decoder in any language without reading any code. `src/js/src/reference.js` follows it bit for bit, and `reimpl/decode.py` is a Python decoder written from an earlier copy of this text alone. The conformance vectors in `vectors/` are the test every implementation must pass; `vectors/README.md` describes them.
 
-The format was developed as "Cairn" during research for [polytini](https://github.com/Duoquote/polytini). Geotini version 1 is the same bitstream: every string is identical.
+Geotini started as a companion to [polytini](https://github.com/Duoquote/polytini), which encodes single lines in Google's polyline format; geotini covers whole geometries in its own format.
 
 ## Contents
 
