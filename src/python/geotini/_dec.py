@@ -110,7 +110,7 @@ def _bail():
 
 class _D(object):
     __slots__ = ('data', 'B', 'S', 'base', 'end', 'p', 'started', 'lat', 'lng', 'k1', 'k2', 'typ',
-                 'prec', 'f', 'open_rings')
+                 'prec', 'f', 'open_rings', 'nx', 'xf', 'xpred', 'xv', 'xk')
 
     def fill(self, p):
         q = p >> 3
@@ -246,6 +246,97 @@ def _count(d, p):
     return ((w >> (60 - 2 * z)) & ((1 << (z + 4)) - 1)) - 8, p + 2 * z + 4
 
 
+def _param6(B, S, p, prev):
+    """The Rice parameter of a Z or M block (width 6, kMax 52, minTarget -1): (k, p)."""
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
+    x = 64 - w.bit_length()
+    if x < 8:
+        k = prev + ((x >> 1) ^ -(x & 1))
+        p += x + 1
+    else:
+        k = (w >> 50) & 63
+        dz = k - prev
+        if (dz << 1 if dz >= 0 else -(dz << 1) - 1) < 8:
+            _bail()
+        p += 14
+    if k < -1 or k > 52:
+        _bail()
+    return k, p
+
+
+def _single53(B, S, p, k):
+    """A Rice-T6 value of a Z or M block, maxBits 53: (z, p)."""
+    w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
+    c = 64 - w.bit_length()
+    if c > 56 - k:
+        _bail()
+    p += c + 1 + k
+    f = (B >> (S + 64 - p)) & ((1 << k) - 1)
+    if c < 6:
+        return (c << k) | f, p
+    n = c - 4
+    if n + k >= 53:
+        _bail()
+    q = (1 << n) + ((B >> (S + 64 - p - n)) & ((1 << n) - 1)) + 2
+    if q >> (53 - k):
+        _bail()
+    return (q << k) | f, p + n
+
+
+def _pos_extras(d, p, pt):
+    """The Z and M of a position (one sized number each), appended to pt."""
+    B = d.B
+    S = d.S
+    xv = d.xv
+    for x in range(d.nx):
+        n = (B >> (S + 58 - p)) & 63
+        p += 6
+        z = 0
+        if n:
+            if n > 53:
+                _bail()
+            z = (B >> (S + 64 - p - n)) & ((1 << n) - 1)
+            p += n
+            if not z >> (n - 1):
+                _bail()
+        v = xv[x] + ((z >> 1) ^ -(z & 1))
+        if v > 1125899906842624 or v < -1125899906842624:
+            _bail()
+        xv[x] = v
+        pt.append(v / d.xf[x])
+    return p
+
+
+def _block_extras(d, p, out, cnt, ve):
+    """The Z and M of the last cnt points (SPEC.md section 11), appended to them."""
+    at = len(out) - cnt
+    for x in range(d.nx):
+        if p - d.base > _REFILL:
+            d.fill(p)
+        B = d.B
+        S = d.S
+        ke, p = _param6(B, S, p, d.xk[x])
+        d.xk[x] = ke if ke > 0 else 0
+        pred = d.xpred[x]
+        fac = d.xf[x]
+        v = d.xv[x]
+        e = ve[x]
+        for j in range(at, at + cnt):
+            if ke < 0:
+                rv = 0
+            else:
+                z, p = _single53(B, S, p, ke)
+                rv = (z >> 1) ^ -(z & 1)
+            e = e + rv if pred else rv
+            v += e
+            if v > 1125899906842624 or v < -1125899906842624:
+                _bail()
+            out[j].append(v / fac)
+        d.xv[x] = v
+        ve[x] = e
+    return p
+
+
 # The mode's prefix code from the next 4 bits: (mode, bits).
 _MODES = tuple((0, 2) if w < 4 else (1, 2) if w < 8 else (2, 2) if w < 12 else (3, 3) if w < 14
                else (4 + (w & 1), 4) for w in range(16))
@@ -287,6 +378,8 @@ def _path(d, mode, kind, geo):
         d.lat, d.lng, p = _anchor(B, S, p, d.prec)
     f = d.f
     out = [[d.lng / f, d.lat / f] if geo else [d.lat / f, d.lng / f]]
+    if d.nx:
+        p = _pos_extras(d, p, out[0])
     if m > 1:
         if mode < 2:
             p = _paired(d, p, out, m, -mode, geo)
@@ -297,8 +390,7 @@ def _path(d, mode, kind, geo):
         else:
             p = _split(d, p, out, m, closed, mode, geo)
     if closed:
-        first = out[0]
-        out.append([first[0], first[1]])
+        out.append(out[0][:])
     d.p = p
     return out
 
@@ -318,7 +410,15 @@ def _paired(d, p, out, m, lin, geo):
     uz = _UZ or _unzig_table()
     tj = _TJ
     o = 1
+    nx = d.nx
+    ve = [0, 0]
+    pend = 0  # points of the last block still waiting for their Z and M
     while o < m:
+        if pend:
+            p = _block_extras(d, p, out, pend, ve)
+            B = d.B
+            S = d.S
+            base = d.base
         if p > end:
             _bail()
         if p - base > _REFILL:
@@ -327,6 +427,7 @@ def _paired(d, p, out, m, lin, geo):
             S = d.S
             base = d.base
         cnt = m - o if m - o < 16 else 16
+        pend = cnt if nx else 0
         o += cnt
         k, p = _param(B, S, p, k, -2)
         j = 0
@@ -446,6 +547,8 @@ def _paired(d, p, out, m, lin, geo):
             lat = ((lat + va + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             lng = ((lng + vb + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             ap([lng / f, lat / f] if geo else [lat / f, lng / f])
+    if pend:
+        p = _block_extras(d, p, out, pend, ve)
     d.lat = ((lat + 0x80000000) & 0xFFFFFFFF) - 0x80000000
     d.lng = ((lng + 0x80000000) & 0xFFFFFFFF) - 0x80000000
     d.k1 = k
@@ -467,7 +570,15 @@ def _ema(d, p, out, m, geo):
     uz = _UZ or _unzig_table()
     tj = _TJ
     o = 1
+    nx = d.nx
+    ve = [0, 0]
+    pend = 0  # points of the last block still waiting for their Z and M
     while o < m:
+        if pend:
+            p = _block_extras(d, p, out, pend, ve)
+            B = d.B
+            S = d.S
+            base = d.base
         if p > end:
             _bail()
         if p - base > _REFILL:
@@ -476,6 +587,7 @@ def _ema(d, p, out, m, geo):
             S = d.S
             base = d.base
         cnt = m - o if m - o < 16 else 16
+        pend = cnt if nx else 0
         k, p = _param(B, S, p, k, -2)
         first = o == 1
         o += cnt
@@ -611,6 +723,8 @@ def _ema(d, p, out, m, geo):
             ap([lng / f, lat / f] if geo else [lat / f, lng / f])
         if k < 0:
             k = 0
+    if pend:
+        p = _block_extras(d, p, out, pend, ve)
     d.lat = ((lat + 0x80000000) & 0xFFFFFFFF) - 0x80000000
     d.lng = ((lng + 0x80000000) & 0xFFFFFFFF) - 0x80000000
     d.k1 = k
@@ -699,6 +813,8 @@ def _ortho4(d, p, out, geo):
     out.append(p1)
     out.append(p2)
     out.append([lng / f, lat / f] if geo else [lat / f, lng / f])
+    if d.nx:
+        p = _block_extras(d, p, out, 3, [0, 0])
     d.lat = lat
     d.lng = lng
     d.k1 = k1
@@ -731,6 +847,8 @@ def _split(d, p, out, m, closed, mode, geo):
     sw_u = s_u = sw_v = s_v = max_l1 = 0
     next_v = 1
     da1 = db1 = 0
+    nx = d.nx
+    ve = [0, 0]
     i = 0
     while i < n:
         if p > end:
@@ -874,6 +992,11 @@ def _split(d, p, out, m, closed, mode, geo):
             lat = ((lat + da + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             lng = ((lng + db + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             ap([lng / f, lat / f] if geo else [lat / f, lng / f])
+        if nx:
+            p = _block_extras(d, p, out, cnt, ve)
+            B = d.B
+            S = d.S
+            base = d.base
         i += cnt
     d.lat = lat
     d.lng = lng
@@ -908,9 +1031,13 @@ def _body(d, typ, depth):
         if not (d.B >> (d.S + 63 - p)) & 1:
             d.p = p + 1
             return {'type': 'Point', 'coordinates': []}
-        d.p = _position(d, p + 1)
+        p = _position(d, p + 1)
         f = d.f
-        return {'type': 'Point', 'coordinates': [d.lng / f, d.lat / f]}
+        pt = [d.lng / f, d.lat / f]
+        if d.nx:
+            p = _pos_extras(d, p, pt)
+        d.p = p
+        return {'type': 'Point', 'coordinates': pt}
     if typ == 6:
         if depth >= 32:
             _bail()
@@ -958,6 +1085,7 @@ def _start(s, line):
     if not n or raw.translate(None, _ALPHABET_BYTES):
         return None
     data = binascii.a2b_base64(raw.translate(_TO_STD) + _PADS[n & 3])
+    nx = 0
     d = _D()
     d.data = data
     if len(data) <= _CHUNK:
@@ -997,8 +1125,8 @@ def _start(s, line):
         prec = (w >> 53) & 15
         o = (w >> 47) & 63
         p = 17
-        # Wide strings, Z and M, and every header refusal go to _ref.
-        if typ == 7 or o & 0b101101 or (o == 0 and 5 <= prec <= 7) or prec > 7:
+        # Wide strings and every header refusal go to _ref.
+        if typ == 7 or o & 0b100001 or (o == 0 and 5 <= prec <= 7) or prec > 7 or (o & 12) == 4:
             return None
         open_rings = (o >> 4) & 1
         if o & 2:
@@ -1009,6 +1137,15 @@ def _start(s, line):
             if tail & 15 or (tail >> 4) != crc32c(raw[:-6]):
                 return None
             end -= 36
+        if o & 8:
+            # Z, then M: a 4-bit precision and a predictor bit each.
+            w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
+            nx = 2 if o & 4 else 1
+            d.xf = [_POW[w >> 60], _POW[(w >> 55) & 15]]
+            d.xpred = [(w >> 59) & 1, (w >> 54) & 1]
+            d.xv = [0, 0]
+            d.xk = [0, 0]
+            p += 5 * nx
     else:
         return None
     if line and typ != 1:
@@ -1023,6 +1160,7 @@ def _start(s, line):
     d.f = _POW[prec]
     d.open_rings = open_rings
     d.typ = typ
+    d.nx = nx
     return d
 
 
