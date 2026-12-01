@@ -2,6 +2,8 @@
 //! Helpers shared by the integration tests: GeoJSON values to and from the
 //! crate's types, without the optional features.
 
+pub mod gen;
+
 use geotini::{Coords, Dim, Favor, Geometry, Options, Position};
 use serde_json::Value;
 use std::path::PathBuf;
