@@ -18,10 +18,24 @@ test('encode.json: the default encoder writes every string exactly', () => {
   }
 });
 
+// The precisions in a string's header (SPEC.md section 3); z and m are
+// undefined without Z or M.
+function header(str) {
+  const bits = [...str].map((c) => Ref.ALPHABET.indexOf(c).toString(2).padStart(6, '0')).join('');
+  const read = (at, n) => parseInt(bits.slice(at, at + n), 2);
+  if (bits[0] === '0') return { p: 5 + read(3, 1) };
+  if (bits[1] === '0') return { p: read(2, 2) === 3 ? 7 : 5 + read(4, 1) };
+  if (bits[2] === '0') return { p: 7 };
+  const o = read(11, 6);
+  return { p: read(7, 4), z: o & 8 ? read(17, 4) : undefined, m: o & 4 ? read(22, 4) : undefined };
+}
+
 test('decode.json: both decoders return every value, and the integers divide to it', () => {
   const { cases } = load('decode.json');
   ok(cases.length > 1000, 'too few decode cases');
   for (const c of cases) {
+    const h = header(c.string);
+    ok(h.p === c.precision && h.z === c.zPrecision && h.m === c.mPrecision, `${c.string}: precisions ${c.precision}/${c.zPrecision}/${c.mPrecision}, the header says ${h.p}/${h.z}/${h.m}`);
     const want = c.kind === 'line' ? c.line : c.geometry;
     exact(c.kind === 'line' ? Fast.decodeLine(c.string) : Fast.decode(c.string), want, `Fast ${c.string}`);
     exact(c.kind === 'line' ? Ref.decodeLine(c.string) : Ref.decode(c.string), want, `Ref ${c.string}`);

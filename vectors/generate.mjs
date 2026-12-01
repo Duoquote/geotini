@@ -82,6 +82,20 @@ function integer(x, p) {
   for (const c of [q, q - 1, q + 1]) if (c / f === x) return c + 0;
   throw new Error(`no integer for ${x} at ${p}`);
 }
+
+// The precisions a string carries in its header (SPEC.md section 3), read
+// from the string itself and never from the options that wrote it: an
+// encoder that ignored an option would otherwise get integers that don't
+// match its string. zPrecision and mPrecision are null without Z or M.
+function headerOf(str) {
+  const bits = [...str].map((c) => Ref.ALPHABET.indexOf(c).toString(2).padStart(6, '0')).join('');
+  const read = (at, n) => parseInt(bits.slice(at, at + n), 2);
+  if (bits[0] === '0') return { precision: 5 + read(3, 1), zPrecision: null, mPrecision: null };
+  if (bits[1] === '0') return { precision: read(2, 2) === 3 ? 7 : 5 + read(4, 1), zPrecision: null, mPrecision: null };
+  if (bits[2] === '0') return { precision: 7, zPrecision: null, mPrecision: null };
+  const options = read(11, 6), hasZ = options & 8, hasM = options & 4;
+  return { precision: read(7, 4), zPrecision: hasZ ? read(17, 4) : null, mPrecision: hasM ? read(22, 4) : null };
+}
 const ints = (pos, o) => pos.map((v, i) => integer(v, i < 2 ? o.precision : i === 2 ? o.zPrecision : o.mPrecision));
 function integersOf(g, o) {
   if (g.type === 'GeometryCollection') return { type: g.type, geometries: g.geometries.map((x) => integersOf(x, o)) };
@@ -101,18 +115,20 @@ function dimsOf(g) {
 const encodeCases = [], decodeCases = [], invalidCases = [];
 const seen = new Set();
 
-function addDecode(str, o, kind) {
+function addDecode(str, kind) {
   const key = kind + ' ' + str;
   if (seen.has(key)) return;
   seen.add(key);
-  const p = { precision: o.precision ?? 5, zPrecision: o.zPrecision ?? o.precision ?? 5, mPrecision: o.mPrecision ?? o.precision ?? 5 };
+  const p = headerOf(str);
   const g = kind === 'line' ? Ref.decodeLine(str) : Ref.decode(str);
   const d = diff(kind === 'line' ? Fast.decodeLine(str) : Fast.decode(str), g);
   if (d) throw new Error(`the codecs disagree on ${str}: ${d}`);
   const dims = dimsOf(kind === 'line' ? { coordinates: g } : g);
+  const header = 2 + (p.zPrecision !== null) + (p.mPrecision !== null);
+  if (dims !== header && !(dims === 2 && header > 2)) throw new Error(`${str}: ${dims} values per position, the header says ${header}`);
   const c = { kind, string: str, precision: p.precision };
-  if (dims > 2) c.zPrecision = p.zPrecision;
-  if (dims > 3) c.mPrecision = p.mPrecision;
+  if (header > 2) c.zPrecision = p.zPrecision;
+  if (header > 3) c.mPrecision = p.mPrecision;
   if (kind === 'line') Object.assign(c, { line: g, integers: g.map((pt) => ints(pt, p)) });
   else Object.assign(c, { geometry: g, integers: integersOf(g, p) });
   decodeCases.push(c);
@@ -122,8 +138,8 @@ function addEncode(kind, input, o, alsoLine = false) {
   const string = tryEnc(kind === 'line' ? Fast.encodeLine : Fast.encode, input, o);
   if (string === null) return null;
   encodeCases.push({ kind, input, options: opts(o), string });
-  addDecode(string, o, kind);
-  if (alsoLine) addDecode(string, o, 'line');
+  addDecode(string, kind);
+  if (alsoLine) addDecode(string, 'line');
   return string;
 }
 
@@ -176,19 +192,19 @@ for (const m of [2, 3, 4, 5, 6, 16, 17, 18, 19, 33, 34, 35]) {
     if (closed) pts.push(pts[0].slice());
     for (let mode = 0; mode <= 5; mode++) {
       const s = Ref.encode({ type: 'LineString', coordinates: pts }, { precision: 6, mode });
-      addDecode(s, { precision: 6 }, 'geometry');
-      addDecode(s, { precision: 6 }, 'line');
+      addDecode(s, 'geometry');
+      addDecode(s, 'line');
     }
   }
 }
 const flat = { type: 'LineString', coordinates: Array.from({ length: 64 }, (_, i) => [10 + (i === 20 || i === 45 ? 0.00001 : 0), 50]) };
-for (const mode of [0, 1, 4]) addDecode(Ref.encode(flat, { precision: 5, mode }), { precision: 5 }, 'geometry');
-for (let mode = 0; mode <= 5; mode++) addDecode(Ref.encode(zm[1][0], { precision: 6, zPrecision: 1, mode }), { precision: 6, zPrecision: 1 }, 'geometry');
+for (const mode of [0, 1, 4]) addDecode(Ref.encode(flat, { precision: 5, mode }), 'geometry');
+for (let mode = 0; mode <= 5; mode++) addDecode(Ref.encode(zm[1][0], { precision: 6, zPrecision: 1, mode }), 'geometry');
 corpus().forEach(({ geometry, options }, i) => {
   if (i % 7) return;
   const o = typeof options === 'number' ? { precision: options } : options;
   const s = tryEnc(Ref.encode, geometry, o);
-  if (s) addDecode(s, o, 'geometry');
+  if (s) addDecode(s, 'geometry');
 });
 
 // ---------------------------------------------------------------- invalid
