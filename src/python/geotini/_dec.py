@@ -92,9 +92,12 @@ def _k_table(k):
 
 
 def _unzig_table():
-    if not _UZ:
-        _UZ.extend([(z >> 1) ^ -(z & 1) for z in range(1 << 13)])
-    return _UZ
+    # Built on first use (about 300 KB), then published in one assignment,
+    # so another thread sees either no table or the whole of it.
+    global _UZ
+    t = [(z >> 1) ^ -(z & 1) for z in range(1 << 13)]
+    _UZ = t
+    return t
 
 
 class _Bail(Exception):

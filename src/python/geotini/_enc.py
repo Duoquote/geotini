@@ -14,7 +14,7 @@ Function names follow the JavaScript ones, in snake_case, so the two can be
 read side by side.
 """
 
-import base64
+import binascii
 import math
 import numbers
 
@@ -26,6 +26,8 @@ except ImportError:  # pragma: no cover
 from ._ref import crc32c, cos2_int as _cos2_int_exact
 
 ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+_URLSAFE = bytes.maketrans(b'+/', b'-_')
+_b2a = binascii.b2a_base64
 TYPES = ('Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon', 'GeometryCollection')
 TYPE_INDEX = dict((t, i) for i, t in enumerate(TYPES))
 POW = tuple(float(10 ** p) for p in range(16))
@@ -185,9 +187,10 @@ class _Enc(object):
         nb = self.nb
         pad = -nb & 7
         data = b''.join(self.parts) + (self.acc << pad).to_bytes((nb + pad) >> 3, 'big')
-        total = len(data) * 8 - pad
-        chars = (total + 5) // 6
-        return base64.urlsafe_b64encode(data)[:chars].decode('ascii')
+        # binascii and bytes.translate directly: base64.urlsafe_b64encode is
+        # these two calls behind two Python-level wrappers.
+        chars = (len(data) * 8 - pad + 5) // 6
+        return _b2a(data, newline=False)[:chars].translate(_URLSAFE).decode('ascii')
 
     def put_count(self, n):
         if n > MAXN:
@@ -548,8 +551,8 @@ class _Enc(object):
             a = qa[i]
             b = qb[i]
             i += 1
-            da = ((a - pa + B32) & M32) - B32
-            db = ((b - pb + B32) & M32) - B32
+            da = ((a - pa + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            db = ((b - pb + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             pa = a
             pb = b
             if is_first and j == 0:
@@ -564,19 +567,25 @@ class _Enc(object):
                 pm = dM
                 g = (dM >> 31) if dM != 0 else 0
                 continue
-            dM = db if sw else da
-            dm = da if sw else db
-            ev = _i32(dm - (_i32(_i32(dM * s) + 2048) >> 12))
+            if sw:
+                dM = db
+                dm = da
+            else:
+                dM = da
+                dm = db
+            # ev = i32(dm - (i32(mul32(dM, s) + 2048) >> 12)), wrapping inline.
+            ev = ((((dM * s + 0x80000000) & 0xFFFFFFFF) + 2048) & 0xFFFFFFFF) - 0x80000000
+            ev = ((dm - (ev >> 12) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             ez = (ev << 1) ^ (ev >> 31)
             z[128 + j] = ez
             lm += ez.bit_length()
-            u = (((dM ^ g) - g + B32) & M32) - B32
+            u = (((dM ^ g) - g + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             if u < -536870912:
                 self.over = True
-            fz = (((~u) * 8 + 7) if u < 0 else u + int(u * SEVENTH)) & M32
+            fz = (((~u) * 8 + 7) if u < 0 else u + int(u * SEVENTH)) & 0xFFFFFFFF
             z[96 + j] = fz
             l2 += fz.bit_length()
-            d = ((dM - pm + B32) & M32) - B32
+            d = ((dM - pm + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             lz = (d << 1) ^ (d >> 31)
             z[112 + j] = lz
             l5 += lz.bit_length()
@@ -586,21 +595,21 @@ class _Enc(object):
             if adm > adM:
                 sw = ~sw
                 if adm < 512:
-                    q = _i32(dM * inv[adm]) >> 12
+                    q = (((dM * inv[adm] + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 12
                     s = -q if dm < 0 else q
                 else:
-                    s = int(_i32(dM << 12) / dm)
+                    s = int(((((dM << 12) + 0x80000000) & 0xFFFFFFFF) - 0x80000000) / dm)
                 pm = dm
-            elif ev != 0 and dM != 0:
+            elif ev and dM:
                 if adM < 512:
-                    q = _i32(ev * inv[adM]) >> 12
+                    q = (((ev * inv[adM] + 0x80000000) & 0xFFFFFFFF) - 0x80000000) >> 12
                     ds = -q if dM < 0 else q
                 else:
-                    ds = int(_i32(ev << 12) / dM)
+                    ds = int(((((ev << 12) + 0x80000000) & 0xFFFFFFFF) - 0x80000000) / dM)
                 if adM < 4:
                     ds >>= 1
-                s = _i32(s + ds)
-            if pm != 0:
+                s = ((s + ds + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            if pm:
                 g = pm >> 31
         st[4] = sw
         st[5] = s
@@ -776,15 +785,19 @@ class _Enc(object):
         c2s = c2 >> 4
         if m == 4 and closed == 1:
             self.or_steps = 3
-            da1 = _i32(qa[at + 1] - lat0)
-            db1 = _i32(qb[at + 1] - lng0)
-            da2 = _i32(qa[at + 2] - qa[at + 1])
-            db2 = _i32(qb[at + 2] - qb[at + 1])
-            da3 = _i32(qa[at + 3] - qa[at + 2])
-            db3 = _i32(qb[at + 3] - qb[at + 2])
+            a1 = qa[at + 1]
+            b1 = qb[at + 1]
+            a2 = qa[at + 2]
+            b2 = qb[at + 2]
+            da1 = ((a1 - lat0 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            db1 = ((b1 - lng0 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            da2 = ((a2 - a1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            db2 = ((b2 - b1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            da3 = ((qa[at + 3] - a2 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            db3 = ((qb[at + 3] - b2 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             ua = da1
             ub = db1
-            while abs(ua) >= 262144 or abs(ub) >= 262144:
+            while ua >= 262144 or ua <= -262144 or ub >= 262144 or ub <= -262144:
                 ua >>= 1
                 ub >>= 1
             fva = -((c2 * ub + 2048) >> 12)
@@ -793,9 +806,10 @@ class _Enc(object):
             s_v = div_slope(fva, fvb) if sw_v else div_slope(fvb, fva)
             dM = db2 if sw_v else da2
             dm = da2 if sw_v else db2
-            ev = _i32(dm - (_i32(_i32(dM * s_v) + 2048) >> 12))
-            ea = _i32(da3 + da1)
-            eb = _i32(db3 + db1)
+            ev = ((((dM * s_v + 0x80000000) & 0xFFFFFFFF) + 2048) & 0xFFFFFFFF) - 0x80000000
+            ev = ((dm - (ev >> 12) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            ea = ((da3 + da1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            eb = ((db3 + db1 + 0x80000000) & 0xFFFFFFFF) - 0x80000000
             z0a = (da1 << 1) ^ (da1 >> 31)
             z0b = (db1 << 1) ^ (db1 >> 31)
             z1a = (dM << 1) ^ (dM >> 31)
@@ -2404,6 +2418,8 @@ def _precision(name, v, default):
 
 
 def _options(precision, z_precision, m_precision, favor):
+    if type(precision) is int and 0 <= precision <= 15 and z_precision is None and m_precision is None             and favor is None:
+        return precision, precision, precision
     prec = _precision('precision', precision, 5)
     zp = _precision('z_precision', z_precision, prec)
     mp = _precision('m_precision', m_precision, prec)
@@ -2415,10 +2431,14 @@ def _options(precision, z_precision, m_precision, favor):
 def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
     prec, zp, mp = _options(precision, z_precision, m_precision, favor)
     checksum = bool(checksum)
-    geometry = _geometry(geometry)
+    if type(geometry) is not dict:
+        geometry = _geometry(geometry)
     if _is_mapping(geometry) and geometry.get('type') == 'Feature':
         geometry = _geometry(geometry.get('geometry'))
-    e = _take()
+    try:
+        e = _POOL.pop()  # list.pop is atomic, so threads never share one
+    except IndexError:
+        e = _Enc()
     try:
         if prec < 8:
             if prec >= 5 and not checksum and favor != 'size' and _is_mapping(geometry):

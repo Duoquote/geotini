@@ -97,6 +97,31 @@ class Api(unittest.TestCase):
             for x in v:
                 self.assertEqual(str(x), '0.0')
 
+    def test_threads(self):
+        # Encoders reuse scratch state from a pool; two threads never share one.
+        import threading
+        r = __import__('random').Random(4)
+        jobs = []
+        for i in range(40):
+            pts = [[52.5 + r.random() * 0.01, 13.4 + r.random() * 0.01] for _ in range(5 + i * 7)]
+            jobs.append((pts, geotini.encode_line(pts), geotini.decode_line(geotini.encode_line(pts))))
+        errors = []
+
+        def work():
+            try:
+                for _ in range(5):
+                    for pts, s, back in jobs:
+                        if geotini.encode_line(pts) != s or geotini.decode_line(s) != back:
+                            errors.append(s)
+            except Exception as e:  # noqa: BLE001
+                errors.append(repr(e))
+        threads = [threading.Thread(target=work) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+
     def test_implementation(self):
         self.assertEqual(geotini.implementation, 'pure')
         self.assertEqual(geotini.__version__, '0.1.0')
