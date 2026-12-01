@@ -1070,11 +1070,12 @@ export function decodeLine(str) {
   const closed = (h << p) >>> 31; p++;
   let w = h << p, z = Math.clz32(w), m = 0;
   if (z < 10) { m = ((w << z) >>> (28 - z)) - 8; p += 4 + (z << 1); } else { SP = p; m = readCount(d); p = SP; }
-  const out = Array(m + closed);
+  // The bounds rule before the allocation: on JavaScriptCore, Array(n) for a
+  // forged count of 134 million took 140 ms and the memory with it.
   if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', p); }
-  else {
-    const isSplit = mode === 2 || mode === 3 || mode === 5;
-    if (m - 1 > (isSplit ? end - p : 4 * (end - p))) throw err(CT, SP);
+  else if (m - 1 > (mode === 2 || mode === 3 || mode === 5 ? end - p : 4 * (end - p))) throw err(CT, p);
+  const out = Array(m + closed);
+  if (m > 0) {
     let lat = 0, lng = 0;
     if (prec === 5) {
       let v = (d.getInt32(p >> 3) << (p & 7)) >>> 8; p += 24;
