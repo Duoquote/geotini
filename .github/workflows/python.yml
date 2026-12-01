@@ -1,0 +1,80 @@
+# CI for the Python package in src/python (geotini on PyPI). It runs when
+# the package, the shared vectors or the spec change; other languages have
+# their own workflows.
+name: python
+
+on:
+  push:
+    paths: ['src/python/**', 'vectors/**', 'SPEC.md', '.github/workflows/python.yml']
+  pull_request:
+    paths: ['src/python/**', 'vectors/**', 'SPEC.md', '.github/workflows/python.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: src/python
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+        include:
+          - os: windows-latest
+            python: '3.13'
+          - os: macos-latest
+            python: '3.13'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest -v
+      - name: Pure Python forced
+        run: python -m unittest
+        env:
+          GEOTINI_PURE: '1'
+
+  # setup-python has no 3.6 or 3.7 on the current Ubuntu runners, so these
+  # run in the official Docker images (3.6 is Debian bullseye, 3.7 bookworm).
+  old:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.6', '3.7']
+    steps:
+      - uses: actions/checkout@v7
+      - name: python -m unittest on ${{ matrix.python }}
+        working-directory: .
+        run: docker run --rm -v "$PWD:/repo" -w /repo/src/python python:${{ matrix.python }}-slim python -m unittest -v
+
+  # Build the wheel once, check it's pure (py3-none-any), and run the tests
+  # against the installed wheel on the oldest and newest Pythons.
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install build
+      - run: python -m build
+      - name: The wheel is pure Python
+        run: ls dist && test -f dist/geotini-*-py3-none-any.whl
+      - name: Installed wheel on 3.6 and 3.14
+        working-directory: .
+        run: |
+          for v in 3.6 3.14; do
+            docker run --rm -v "$PWD:/repo:ro" python:$v-slim sh -c '
+              pip install -q /repo/src/python/dist/geotini-*-py3-none-any.whl &&
+              mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w &&
+              GEOTINI_VECTORS=/repo/vectors python -m unittest'
+          done

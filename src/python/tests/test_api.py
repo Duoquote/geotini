@@ -9,10 +9,6 @@ from collections import OrderedDict
 
 import geotini
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-
-
 class Shape(object):
     """Anything with __geo_interface__, like a Shapely geometry."""
 
@@ -105,13 +101,16 @@ class Api(unittest.TestCase):
         self.assertEqual(geotini.implementation, 'pure')
         self.assertEqual(geotini.__version__, '0.1.0')
         env = dict(os.environ, GEOTINI_PURE='1')
+        # Run where this geotini is importable: the source tree, or anywhere
+        # for an installed one.
+        where = os.path.dirname(os.path.dirname(os.path.abspath(geotini.__file__)))
         out = subprocess.check_output(
             [sys.executable, '-c', 'import geotini; print(geotini.implementation, geotini.decode is geotini._pure.decode)'],
-            cwd=ROOT, env=env)
+            cwd=where, env=env)
         self.assertEqual(out.decode().split(), ['pure', 'True'])
 
     def test_typing_files(self):
-        pkg = os.path.join(ROOT, 'geotini')
+        pkg = os.path.dirname(os.path.abspath(geotini.__file__))
         self.assertTrue(os.path.exists(os.path.join(pkg, 'py.typed')))
         with open(os.path.join(pkg, '__init__.pyi'), encoding='utf-8') as fh:
             stub = fh.read()

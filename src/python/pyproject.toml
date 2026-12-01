@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geotini"
+version = "0.1.0"
+description = "A compact, URL-safe text encoding for GeoJSON geometries: points, lines, polygons with holes, multi-geometries and collections, with optional Z and M. Pure Python, no dependencies."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+# The wheel is pure Python (py3-none-any) and runs on 3.6 and newer. Building
+# it from source needs a newer Python, because setuptools 77 does.
+requires-python = ">=3.6"
+authors = [{ name = "Güven Değirmenci" }]
+keywords = ["geojson", "geometry", "encoding", "compression", "polygon", "polyline", "encoded polyline",
+            "base64url", "url-safe", "gis", "geospatial"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.6",
+    "Programming Language :: Python :: 3.7",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/Duoquote/geotini/tree/main/src/python"
+Specification = "https://github.com/Duoquote/geotini/blob/main/SPEC.md"
+Changelog = "https://github.com/Duoquote/geotini/blob/main/src/python/CHANGELOG.md"
+Issues = "https://github.com/Duoquote/geotini/issues"
+
+[tool.setuptools]
+packages = ["geotini"]
+
+[tool.setuptools.package-data]
+geotini = ["py.typed", "*.pyi"]
