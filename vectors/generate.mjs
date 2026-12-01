@@ -223,6 +223,21 @@ for (const [z, m] of [[1, 0], [2, 3], [0, 0], [6, 1]]) addEncode('line', lineZM,
 addEncode('line', lineZM.slice(0, 5), { precision: 7, zPrecision: 2, mPrecision: 0, favor: 'size' });
 addEncode('line', lineZM.slice(0, 3).map((p) => p.slice(0, 3)), { precision: 12, zPrecision: 3 });
 
+// Ortho at precision 0 with a ring's first latitude from 754,974,720 up,
+// where |lat0| * 256 / 90 passes 2^31 (SPEC.md section 9.4). An encoder or
+// decoder that truncates it to 32 bits gets a cos² scale of 0 instead of 16.
+for (const [L, sign] of [[754974719, 1], [754974720, 1], [754974721, -1], [1e9, 1], [1509949440, -1], [1.5e9, 1], [2147470000, -1]]) {
+  const y = sign * L, d = sign * 7000;
+  const g = { type: 'MultiPolygon', coordinates: [
+    [[[10, 10], [13, 10], [13, 13], [10, 13], [10, 10]]],
+    [[[0, y], [7000, y], [7000, y + d], [0, y + d], [0, y]]],
+    [[[0, y], [3000, y], [3000, y + d / 7], [1000, y + d / 7], [1000, y + (3 * d) / 7], [0, y + (3 * d) / 7], [0, y]]],
+  ] };
+  for (const favor of FAVORS) addEncode('geometry', g, { precision: 0, favor });
+  addDecode(Ref.encode(g, { precision: 0, mode: 3 }), 'geometry');
+}
+addDecode('6gBr5X1UsQXP7LQXeYAAAATAGtAAWsG1h63avAABZAB3D9B8--g', 'geometry');
+
 // ---------------------------------------------------------------- invalid
 
 const codeOf = (fn, s) => { try { fn(s); return null; } catch (e) { return e.code; } };

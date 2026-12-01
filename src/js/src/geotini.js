@@ -193,8 +193,11 @@ function divSlope(a, b) {
   if (ad < 512) { const q = Math.imul(a, INV[ad]) >> 12; return b < 0 ? -q | 0 : q; }
   return ((a << 12) / b) | 0;
 }
+// u = min(256, floor(|lat0| * 256 / (90 * 10^p))), SPEC.md section 9.4.
+// Cap before truncating: at precision 0 the quotient passes 2^31 from
+// |lat0| = 754,974,720, and `| 0` would wrap it to a small or negative u.
 function cos2Int(lat0, prec) {
-  const a = lat0 < 0 ? -lat0 : lat0, u = Math.min(256, ((a * 256) / (90 * POW[prec])) | 0), i = u >> 4;
+  const a = lat0 < 0 ? -lat0 : lat0, x = (a * 256) / (90 * POW[prec]), u = x < 256 ? x | 0 : 256, i = u >> 4;
   return i >= 16 ? 16 : (COS2[i] * (16 - (u & 15)) + COS2[i + 1] * (u & 15) + 8) >> 4;
 }
 function readTruncAnchor(d, p, prec) {

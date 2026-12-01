@@ -320,6 +320,7 @@ COS2_17 = [4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048,
 At the start of each path, with `(lat0, lng0) = P[0]`:
 
 - `u = min(256, floor(|lat0| * 256 / (90 * 10^p)))`, `i = u >> 4`, `rem = u & 15`.
+  Compute `u` without 32-bit truncation. At precision 0, `|lat0| * 256 / 90` reaches 2^31 when `|lat0| >= 754,974,720`, which the first point of a later path can reach in an ordinary string; there `u` is 256.
 - `c2 = 16` if `i >= 16`, else `(COS2_17[i] * (16 - rem) + COS2_17[i + 1] * rem + 8) >> 4`; and `c2s = c2 >> 4`.
 - `swU = 0`, `sU = 0`, `swV = 0`, `sV = 0`, `maxL1 = 0`, `nextV = 1`, `da1 = 0`, `db1 = 0`.
 
@@ -448,7 +449,7 @@ Any string that follows sections 2 to 15 decodes the same everywhere. But an enc
 
 There are three normative encoders, chosen with the `favor` option: the default, `favor: "size"` and `favor: "speed"`. Each has two entry points with slightly different choices for the same line: a GeoJSON geometry (`encode`), and a list of `[lat, lng]` points written as a LineString (`encodeLine`). For example, `encodeLine` uses its short-line path for up to 18 points and `encode` for up to 17, so on 32 of 102,954 real lines the two give different, equally valid strings.
 
-The algorithm is defined by the default codec of the JavaScript implementation, `src/js/src/geotini.js`, and `vectors/encode.json` holds 1,732 strings that every implementation must reproduce exactly. The outline below is a map of that code, not a replacement for it. Where they differ, the code wins and the outline has a bug.
+The algorithm is defined by the default codec of the JavaScript implementation, `src/js/src/geotini.js`, and `vectors/encode.json` holds 1,753 strings that every implementation must reproduce exactly. The outline below is a map of that code, not a replacement for it. Where they differ, the code wins and the outline has a bug.
 
 The reference encoder in `src/js/src/reference.js` isn't normative. It tries every mode and Rice parameter, so it sometimes writes a shorter string than the default encoder.
 
