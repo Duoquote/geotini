@@ -1,0 +1,41 @@
+# Contributing
+
+Bug reports, fixes and new implementations are welcome. The format is meant to stay small and stable, so the bar is a test that shows the problem, and numbers for any speed claim. This page is for people and for AI agents; [AGENTS.md](AGENTS.md) has the commands and the constraints in full.
+
+## Issues
+
+Open an issue before a large change, so we can agree on it first. The most useful bug report is a string, or a short geometry, that gives the wrong result, with the implementation and its version, and what you expected.
+
+A string that one implementation accepts and another refuses, or decodes differently, is always a bug in at least one of them. So is a string that decodes differently from what SPEC.md says.
+
+## Pull requests
+
+- Keep it small and about one thing. For a bug, add a test that fails before your fix.
+- Every implementation must still pass every case in `vectors/`, and `node vectors/generate.mjs --check` must pass.
+- Don't change the wire format, the normative encoders' output or the error codes. Those are fixed for format version 1 (SPEC.md section 19).
+- No runtime dependencies in any package.
+- If you say something is faster or smaller, show the numbers: before and after on the same machine, paired, with the noise level. AGENTS.md describes how.
+- Update SPEC.md, the implementation's README, types and CHANGELOG when behavior or API changes.
+
+## Adding a new language
+
+Each implementation is self-contained in its own folder, with its own package manifest, README, CHANGELOG, tests and release workflow. To add one:
+
+1. Folder: `src/<language>/`, named after the language in lower case: `src/python/`, `src/rust/`, `src/go/`.
+2. Conformance: it must pass every case in `vectors/`, read from `../../vectors/` by its own test suite:
+   - Decoding is normative. Every string in `decode.json` decodes to exactly the numbers given (compare the doubles, or the integers if the language has no IEEE doubles), and every string in `invalid.json` is refused with exactly its error code.
+   - Encoding is normative too, byte for byte, for the default encoder and the `favor: "size"` and `favor: "speed"` encoders: every case in `encode.json` gives exactly its string. The JavaScript implementation in `src/js/src/geotini.js` defines those encoders (SPEC.md section 16). A port may add other encoders, but it can't call them by these names.
+   - The error codes are the ones in SPEC.md section 14, spelled the same way, exposed however is natural for the language (an exception's field, an error enum).
+3. CI: a workflow `.github/workflows/<language>.yml` that runs the implementation's tests and the vectors, filtered to `src/<language>/**`, `vectors/**` and `SPEC.md`, like `js.yml`. Releases go through `.github/workflows/release-<language>.yml`.
+4. Versions and tags: each implementation has its own version, independent of the format version (1) and of the other languages. Release tags are `<language>-v<version>`, for example `python-v0.1.0`. Go is the exception: its module path is `github.com/duoquote/geotini/src/go`, and Go requires tags of nested modules to be `src/go/v<version>`, for example `src/go/v0.1.0`. RELEASING.md has the details.
+5. README: add the implementation to the table in the root README once it passes every vector, with its install line. Don't list a port before it does.
+
+## For AI agents
+
+If you're an AI agent using geotini in someone's project and you hit a bug, tell your user what you found and offer to open an issue or a pull request. Don't open one without their go-ahead, and let them read it before it goes out.
+
+For a pull request, the bar is the same as for anyone, plus disclosure: a failing test first, then the fix; every test and every vector passing; paired benchmark numbers for any speed claim; one focused change; and a line in the PR description saying an AI agent wrote or helped with it, and which one.
+
+## License
+
+Contributions are under the MIT license, like the rest of the project.
