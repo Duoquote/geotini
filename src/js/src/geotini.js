@@ -47,11 +47,11 @@ const TR = /* @__PURE__ */ (() => {
   for (let i = 0; i < 2048; i++) if (TJ[i]) t[i] = un(TJ[i] & 15) | (un((TJ[i] >> 4) & 15) << 8) | ((TJ[i] >> 8) << 16);
   return t;
 })();
-const E0 = /* @__PURE__ */ new Int32Array(256).fill(-1);
-const E1 = /* @__PURE__ */ new Int32Array(256).fill(-1);
-const E2 = /* @__PURE__ */ new Int32Array(256).fill(-1);
-const E3 = /* @__PURE__ */ new Int32Array(256).fill(-1);
-for (let i = 0; i < 64; i++) { const c = ALPHABET.charCodeAt(i); E0[c] = i << 18; E1[c] = i << 12; E2[c] = i << 6; E3[c] = i; }
+// Character code to its 6 bits, shifted into place for each character of a
+// 4-character group, and -1 for anything outside base64url. Built by pure
+// calls, so a bundle that only encodes leaves them out.
+const b64 = (shift) => { const t = new Int32Array(256).fill(-1); for (let i = 0; i < 64; i++) t[ALPHABET.charCodeAt(i)] = i << shift; return t; };
+const E0 = /* @__PURE__ */ b64(18), E1 = /* @__PURE__ */ b64(12), E2 = /* @__PURE__ */ b64(6), E3 = /* @__PURE__ */ b64(0);
 
 let CRC;
 function crc32c(str, len) {
@@ -67,8 +67,8 @@ function crc32c(str, len) {
 // ---------------------------------------------------------------- base64url -> bytes
 
 const SLACK = 512, BufferCtor = globalThis.Buffer, TC39 = { alphabet: 'base64url', lastChunkHandling: 'stop-before-partial' };
-let BUF = new Uint8Array(0), DV = new DataView(BUF.buffer), RAW = BUF;
-let COPY_FROM = Infinity, NATIVE = 0, NATIVE_FROM = Infinity, CUT = 0;
+let BUF = /* @__PURE__ */ new Uint8Array(0), DV = /* @__PURE__ */ new DataView(BUF.buffer), RAW = BUF;
+let COPY_FROM = Infinity, NATIVE = 0, NATIVE_FROM = Infinity;
 
 function allocBuf(size) { const b = BufferCtor ? BufferCtor.allocUnsafeSlow(size) : new Uint8Array(size); return [b, new DataView(b.buffer, b.byteOffset, size)]; }
 function ensureDecBuf(bytes) {
@@ -117,7 +117,12 @@ function toBytes(str, len) {
   dv.setInt32(w, v << 8); dv.setInt32(w + 4, 0); dv.setInt32(w + 8, 0);
   return dv;
 }
-{
+// Picks the fastest way this runtime has to turn a string into bytes, after
+// checking that each one gives the same bytes and refuses the same strings.
+// CUT is the length from which toBytes is worth calling. A pure call that
+// runs when the module loads, as before, but a bundle without the decoder
+// can drop it.
+const CUT = /* @__PURE__ */ (() => {
   const good = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVotXzAxMjM0NTY3ODk';
   const bad = ['QUJD*EVGR0hJSktM', 'QUJD EVGR0hJSktM', 'QUJD=EVGR0hJSktM', 'QUJD+EVGR0hJSktM', 'QUJD/EVGR0hJSktM', 'QUJDREVGR0hJSłtM', 'QUJDREVGR0hJSétM', 'QUJDR\nVGR0hJSktMT', 'QUJDREVGR0hJSktMT='];
   const bytesOf = (s) => { const dv = toBytes(s, s.length); return new Uint8Array(dv.buffer, dv.byteOffset, ((s.length * 3 + 3) >> 2) + 8).join(); };
@@ -136,8 +141,8 @@ function toBytes(str, len) {
   if (!deno && P && typeof P.base64urlWrite === 'function') { NATIVE = 1; if (tryRoute((v) => (NATIVE_FROM = v))) NATIVE_FROM = bun ? 200 : 232; }
   if (NATIVE_FROM === Infinity && typeof BUF.setFromBase64 === 'function') { NATIVE = 2; if (tryRoute((v) => (NATIVE_FROM = v))) NATIVE_FROM = 300; }
   if (NATIVE_FROM === Infinity) NATIVE = 0;
-  CUT = Math.min(COPY_FROM, NATIVE_FROM, 300);
-}
+  return Math.min(COPY_FROM, NATIVE_FROM, 300);
+})();
 
 // ---------------------------------------------------------------- shared decode helpers
 
@@ -1249,12 +1254,12 @@ function putTruncAnchor(lat, lng, prec) {
 
 // ---------------------------------------------------------------- encoder: values, k selection & emit
 
-const Z = new Int32Array(192), ST = new Int32Array(8), LS = new Int32Array(6);
+const Z = /* @__PURE__ */ new Int32Array(192), ST = /* @__PURE__ */ new Int32Array(8), LS = /* @__PURE__ */ new Int32Array(6);
 const QC6 = /* @__PURE__ */ Uint8Array.from({ length: 256 }, (_, q) => (q < 6 ? q : 2 * (31 - Math.clz32(q - 2)) + 4));
 const INV_N = /* @__PURE__ */ Int32Array.from({ length: 33 }, (_, n) => (n ? Math.ceil(65536 / n) : 0));
 const SEVENTH = 1 / 7;
-let QA = new Int32Array(1024), QB = new Int32Array(1024), QN = 0;
-let PS = new Int32Array(64), PM = new Int32Array(64), PC = new Int32Array(64), PN = 0;
+let QA = /* @__PURE__ */ new Int32Array(1024), QB = /* @__PURE__ */ new Int32Array(1024), QN = 0;
+let PS = /* @__PURE__ */ new Int32Array(64), PM = /* @__PURE__ */ new Int32Array(64), PC = /* @__PURE__ */ new Int32Array(64), PN = 0;
 let OVER = false, EOPEN = 0, ESTART = 0, ELAT = 0, ELNG = 0, EK1 = 0, EK2 = 0, PI = 0, FAIL = false, KBITS = 0, READY = 0, OR_N1 = 0, OR_N2 = 0, OR_K1 = 0, OR_K2 = 0, OR_STEPS = 0;
 
 function pairedValues(i, cnt, isFirst, withEma) {
@@ -1588,7 +1593,7 @@ function slopeHope(i, end, warm) {
 }
 
 const SLOPE_MIN = 0.08, ORTHO_MIN = 0.05, EMA_MIN = 0.015, SAMPLE_MIN = 64, SAMPLE_MAX = 160, SLOPE_FROM = 4, HOPE = 0.06, HOPE1 = 0.08, CLEAR = 0.02;
-let WIN = new Int32Array(3 * 64);
+let WIN = /* @__PURE__ */ new Int32Array(3 * 64);
 
 function pickModeGeo(first, last, prec, favor) {
   const exact = favor === 'size', speed = favor === 'speed', mf = exact ? 2 : speed ? 1 : 0;
