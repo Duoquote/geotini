@@ -4,7 +4,14 @@
   "license": "MIT",
   "exports": {
     ".": "./src/geotini.js",
-    "./reference": "./src/reference.js"
+    "./reference": "./src/reference.js",
+    "./leaflet": "./src/leaflet.js",
+    "./maplibre": "./src/maplibre.js",
+    "./mapbox": "./src/mapbox.js",
+    "./openlayers": "./src/openlayers.js",
+    "./deckgl": "./src/deckgl.js",
+    "./turf": "./src/turf.js",
+    "./google": "./src/google.js"
   },
   "publish": {
     "include": [

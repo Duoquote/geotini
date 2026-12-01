@@ -19,6 +19,13 @@
     "gis",
     "geospatial",
     "maps",
+    "leaflet",
+    "maplibre",
+    "mapbox",
+    "openlayers",
+    "deck.gl",
+    "turf",
+    "google maps",
     "bun",
     "deno",
     "typescript",
@@ -43,6 +50,34 @@
     "./reference": {
       "types": "./types/reference.d.ts",
       "default": "./src/reference.js"
+    },
+    "./leaflet": {
+      "types": "./types/leaflet.d.ts",
+      "default": "./src/leaflet.js"
+    },
+    "./maplibre": {
+      "types": "./types/maplibre.d.ts",
+      "default": "./src/maplibre.js"
+    },
+    "./mapbox": {
+      "types": "./types/mapbox.d.ts",
+      "default": "./src/mapbox.js"
+    },
+    "./openlayers": {
+      "types": "./types/openlayers.d.ts",
+      "default": "./src/openlayers.js"
+    },
+    "./deckgl": {
+      "types": "./types/deckgl.d.ts",
+      "default": "./src/deckgl.js"
+    },
+    "./turf": {
+      "types": "./types/turf.d.ts",
+      "default": "./src/turf.js"
+    },
+    "./google": {
+      "types": "./types/google.d.ts",
+      "default": "./src/google.js"
     },
     "./package.json": "./package.json"
   },
@@ -69,8 +104,16 @@
     "identity": "node scripts/identity.js"
   },
   "devDependencies": {
+    "@deck.gl/core": "^9.4.2",
+    "@deck.gl/layers": "^9.4.2",
     "@duoquote/polytini": "^0.1.13",
+    "@maplibre/maplibre-gl-style-spec": "^27.0.0",
+    "@turf/turf": "^7.5.1",
     "esbuild": "^0.28.2",
+    "jsdom": "^29.1.1",
+    "leaflet": "^1.9.4",
+    "leaflet-2": "npm:leaflet@^2.0.0-beta.5",
+    "ol": "^10.11.0",
     "typescript": "^7.0.2"
   }
 }

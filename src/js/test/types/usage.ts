@@ -2,6 +2,13 @@
 // way an app resolves them: `npx tsc -p test/types`.
 import { encode, decode, encodeLine, decodeLine, GeotiniError, type Geometry, type GeotiniErrorCode, type Polygon } from '@duoquote/geotini';
 import * as ref from '@duoquote/geotini/reference';
+import { toFeature, toFeatureCollection, fromFeature, fromFeatureCollection } from '@duoquote/geotini/turf';
+import { geotiniData, geotiniSource, addGeotiniLayer, setGeotiniData } from '@duoquote/geotini/maplibre';
+import * as mapbox from '@duoquote/geotini/mapbox';
+import { install, toLatLngs, toLayer, fromLayer } from '@duoquote/geotini/leaflet';
+import { createGeotiniFormat } from '@duoquote/geotini/openlayers';
+import { geotiniData as deckData, binaryPaths, flatPolygons } from '@duoquote/geotini/deckgl';
+import { toPaths, toPolygons, decodePath, encodePath, encodePolygon, addGeoJson, encodeData } from '@duoquote/geotini/google';
 
 const poly: Polygon = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] };
 const s: string = encode(poly, { precision: 6, zPrecision: 1, checksum: true, favor: 'size' });
@@ -24,3 +31,46 @@ ref.encode(g, { precision: 5, mode: 3 }, (label: string, bits: string) => label 
 ref.decode(s).type;
 const k: number = ref.KI[5] + ref.divSlope(1, 2) + ref.crc32c('x');
 try { ref.decode(''); } catch (e) { if (e instanceof ref.GeotiniError) e.code.toLowerCase(); }
+
+const f = toFeature<{ name: string }>(s, { properties: { name: 'a' }, bbox: true });
+f.properties.name.toUpperCase();
+toFeatureCollection([s, s], { id: [1, 2] }).features[1].geometry;
+fromFeature(f, 6);
+fromFeatureCollection({ type: 'FeatureCollection', features: [f] });
+
+const map = { addSource() {}, addLayer() {}, getSource(): any { return null; } };
+addGeotiniLayer(map, 'id', [s], { layer: { type: 'fill', paint: {} }, beforeId: 'x', properties: [{}] }).addSource;
+geotiniSource(s, { source: { promoteId: 'id' } }).data.features;
+geotiniData(s);
+setGeotiniData(map, 'id', s);
+mapbox.addGeotiniLayer(map, 'id', s);
+
+const L = { Polyline: class {}, Polygon: class {}, GeoJSON: class {}, Layer: class {} };
+install(L).Polyline;
+toLatLngs(s);
+toLayer(L, [s]);
+fromLayer({ toGeoJSON: () => ({}) }, 6);
+
+class GeoJSON { constructor(_options?: object) {} readFeature(_s: unknown): object { return {}; } }
+const Format = createGeotiniFormat({ GeoJSON });
+const format = new Format({ precision: 6, featureProjection: 'EPSG:3857' });
+format.readFeature(s);
+const w: string = format.writeGeometry({});
+format.encodeOptions.precision;
+
+deckData(s).features;
+const bp = binaryPaths([s], { z: true, float32: true });
+bp.attributes.getPath.value.length + bp.featureIds.length + bp.startIndices.length;
+flatPolygons(s)[0].holeIndices?.length;
+
+class LatLng { constructor(public la: number, public ln: number) {} lat() { return this.la; } lng() { return this.ln; } }
+toPaths(s)[0][0].lat.toFixed();
+toPaths(s, { LatLng })[0][0].lat().toFixed();
+toPolygons(s)[0][0][0].lng;
+decodePath(s);
+encodePath([{ lat: 1, lng: 2 }, [3, 4], new LatLng(5, 6)]);
+encodePolygon({ getArray: () => [[{ lat: 1, lng: 2 }]] });
+addGeoJson({ addGeoJson: () => [] }, [s], { idPropertyName: 'id' });
+encodeData({ toGeoJson: (cb) => cb({ features: [] }) }).then((a: string[]) => a.length);
+
+export { line, k, w };

@@ -21,6 +21,13 @@ export const entries = [
   { name: 'import { encodeLine, decodeLine }', code: from('geotini', '{ encodeLine, decodeLine }'), budget: 26000 },
   { name: '/reference (everything)', code: from('reference', '*'), budget: 9650 },
   { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 4750 },
+  // The adapters, each with the codec it imports.
+  { name: '/leaflet', code: from('leaflet', '*'), budget: 24900 },
+  { name: '/maplibre', code: from('maplibre', '*'), budget: 24850 },
+  { name: '/openlayers', code: from('openlayers', '*'), budget: 24500 },
+  { name: '/deckgl', code: from('deckgl', '*'), budget: 12450 },
+  { name: '/turf', code: from('turf', '*'), budget: 24550 },
+  { name: '/google', code: from('google', '*'), budget: 26700 },
 ];
 
 export async function measure(e) {
