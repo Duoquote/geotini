@@ -2432,6 +2432,22 @@ def _options(precision, z_precision, m_precision, favor):
 
 
 def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
+    """Encode a GeoJSON geometry as a geotini string.
+
+    geometry is a dict like {'type': 'Polygon', 'coordinates': [...]}, a
+    Feature (its geometry is used), or any object with __geo_interface__.
+    Coordinates are [lng, lat], then z and m; lists and tuples both work.
+
+    precision is the number of decimals kept, 0 to 15 (5 is about a metre).
+    z_precision and m_precision default to precision. checksum=True adds a
+    CRC-32C in 6 more characters. favor is None, 'size' (about 1% smaller,
+    slower) or 'speed' (faster, 3 to 4% larger); all three decode the same.
+
+    The same input and options give the same string as the JavaScript
+    package, byte for byte. Raises TypeError for input that isn't a
+    geometry, and ValueError for a bad option or a coordinate that isn't a
+    finite number or rounds past 2^50.
+    """
     prec, zp, mp = _options(precision, z_precision, m_precision, favor)
     checksum = bool(checksum)
     if type(geometry) is not dict:
@@ -2486,9 +2502,12 @@ def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=F
 
 
 def encode_line(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
-    # Like encodeLine in JavaScript, Z and M values of a line are written at
-    # `precision`: z_precision and m_precision are checked but not used, so
-    # the strings stay byte-identical to the JavaScript encoder's.
+    """Encode [[lat, lng], ...] points, polyline order, as a geotini LineString.
+
+    The options are the ones of encode(). Like encodeLine in JavaScript, it
+    writes Z and M values at precision: z_precision and m_precision are
+    checked but not used, so the strings match the JavaScript encoder's.
+    """
     prec, _, _ = _options(precision, z_precision, m_precision, favor)
     checksum = bool(checksum)
     e = _take()
