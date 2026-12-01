@@ -1,0 +1,84 @@
+# CI for the Go module in src/go (github.com/duoquote/geotini/src/go). It
+# runs when the module, the shared vectors or the spec change; other
+# languages have their own workflows.
+name: go
+
+on:
+  push:
+    paths: ['src/go/**', 'vectors/**', 'SPEC.md', '.github/workflows/go.yml']
+  pull_request:
+    paths: ['src/go/**', 'vectors/**', 'SPEC.md', '.github/workflows/go.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: src/go
+    shell: bash
+
+env:
+  # Test with the Go the matrix asks for, never a newer one go.mod would
+  # switch to.
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        # 1.22 is the minimum in go.mod; stable is the latest release.
+        go: ['1.22.x', stable]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - run: go version
+      - run: go vet ./...
+      # Every case in ../../vectors, the round trips, the bombs, and each
+      # fuzz target over its seed corpus.
+      - run: go test -count=1 ./...
+      - run: go test -count=1 -race ./...
+        if: runner.os == 'Linux'
+      - name: Short fuzz runs
+        run: |
+          go test -run '^$' -fuzz '^FuzzDecode$' -fuzztime 30s .
+          go test -run '^$' -fuzz '^FuzzEncode$' -fuzztime 30s .
+          go test -run '^$' -fuzz '^FuzzEncodeLine$' -fuzztime 20s .
+      - name: orb adapter (its own module)
+        working-directory: src/go/orb
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+      - name: No dependencies in the geotini module
+        run: |
+          go mod edit -json | jq -e '(.Require // []) | length == 0'
+      - name: staticcheck
+        run: |
+          for m in . orb bench; do (cd $m && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...); done
+      # The comparison with github.com/twpayne/go-polyline: a check that both
+      # give the same numbers, and one pass of each benchmark.
+      - name: bench module
+        working-directory: src/go/bench
+        run: |
+          go vet ./...
+          go test -count=1 -run . -bench . -benchtime 1x ./...
