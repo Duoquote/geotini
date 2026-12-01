@@ -145,10 +145,7 @@ fn random_geometries_round_trip() {
 fn lines_round_trip_and_match_linestrings() {
     let mut r = Rng(7);
     for i in 0..10_000 {
-        let mut o = gen::options(&mut r);
-        // encodeLine keeps Z and M at the main precision.
-        o.z_precision = None;
-        o.m_precision = None;
+        let o = gen::options(&mut r);
         let n = r.pick(&[0usize, 1, 2, 5, 17, 18, 19, 64, 65, 300]);
         let closed = r.chance(0.2);
         let pts = gen::path(&mut r, n, o.precision, 2, closed);
@@ -260,11 +257,10 @@ fn encode_into_appends() {
     assert_eq!(out, "x=DZqSC6hPP");
 }
 
-/// The JavaScript encoder computes cos2Int with a 32-bit wrap that the spec
-/// doesn't have, which only shows for rings starting at |lat| of 7.5e8 or
-/// more at precision 0 (750 million degrees). The Rust encoder writes the
-/// same strings as JavaScript, and its decoder follows the spec, so these
-/// strings may not round trip. This test records how far that goes.
+/// cos2Int follows SPEC.md section 9.4 exactly, with no 32-bit wrap, so ortho
+/// rings starting hundreds of millions of units from the equator round trip
+/// at precision 0. The JavaScript encoder wrapped for |lat0| between about
+/// 7.55e8 and 1.51e9 units, and its strings there didn't round trip.
 #[test]
 fn precision_0_far_rings() {
     // Rotated rectangles with sides of thousands of units, so the frame's
@@ -289,7 +285,6 @@ fn precision_0_far_rings() {
         });
         (v >> (24 - 17 - 3)) & 7 // the 3 bits after the 17-bit header
     };
-    let mut diverged = Vec::new();
     for y0 in [1.0e8, 7.0e8, 7.6e8, 1.0e9, 1.4e9, 1.6e9, 2.0e9] {
         let mut polys = vec![vec![rect(0.0, 0.0)]];
         polys.extend((0..20).map(|i| vec![rect(i as f64 * 9000.0, y0)]));
@@ -297,12 +292,11 @@ fn precision_0_far_rings() {
         let s = encode(&g, &Options::precision(0)).unwrap();
         assert_eq!(mode(&s) >> 1, 0b11, "{y0}: expected ortho");
         let back = decode(&s).unwrap();
-        if !same(&back, &quantize(&g, &Options::precision(0))) {
-            diverged.push(y0);
-        }
+        assert!(
+            same(&back, &quantize(&g, &Options::precision(0))),
+            "{y0}: no round trip"
+        );
     }
-    // 7.55e8 to 1.51e9 units is where JavaScript's quotient wraps negative.
-    assert_eq!(diverged, vec![7.6e8, 1.0e9, 1.4e9]);
 }
 
 /// A binding can move encoders and decoders to other threads and share
@@ -330,4 +324,49 @@ fn empty_sequences_compare_equal_whatever_their_dimension() {
     let s = encode(&g, &info.options()).unwrap();
     assert_eq!(s, "43AI");
     assert_eq!(decode(&s).unwrap(), g);
+}
+
+/// A line with Z and M keeps their own precisions, as encode does: the
+/// header says so and the values round to them.
+#[test]
+fn lines_keep_z_and_m_precision() {
+    let mut r = Rng(11);
+    let (mut enc, mut dec) = (Encoder::new(), Decoder::new());
+    for i in 0..3000 {
+        let mut o = gen::options(&mut r);
+        o.z_precision = Some(r.below(8) as u8);
+        o.m_precision = r.chance(0.5).then(|| r.below(8) as u8);
+        let dim = r.pick(&[3usize, 4]);
+        let n = r.pick(&[1usize, 2, 5, 17, 18, 19, 64, 65, 300]);
+        let pts = gen::path(&mut r, n, o.precision, dim, false);
+        let flat: Vec<f64> = pts.iter().flatten().copied().collect();
+        let mut s = String::new();
+        match enc.encode_line_into(&flat, Dim::from_size(dim).unwrap(), &o, &mut s) {
+            Ok(()) => {}
+            Err(Error::CoordinateTooLarge) => continue,
+            Err(e) => panic!("case {i}: {e}"),
+        }
+        let info = dec.peek(&s).unwrap();
+        assert_eq!(info.z_precision, o.z_precision, "case {i}: {s}");
+        if dim == 4 {
+            assert_eq!(
+                info.m_precision,
+                Some(o.m_precision.unwrap_or(o.precision)),
+                "case {i}: {s}"
+            );
+        }
+        let mut back = Vec::new();
+        dec.decode_line_into(&s, &mut back)
+            .unwrap_or_else(|e| panic!("case {i}: {s}: {e}"));
+        assert_eq!(back.len(), flat.len(), "case {i}");
+        let ps = [
+            o.precision,
+            o.precision,
+            o.z_precision.unwrap(),
+            o.m_precision.unwrap_or(o.precision),
+        ];
+        for (j, (a, b)) in back.iter().zip(&flat).enumerate() {
+            assert_eq!(a.to_bits(), q(*b, ps[j % dim]).to_bits(), "case {i}: {s} value {j}");
+        }
+    }
 }

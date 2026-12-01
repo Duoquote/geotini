@@ -9,6 +9,7 @@
 //! computes with 32-bit integers (`| 0`, `>>`, `Math.imul`), this file uses
 //! wrapping `i32` arithmetic.
 
+use crate::decode::cos2_int;
 use crate::geometry::GeometryType;
 use crate::source::{Seq, Source};
 use crate::tables::*;
@@ -79,23 +80,6 @@ fn qh(x: f64) -> i32 {
 #[inline(always)]
 fn fits(x: f64, y: f64) -> bool {
     x * x + y * y < 4.6e18
-}
-
-/// `cos2Int` as the JavaScript encoder computes it: the quotient goes
-/// through ToInt32, and a negative result (|lat0| past 7.5e8 at precision 0)
-/// reads outside the table, which JavaScript turns into 0.
-fn enc_cos2(lat0: i32, prec: usize) -> i32 {
-    let a = abs32(lat0);
-    let u = ((a * 256 / (90 * POW_I[prec])) as i32).min(256);
-    if u < 0 {
-        return 0;
-    }
-    let i = (u >> 4) as usize;
-    if i >= 16 {
-        return 16;
-    }
-    let rem = u & 15;
-    (COS2[i] * (16 - rem) + COS2[i + 1] * rem + 8) >> 4
 }
 
 /// Bits, most significant first, with a 64-bit accumulator.
@@ -859,7 +843,7 @@ impl Enc {
 
     fn ortho_hope(&self, at: usize, m: usize, prec: usize) -> bool {
         let (qa, qb) = (&self.qa, &self.qb);
-        let c2 = enc_cos2(qa[at], prec) as f64 * (1.0 / 4096.0);
+        let c2 = cos2_int(qa[at], prec) as f64 * (1.0 / 4096.0);
         let d = |i: usize, q: &Vec<i32>| q[at + i] as f64 - q[at + i - 1] as f64;
         let (da1, db1) = (d(1, qa), d(1, qb));
         let (da2, db2) = (d(2, qa), d(2, qb));
@@ -891,7 +875,7 @@ impl Enc {
     ) -> i32 {
         let n = m - 1;
         let (lat0, lng0) = (self.qa[at], self.qb[at]);
-        let c2 = enc_cos2(lat0, prec);
+        let c2 = cos2_int(lat0, prec);
         let c2s = c2 >> 4;
         if m == 4 && closed {
             self.or_steps = 3;
@@ -2370,13 +2354,7 @@ impl Enc {
             }
         }
         out.truncate(start);
-        // encodeLine's slow path keeps every extra value at the main precision.
-        let o = Opts {
-            zp: prec,
-            mp: prec,
-            ..*o
-        };
-        crate::slow::encode(self, dummy, Some(s), &o, out)
+        crate::slow::encode(self, dummy, Some(s), o, out)
     }
 
     fn finish(&mut self, out: &mut String, start: usize) -> Result<(), Error> {
