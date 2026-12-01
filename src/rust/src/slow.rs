@@ -175,7 +175,7 @@ impl Slow<'_> {
 
     fn prep_path(&mut self, s: Seq<'_>, kind: Kind) -> Result<(), Error> {
         let n = s.len();
-        let start = if self.dims == 0 { 0 } else { self.e.slow.q.len() / self.dims };
+        let start = self.e.slow.q.len().checked_div(self.dims).unwrap_or(0);
         for p in s.data.chunks_exact(s.dim) {
             self.prep_pos(p)?;
         }
@@ -188,7 +188,12 @@ impl Slow<'_> {
         if kind == Kind::Ring && !closed {
             self.open = true;
         }
-        self.e.slow.entries.push(Entry { kind, start, m: n - closed as usize, closed });
+        self.e.slow.entries.push(Entry {
+            kind,
+            start,
+            m: n - closed as usize,
+            closed,
+        });
         Ok(())
     }
 
@@ -295,7 +300,10 @@ impl Slow<'_> {
             let (a, b) = if self.wide {
                 (zig64(qlat - self.lat), zig64(qlng - self.lng))
             } else {
-                (zig32((qlat - self.lat) as i32) as u64, zig32((qlng - self.lng) as i32) as u64)
+                (
+                    zig32((qlat - self.lat) as i32) as u64,
+                    zig32((qlng - self.lng) as i32) as u64,
+                )
             };
             let l = bitlen64(a).max(bitlen64(b));
             if l == 0 {
@@ -357,8 +365,11 @@ impl Slow<'_> {
                     da = da as i32 as i64;
                     db = db as i32 as i64;
                     let (d32a, d32b, v32a, v32b) = (da as i32, db as i32, va as i32, vb as i32);
-                    let (ra, rb) =
-                        if mode != 0 { (d32a.wrapping_sub(v32a), d32b.wrapping_sub(v32b)) } else { (d32a, d32b) };
+                    let (ra, rb) = if mode != 0 {
+                        (d32a.wrapping_sub(v32a), d32b.wrapping_sub(v32b))
+                    } else {
+                        (d32a, d32b)
+                    };
                     if mode == 1 || (mode == 4 && idx == 1) {
                         va = da;
                         vb = db;
@@ -429,7 +440,10 @@ impl Slow<'_> {
         for (t, blk) in blocks.iter().enumerate() {
             self.put_param(blk.k, self.k1, self.width);
             self.k1 = blk.k.max(0);
-            let (z1, z2) = (&zs[blk.at..blk.at + blk.cnt], &zs[blk.at + blk.cnt..blk.at + 2 * blk.cnt]);
+            let (z1, z2) = (
+                &zs[blk.at..blk.at + blk.cnt],
+                &zs[blk.at + blk.cnt..blk.at + 2 * blk.cnt],
+            );
             if blk.k == -1 {
                 let mut mask = 0u64;
                 for j in 0..blk.cnt {
@@ -555,7 +569,13 @@ impl Slow<'_> {
 
 /// slowEncode. With `line`, encodes those `[lat, lng]` points as a
 /// LineString (encodeLine's fallback) and ignores `g`.
-pub(crate) fn encode<'a, S: Source<'a>>(e: &mut Enc, g: S, line: Option<Seq<'a>>, o: &Opts, out: &mut String) -> Result<(), Error> {
+pub(crate) fn encode<'a, S: Source<'a>>(
+    e: &mut Enc,
+    g: S,
+    line: Option<Seq<'a>>,
+    o: &Opts,
+    out: &mut String,
+) -> Result<(), Error> {
     e.slow.q.clear();
     e.slow.entries.clear();
     e.too_many = false;
@@ -635,7 +655,7 @@ pub(crate) fn encode<'a, S: Source<'a>>(e: &mut Enc, g: S, line: Option<Seq<'a>>
         return Err(Error::CountTooLarge);
     }
     let start = out.len();
-    s.e.w.to_text(out);
+    s.e.w.write_text(out);
     if o.checksum {
         push_checksum(out, start);
     }

@@ -27,8 +27,12 @@ pub(crate) fn decode_bits(s: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
     let mut chunks = s.chunks_exact(4);
     let mut bad = 0u8;
     for c in &mut chunks {
-        let (a, b, d, e) =
-            (DECODE[c[0] as usize], DECODE[c[1] as usize], DECODE[c[2] as usize], DECODE[c[3] as usize]);
+        let (a, b, d, e) = (
+            DECODE[c[0] as usize],
+            DECODE[c[1] as usize],
+            DECODE[c[2] as usize],
+            DECODE[c[3] as usize],
+        );
         bad |= a | b | d | e;
         let v = (a as u32) << 18 | (b as u32) << 12 | (d as u32) << 6 | e as u32;
         out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);

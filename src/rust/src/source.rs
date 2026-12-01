@@ -46,7 +46,10 @@ pub(crate) trait Source<'a>: Copy {
 }
 
 fn seq_of(c: &crate::Coords) -> Seq<'_> {
-    Seq { data: c.as_flat(), dim: c.dim().size() }
+    Seq {
+        data: c.as_flat(),
+        dim: c.dim().size(),
+    }
 }
 
 impl<'a> Source<'a> for &'a Geometry {
@@ -55,7 +58,10 @@ impl<'a> Source<'a> for &'a Geometry {
     }
     fn point(self) -> Option<Seq<'a>> {
         match self {
-            Geometry::Point(Some(p)) => Some(Seq { data: p.as_slice(), dim: p.dim().size() }),
+            Geometry::Point(Some(p)) => Some(Seq {
+                data: p.as_slice(),
+                dim: p.dim().size(),
+            }),
             _ => None,
         }
     }
@@ -117,7 +123,10 @@ impl<'r, 'a> Item<'r, 'a> {
     #[inline]
     fn coords(&self, a: usize, b: usize) -> Seq<'a> {
         let d = self.arr.dim.size();
-        Seq { data: self.arr.coords.get(a * d..b * d).unwrap_or(&[]), dim: d }
+        Seq {
+            data: self.arr.coords.get(a * d..b * d).unwrap_or(&[]),
+            dim: d,
+        }
     }
 }
 

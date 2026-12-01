@@ -26,6 +26,9 @@
 //! between calls.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+// The encoder mirrors the JavaScript one function for function, so it keeps
+// its argument lists and index loops; that makes the two easy to compare.
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 
 mod decode;
 mod encode;
@@ -82,14 +85,26 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { precision: 5, z_precision: None, m_precision: None, checksum: false, favor: Favor::Default }
+        Options {
+            precision: 5,
+            z_precision: None,
+            m_precision: None,
+            checksum: false,
+            favor: Favor::Default,
+        }
     }
 }
 
 impl Options {
     /// The defaults with another precision.
     pub const fn precision(precision: u8) -> Self {
-        Options { precision, z_precision: None, m_precision: None, checksum: false, favor: Favor::Default }
+        Options {
+            precision,
+            z_precision: None,
+            m_precision: None,
+            checksum: false,
+            favor: Favor::Default,
+        }
     }
     /// With a checksum, or without.
     pub const fn with_checksum(mut self, checksum: bool) -> Self {
@@ -150,13 +165,27 @@ impl Encoder {
     /// Encodes a line given as flat `[lat, lng(, z(, m))]` values, appending
     /// the string to `out`. Z and M use `options.precision` (as JavaScript's
     /// `encodeLine` does).
-    pub fn encode_line_into(&mut self, coords: &[f64], dim: Dim, options: &Options, out: &mut String) -> Result<(), Error> {
+    pub fn encode_line_into(
+        &mut self,
+        coords: &[f64],
+        dim: Dim,
+        options: &Options,
+        out: &mut String,
+    ) -> Result<(), Error> {
         let o = encode::Opts::from(options)?;
         if coords.len() % dim.size() != 0 {
             return Err(Error::DimensionMismatch);
         }
         let start = out.len();
-        let r = self.e.encode_line(&NO_GEOMETRY, Seq { data: coords, dim: dim.size() }, &o, out);
+        let r = self.e.encode_line(
+            &NO_GEOMETRY,
+            Seq {
+                data: coords,
+                dim: dim.size(),
+            },
+            &o,
+            out,
+        );
         if r.is_err() {
             out.truncate(start);
         }
@@ -213,7 +242,10 @@ impl Encoder {
         }
         let (t0, e0) = (text.len(), ends.len());
         for (index, w) in offsets.windows(2).enumerate() {
-            let s = Seq { data: &coords[w[0] as usize * d..w[1] as usize * d], dim: d };
+            let s = Seq {
+                data: &coords[w[0] as usize * d..w[1] as usize * d],
+                dim: d,
+            };
             if let Err(error) = self.e.encode_line(&NO_GEOMETRY, s, &o, text) {
                 text.truncate(t0);
                 ends.truncate(e0);
@@ -317,7 +349,11 @@ impl Decoder {
             }
             (T::LineString, _) | (T::MultiPoint, _) => {
                 let mode = d.mode()?;
-                let kind = if ty == T::LineString { decode::Kind::Line } else { decode::Kind::Points };
+                let kind = if ty == T::LineString {
+                    decode::Kind::Line
+                } else {
+                    decode::Kind::Points
+                };
                 d.path(mode, kind, coords)?;
                 offsets[0].push(pos(coords));
             }
@@ -427,11 +463,16 @@ pub fn encode_ragged(array: &RaggedRef<'_>, options: &Options) -> Result<(String
 
 /// Decodes many strings into one ragged array of `geometry_type` and `dim`.
 /// [`Decoder::peek`] tells the type and dimension of a string cheaply.
-pub fn decode_ragged<S: AsRef<str>>(strings: &[S], geometry_type: GeometryType, dim: Dim) -> Result<RaggedArray, BatchError> {
+pub fn decode_ragged<S: AsRef<str>>(
+    strings: &[S],
+    geometry_type: GeometryType,
+    dim: Dim,
+) -> Result<RaggedArray, BatchError> {
     let mut out = RaggedArray::new(geometry_type, dim).map_err(|error| BatchError { index: 0, error })?;
     with_decoder(|d| {
         for (index, s) in strings.iter().enumerate() {
-            d.decode_ragged_push(s.as_ref(), &mut out).map_err(|error| BatchError { index, error })?;
+            d.decode_ragged_push(s.as_ref(), &mut out)
+                .map_err(|error| BatchError { index, error })?;
         }
         Ok(out)
     })

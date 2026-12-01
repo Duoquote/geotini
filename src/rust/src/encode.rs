@@ -34,7 +34,11 @@ const QC6: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut q = 0;
     while q < 256 {
-        t[q] = if q < 6 { q as u8 } else { (2 * (31 - ((q - 2) as u32).leading_zeros()) + 4) as u8 };
+        t[q] = if q < 6 {
+            q as u8
+        } else {
+            (2 * (31 - ((q - 2) as u32).leading_zeros()) + 4) as u8
+        };
         q += 1;
     }
     t
@@ -135,7 +139,7 @@ impl Writer {
     }
 
     /// Appends the bits as base64url to `out`.
-    pub fn to_text(&mut self, out: &mut String) {
+    pub fn write_text(&mut self, out: &mut String) {
         let total = self.buf.len() * 8 + self.n as usize;
         let chars = total.div_ceil(6);
         if self.n > 0 {
@@ -270,7 +274,13 @@ pub(crate) struct Opts {
 
 impl Opts {
     pub fn from(o: &Options) -> Result<Opts, Error> {
-        let ok = |p: u8| if p <= 15 { Ok(p as usize) } else { Err(Error::InvalidPrecision) };
+        let ok = |p: u8| {
+            if p <= 15 {
+                Ok(p as usize)
+            } else {
+                Err(Error::InvalidPrecision)
+            }
+        };
         let prec = ok(o.precision)?;
         Ok(Opts {
             prec,
@@ -327,7 +337,16 @@ impl Enc {
             } else if ty == 5 {
                 self.put(4, 6 | p6);
             } else {
-                self.put(5, (if ty == 3 { 16 } else if ty == 4 { 18 } else { 20 }) | p6);
+                self.put(
+                    5,
+                    (if ty == 3 {
+                        16
+                    } else if ty == 4 {
+                        18
+                    } else {
+                        20
+                    }) | p6,
+                );
             }
         } else if o == 0 && prec == 7 {
             if ty == 1 || ty == 2 {
@@ -638,7 +657,16 @@ impl Enc {
         ni * (k + 1) + ca
     }
 
-    fn choose_k(&mut self, off: usize, n: usize, pk: i32, len: i32, is_paired: bool, allow_zero_minor: bool, mf: u32) -> i32 {
+    fn choose_k(
+        &mut self,
+        off: usize,
+        n: usize,
+        pk: i32,
+        len: i32,
+        is_paired: bool,
+        allow_zero_minor: bool,
+        mf: u32,
+    ) -> i32 {
         let ni = n as i32;
         let end = off + n;
         if len == 0 {
@@ -719,7 +747,11 @@ impl Enc {
                     }
                     mean /= ni as f64;
                 }
-                let kv = if mean < 1.0 { 0 } else { (31 - clz(to_uint32(mean))).min(KMAX) };
+                let kv = if mean < 1.0 {
+                    0
+                } else {
+                    (31 - clz(to_uint32(mean))).min(KMAX)
+                };
                 if kv > k0 + 1 {
                     let mut c = ni * (kv + 1) + param_cost(kv);
                     for &v in &self.z[off..end] {
@@ -919,10 +951,15 @@ impl Enc {
                     next_v = true;
                 } else if closing_k2 && idx == n - 1 {
                     let (cw, cs) = if next_v { (swv, sv) } else { (swu, su) };
-                    let (pa, pb) = if cw { ((cs >> 4) as i64, 256i64) } else { (256, (cs >> 4) as i64) };
+                    let (pa, pb) = if cw {
+                        ((cs >> 4) as i64, 256i64)
+                    } else {
+                        (256, (cs >> 4) as i64)
+                    };
                     let wb = ((c2s as i64) * pb + 128) >> 8;
                     let denom = pa * pa + wb * pb;
-                    let num = lat0.wrapping_sub(self.qa[pi - 1]) as i64 * pa + lng0.wrapping_sub(self.qb[pi - 1]) as i64 * wb;
+                    let num =
+                        lat0.wrapping_sub(self.qa[pi - 1]) as i64 * pa + lng0.wrapping_sub(self.qb[pi - 1]) as i64 * wb;
                     // Exact: |num * pa| < 2^53, and JavaScript's x / 0 | 0 is 0.
                     let pred = |p: i64| if denom == 0 { 0 } else { ((num * p) / denom) as i32 };
                     let ea = da.wrapping_sub(pred(pa));
@@ -1038,7 +1075,11 @@ impl Enc {
             if r > 0.0 {
                 let c = (da * sb - db * sa).abs();
                 if c > 0.0 {
-                    let bits = if c < 4_294_967_296.0 { 33 - clz32f(c) } else { 65 - clz32f(c / 4_294_967_296.0) };
+                    let bits = if c < 4_294_967_296.0 {
+                        33 - clz32f(c)
+                    } else {
+                        65 - clz32f(c / 4_294_967_296.0)
+                    };
                     let t = (bits - (32 - clz32f(r))) as i64;
                     hr += t.max(1);
                 }
@@ -1066,14 +1107,21 @@ impl Enc {
             if self.pm[t] > 1 {
                 total += self.pm[t] - 1;
             }
-            if self.pc[t] && self.pm[t] >= 4 && (exact || (self.pm[t] <= 64 && self.ortho_hope(self.ps[t], self.pm[t], prec))) {
+            if self.pc[t]
+                && self.pm[t] >= 4
+                && (exact || (self.pm[t] <= 64 && self.ortho_hope(self.ps[t], self.pm[t], prec)))
+            {
                 has_closed4 = true;
             }
         }
         if total == 0 {
             return 0;
         }
-        let sample = if exact { total } else { SAMPLE_MIN.max(SAMPLE_MAX.min(total >> 2)) };
+        let sample = if exact {
+            total
+        } else {
+            SAMPLE_MIN.max(SAMPLE_MAX.min(total >> 2))
+        };
         self.win.clear();
         let mut pts = 0usize;
         if sample >= total {
@@ -1185,8 +1233,18 @@ impl Enc {
             let mut t = first;
             while t < last && checked < budget {
                 if self.pm[t] > 1 {
-                    co += self.ortho_path(self.ps[t], self.pm[t], self.pc[t], prec, ok1, ok2, mf, false, !exact, budget - checked)
-                        as i64;
+                    co += self.ortho_path(
+                        self.ps[t],
+                        self.pm[t],
+                        self.pc[t],
+                        prec,
+                        ok1,
+                        ok2,
+                        mf,
+                        false,
+                        !exact,
+                        budget - checked,
+                    ) as i64;
                     ok1 = self.rk1;
                     ok2 = self.rk2;
                     checked += self.or_steps;
@@ -1335,8 +1393,10 @@ impl Enc {
             self.qa.push(qh(x));
             self.qb.push(qh(y));
         }
-        let closed =
-            kind != PathKind::Points && n > 1 && self.qa[at] == self.qa[at + n - 1] && self.qb[at] == self.qb[at + n - 1];
+        let closed = kind != PathKind::Points
+            && n > 1
+            && self.qa[at] == self.qa[at + n - 1]
+            && self.qb[at] == self.qb[at + n - 1];
         if kind == PathKind::Ring && !closed {
             self.eopen = true;
         }
@@ -1532,10 +1592,18 @@ impl Enc {
                 }
             }
             GeometryType::LineString | GeometryType::MultiPoint => {
-                let md = if self.pm[pi] > 1 { self.pick_mode_geo(pi, pi + 1, prec, favor) } else { 0 };
+                let md = if self.pm[pi] > 1 {
+                    self.pick_mode_geo(pi, pi + 1, prec, favor)
+                } else {
+                    0
+                };
                 self.put_mode(md);
                 self.pi += 1;
-                let kind = if g.ty() == GeometryType::LineString { PathKind::Line } else { PathKind::Points };
+                let kind = if g.ty() == GeometryType::LineString {
+                    PathKind::Line
+                } else {
+                    PathKind::Points
+                };
                 self.put_path_geo(pi, kind, md, prec, mf);
             }
             GeometryType::MultiLineString => {
@@ -1604,11 +1672,23 @@ impl Enc {
                 }
             }
             let ty = if line.is_some() { 1 } else { g.ty() as u32 };
-            self.put_header(ty, prec, (self.eopen as u32) << 4 | if o.checksum { 2 } else { 0 }, 0, 0, 0, 0);
+            self.put_header(
+                ty,
+                prec,
+                (self.eopen as u32) << 4 | if o.checksum { 2 } else { 0 },
+                0,
+                0,
+                0,
+                0,
+            );
             self.ek1 = KI[prec];
             self.ek2 = 0;
             if line.is_some() {
-                let md = if self.pm[0] > 1 { self.pick_mode_geo(0, 1, prec, favor) } else { 0 };
+                let md = if self.pm[0] > 1 {
+                    self.pick_mode_geo(0, 1, prec, favor)
+                } else {
+                    0
+                };
                 self.put_mode(md);
                 // JavaScript keeps the first favor's mf here, even on the retry.
                 self.put_path_geo(0, PathKind::Line, md, prec, mf);
@@ -1621,7 +1701,7 @@ impl Enc {
             favor = Favor::Speed;
         }
         let start = out.len();
-        self.w.to_text(out);
+        self.w.write_text(out);
         if o.checksum {
             push_checksum(out, start);
         }
@@ -1633,7 +1713,16 @@ impl Enc {
     /// shortEncode: a LineString or a one-ring Polygon of at most 17 coded
     /// points, without checksum. False if it isn't for this path.
     #[allow(clippy::too_many_arguments)]
-    fn short_encode(&mut self, points: Seq<'_>, ring: bool, la: usize, lo: usize, prec: usize, favor: Favor, out: &mut String) -> bool {
+    fn short_encode(
+        &mut self,
+        points: Seq<'_>,
+        ring: bool,
+        la: usize,
+        lo: usize,
+        prec: usize,
+        favor: Favor,
+        out: &mut String,
+    ) -> bool {
         if points.dim != 2 {
             return false;
         }
@@ -1650,7 +1739,11 @@ impl Enc {
             return false;
         }
         let (lat, lng) = (qh(x), qh(y));
-        if !((lat as f64) >= -90.0 * f && (lat as f64) <= 90.0 * f && (lng as f64) >= -180.0 * f && (lng as f64) <= 180.0 * f) {
+        if !((lat as f64) >= -90.0 * f
+            && (lat as f64) <= 90.0 * f
+            && (lng as f64) >= -180.0 * f
+            && (lng as f64) <= 180.0 * f)
+        {
             return false;
         }
         let mut m = n;
@@ -1713,7 +1806,11 @@ impl Enc {
                 if r > 0 {
                     let c = (da as f64 * vb as f64 - db as f64 * va as f64).abs();
                     if c > 0.0 {
-                        let bits = if c < 4_294_967_296.0 { 33 - clz32f(c) } else { 65 - clz32f(c / 4_294_967_296.0) };
+                        let bits = if c < 4_294_967_296.0 {
+                            33 - clz32f(c)
+                        } else {
+                            65 - clz32f(c / 4_294_967_296.0)
+                        };
                         let t = (bits - (32 - clz32f(r as f64))) as i64;
                         hr += t.max(1);
                     }
@@ -1821,7 +1918,8 @@ impl Enc {
             self.w.reset();
             let ml = MODE_LEN[mode as usize];
             let cl = if m < 8 { 4 } else { 6 };
-            let v = ((((ty << 1 | (prec as u64 - 5)) << ml | MODE_VAL[mode as usize]) << 1 | flag) << cl) | (m as u64 + 8);
+            let v =
+                ((((ty << 1 | (prec as u64 - 5)) << ml | MODE_VAL[mode as usize]) << 1 | flag) << cl) | (m as u64 + 8);
             self.put(5 + ml + cl, v);
         } else {
             self.put_header(ty as u32, prec, 0, 0, 0, 0, 0);
@@ -1834,7 +1932,11 @@ impl Enc {
             if mode < 2 {
                 let o1 = (mode as usize) << 5;
                 let ml = if mode == 1 { l1 } else { l0 };
-                let k = if known_k >= 0 && ml > 0 { known_k } else { self.choose_k(o1, cnt << 1, k1, ml, true, false, mf) };
+                let k = if known_k >= 0 && ml > 0 {
+                    known_k
+                } else {
+                    self.choose_k(o1, cnt << 1, k1, ml, true, false, mf)
+                };
                 self.put_param(k, k1, 5);
                 self.put_block(o1, o1 + cnt, cnt, k, k);
             } else if mode == 3 {
@@ -1860,7 +1962,7 @@ impl Enc {
                 self.put_block(z1_off + 1, 129, cnt - 1, rk1, rk2);
             }
         }
-        self.w.to_text(out);
+        self.w.write_text(out);
         true
     }
 
@@ -1885,7 +1987,10 @@ impl Enc {
             return false;
         }
         let (lat0, lng0) = (qh(x), qh(y));
-        if !((lat0 as f64) >= -90.0 * f && (lat0 as f64) <= 90.0 * f && (lng0 as f64) >= -180.0 * f && (lng0 as f64) <= 180.0 * f)
+        if !((lat0 as f64) >= -90.0 * f
+            && (lat0 as f64) <= 90.0 * f
+            && (lng0 as f64) >= -180.0 * f
+            && (lng0 as f64) <= 180.0 * f)
         {
             return false;
         }
@@ -2153,7 +2258,7 @@ impl Enc {
         if self.too_many {
             return false;
         }
-        self.w.to_text(out);
+        self.w.write_text(out);
         true
     }
 
@@ -2170,7 +2275,7 @@ impl Enc {
                         None => {
                             self.put_header(0, prec, 0, 0, 0, 0, 0);
                             self.put(1, 0);
-                            self.w.to_text(out);
+                            self.w.write_text(out);
                             return Ok(());
                         }
                         Some(p) if p.dim == 2 => {
@@ -2182,7 +2287,7 @@ impl Enc {
                                     self.put_header(0, prec, 0, 0, 0, 0, 0);
                                     self.put(1, 1);
                                     self.put_trunc_anchor(lat as i64, lng as i64, prec);
-                                    self.w.to_text(out);
+                                    self.w.write_text(out);
                                     return Ok(());
                                 }
                             }
@@ -2195,12 +2300,10 @@ impl Enc {
                             return Ok(());
                         }
                     }
-                    GeometryType::Polygon => {
-                        if g.len() == 1 {
-                            let r = g.part(0);
-                            if r.len() > 1 && r.len() <= 18 && self.short_encode(r, true, 1, 0, prec, o.favor, out) {
-                                return Ok(());
-                            }
+                    GeometryType::Polygon if g.len() == 1 => {
+                        let r = g.part(0);
+                        if r.len() > 1 && r.len() <= 18 && self.short_encode(r, true, 1, 0, prec, o.favor, out) {
+                            return Ok(());
                         }
                     }
                     _ => {}
@@ -2215,14 +2318,20 @@ impl Enc {
     }
 
     /// `encodeLine(points, options)`: `[lat, lng]` points as a LineString.
-    pub(crate) fn encode_line<'a, S: Source<'a>>(&mut self, dummy: S, s: Seq<'a>, o: &Opts, out: &mut String) -> Result<(), Error> {
+    pub(crate) fn encode_line<'a, S: Source<'a>>(
+        &mut self,
+        dummy: S,
+        s: Seq<'a>,
+        o: &Opts,
+        out: &mut String,
+    ) -> Result<(), Error> {
         let start = out.len();
         let prec = o.prec;
         if prec < 8 {
             if s.len() == 0 {
                 self.put_header(1, prec, if o.checksum { 2 } else { 0 }, 0, 0, 0, 0);
                 self.put(7, 8);
-                self.w.to_text(out);
+                self.w.write_text(out);
                 if o.checksum {
                     push_checksum(out, start);
                 }
@@ -2244,7 +2353,11 @@ impl Enc {
         }
         out.truncate(start);
         // encodeLine's slow path keeps every extra value at the main precision.
-        let o = Opts { zp: prec, mp: prec, ..*o };
+        let o = Opts {
+            zp: prec,
+            mp: prec,
+            ..*o
+        };
         crate::slow::encode(self, dummy, Some(s), &o, out)
     }
 

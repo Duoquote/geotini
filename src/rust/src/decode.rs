@@ -420,7 +420,11 @@ impl<'a> Dec<'a> {
         macro_rules! step {
             ($ra:expr, $rb:expr, $idx:expr) => {{
                 let (ra, rb): (i32, i32) = ($ra, $rb);
-                let (da, db) = if MODE == 0 { (ra, rb) } else { (va.wrapping_add(ra), vb.wrapping_add(rb)) };
+                let (da, db) = if MODE == 0 {
+                    (ra, rb)
+                } else {
+                    (va.wrapping_add(ra), vb.wrapping_add(rb))
+                };
                 if MODE == 1 {
                     va = da;
                     vb = db;
@@ -534,7 +538,11 @@ impl<'a> Dec<'a> {
                 } else {
                     let (ra, rb) = (unzig32(z1 as u32), unzig32(z2 as u32));
                     let (va32, vb32) = (va as i32, vb as i32);
-                    let (da, db) = if mode == 0 { (ra, rb) } else { (va32.wrapping_add(ra), vb32.wrapping_add(rb)) };
+                    let (da, db) = if mode == 0 {
+                        (ra, rb)
+                    } else {
+                        (va32.wrapping_add(ra), vb32.wrapping_add(rb))
+                    };
                     if mode == 1 || (mode == 4 && idx == 0) {
                         va = da as i64;
                         vb = db as i64;
@@ -555,7 +563,13 @@ impl<'a> Dec<'a> {
     }
 
     /// The extra coordinates of a block's points (section 11).
-    fn block_extras(&mut self, cnt: usize, block_start: usize, ve: &mut [i64; 2], out: &mut [f64]) -> Result<(), Error> {
+    fn block_extras(
+        &mut self,
+        cnt: usize,
+        block_start: usize,
+        ve: &mut [i64; 2],
+        out: &mut [f64],
+    ) -> Result<(), Error> {
         let dims = 2 + self.nx;
         for d in 0..self.nx {
             let ke = self.param(self.xk[d], 6, KWIDE, -1)?;
@@ -634,7 +648,11 @@ impl<'a> Dec<'a> {
                         let big = if mode == 5 {
                             slope.pm.wrapping_add(unzig32(z1))
                         } else {
-                            let u = if z1 & 7 == 7 { !((z1 >> 3) as i32) } else { z1.wrapping_sub(z1 >> 3) as i32 };
+                            let u = if z1 & 7 == 7 {
+                                !((z1 >> 3) as i32)
+                            } else {
+                                z1.wrapping_sub(z1 >> 3) as i32
+                            };
                             (u ^ slope.g).wrapping_sub(slope.g)
                         };
                         let small = slope_mul(big, slope.s).wrapping_add(err);
@@ -812,7 +830,12 @@ struct Slope {
 
 impl Slope {
     fn new() -> Self {
-        Slope { sw: true, s: 0, g: 0, pm: 0 }
+        Slope {
+            sw: true,
+            s: 0,
+            g: 0,
+            pm: 0,
+        }
     }
     fn step1(&mut self, da: i32, db: i32) {
         self.sw = abs32(db) >= abs32(da);
@@ -923,7 +946,11 @@ impl Ortho {
             return (self.da1.wrapping_neg(), self.db1.wrapping_neg());
         }
         let (sw, s) = self.axis();
-        let (pa, pb) = if sw { ((s >> 4) as i64, 256) } else { (256, (s >> 4) as i64) };
+        let (pa, pb) = if sw {
+            ((s >> 4) as i64, 256)
+        } else {
+            (256, (s >> 4) as i64)
+        };
         let wb = ((self.c2 >> 4) as i64 * pb + 128) >> 8;
         let denom = pa * pa + wb * pb;
         if denom <= 0 {
@@ -936,7 +963,11 @@ impl Ortho {
         (((num * pa) / denom) as i32, ((num * pb) / denom) as i32)
     }
     fn update(&mut self, da: i32, db: i32, err: i32) {
-        let (osw, os) = if self.next_v { (self.swu, self.su) } else { (self.swv, self.sv) };
+        let (osw, os) = if self.next_v {
+            (self.swu, self.su)
+        } else {
+            (self.swv, self.sv)
+        };
         let (om_, om) = if osw { (db, da) } else { (da, db) };
         let oerr = om.wrapping_sub(slope_mul(om_, os));
         let stayed = abs32(err) <= abs32(oerr);

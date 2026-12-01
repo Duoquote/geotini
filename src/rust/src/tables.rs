@@ -2,8 +2,7 @@
 //! The helpers mirror JavaScript's number semantics where the normative
 //! encoder (src/js/src/geotini.js) depends on them.
 
-pub(crate) const ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+pub(crate) const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// 10^p as an exact double, for p = 0 to 15.
 pub(crate) const POW: [f64; 16] = [
@@ -63,17 +62,49 @@ pub(crate) struct Anchor {
 pub(crate) const fn anchor(prec: usize, axis: usize) -> Anchor {
     let f = POW_I[prec];
     let (span, max, off) = if axis == 0 {
-        (180 * f, 90 * f, if prec == 5 { 65 * f } else if prec == 6 { 15 * f } else { 90 * f })
+        (
+            180 * f,
+            90 * f,
+            if prec == 5 {
+                65 * f
+            } else if prec == 6 {
+                15 * f
+            } else {
+                90 * f
+            },
+        )
     } else {
-        (360 * f, 180 * f, if prec == 5 { 140 * f } else if prec == 6 { 30 * f } else { 180 * f })
+        (
+            360 * f,
+            180 * f,
+            if prec == 5 {
+                140 * f
+            } else if prec == 6 {
+                30 * f
+            } else {
+                180 * f
+            },
+        )
     };
     let n = span + 1;
     let b = 63 - n.leading_zeros();
-    Anchor { n, b, t: (1i64 << (b + 1)) - n, off, max }
+    Anchor {
+        n,
+        b,
+        t: (1i64 << (b + 1)) - n,
+        off,
+        max,
+    }
 }
 
 pub(crate) const ANCHORS: [[Anchor; 2]; 8] = {
-    let mut t = [[Anchor { n: 0, b: 0, t: 0, off: 0, max: 0 }; 2]; 8];
+    let mut t = [[Anchor {
+        n: 0,
+        b: 0,
+        t: 0,
+        off: 0,
+        max: 0,
+    }; 2]; 8];
     let mut p = 0;
     while p < 8 {
         t[p] = [anchor(p, 0), anchor(p, 1)];

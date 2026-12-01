@@ -92,15 +92,24 @@ pub struct Position {
 impl Position {
     /// `[x, y]`.
     pub const fn xy(x: f64, y: f64) -> Self {
-        Position { values: [x, y, 0.0, 0.0], dim: Dim::Xy }
+        Position {
+            values: [x, y, 0.0, 0.0],
+            dim: Dim::Xy,
+        }
     }
     /// `[x, y, z]`.
     pub const fn xyz(x: f64, y: f64, z: f64) -> Self {
-        Position { values: [x, y, z, 0.0], dim: Dim::Xyz }
+        Position {
+            values: [x, y, z, 0.0],
+            dim: Dim::Xyz,
+        }
     }
     /// `[x, y, z, m]`.
     pub const fn xyzm(x: f64, y: f64, z: f64, m: f64) -> Self {
-        Position { values: [x, y, z, m], dim: Dim::Xyzm }
+        Position {
+            values: [x, y, z, m],
+            dim: Dim::Xyzm,
+        }
     }
     /// From 2, 3 or 4 values; `None` for any other length.
     pub fn from_slice(v: &[f64]) -> Option<Self> {
@@ -159,7 +168,10 @@ impl Coords {
     }
     /// An empty sequence with room for `n` positions.
     pub fn with_capacity(dim: Dim, n: usize) -> Self {
-        Coords { dim, data: Vec::with_capacity(n.saturating_mul(dim.size())) }
+        Coords {
+            dim,
+            data: Vec::with_capacity(n.saturating_mul(dim.size())),
+        }
     }
     /// Wraps a flat buffer. Fails with [`Error::DimensionMismatch`] if its
     /// length isn't a multiple of the dimension.
@@ -217,22 +229,34 @@ macro_rules! coords_from_arrays {
     ($n:literal, $dim:expr) => {
         impl From<Vec<[f64; $n]>> for Coords {
             fn from(v: Vec<[f64; $n]>) -> Self {
-                Coords { dim: $dim, data: v.into_iter().flatten().collect() }
+                Coords {
+                    dim: $dim,
+                    data: v.into_iter().flatten().collect(),
+                }
             }
         }
         impl From<&[[f64; $n]]> for Coords {
             fn from(v: &[[f64; $n]]) -> Self {
-                Coords { dim: $dim, data: v.iter().flatten().copied().collect() }
+                Coords {
+                    dim: $dim,
+                    data: v.iter().flatten().copied().collect(),
+                }
             }
         }
         impl<const K: usize> From<[[f64; $n]; K]> for Coords {
             fn from(v: [[f64; $n]; K]) -> Self {
-                Coords { dim: $dim, data: v.iter().flatten().copied().collect() }
+                Coords {
+                    dim: $dim,
+                    data: v.iter().flatten().copied().collect(),
+                }
             }
         }
         impl FromIterator<[f64; $n]> for Coords {
             fn from_iter<I: IntoIterator<Item = [f64; $n]>>(it: I) -> Self {
-                Coords { dim: $dim, data: it.into_iter().flatten().collect() }
+                Coords {
+                    dim: $dim,
+                    data: it.into_iter().flatten().collect(),
+                }
             }
         }
     };

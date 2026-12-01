@@ -45,7 +45,12 @@ impl<'a> RaggedRef<'a> {
     /// of offset arrays, or offsets that decrease or point past their data,
     /// and with [`Error::DimensionMismatch`] if `coords` isn't a whole number
     /// of positions.
-    pub fn new(geometry_type: GeometryType, dim: Dim, coords: &'a [f64], offsets: &'a [&'a [i64]]) -> Result<Self, Error> {
+    pub fn new(
+        geometry_type: GeometryType,
+        dim: Dim,
+        coords: &'a [f64],
+        offsets: &'a [&'a [i64]],
+    ) -> Result<Self, Error> {
         let levels = offset_levels(geometry_type).ok_or(Error::InvalidOffsets)?;
         if offsets.len() != levels {
             return Err(Error::InvalidOffsets);
@@ -63,8 +68,18 @@ impl<'a> RaggedRef<'a> {
             }
             below = o.len() as i64 - 1;
         }
-        let len = if levels == 0 { (coords.len() / dim.size()) as usize } else { below as usize };
-        Ok(RaggedRef { geometry_type, dim, coords, offsets, len })
+        let len = if levels == 0 {
+            coords.len() / dim.size()
+        } else {
+            below as usize
+        };
+        Ok(RaggedRef {
+            geometry_type,
+            dim,
+            coords,
+            offsets,
+            len,
+        })
     }
 
     /// The number of geometries.
@@ -104,7 +119,12 @@ impl RaggedArray {
     /// GeometryCollection, which has no ragged layout.
     pub fn new(geometry_type: GeometryType, dim: Dim) -> Result<Self, Error> {
         let levels = offset_levels(geometry_type).ok_or(Error::InvalidOffsets)?;
-        Ok(RaggedArray { geometry_type, dim, coords: Vec::new(), offsets: vec![vec![0]; levels] })
+        Ok(RaggedArray {
+            geometry_type,
+            dim,
+            coords: Vec::new(),
+            offsets: vec![vec![0]; levels],
+        })
     }
 
     /// Empties the buffers, keeping their memory.
