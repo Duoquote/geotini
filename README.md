@@ -1,0 +1,57 @@
+# geotini
+
+geotini turns a whole GeoJSON geometry into one short string you can put in a URL. A building footprint with holes, a multipolygon, a GPS track with elevation and timestamps, a collection of all of these: each becomes a plain base64url string, and decoding gives back exactly the coordinates you put in, rounded to the precision you picked.
+
+```
+{"type":"Polygon","coordinates":[[[14.42267,50.085635],[14.422729,50.085679],[14.42269,50.085718],[14.422664,50.085719],[14.422621,50.085681],[14.42267,50.085635]]]}
+
+U6-EgwypdYOSOLEubRTJXU
+```
+
+That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJSON, 22 characters of geotini. The string only uses `A-Z a-z 0-9 - _`, so it needs no escaping in a URL, a filename or a QR code.
+
+## Implementations
+
+| Language | Package | Install |
+|---|---|---|
+| JavaScript and TypeScript | [`@duoquote/geotini`](src/js) | `npm i @duoquote/geotini` or `deno add jsr:@duoquote/geotini` |
+
+The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps. Its README has the API.
+
+Other languages are planned. Each one lives in its own folder under `src/` and has to pass the same conformance vectors (below) before it's listed here.
+
+## How small
+
+I measured it on 125 sets of geometries that weren't used while designing the format: OpenStreetMap buildings, courtyards, streets, routes and points of interest from ten cities, Natural Earth countries, lakes, rivers and coastlines, and some synthetic city blocks and parcels, 53,814 geometries in all. Sizes are relative to minified GeoJSON at the same precision, and "gzip" and "brotli" compress each format the same way:
+
+| Format | Raw | gzip | brotli |
+|---|--:|--:|--:|
+| GeoJSON | 1.000 | 1.000 | 1.000 |
+| Google polylines, one per part, no structure | 0.200 | 0.497 | 0.743 |
+| TWKB, base64url text | 0.214 | 0.524 | 0.824 |
+| TWKB, binary bytes | 0.159 | 0.463 | 0.692 |
+| geotini | 0.153 | 0.428 | 0.679 |
+
+So geotini is about 6.5 times smaller than GeoJSON as plain text, and a bit smaller than TWKB even when TWKB stays binary. Compression closes most of the gap, though. If the data goes over HTTP with brotli anyway, geotini saves about a third against GeoJSON, not 85%. Where it really pays off is where nothing compresses the text: a URL, a query parameter, a QR code, a database column.
+
+Single lines, against Google's encoded polyline on 24,182 lines (GPS tracks, routes, building outlines): 0.615 of the size raw, 0.749 with gzip, 0.830 with brotli. A Point at precision 5 is 9 characters, where a Google polyline takes 10 and GeoJSON about 50.
+
+## When to use it
+
+Use it when a geometry has to live in text: share links that open a map at a drawn area, state in a URL, QR codes, a column in a table, a log line, a cache key. The same input and options give the same string in every implementation, so two programs that encode the same polygon produce the same link.
+
+Don't use it when the other side expects Google's encoded polyline. Routing engines, the Google Maps APIs, OSRM, Valhalla and most map tools read Google polylines and nothing else; for those, use [polytini](https://github.com/Duoquote/polytini), which I wrote for exactly that. geotini is its own format, and nothing outside this project reads it yet.
+
+It also isn't a replacement for vector tiles or FlatGeobuf when you have millions of features to serve. It encodes one geometry per string.
+
+## How it relates to polytini
+
+polytini encodes and decodes Google's polyline format: one line, no structure, a format everyone already reads. geotini came out of the question of what a format would look like if you didn't have to stay compatible with Google's. It keeps what works in polylines (decimal precision, deltas, URL-safe text) and adds geometry types, holes, multi-parts, Z and M, a better predictor for right-angled buildings and noisy GPS, and strict decoding with error codes. The rounding is the same as Google's, so geotini decodes to exactly the numbers polytini gives for the same points.
+
+## The format
+
+[SPEC.md](SPEC.md) describes the format completely, with worked examples bit by bit, and it's still a draft until the JavaScript package reaches 1.0. [vectors/](vectors) has the conformance suite every implementation must pass: about 5,000 cases of strings to encode, strings to decode and invalid strings with their error codes. [reimpl/](reimpl) is a decoder in Python that was written from the spec alone, and passes them.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
