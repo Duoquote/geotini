@@ -7,12 +7,14 @@
     "geometry",
     "encoding",
     "compression",
-    "polyline",
-    "encoded polyline",
     "polygon",
     "multipolygon",
+    "polyline",
+    "encoded polyline",
     "base64url",
     "url-safe",
+    "share link",
+    "qr code",
     "twkb",
     "gis",
     "geospatial",
@@ -48,7 +50,8 @@
   "types": "./types/index.d.ts",
   "files": [
     "src",
-    "types"
+    "types",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=22"
@@ -60,6 +63,9 @@
     "test": "node test/run.js",
     "test:bun": "bun test/run.js",
     "test:deno": "deno run -A test/run.js",
+    "size": "node scripts/size.js",
+    "check:deps": "node scripts/check-deps.js",
+    "test:types": "tsc -p test/types",
     "identity": "node scripts/identity.js"
   },
   "devDependencies": {

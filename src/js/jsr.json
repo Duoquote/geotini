@@ -1,0 +1,19 @@
+{
+  "name": "@duoquote/geotini",
+  "version": "0.1.0",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/geotini.js",
+    "./reference": "./src/reference.js"
+  },
+  "publish": {
+    "include": [
+      "src/**/*.js",
+      "types/**/*.d.ts",
+      "README.md",
+      "CHANGELOG.md",
+      "LICENSE",
+      "jsr.json"
+    ]
+  }
+}
