@@ -82,14 +82,32 @@ assert_eq!(back.coords, coords);
 
 ## Speed
 
-SPEED_TABLE
+These are from `cargo run --release --example speed` on an AMD Ryzen 7 5800X with Windows 11 and Rust 1.99, in nanoseconds per point, the median of 21 rounds. The JavaScript column is `benches/js_speed.mjs` on Node 25.2 with the same data, run right after. Other jobs were running on the machine at the time, so take them as rough.
+
+| Data | encode | JS encode | decode | JS decode | chars/point |
+|---|--:|--:|--:|--:|--:|
+| buildings (Polygon, 5 points) | 35.2 | 73.0 | 39.3 | 34.3 | 3.13 |
+| parcels (Polygon with 2 holes) | 48.0 | 65.7 | 14.5 | 13.2 | 2.19 |
+| MultiPolygon (20 x 31 points) | 27.9 | 32.8 | 13.4 | 10.7 | 2.52 |
+| tracks (LineString, 1000 points) | 25.7 | 28.0 | 9.8 | 9.7 | 1.55 |
+| tracks with Z (1000 points) | 179.2 | 1435.8 | 26.8 | 106.6 | 4.66 |
+
+Decoding into a `Geometry` is about as fast as the JavaScript decoder, and slower for small polygons, because every ring is its own `Vec`. The flat API skips that: `decode_ragged` takes 25.5 ns per point on the buildings, and `encode_ragged` 41.9. `Favor::Size` encodes in 97 to 186 ns per point here, against 123 to 1410 in JavaScript.
+
+For single lines, against the [`polyline`](https://crates.io/crates/polyline) crate at precision 5:
+
+| Lines | encode_line | polyline encode | decode_line_into | polyline decode | chars/point (polyline) |
+|---|--:|--:|--:|--:|--:|
+| 2000 x 10 points | 50.4 | 30.0 | 14.3 | 18.0 | 2.52 (3.09) |
+| 200 x 100 points | 45.7 | 11.5 | 10.2 | 8.5 | 1.64 (2.44) |
+| 20 x 1000 points | 18.8 | 9.9 | 9.6 | 6.8 | 1.54 (2.37) |
+| 4 x 10000 points | 19.4 | 8.7 | 10.0 | 4.6 | 1.50 (2.34) |
+
+polyline is faster, because it writes each number on its own. geotini spends that time picking a predictor and the Rice parameters for each block, and its strings come out 18 to 36% shorter.
 
 ## Tests
 
 Besides unit and property tests (proptest), the suite runs every case in [`vectors/`](https://github.com/duoquote/geotini/tree/main/vectors): 1,721 strings the encoders must write byte for byte, 1,653 strings with the exact doubles they decode to, and 1,665 strings with the code they must be refused with. `tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`): it encodes random geometries and lines with both this crate and `src/js`, compares the strings, and decodes valid and damaged strings with both, comparing numbers and error codes against the JavaScript reference decoder. CI runs it on 100,000 cases. `fuzz/` has cargo-fuzz targets for the decoder, the encoder and the flat-buffer API.
-
-One difference from SPEC.md is on purpose. The JavaScript encoder computes the ortho predictor's `cos2Int` with a 32-bit wrap the spec doesn't have, and this crate copies it, because the encoders have to write the same strings. It only shows at precision 0, for a ring that starts between about 755 million and 1.5 billion degrees from the equator. Those strings don't decode back to the same points, here or in the JavaScript reference decoder. The decoder follows the spec.
-
 ## License
 
 MIT
