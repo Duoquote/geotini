@@ -1057,10 +1057,37 @@ def decode(s):
     if not isinstance(s, str):
         raise TypeError('Expected a str, got %s' % type(s).__name__)
     try:
+        if len(s) <= 11 and 'A' <= s[:1] <= 'H':
+            return _point(s)
         return fast_decode(s, False)
     except Exception:
         # _ref.py decides: wide strings, Z and M, and the code of a refusal.
         return _ref_decode(s, False)
+
+
+def _point(s):
+    """A Point at precision 5 or 6 with the short header: first character A to H."""
+    n = len(s)
+    raw = s.encode('ascii')
+    if raw.translate(None, _ALPHABET_BYTES):
+        _bail()
+    data = binascii.a2b_base64(raw.translate(_TO_STD) + _PADS[n & 3])
+    B = int.from_bytes(data, 'big')
+    S = (len(data) << 3) - 64
+    w = B >> S
+    end = 6 * n
+    if not (w >> 59) & 1:
+        p = 5
+        coordinates = []
+    else:
+        prec = 5 + ((w >> 60) & 1)
+        lat, lng, p = _anchor(B, S, 5, prec)
+        f = _POW[prec]
+        coordinates = [lng / f, lat / f]
+    left = end - p
+    if left < 0 or left > 5 or (left and (B >> (S + 64 - p - left)) & ((1 << left) - 1)):
+        _bail()
+    return {'type': 'Point', 'coordinates': coordinates}
 
 
 def decode_line(s):
