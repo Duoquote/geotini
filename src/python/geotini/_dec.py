@@ -477,20 +477,31 @@ def _ema(d, p, out, m, geo):
             base = d.base
         cnt = m - o if m - o < 16 else 16
         k, p = _param(B, S, p, k, -2)
-        # The path's first step sets the average; take it in the general loop.
-        j = 1 if o == 1 else 0
+        first = o == 1
         o += cnt
-        if j == 0 and 0 <= k <= _UZK:
+        j = 0
+        if 0 <= k <= _UZK:
             tk = _TK[k] or _k_table(k)
             mk = (1 << k) - 1
             m2k = (1 << (k + k)) - 1
             e = S + 64
             s53 = S + 53
+            if first:
+                # The path's first step starts the average at itself.
+                z1, z2, p = _pair_at(B, S, p, k, k)
+                x = (z1 >> 1) ^ -(z1 & 1)
+                y = (z2 >> 1) ^ -(z2 & 1)
+                va = x
+                vb = y
+                lat = ((lat + x + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                lng = ((lng + y + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+                ap([lng / f, lat / f] if geo else [lat / f, lng / f])
+                j = 1
             # The same bound as in _paired: ema moves less than d2.
             if (-2012000000 < lat < 2012000000 and -2012000000 < lng < 2012000000
                     and -8388608 < va < 8388608 and -8388608 < vb < 8388608):
                 if geo:
-                    for j in range(cnt):
+                    for j in range(j, cnt):
                         t = tk[(B >> (s53 - p)) & 2047]
                         if t is None:
                             z1, z2, p = _pair_slow(B, S, p, k, k)
@@ -519,7 +530,7 @@ def _ema(d, p, out, m, geo):
                     else:
                         continue
                 else:
-                    for j in range(cnt):
+                    for j in range(j, cnt):
                         t = tk[(B >> (s53 - p)) & 2047]
                         if t is None:
                             z1, z2, p = _pair_slow(B, S, p, k, k)

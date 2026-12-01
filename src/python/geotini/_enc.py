@@ -1011,7 +1011,10 @@ class _Enc(object):
         for t in range(first, last):
             if pm[t] > 1:
                 total += pm[t] - 1
-            if pc[t] and pm[t] >= 4 and (exact or (pm[t] <= 64 and self.ortho_hope(qa, qb, ps[t], pm[t], prec))):
+            # JavaScript tests every ring; orthoHope has no side effects, so
+            # once one ring passes, the others can't change the answer.
+            if (not has_closed4 and pc[t] and pm[t] >= 4
+                    and (exact or (pm[t] <= 64 and self.ortho_hope(qa, qb, ps[t], pm[t], prec)))):
                 has_closed4 = True
         if total == 0:
             return 0
