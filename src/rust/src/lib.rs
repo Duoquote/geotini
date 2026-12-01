@@ -128,6 +128,36 @@ impl Options {
     }
 }
 
+/// What a string's header says, from [`Decoder::peek`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Info {
+    /// The geometry type.
+    pub geometry_type: GeometryType,
+    /// How many values each position has.
+    pub dim: Dim,
+    /// Decimals of longitude and latitude.
+    pub precision: u8,
+    /// Decimals of Z, if the positions have Z.
+    pub z_precision: Option<u8>,
+    /// Decimals of M, if the positions have M.
+    pub m_precision: Option<u8>,
+    /// Whether the string ends with a CRC-32C.
+    pub checksum: bool,
+}
+
+impl Info {
+    /// Options that encode with the same precisions and checksum.
+    pub fn options(&self) -> Options {
+        Options {
+            precision: self.precision,
+            z_precision: self.z_precision,
+            m_precision: self.m_precision,
+            checksum: self.checksum,
+            favor: Favor::Default,
+        }
+    }
+}
+
 static NO_GEOMETRY: Geometry = Geometry::Point(None);
 
 /// An encoder that keeps its buffers between calls. The free functions use
@@ -288,9 +318,10 @@ impl Decoder {
         r
     }
 
-    /// The type and dimension a string holds, from its header alone. The
-    /// rest of the string isn't checked.
-    pub fn peek(&mut self, s: &str) -> Result<(GeometryType, Dim), Error> {
+    /// What a string holds, from its header alone: type, dimension and
+    /// precisions. The header and the checksum are checked, the rest of the
+    /// string isn't.
+    pub fn peek(&mut self, s: &str) -> Result<Info, Error> {
         decode::peek_header(s.as_bytes(), &mut self.buf)
     }
 
@@ -462,7 +493,8 @@ pub fn encode_ragged(array: &RaggedRef<'_>, options: &Options) -> Result<(String
 }
 
 /// Decodes many strings into one ragged array of `geometry_type` and `dim`.
-/// [`Decoder::peek`] tells the type and dimension of a string cheaply.
+/// [`Decoder::peek`] tells the type and dimension of a string without
+/// decoding it.
 pub fn decode_ragged<S: AsRef<str>>(
     strings: &[S],
     geometry_type: GeometryType,

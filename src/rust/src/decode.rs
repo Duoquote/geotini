@@ -23,6 +23,10 @@ pub(crate) enum Kind {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Header {
     pub ty: u32,
+    pub prec: u8,
+    pub zp: Option<u8>,
+    pub mp: Option<u8>,
+    pub checksum: bool,
 }
 
 pub(crate) struct Dec<'a> {
@@ -1088,15 +1092,24 @@ pub(crate) fn start<'b>(s: &[u8], buf: &'b mut Vec<u8>, line: bool) -> Result<(D
         d.end = body * 6;
     }
     let nx = (opts >> 3 & 1) as usize + (opts >> 2 & 1) as usize;
+    let mut xp = [None; 2];
     for i in 0..nx {
-        d.xf[i] = POW[d.read(4) as usize];
+        let p = d.read(4) as usize;
+        xp[i] = Some(p as u8);
+        d.xf[i] = POW[p];
         d.xpred[i] = d.bit();
     }
     d.nx = nx;
     d.prec = prec;
     d.f = POW[prec];
     d.k1 = KI[prec];
-    let header = Header { ty };
+    let header = Header {
+        ty,
+        prec: prec as u8,
+        zp: xp[0],
+        mp: xp[1],
+        checksum: opts & 2 != 0,
+    };
     Ok((d, header))
 }
 
@@ -1118,9 +1131,18 @@ pub(crate) fn decode_line(s: &[u8], buf: &mut Vec<u8>, out: &mut Vec<f64>) -> Re
     Ok((n, d.dim()))
 }
 
-/// Reads only the header: the type and dimension of a string.
-pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>) -> Result<(GeometryType, Dim), Error> {
+/// Reads only the header.
+pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>) -> Result<crate::Info, Error> {
     let (d, h) = start(s, buf, false)?;
-    let ty = GeometryType::from_code(h.ty).ok_or(Error::UnsupportedVersion)?;
-    Ok((ty, d.dim()))
+    if d.pos > d.end {
+        return Err(Error::Truncated);
+    }
+    Ok(crate::Info {
+        geometry_type: GeometryType::from_code(h.ty).ok_or(Error::UnsupportedVersion)?,
+        dim: d.dim(),
+        precision: h.prec,
+        z_precision: h.zp,
+        m_precision: h.mp,
+        checksum: h.checksum,
+    })
 }
