@@ -1,0 +1,126 @@
+// Every geometry type, the empties, Z and M, the checksum, nesting, and the
+// six predictor modes at block boundaries.
+import { test, exact, throws } from './lib.js';
+import * as Fast from '../src/geotini.js';
+import * as Ref from '../src/reference.js';
+import { corpus } from './corpus.js';
+import * as Polytini from '@duoquote/polytini';
+
+test('all six modes at block-boundary lengths, open and closed, through decode and decodeLine', () => {
+  for (const m of [1, 2, 3, 4, 5, 6, 15, 16, 17, 18, 19, 32, 33, 34, 35, 50]) {
+    for (const closed of [false, true]) {
+      if (closed && m < 2) continue;
+      const pts = [];
+      let lat = 51.5, lng = -0.1;
+      for (let i = 0; i < m; i++) {
+        pts.push([Number(lng.toFixed(6)), Number(lat.toFixed(6))]);
+        if (i % 5 === 0) lng += 0.0004;
+        else if (i % 5 === 1) lat += 0.0003;
+        else if (i % 5 === 3) lng -= 0.0002;
+        else if (i % 5 === 4) lat -= 0.0001; // i % 5 === 2 repeats a point
+      }
+      if (closed) pts.push(pts[0].slice());
+      const geom = { type: 'LineString', coordinates: pts }, ll = pts.map(([x, y]) => [y, x]);
+      for (let mode = 0; mode <= 5; mode++) {
+        const s = Ref.encode(geom, { precision: 6, mode });
+        exact(Fast.decode(s), geom, `Fast m=${m} closed=${closed} mode=${mode}`);
+        exact(Ref.decode(s), geom, `Ref m=${m} closed=${closed} mode=${mode}`);
+        exact(Fast.decodeLine(s), ll, `Fast.decodeLine m=${m} closed=${closed} mode=${mode}`);
+      }
+    }
+  }
+});
+
+test('all-zero and sparse blocks over several blocks', () => {
+  const g = { type: 'LineString', coordinates: Array.from({ length: 60 }, (_, i) => [10 + (i === 20 || i === 45 ? 0.00001 : 0), 50]) };
+  for (const mode of [0, 1, 4]) exact(Fast.decode(Ref.encode(g, { precision: 5, mode })), g, `mode=${mode}`);
+  const s = Fast.encode(g, 5);
+  exact(Ref.decode(s), g, 'Ref(Fast)');
+  exact(Fast.decode(s), g, 'Fast(Fast)');
+});
+
+test('all seven types and the empties at precisions 0 to 12, with and without the checksum', () => {
+  const geoms = [
+    { type: 'Point', coordinates: [] },
+    { type: 'Point', coordinates: [14.41866, 50.0891] },
+    { type: 'MultiPoint', coordinates: [] },
+    { type: 'MultiPoint', coordinates: [[0, 0], [10, 20], [-10, -20], [10, 20]] },
+    { type: 'LineString', coordinates: [] },
+    { type: 'LineString', coordinates: [[1, 2]] },
+    { type: 'MultiLineString', coordinates: [] },
+    { type: 'MultiLineString', coordinates: [[], [[0, 0], [1, 1]], [[1, 1], [2, 2], [2, 3]], [[5, 5]]] },
+    { type: 'Polygon', coordinates: [] },
+    { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] },
+    { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1]]] },
+    { type: 'MultiPolygon', coordinates: [] },
+    { type: 'MultiPolygon', coordinates: [[], [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]], [[0.5, 0.5], [1, 0.5], [1, 1], [0.5, 0.5]]]] },
+    { type: 'GeometryCollection', geometries: [] },
+    { type: 'GeometryCollection', geometries: [
+      { type: 'Point', coordinates: [] },
+      { type: 'Point', coordinates: [13.4, 52.5] },
+      { type: 'Polygon', coordinates: [[[13.4, 52.5], [13.401, 52.5], [13.401, 52.501], [13.4, 52.501], [13.4, 52.5]]] },
+      { type: 'GeometryCollection', geometries: [{ type: 'MultiPoint', coordinates: [[13.4, 52.5], [13.41, 52.51]] }] },
+    ] },
+  ];
+  for (const g of geoms) {
+    for (const p of [0, 3, 5, 6, 7, 8, 12]) {
+      for (const checksum of [false, true]) {
+        const sf = Fast.encode(g, { precision: p, checksum }), sr = Ref.encode(g, { precision: p, checksum });
+        const w = p >= 5 ? g : Ref.decode(sr);
+        exact(Fast.decode(sf), w, `Fast ${g.type} p=${p} crc=${checksum}`);
+        exact(Ref.decode(sf), w, `Ref(Fast) ${g.type} p=${p} crc=${checksum}`);
+        exact(Fast.decode(sr), w, `Fast(Ref) ${g.type} p=${p} crc=${checksum}`);
+      }
+    }
+  }
+});
+
+test('Z and M, on split modes too', () => {
+  const g3 = { type: 'Polygon', coordinates: [[[13.4, 52.5, 34.5], [13.401, 52.5, 34.5], [13.401, 52.501, 35.2], [13.4, 52.501, 35.2], [13.4, 52.5, 34.5]]] };
+  for (let mode = 0; mode <= 5; mode++) {
+    const s = Ref.encode(g3, { precision: 6, zPrecision: 1, mode });
+    exact(Fast.decode(s), g3, `3D mode=${mode}`);
+    exact(Ref.decode(s), g3, `3D Ref mode=${mode}`);
+  }
+  const g4 = { type: 'LineString', coordinates: Array.from({ length: 40 }, (_, i) => [Number((13.4 + i * 0.0001).toFixed(6)), Number((52.5 + i * 0.00005).toFixed(6)), Number((100 + i * 0.5).toFixed(1)), 1700000000 + i]) };
+  for (const checksum of [false, true]) {
+    const s = Fast.encode(g4, { precision: 6, zPrecision: 1, mPrecision: 0, checksum });
+    exact(Fast.decode(s), g4, `4D crc=${checksum}`);
+    exact(Ref.decode(s), g4, `4D Ref crc=${checksum}`);
+  }
+});
+
+test('collections nest 32 deep and no deeper', () => {
+  let deep = { type: 'Point', coordinates: [0, 0] };
+  for (let i = 0; i < 32; i++) deep = { type: 'GeometryCollection', geometries: [deep] };
+  const s = Fast.encode(deep, 5);
+  exact(Fast.decode(s), deep, 'Fast');
+  exact(Ref.decode(s), deep, 'Ref');
+  const deeper = { type: 'GeometryCollection', geometries: [deep] };
+  throws(() => Fast.encode(deeper, 5), (e) => e instanceof RangeError, 'Fast');
+  throws(() => Ref.encode(deeper, 5), (e) => e instanceof RangeError, 'Ref');
+});
+
+// The input rounded the way polytini rounds, one path at a time.
+const rounded = (g, p) => {
+  const path = (c) => Polytini.decode(Polytini.encode(c.map(([x, y]) => [y, x]), p), p).map(([y, x]) => [x, y]);
+  const walk = (c, depth) => (depth === 0 ? path(c) : c.map((x) => walk(x, depth - 1)));
+  const depth = { MultiPoint: 0, LineString: 0, MultiLineString: 1, Polygon: 1, MultiPolygon: 2 };
+  if (g.type === 'GeometryCollection') return { type: g.type, geometries: g.geometries.map((x) => rounded(x, p)) };
+  if (g.type === 'Point') return { type: g.type, coordinates: g.coordinates.length ? path([g.coordinates])[0] : [] };
+  return { type: g.type, coordinates: walk(g.coordinates, depth[g.type]) };
+};
+
+test('the synthetic corpus: the input rounded like polytini, on both decoders, every favor setting, with and without the checksum', () => {
+  for (const { name, precision, options, dims, geometry } of corpus()) {
+    const w = dims === 2 && name !== 'wide' ? rounded(geometry, precision) : null;
+    for (const favor of [undefined, 'size', 'speed']) {
+      for (const checksum of [false, true]) {
+        const o = typeof options === 'number' ? { precision: options, favor, checksum } : { ...options, favor, checksum };
+        const s = Fast.encode(geometry, o), back = Fast.decode(s);
+        exact(back, Ref.decode(s), `${name} ${JSON.stringify(o)}`);
+        if (w) exact(back, w, `${name} against polytini ${JSON.stringify(o)}`);
+      }
+    }
+  }
+});

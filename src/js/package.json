@@ -24,11 +24,11 @@
   ],
   "license": "MIT",
   "author": "Güven Değirmenci",
-  "homepage": "https://github.com/Duoquote/geotini/tree/main/js#readme",
+  "homepage": "https://github.com/Duoquote/geotini/tree/main/src/js#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Duoquote/geotini.git",
-    "directory": "js"
+    "directory": "src/js"
   },
   "bugs": "https://github.com/Duoquote/geotini/issues",
   "type": "module",
@@ -59,7 +59,8 @@
   "scripts": {
     "test": "node test/run.js",
     "test:bun": "bun test/run.js",
-    "test:deno": "deno run -A test/run.js"
+    "test:deno": "deno run -A test/run.js",
+    "identity": "node scripts/identity.js"
   },
   "devDependencies": {
     "@duoquote/polytini": "^0.1.13",
