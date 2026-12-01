@@ -1,6 +1,7 @@
 package geotini
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"math/bits"
@@ -698,9 +699,31 @@ func (e *encoder) putBlock(o1, o2, cnt, k1, k2 int) {
 			w.putSingle(uint64(z[o1+j]), k1)
 		}
 	default:
+		// The common pair, both classes below 6 and at most 32 bits, goes
+		// straight into a local copy of the writer's state.
+		acc, n, buf := w.acc, w.n, w.buf
+		uk1, uk2 := uint(k1)&31, uint(k2)&31
+		m1, m2 := uint32(1)<<uk1-1, uint32(1)<<uk2-1
 		for j := 0; j < cnt; j++ {
-			w.putPair(uint64(z[o1+j]), uint64(z[o2+j]), k1, k2)
+			z1, z2 := z[o1+j], z[o2+j]
+			q1, q2 := z1>>uk1, z2>>uk2
+			if q1 < 6 && q2 < 6 {
+				if nb := uint(q1+q2+2) + uk1 + uk2; nb <= 32 {
+					v := uint64(1<<(q2+1)|1)<<(uk1+uk2) | uint64(z1&m1)<<uk2 | uint64(z2&m2)
+					acc = acc<<(nb&63) | v
+					n += nb
+					if n >= 32 {
+						n -= 32
+						buf = binary.BigEndian.AppendUint32(buf, uint32(acc>>(n&63)))
+					}
+					continue
+				}
+			}
+			w.acc, w.n, w.buf = acc, n, buf
+			w.putPair(uint64(z1), uint64(z2), k1, k2)
+			acc, n, buf = w.acc, w.n, w.buf
 		}
+		w.acc, w.n, w.buf = acc, n, buf
 	}
 }
 

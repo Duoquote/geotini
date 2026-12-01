@@ -1,6 +1,7 @@
 package geotini
 
 import (
+	"encoding/binary"
 	"math"
 	"math/bits"
 )
@@ -19,15 +20,12 @@ func (w *bitWriter) reset() {
 
 // put writes the low n bits of v, n from 0 to 32.
 func (w *bitWriter) put(n int, v uint64) {
-	if n <= 0 {
-		return
-	}
-	w.acc = w.acc<<uint(n) | v&(1<<uint(n)-1)
-	w.n += uint(n)
+	m := uint(n) & 63
+	w.acc = w.acc<<m | v&(1<<m-1)
+	w.n += m
 	if w.n >= 32 {
 		w.n -= 32
-		x := uint32(w.acc >> w.n)
-		w.buf = append(w.buf, byte(x>>24), byte(x>>16), byte(x>>8), byte(x))
+		w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(w.acc>>(w.n&63)))
 	}
 }
 
@@ -172,9 +170,9 @@ func (w *bitWriter) putPair(z1, z2 uint64, k1, k2 int) {
 	q1, q2 := z1>>uint(k1), z2>>uint(k2)
 	if q1 < 6 && q2 < 6 {
 		n := int(q1+q2) + 2 + k1 + k2
-		if n <= 32 {
+		if n <= 56 {
 			v := (uint64(1)<<(q2+1)|1)<<uint(k1+k2) | (z1&(1<<uint(k1)-1))<<uint(k2) | z2&(1<<uint(k2)-1)
-			w.put(n, v)
+			w.putBig(n, v)
 			return
 		}
 	}
@@ -202,7 +200,7 @@ func (w *bitWriter) text(dst []byte) []byte {
 	total := len(w.buf)*8 + int(w.n)
 	chars := (total + 5) / 6
 	if w.n > 0 {
-		x := uint32(w.acc << (32 - w.n))
+		x := uint32(w.acc << ((32 - w.n) & 63))
 		for i := uint(0); i < w.n; i += 8 {
 			w.buf = append(w.buf, byte(x>>24))
 			x <<= 8

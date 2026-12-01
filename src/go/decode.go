@@ -37,6 +37,8 @@ type decoder struct {
 	lngIdx  int
 	store   []byte
 	flat    []float64
+	slab    []float64  // backing values for the geometry being decoded
+	pslab   []Position // backing positions for it
 }
 
 var decoderPool = sync.Pool{New: func() any { return new(decoder) }}
@@ -50,7 +52,7 @@ func putDecoder(d *decoder) {
 	if cap(d.flat) > keepBytes/8 {
 		d.flat = nil
 	}
-	d.r.buf = nil
+	d.r.buf, d.slab, d.pslab = nil, nil, nil
 	decoderPool.Put(d)
 }
 
@@ -386,9 +388,12 @@ func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 	}
 	size := total * d.stride
 	var flat []float64
-	if cap(dst) >= size {
+	switch {
+	case dst == nil:
+		flat = d.carveFloats(size)
+	case cap(dst) >= size:
 		flat = dst[:size]
-	} else {
+	default:
 		flat = make([]float64, size)
 	}
 	if c := d.position(); c != 0 {
@@ -477,20 +482,23 @@ func (d *decoder) paired(mode int, flat []float64, m int) Code {
 		for j := 0; j < cnt; j++ {
 			var z1, z2 uint32
 			if k >= 0 {
+				// Shift counts are masked so Go needs no check for counts
+				// of 64 or more; (w>>1)>>(63-k) is w>>(64-k), and 0 for k = 0.
 				p := r.pos
-				w := binary.BigEndian.Uint64(buf[p>>3:]) << uint(p&7)
+				w := binary.BigEndian.Uint64(buf[p>>3:]) << (uint(p) & 7)
 				c1 := bits.LeadingZeros64(w)
 				fast := false
 				if c1 < 6 {
-					w <<= uint(c1 + 1)
+					w <<= uint(c1+1) & 63
 					c2 := bits.LeadingZeros64(w)
 					if c2 < 6 {
 						nb := c1 + c2 + 2 + 2*k
 						if nb <= 57 && p+nb <= end {
-							w <<= uint(c2 + 1)
-							z1 = uint32(c1)<<uint(k) | uint32(w>>uint(64-k))
-							w <<= uint(k)
-							z2 = uint32(c2)<<uint(k) | uint32(w>>uint(64-k))
+							w <<= uint(c2+1) & 63
+							kk, sh := uint(k)&31, uint(63-k)&63
+							z1 = uint32(c1)<<kk | uint32((w>>1)>>sh)
+							w <<= kk
+							z2 = uint32(c2)<<kk | uint32((w>>1)>>sh)
 							r.pos = p + nb
 							fast = true
 						}
@@ -837,10 +845,40 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
 
 func positions(flat []float64, total, s int) []Position {
 	ps := make([]Position, total)
+	fill(ps, flat, s)
+	return ps
+}
+
+func fill(ps []Position, flat []float64, s int) {
 	for i := range ps {
 		ps[i] = Position(flat[i*s : i*s+s : i*s+s])
 	}
-	return ps
+}
+
+// slabSize is how much to allocate when a geometry needs n more values:
+// n, or a guess at the rest of the string at one point per 12 bits, so a
+// geometry of many small paths takes a few allocations instead of two per
+// path. The slabs belong to the returned geometry, never to the pool.
+func (d *decoder) slabSize(n, per int) int {
+	return max(n, min((d.r.end-d.r.pos)/12*per, 1<<16))
+}
+
+func (d *decoder) carveFloats(n int) []float64 {
+	if len(d.slab) < n {
+		d.slab = make([]float64, d.slabSize(n, d.stride))
+	}
+	f := d.slab[:n:n]
+	d.slab = d.slab[n:]
+	return f
+}
+
+func (d *decoder) carvePositions(n int) []Position {
+	if len(d.pslab) < n {
+		d.pslab = make([]Position, d.slabSize(n, 1))
+	}
+	p := d.pslab[:n:n]
+	d.pslab = d.pslab[n:]
+	return p
 }
 
 func (d *decoder) geoPath(mode, kind int) ([]Position, Code) {
@@ -848,7 +886,9 @@ func (d *decoder) geoPath(mode, kind int) ([]Position, Code) {
 	if c != 0 {
 		return nil, c
 	}
-	return positions(flat, total, d.stride), 0
+	ps := d.carvePositions(total)
+	fill(ps, flat, d.stride)
+	return ps, 0
 }
 
 func (d *decoder) polygon(mode int) ([][]Position, Code) {
@@ -889,7 +929,7 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 		if c := d.position(); c != 0 {
 			return nil, c
 		}
-		p := make(Position, d.stride)
+		p := Position(d.carveFloats(d.stride))
 		d.putPoint(p, 0)
 		return Point{Coordinates: p}, 0
 	case 6:
@@ -979,6 +1019,7 @@ func Decode(s string) (Geometry, error) {
 }
 
 func (d *decoder) decode(s string) (Geometry, Code) {
+	d.slab, d.pslab = nil, nil
 	t, c := d.header(s, false)
 	if c != 0 {
 		return nil, c
@@ -1008,12 +1049,12 @@ func (d *decoder) line(s string) (int, Code) {
 	if d.wide && (mode == 2 || mode == 3 || mode == 5) {
 		return 0, CodeBadMode
 	}
+	if d.flat == nil {
+		d.flat = make([]float64, 0, 64)
+	}
 	flat, total, c := d.path(mode, kindLine, d.flat[:0])
 	if c != 0 {
 		return 0, c
-	}
-	if cap(flat) > cap(d.flat) {
-		d.flat = flat
 	}
 	d.flat = flat
 	if c := d.r.finish(); c != 0 {

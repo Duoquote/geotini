@@ -185,15 +185,15 @@ func (r *reader) pair(k1, k2, maxBits int) (uint64, uint64, Code) {
 		w := r.peek()
 		c1 := bits.LeadingZeros64(w)
 		if c1 < 6 {
-			w <<= uint(c1 + 1)
+			w <<= uint(c1+1) & 63
 			c2 := bits.LeadingZeros64(w)
 			if c2 < 6 {
 				n := c1 + c2 + 2 + k1 + k2
 				if n <= 57 && r.pos+n <= r.end {
-					w <<= uint(c2 + 1)
-					z1 := uint64(c1)<<uint(k1) | w>>uint(64-k1)
-					w <<= uint(k1)
-					z2 := uint64(c2)<<uint(k2) | w>>uint(64-k2)
+					w <<= uint(c2+1) & 63
+					z1 := uint64(c1)<<(uint(k1)&63) | (w>>1)>>(uint(63-k1)&63)
+					w <<= uint(k1) & 63
+					z2 := uint64(c2)<<(uint(k2)&63) | (w>>1)>>(uint(63-k2)&63)
 					r.pos += n
 					return z1, z2, 0
 				}
