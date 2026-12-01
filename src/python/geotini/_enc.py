@@ -2504,11 +2504,10 @@ def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=F
 def encode_line(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
     """Encode [[lat, lng], ...] points, polyline order, as a geotini LineString.
 
-    The options are the ones of encode(). Like encodeLine in JavaScript, it
-    writes Z and M values at precision: z_precision and m_precision are
-    checked but not used, so the strings match the JavaScript encoder's.
+    Points may have a third (z) and fourth (m) value. The options are the
+    ones of encode(), z_precision and m_precision included.
     """
-    prec, _, _ = _options(precision, z_precision, m_precision, favor)
+    prec, zp, mp = _options(precision, z_precision, m_precision, favor)
     checksum = bool(checksum)
     e = _take()
     try:
@@ -2537,6 +2536,6 @@ def encode_line(points, precision=5, z_precision=None, m_precision=None, checksu
                 raise TypeError('Invalid point: %r' % (p,))
             coordinates.append([p[1], p[0]] + list(p[2:]))
         e.reset()
-        return slow_encode(e, {'type': 'LineString', 'coordinates': coordinates}, prec, prec, prec, checksum)
+        return slow_encode(e, {'type': 'LineString', 'coordinates': coordinates}, prec, zp, mp, checksum)
     finally:
         _give(e)
