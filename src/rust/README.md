@@ -88,7 +88,7 @@ SPEED_TABLE
 
 Besides unit and property tests (proptest), the suite runs every case in [`vectors/`](https://github.com/duoquote/geotini/tree/main/vectors): 1,721 strings the encoders must write byte for byte, 1,653 strings with the exact doubles they decode to, and 1,665 strings with the code they must be refused with. `tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`): it encodes random geometries and lines with both this crate and `src/js`, compares the strings, and decodes valid and damaged strings with both, comparing numbers and error codes against the JavaScript reference decoder. CI runs it on 100,000 cases. `fuzz/` has cargo-fuzz targets for the decoder, the encoder and the flat-buffer API.
 
-One difference from SPEC.md is on purpose. The JavaScript encoder computes the ortho predictor's `cos2Int` with a 32-bit wrap the spec doesn't have, and this crate copies it, because the encoders have to write the same strings. It only matters for a polygon ring that starts more than 750 million units from the equator at precision 0, so 750 million degrees: those strings don't decode back to the same points. The decoder follows the spec.
+One difference from SPEC.md is on purpose. The JavaScript encoder computes the ortho predictor's `cos2Int` with a 32-bit wrap the spec doesn't have, and this crate copies it, because the encoders have to write the same strings. It only shows at precision 0, for a ring that starts between about 755 million and 1.5 billion degrees from the equator. Those strings don't decode back to the same points, here or in the JavaScript reference decoder. The decoder follows the spec.
 
 ## License
 

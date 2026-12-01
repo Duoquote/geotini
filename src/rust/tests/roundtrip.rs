@@ -305,6 +305,21 @@ fn precision_0_far_rings() {
     assert_eq!(diverged, vec![7.6e8, 1.0e9, 1.4e9]);
 }
 
+/// A binding can move encoders and decoders to other threads and share
+/// borrowed arrays, for example while Python's GIL is released.
+#[test]
+fn types_are_send_and_sync() {
+    fn send<T: Send>() {}
+    fn sync<T: Sync>() {}
+    send::<Encoder>();
+    send::<Decoder>();
+    send::<Geometry>();
+    send::<RaggedArray>();
+    sync::<Geometry>();
+    sync::<RaggedRef<'static>>();
+    sync::<Error>();
+}
+
 /// Found by fuzzing: an empty LineString whose header declares Z decodes to
 /// an empty sequence that equals the one without Z, and re-encodes as one.
 #[test]

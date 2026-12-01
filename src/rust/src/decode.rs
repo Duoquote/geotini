@@ -79,6 +79,27 @@ fn peek_tail(buf: &[u8], pos: usize) -> u64 {
     u64::from_be_bytes(b) << (pos & 7)
 }
 
+/// Like [`pair_fast`] with `k1 = k2 = k`, for a bit buffer whose top `have`
+/// bits are valid: None unless the whole pair lies within them.
+#[inline(always)]
+fn pair_have(bits: u64, k: u32, have: u32) -> Option<(u32, u32, u32)> {
+    let c1 = bits.leading_zeros();
+    if c1 >= 6 {
+        return None;
+    }
+    let c2 = (bits << (c1 + 1)).leading_zeros();
+    let used = c1 + c2 + 2 + 2 * k;
+    if c2 >= 6 || used > have {
+        return None;
+    }
+    let rest = bits << (c1 + c2 + 2);
+    Some((
+        (c1 << k) | take(rest, k) as u32,
+        (c2 << k) | take(rest << k, k) as u32,
+        used,
+    ))
+}
+
 /// A Rice-T6 pair with maxBits 32 whose classes are both below 6 and whose
 /// fields fit the same 64-bit load: (z1, z2, bits used). None otherwise,
 /// for the general reader.
@@ -483,18 +504,28 @@ impl<'a> Dec<'a> {
             k1 = k.max(0);
             if k >= 0 {
                 let k = k as u32;
-                // The hot loop: the bit position lives in a register, and the
-                // slow path syncs it with `self`.
+                // The hot loop. The next bits wait in a 64-bit buffer that's
+                // refilled every few points, so the chain from one point to
+                // the next is two bit scans and a shift, not a load. The
+                // position lives in a register; the slow path syncs it.
                 let buf = self.buf;
                 let mut pos = self.pos;
+                let (mut bits, mut have) = (0u64, 0u32);
                 for j in 0..cnt {
-                    let (z1, z2) = if let Some((z1, z2, used)) = pair_fast(peek_at(buf, pos), k, k) {
+                    if have < 32 {
+                        bits = peek_at(buf, pos);
+                        have = 64 - (pos & 7) as u32;
+                    }
+                    let (z1, z2) = if let Some((z1, z2, used)) = pair_have(bits, k, have) {
+                        bits <<= used;
+                        have -= used;
                         pos += used as usize;
                         (z1, z2)
                     } else {
                         self.pos = pos;
                         let (x, y) = self.pair_slow(k, k, 32)?;
                         pos = self.pos;
+                        have = 0;
                         (x as u32, y as u32)
                     };
                     step!(unzig32(z1), unzig32(z2), i + j, j);
@@ -633,8 +664,64 @@ impl<'a> Dec<'a> {
         Ok(())
     }
 
+    /// Mode 3 on a closed ring of 4 coded points without Z or M: the
+    /// rectangle every building footprint is, so it gets its own path, as in
+    /// the JavaScript decoder. Same fields in the same order as path_split.
+    fn path_ortho4(&mut self, out: &mut Vec<f64>) -> Result<(), Error> {
+        let (lat0, lng0) = (self.lat as i32, self.lng as i32);
+        let k1 = self.param(self.k1, 5, KMAX, 0)?;
+        self.k1 = k1;
+        let k2 = self.param(self.k2, 5, KMAX, -1)?;
+        self.k2 = k2.max(0);
+        let (z1, z2) = self.pair32(k1 as u32, k1 as u32)?;
+        let (da1, db1) = (unzig32(z1), unzig32(z2));
+        // Step 2 is predicted along V, the perpendicular of step 1.
+        let (mut ua, mut ub) = (da1, db1);
+        while abs32(ua) >= 262_144 || abs32(ub) >= 262_144 {
+            ua >>= 1;
+            ub >>= 1;
+        }
+        let c2 = cos2_int(lat0, self.prec.min(7));
+        let va = (c2.wrapping_mul(ub).wrapping_add(2048) >> 12).wrapping_neg();
+        let vb = ua;
+        let swv = abs32(vb) >= abs32(va);
+        let sv = if swv { div_slope(va, vb) } else { div_slope(vb, va) };
+        let (z1, z2) = if k2 < 0 {
+            (self.single(k1 as u32, 32)? as u32, 0)
+        } else {
+            self.pair32(k1 as u32, k2 as u32)?
+        };
+        let big = unzig32(z1);
+        let small = slope_mul(big, sv).wrapping_add(unzig32(z2));
+        let (da2, db2) = if swv { (small, big) } else { (big, small) };
+        // The corner closes a parallelogram.
+        let (mut ea, mut eb) = (0, 0);
+        if k2 >= 0 {
+            let (z1, z2) = self.pair32(k2 as u32, k2 as u32)?;
+            (ea, eb) = (unzig32(z1), unzig32(z2));
+        }
+        let (lat1, lng1) = (lat0.wrapping_add(da1), lng0.wrapping_add(db1));
+        let (lat2, lng2) = (lat1.wrapping_add(da2), lng1.wrapping_add(db2));
+        let (lat3, lng3) = (
+            lat2.wrapping_add(ea.wrapping_sub(da1)),
+            lng2.wrapping_add(eb.wrapping_sub(db1)),
+        );
+        let f = self.f;
+        let p = |lat: i32, lng: i32| (lat as f64 / f, lng as f64 / f);
+        let pts = [p(lat1, lng1), p(lat2, lng2), p(lat3, lng3)];
+        for (lat, lng) in pts {
+            out.extend_from_slice(&if self.geo { [lng, lat] } else { [lat, lng] });
+        }
+        self.lat = lat3 as i64;
+        self.lng = lng3 as i64;
+        Ok(())
+    }
+
     /// Modes 2, 3 and 5 (ordinary strings only), Z and M included.
     fn path_split(&mut self, mode: u32, m: usize, closed: bool, out: &mut Vec<f64>) -> Result<(), Error> {
+        if mode == 3 && closed && m == 4 && self.nx == 0 {
+            return self.path_ortho4(out);
+        }
         let n = m - 1;
         let dims = 2 + self.nx;
         let closing_k2 = mode == 3 && closed && m >= 4;
@@ -650,7 +737,8 @@ impl<'a> Dec<'a> {
         let mut i = 0;
         while i < n {
             let cnt = (n - i).min(BLOCK);
-            let block_start = out.len() / dims;
+            // Only Z and M need it, and it costs a division.
+            let block_start = if self.nx > 0 { out.len() / dims } else { 0 };
             let has_k1 = !(closing_k2 && cnt == 1 && i == n - 1);
             let has_k2 = n > 1;
             let mut k1 = self.k1;
