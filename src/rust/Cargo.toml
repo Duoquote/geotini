@@ -12,19 +12,17 @@ readme = "README.md"
 keywords = ["geojson", "geometry", "polyline", "encoding", "gis"]
 categories = ["encoding", "science::geo", "compression", "parser-implementations"]
 include = ["src/**/*.rs", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE"]
+autobenches = false
 
 [features]
-default = ["std"]
-# Kept as a feature so a later no_std build doesn't break anyone; today the
-# crate needs std.
-std = []
 serde = ["dep:serde"]
 geo-types = ["dep:geo-types"]
+# geojson 1.0 uses edition 2024, so this feature needs Rust 1.85.
 geojson = ["dep:geojson"]
 
 [dependencies]
 serde = { version = "1.0.190", optional = true, default-features = false, features = ["std"] }
-geo-types = { version = "0.7.13", optional = true, default-features = false }
+geo-types = { version = "0.7.13", optional = true }
 geojson = { version = "1.0", optional = true, default-features = false }
 
 [dev-dependencies]
@@ -32,6 +30,7 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 proptest = { version = "1.5", default-features = false, features = ["std"] }
 criterion = { version = "0.5", default-features = false }
 polyline = "0.11"
+geo-types = "0.7.13"
 
 [[bench]]
 name = "codec"

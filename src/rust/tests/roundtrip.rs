@@ -304,3 +304,15 @@ fn precision_0_far_rings() {
     // 7.55e8 to 1.51e9 units is where JavaScript's quotient wraps negative.
     assert_eq!(diverged, vec![7.6e8, 1.0e9, 1.4e9]);
 }
+
+/// Found by fuzzing: an empty LineString whose header declares Z decodes to
+/// an empty sequence that equals the one without Z, and re-encodes as one.
+#[test]
+fn empty_sequences_compare_equal_whatever_their_dimension() {
+    let g = decode("43xoQ").unwrap();
+    let info = Decoder::new().peek("43xoQ").unwrap();
+    assert_eq!(info.dim, Dim::Xyz);
+    let s = encode(&g, &info.options()).unwrap();
+    assert_eq!(s, "43AI");
+    assert_eq!(decode(&s).unwrap(), g);
+}

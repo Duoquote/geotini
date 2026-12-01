@@ -155,10 +155,18 @@ impl Position {
 ///
 /// This is the GeoArrow "interleaved" layout, so a buffer of coordinates
 /// moves in and out without a copy per position.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Coords {
     dim: Dim,
     data: Vec<f64>,
+}
+
+/// Equal when they hold the same values, compared as `f64`. Two empty
+/// sequences are equal whatever their dimension.
+impl PartialEq for Coords {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data && (self.data.is_empty() || self.dim == other.dim)
+    }
 }
 
 impl Coords {
