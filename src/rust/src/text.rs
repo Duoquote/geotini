@@ -22,11 +22,16 @@ pub(crate) const SLACK: usize = 16;
 /// Decodes `s` into `out` as big-endian bits, 6 per character, followed by
 /// `SLACK` zero bytes. Refuses any character outside the alphabet.
 pub(crate) fn decode_bits(s: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
+    // Whole groups of 4 characters become 3 bytes; the rest, padded with
+    // zero bits, another 3; then the slack. Sized once and filled in place.
+    let groups = s.len().div_ceil(4);
     out.clear();
-    out.reserve((s.len() * 3).div_ceil(4) + SLACK);
-    let mut chunks = s.chunks_exact(4);
+    out.resize(groups * 3 + SLACK, 0);
     let mut bad = 0u8;
-    for c in &mut chunks {
+    let full = s.chunks_exact(4);
+    let rest = full.remainder();
+    let mut outs = out.chunks_exact_mut(3);
+    for (c, o) in full.zip(&mut outs) {
         let (a, b, d, e) = (
             DECODE[c[0] as usize],
             DECODE[c[1] as usize],
@@ -35,26 +40,22 @@ pub(crate) fn decode_bits(s: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
         );
         bad |= a | b | d | e;
         let v = (a as u32) << 18 | (b as u32) << 12 | (d as u32) << 6 | e as u32;
-        out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+        o.copy_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+    }
+    if let Some(o) = outs.next().filter(|_| !rest.is_empty()) {
+        let mut v = 0u32;
+        for (i, &ch) in rest.iter().enumerate() {
+            let x = DECODE[ch as usize];
+            bad |= x;
+            v |= (x as u32) << (18 - 6 * i);
+        }
+        o.copy_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
     }
     // A bad character has all bits set, so any of them sets bit 7, which no
     // valid value has.
     if bad & 0x80 != 0 {
         return Err(Error::BadCharacter);
     }
-    let rest = chunks.remainder();
-    if !rest.is_empty() {
-        let mut v = 0u32;
-        for (i, &c) in rest.iter().enumerate() {
-            let x = DECODE[c as usize];
-            if x == BAD {
-                return Err(Error::BadCharacter);
-            }
-            v |= (x as u32) << (18 - 6 * i);
-        }
-        out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
-    }
-    out.resize(out.len() + SLACK, 0);
     Ok(())
 }
 

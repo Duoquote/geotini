@@ -331,11 +331,15 @@ impl Decoder {
     /// mismatches are refused with [`Error::WrongType`] or
     /// [`Error::DimensionMismatch`]. On error, `out` is left as it was.
     pub fn decode_ragged_push(&mut self, s: &str, out: &mut RaggedArray) -> Result<(), Error> {
-        let lens = (out.coords.len(), out.offsets.iter().map(Vec::len).collect::<Vec<_>>());
+        let mut lens = [0usize; 3];
+        for (l, o) in lens.iter_mut().zip(&out.offsets) {
+            *l = o.len();
+        }
+        let coords = out.coords.len();
         let r = self.ragged_push(s, out);
         if r.is_err() {
-            out.coords.truncate(lens.0);
-            for (o, &l) in out.offsets.iter_mut().zip(&lens.1) {
+            out.coords.truncate(coords);
+            for (o, &l) in out.offsets.iter_mut().zip(&lens) {
                 o.truncate(l);
             }
         }

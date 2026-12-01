@@ -114,6 +114,11 @@ fn best_k_big(vals: &[u64], pk: i32, kmax: i32, far: i64, is_paired: bool, allow
         }
     }
     for k in 0..=kmax {
+        // Each value costs at least k + 1 bits and the parameter at least 1:
+        // past this point no larger k can win, so stopping changes nothing.
+        if 1 + n as i64 * (k as i64 + 1) >= best {
+            break;
+        }
         let dz = if k < pk { 2 * (pk - k) - 1 } else { 2 * (k - pk) };
         let mut c = if dz < 8 { dz as i64 + 1 } else { far };
         for &v in vals {

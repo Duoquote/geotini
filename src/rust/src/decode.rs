@@ -56,27 +56,57 @@ fn take(w: u64, n: u32) -> u64 {
     (w >> 1) >> (63 - n)
 }
 
+/// The 64 bits at bit `pos`, at least 57 of them valid; zeros past the
+/// buffer.
+#[inline(always)]
+fn peek_at(buf: &[u8], pos: usize) -> u64 {
+    match buf.get(pos >> 3..).and_then(|s| s.first_chunk::<8>()) {
+        Some(b) => u64::from_be_bytes(*b) << (pos & 7),
+        None => peek_tail(buf, pos),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn peek_tail(buf: &[u8], pos: usize) -> u64 {
+    let i = pos >> 3;
+    let mut b = [0u8; 8];
+    for (k, x) in b.iter_mut().enumerate() {
+        if let Some(&v) = buf.get(i.wrapping_add(k)) {
+            *x = v;
+        }
+    }
+    u64::from_be_bytes(b) << (pos & 7)
+}
+
+/// A Rice-T6 pair with maxBits 32 whose classes are both below 6 and whose
+/// fields fit the same 64-bit load: (z1, z2, bits used). None otherwise,
+/// for the general reader.
+#[inline(always)]
+fn pair_fast(w: u64, k1: u32, k2: u32) -> Option<(u32, u32, u32)> {
+    let c1 = w.leading_zeros();
+    if c1 >= 6 {
+        return None;
+    }
+    let c2 = (w << (c1 + 1)).leading_zeros();
+    let used = c1 + c2 + 2;
+    if c2 >= 6 || used + k1 + k2 > 57 {
+        return None;
+    }
+    let rest = w << used;
+    Some((
+        (c1 << k1) | take(rest, k1) as u32,
+        (c2 << k2) | take(rest << k1, k2) as u32,
+        used + k1 + k2,
+    ))
+}
+
 impl<'a> Dec<'a> {
     // ------------------------------------------------------------ bits
 
     #[inline(always)]
     fn peek(&self, pos: usize) -> u64 {
-        match self.buf.get(pos >> 3..).and_then(|s| s.first_chunk::<8>()) {
-            Some(b) => u64::from_be_bytes(*b) << (pos & 7),
-            None => self.peek_tail(pos),
-        }
-    }
-
-    #[cold]
-    fn peek_tail(&self, pos: usize) -> u64 {
-        let i = pos >> 3;
-        let mut b = [0u8; 8];
-        for (k, x) in b.iter_mut().enumerate() {
-            if let Some(&v) = self.buf.get(i.wrapping_add(k)) {
-                *x = v;
-            }
-        }
-        u64::from_be_bytes(b) << (pos & 7)
+        peek_at(self.buf, pos)
     }
 
     /// Reads `n <= 57` bits.
@@ -222,18 +252,9 @@ impl<'a> Dec<'a> {
     /// of one 64-bit load when they're small, which they almost always are.
     #[inline(always)]
     fn pair32(&mut self, k1: u32, k2: u32) -> Result<(u32, u32), Error> {
-        let w = self.peek(self.pos);
-        let c1 = w.leading_zeros();
-        if c1 < 6 {
-            let c2 = (w << (c1 + 1)).leading_zeros();
-            let used = c1 + c2 + 2;
-            if c2 < 6 && used + k1 + k2 <= 57 {
-                let rest = w << used;
-                let f1 = take(rest, k1) as u32;
-                let f2 = take(rest << k1, k2) as u32;
-                self.pos += (used + k1 + k2) as usize;
-                return Ok((c1 << k1 | f1, c2 << k2 | f2));
-            }
+        if let Some((z1, z2, used)) = pair_fast(self.peek(self.pos), k1, k2) {
+            self.pos += used as usize;
+            return Ok((z1, z2));
         }
         let (a, b) = self.pair_slow(k1, k2, 32)?;
         Ok((a as u32, b as u32))
@@ -420,9 +441,12 @@ impl<'a> Dec<'a> {
         let mut k1 = self.k1;
         let n = m - 1;
         let mut i = 0;
-        // The step for residuals (ra, rb) at index idx.
+        // A block's points go to the stack first and into `out` at once:
+        // one capacity check per block instead of one per point.
+        let mut tmp = [0f64; 2 * BLOCK];
+        // The step for residuals (ra, rb) at index idx, into tmp[j].
         macro_rules! step {
-            ($ra:expr, $rb:expr, $idx:expr) => {{
+            ($ra:expr, $rb:expr, $idx:expr, $j:expr) => {{
                 let (ra, rb): (i32, i32) = ($ra, $rb);
                 let (da, db) = if MODE == 0 {
                     (ra, rb)
@@ -443,10 +467,13 @@ impl<'a> Dec<'a> {
                 }
                 a = a.wrapping_add(da);
                 b = b.wrapping_add(db);
-                if GEO {
-                    out.extend_from_slice(&[b as f64 / f, a as f64 / f]);
+                let pair = if GEO {
+                    [b as f64 / f, a as f64 / f]
                 } else {
-                    out.extend_from_slice(&[a as f64 / f, b as f64 / f]);
+                    [a as f64 / f, b as f64 / f]
+                };
+                if let Some(t) = tmp.get_mut(2 * $j..2 * $j + 2) {
+                    t.copy_from_slice(&pair);
                 }
             }};
         }
@@ -456,20 +483,33 @@ impl<'a> Dec<'a> {
             k1 = k.max(0);
             if k >= 0 {
                 let k = k as u32;
-                for idx in i..i + cnt {
-                    let (z1, z2) = self.pair32(k, k)?;
-                    step!(unzig32(z1), unzig32(z2), idx);
+                // The hot loop: the bit position lives in a register, and the
+                // slow path syncs it with `self`.
+                let buf = self.buf;
+                let mut pos = self.pos;
+                for j in 0..cnt {
+                    let (z1, z2) = if let Some((z1, z2, used)) = pair_fast(peek_at(buf, pos), k, k) {
+                        pos += used as usize;
+                        (z1, z2)
+                    } else {
+                        self.pos = pos;
+                        let (x, y) = self.pair_slow(k, k, 32)?;
+                        pos = self.pos;
+                        (x as u32, y as u32)
+                    };
+                    step!(unzig32(z1), unzig32(z2), i + j, j);
                 }
+                self.pos = pos;
             } else if k == -2 {
-                for idx in i..i + cnt {
-                    step!(0, 0, idx);
+                for j in 0..cnt {
+                    step!(0, 0, i + j, j);
                 }
             } else {
                 let mask = self.read(cnt as u32) as u32;
                 if mask == 0 {
                     return Err(self.fail(Error::NonCanonical, self.pos));
                 }
-                for (j, idx) in (i..i + cnt).enumerate() {
+                for j in 0..cnt {
                     let (mut z1, mut z2) = (0u32, 0u32);
                     if mask >> (cnt - 1 - j) & 1 != 0 {
                         (z1, z2) = self.pair32(0, 0)?;
@@ -480,9 +520,10 @@ impl<'a> Dec<'a> {
                             z2 += 1;
                         }
                     }
-                    step!(unzig32(z1), unzig32(z2), idx);
+                    step!(unzig32(z1), unzig32(z2), i + j, j);
                 }
             }
+            out.extend_from_slice(&tmp[..2 * cnt]);
             i += cnt;
         }
         self.k1 = k1;
@@ -598,7 +639,12 @@ impl<'a> Dec<'a> {
         let dims = 2 + self.nx;
         let closing_k2 = mode == 3 && closed && m >= 4;
         let mut slope = Slope::new();
-        let mut ortho = Ortho::new(self.lat as i32, self.lng as i32, self.prec);
+        let c2 = if mode == 3 {
+            cos2_int(self.lat as i32, self.prec.min(7))
+        } else {
+            0
+        };
+        let mut ortho = Ortho::new(self.lat as i32, self.lng as i32, c2);
         let mut ve = [0i64; 2];
         let (mut lat, mut lng) = (self.lat as i32, self.lng as i32);
         let mut i = 0;
@@ -894,11 +940,11 @@ pub(crate) fn cos2_int(lat0: i32, prec: usize) -> i32 {
 }
 
 impl Ortho {
-    fn new(lat0: i32, lng0: i32, prec: usize) -> Self {
+    fn new(lat0: i32, lng0: i32, c2: i32) -> Self {
         Ortho {
             lat0,
             lng0,
-            c2: cos2_int(lat0, prec.min(7)),
+            c2,
             swu: false,
             su: 0,
             swv: false,

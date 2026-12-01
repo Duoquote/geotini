@@ -104,6 +104,8 @@ pub(crate) struct Writer {
     buf: Vec<u8>,
     acc: u64,
     n: u32,
+    /// The base64url text, before it goes into the caller's String.
+    text: Vec<u8>,
 }
 
 impl Writer {
@@ -148,21 +150,20 @@ impl Writer {
         }
         let len = self.buf.len();
         self.buf.extend_from_slice(&[0, 0]);
-        out.reserve(chars);
-        let mut text = [0u8; 4];
-        let mut written = 0;
-        let mut i = 0;
-        while i < len && written < chars {
-            let v = (self.buf[i] as u32) << 16 | (self.buf[i + 1] as u32) << 8 | self.buf[i + 2] as u32;
-            for (k, t) in text.iter_mut().enumerate() {
-                *t = ALPHABET[(v >> (18 - 6 * k) & 63) as usize];
-            }
-            let take = (chars - written).min(4);
-            // The alphabet is ASCII.
-            out.extend(text[..take].iter().map(|&c| c as char));
-            written += take;
-            i += 3;
+        self.text.clear();
+        self.text.resize(len.div_ceil(3) * 4, 0);
+        for (b, t) in self.buf.chunks_exact(3).zip(self.text.chunks_exact_mut(4)) {
+            let v = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+            t.copy_from_slice(&[
+                ALPHABET[(v >> 18) as usize],
+                ALPHABET[(v >> 12 & 63) as usize],
+                ALPHABET[(v >> 6 & 63) as usize],
+                ALPHABET[(v & 63) as usize],
+            ]);
         }
+        self.text.truncate(chars);
+        // The alphabet is ASCII, so this never fails.
+        out.push_str(core::str::from_utf8(&self.text).unwrap_or_default());
         self.buf.truncate(len);
     }
 }
@@ -701,8 +702,17 @@ impl Enc {
         let k0 = ((((len + (ni >> 1)) * INV_N[n]) >> 16) - 1).clamp(0, KMAX - 1);
         if mf == 2 {
             for k in 0..=KMAX {
+                // Every value costs at least k + 1 bits and the parameter at
+                // least 1, so once that reaches the best, no larger k can
+                // beat it: stopping changes nothing but the time.
+                if 1 + ni * (k + 1) >= best {
+                    break;
+                }
                 let mut c = param_cost(k) + ni * (k + 1);
                 for &v in &self.z[off..end] {
+                    if c >= best {
+                        break;
+                    }
                     c += qc(v >> k);
                 }
                 if c < best {
@@ -1763,7 +1773,7 @@ impl Enc {
             return false;
         }
         let cnt = m - 1;
-        let slope = !speed && !ring && m >= SLOPE_FROM && !(m <= 5 && m < n);
+        let slope = !(speed || ring || m < SLOPE_FROM || (m <= 5 && m < n));
         let (mut pa, mut pb, mut va, mut vb) = (lat, lng, 0i32, 0i32);
         let (mut l0, mut l1) = (0i32, 0i32);
         let (mut hm, mut hl, mut hr) = (0i64, 0i64, 0i64);
