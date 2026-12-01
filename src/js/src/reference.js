@@ -7,6 +7,8 @@
 //
 // options: precision (0..15) or { precision, zPrecision, mPrecision, checksum, mode }
 // trace(label, bits): optional callback used by scripts/example.js to print worked examples.
+/* @ts-self-types="../types/reference.d.ts" */
+import { GeotiniError } from './error.js';
 
 export const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 export const TYPES = ['Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon', 'GeometryCollection'];
@@ -20,16 +22,10 @@ const MAX_COUNT = 134217719;
 const LIMIT = 2 ** 50;
 const POW = Array.from({ length: 16 }, (_, p) => 10 ** p);
 
-export class GeotiniError extends Error {
-  constructor(message, code = 'INVALID') {
-    super(message);
-    this.name = 'GeotiniError';
-    this.code = code;
-  }
-}
+export { GeotiniError };
 
-const invalid = (why, code = 'INVALID') => {
-  throw new GeotiniError('Invalid geotini string: ' + why, code);
+const invalid = (why, code) => {
+  throw new GeotiniError(code, 'Invalid geotini string: ' + why);
 };
 
 // Pure-integer helpers
@@ -186,7 +182,7 @@ class Reader {
     this.bits = [];
     for (let i = 0; i < str.length; i++) {
       const v = ALPHABET.indexOf(str[i]);
-      if (v < 0) invalid('character outside base64url alphabet', 'INVALID_CHAR');
+      if (v < 0) invalid('character outside base64url alphabet', 'BAD_CHARACTER');
       for (let b = 5; b >= 0; b--) this.bits.push((v >> b) & 1);
     }
     this.pos = pos;
@@ -206,25 +202,25 @@ class Reader {
   unary(max) {
     let c = 0;
     while (this.bit() === 0) {
-      if (++c > max) invalid('value too large', 'OVERFLOW');
+      if (++c > max) invalid('value too large', 'OUT_OF_RANGE');
     }
     return c;
   }
   count() {
     let zeros = 0;
     while (this.bit() === 0) {
-      if (++zeros > MAX_ZEROS) invalid('count too large', 'COUNT_BOUNDS');
+      if (++zeros > MAX_ZEROS) invalid('count too large', 'COUNT_TOO_LARGE');
     }
     return (2 ** zeros + this.read(zeros) - 1) * 8 + this.read(3);
   }
   bounded(each) {
     const n = this.count();
-    if (n * each > this.left) invalid('count exceeds remaining input', 'COUNT_BOUNDS');
+    if (n * each > this.left) invalid('count exceeds remaining input', 'COUNT_TOO_LARGE');
     return n;
   }
   sized() {
     const n = this.read(6);
-    if (n > 53) invalid('sized number length above 53', 'OVERFLOW');
+    if (n > 53) invalid('sized number length above 53', 'OUT_OF_RANGE');
     const z = this.read(n);
     if (n > 0 && z < 2 ** (n - 1)) invalid('sized number not canonical', 'NON_CANONICAL');
     return z;
@@ -250,10 +246,10 @@ class Reader {
       q = c;
     } else {
       const n = c - 4;
-      if (n + k >= maxBits) invalid('value too large', 'OVERFLOW');
+      if (n + k >= maxBits) invalid('value too large', 'OUT_OF_RANGE');
       q = 2 ** n + this.read(n) + 2;
     }
-    if (q >= maxQ) invalid('value too large', 'OVERFLOW');
+    if (q >= maxQ) invalid('value too large', 'OUT_OF_RANGE');
     return q;
   }
   pair(k1, k2, maxBits) {
@@ -278,12 +274,12 @@ class Reader {
     else if (b1 === 0) m = 2; // 10 -> 2 (slope-fold)
     else if (this.bit() === 0) m = 3; // 110 -> 3 (ortho)
     else m = 4 + this.bit(); // 1110 -> 4 (ema), 1111 -> 5 (slope-lin)
-    if (wide && (m === 2 || m === 3 || m === 5)) invalid('split mode not allowed in wide string', 'INVALID_MODE');
+    if (wide && (m === 2 || m === 3 || m === 5)) invalid('split mode not allowed in wide string', 'BAD_MODE');
     return m;
   }
   finish() {
-    if (this.left > 5) invalid('trailing data', 'TRAILING');
-    while (this.left > 0) if (this.bit() !== 0) invalid('non-zero padding', 'TRAILING');
+    if (this.left > 5) invalid('trailing data', 'TRAILING_DATA');
+    while (this.left > 0) if (this.bit() !== 0) invalid('non-zero padding', 'TRAILING_DATA');
   }
 }
 
@@ -344,8 +340,8 @@ function decodeCore(str, expectLine) {
     if (r.bit() === 1) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
     const anyOpt = o.wide || o.open || o.z || o.m || o.checksum;
     if (!anyOpt && prec >= 5 && prec <= 7) invalid('header not in shortest form', 'NON_CANONICAL');
-    if (o.m && !o.z) invalid('fourth coordinate without third', 'INVALID_HEADER');
-    if (prec > 7 && !o.wide) invalid('precision above 7 requires wide option', 'INVALID_HEADER');
+    if (o.m && !o.z) invalid('fourth coordinate without third', 'BAD_HEADER');
+    if (prec > 7 && !o.wide) invalid('precision above 7 requires wide option', 'BAD_HEADER');
   }
 
   if (expectLine && type !== 1) invalid('expected a LineString', 'WRONG_TYPE');
@@ -393,7 +389,7 @@ function decodeCore(str, expectLine) {
       }
     } else if (r.bit() === 1) {
       const L = r.read(o.wide ? 6 : 5) + 1;
-      if (L > maxBits) invalid('jump length too large', 'OVERFLOW');
+      if (L > maxBits) invalid('jump length too large', 'OUT_OF_RANGE');
       const a = r.read(L), b = r.read(L);
       const top = 2 ** (L - 1);
       if (a < top && b < top) invalid('jump not in shortest form', 'NON_CANONICAL');
@@ -407,13 +403,13 @@ function decodeCore(str, expectLine) {
   const path = (mode, kind, geoOrder) => {
     const closed = kind === 2 ? 0 : kind === 1 && !o.open ? 1 : r.bit();
     const m = r.count();
-    if (closed && m === 0) invalid('closed path with zero points', 'INVALID');
+    if (closed && m === 0) invalid('closed path with zero points', 'EMPTY_CLOSED_PATH');
     const isSplit = mode === 2 || mode === 3 || mode === 5;
     if (m > 0) {
       if (isSplit) {
-        if (m - 1 > r.left) invalid('point count exceeds remaining bits', 'COUNT_BOUNDS');
+        if (m - 1 > r.left) invalid('point count exceeds remaining bits', 'COUNT_TOO_LARGE');
       } else {
-        if (m - 1 > 4 * r.left) invalid('point count exceeds remaining bits', 'COUNT_BOUNDS');
+        if (m - 1 > 4 * r.left) invalid('point count exceeds remaining bits', 'COUNT_TOO_LARGE');
       }
     }
     if (m === 0) return [];
@@ -443,7 +439,7 @@ function decodeCore(str, expectLine) {
             if ((mask >>> (cnt - 1 - j)) & 1) {
               [z1, z2] = r.pair(0, 0, maxBits);
               if (z1 === 0) {
-                if (z2 >= maxVal) invalid('sparse value overflow', 'OVERFLOW');
+                if (z2 >= maxVal) invalid('sparse value overflow', 'OUT_OF_RANGE');
                 z2 += 1;
               }
             }
@@ -562,7 +558,7 @@ function decodeCore(str, expectLine) {
       return { type: 'Point', coordinates: position(true) };
     }
     if (t === 6) {
-      if (depth >= MAX_DEPTH) invalid('collection nesting exceeds 32', 'MAX_DEPTH');
+      if (depth >= MAX_DEPTH) invalid('collection nesting exceeds 32', 'TOO_DEEP');
       const n = r.bounded(4);
       const geometries = [];
       for (let i = 0; i < n; i++) {
