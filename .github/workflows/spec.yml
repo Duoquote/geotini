@@ -1,0 +1,23 @@
+# The spec check: the Python decoder in reimpl/, written from SPEC.md alone,
+# must pass every decode and invalid vector.
+name: spec
+
+on:
+  push:
+    paths: ['SPEC.md', 'vectors/**', 'reimpl/**', '.github/workflows/spec.yml']
+  pull_request:
+    paths: ['SPEC.md', 'vectors/**', 'reimpl/**', '.github/workflows/spec.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python3 reimpl/check.py

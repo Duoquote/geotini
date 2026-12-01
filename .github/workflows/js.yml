@@ -1,0 +1,120 @@
+# CI for the JavaScript package in src/js (@duoquote/geotini). It runs when
+# the package, the shared vectors or the spec change; other languages have
+# their own workflows.
+name: js
+
+on:
+  push:
+    paths: ['src/js/**', 'vectors/**', 'SPEC.md', '.github/workflows/js.yml']
+  pull_request:
+    paths: ['src/js/**', 'vectors/**', 'SPEC.md', '.github/workflows/js.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: src/js
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: src/js/package-lock.json
+      - run: npm ci
+      - run: node test/run.js
+
+  bun:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/js/package-lock.json
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - run: bun test/run.js
+
+  deno:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/js/package-lock.json
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: npm ci
+      - run: deno run -A test/run.js
+
+  # The vectors are generated from this package, so a change here that
+  # changes them fails until they're regenerated on purpose.
+  vectors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The committed vectors match what src/js generates
+        working-directory: .
+        run: node vectors/generate.mjs --check
+
+  # JSR builds the docs on its server without node_modules, so check the
+  # package the same way: no npm install, and Deno told to ignore package.json.
+  jsr:
+    runs-on: ubuntu-latest
+    env:
+      DENO_NO_PACKAGE_JSON: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno publish --dry-run --allow-dirty
+      - name: deno doc --lint on every JSR export
+        run: deno doc --lint $(node -p 'Object.values(require("./jsr.json").exports).join(" ")')
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/js/package-lock.json
+      - run: npm ci
+      - name: No runtime dependencies
+        run: node scripts/check-deps.js
+      - name: Size budgets
+        run: node scripts/size.js
+      - name: Types
+        run: npx tsc -p test/types
+      # npm refuses even a dry run once the version is on the registry, so
+      # after a release (until the next version bump) check the pack instead.
+      - name: npm publish dry run
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if npm view "@duoquote/geotini@$v" version 2>/dev/null | grep -q .; then
+            echo "$v is already on npm, checking the pack instead"
+            npm pack --dry-run
+          else
+            npm publish --dry-run
+          fi
