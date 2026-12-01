@@ -133,7 +133,7 @@ class _Enc(object):
 
     __slots__ = ('acc', 'nb', 'parts', 'qa', 'qb', 'z', 'st', 'ls', 'ps', 'pm', 'pc',
                  'over', 'eopen', 'estart', 'elat', 'elng', 'ek1', 'ek2', 'pi', 'fail', 'ready',
-                 'or_n1', 'or_n2', 'or_k1', 'or_k2', 'or_steps', 'rk1', 'rk2', 'hm', 'hl', 'hr')
+                 'or_n1', 'or_n2', 'or_k1', 'or_k2', 'or_steps', 'rk1', 'rk2', 'hm', 'hl', 'hr', 'small')
 
     def __init__(self):
         self.z = [0] * 192
@@ -158,6 +158,10 @@ class _Enc(object):
         self.fail = False
         self.ready = 0
         self.or_n1 = self.or_n2 = self.or_k1 = self.or_k2 = self.or_steps = 0
+        # True when every step between two coordinates is under 2^30, so the
+        # paired residuals (deltas, second differences and the ema) can't
+        # wrap 32 bits and the loops can skip the wrapping.
+        self.small = False
 
     # ------------------------------------------------------------ bit writer
 
@@ -289,9 +293,34 @@ class _Enc(object):
             for j in range(cnt):
                 self.put_single(z[o1 + j], k1)
             return
-        put_pair = self.put_pair
+        kk = k1 + k2
+        m1 = (1 << k1) - 1
+        m2 = (1 << k2) - 1
+        acc = self.acc
+        nb = self.nb
         for j in range(cnt):
-            put_pair(z[o1 + j], z[o2 + j], k1, k2)
+            z1 = z[o1 + j]
+            z2 = z[o2 + j]
+            q1 = z1 >> k1
+            q2 = z2 >> k2
+            if q1 < 6 and q2 < 6:
+                n = q1 + q2 + 2 + kk
+                acc = (acc << n) | (((2 << q2) | 1) << kk) | ((z1 & m1) << k2) | (z2 & m2)
+                nb += n
+                if nb > 256:
+                    self.acc = acc
+                    self.nb = nb
+                    self.put(0, 0)
+                    acc = self.acc
+                    nb = self.nb
+            else:
+                self.acc = acc
+                self.nb = nb
+                self.put_pair(z1, z2, k1, k2)
+                acc = self.acc
+                nb = self.nb
+        self.acc = acc
+        self.nb = nb
 
     def add_sum(self, s):
         c = crc32c(s.encode('ascii'))
@@ -307,6 +336,44 @@ class _Enc(object):
         pa = qa[i - 1]
         pb = qb[i - 1]
         l0 = l1 = l4 = 0
+        if self.small:
+            for j in range(cnt):
+                a = qa[i]
+                b = qb[i]
+                i += 1
+                da = a - pa
+                db = b - pb
+                pa = a
+                pb = b
+                x = (da << 1) ^ (da >> 31)
+                y = (db << 1) ^ (db >> 31)
+                z[j] = x
+                z[cnt + j] = y
+                l0 += x.bit_length() + y.bit_length()
+                x = da - va
+                y = db - vb
+                va = da
+                vb = db
+                x = (x << 1) ^ (x >> 31)
+                y = (y << 1) ^ (y >> 31)
+                z[32 + j] = x
+                z[32 + cnt + j] = y
+                l1 += x.bit_length() + y.bit_length()
+                if with_ema:
+                    x = da - ea
+                    y = db - eb
+                    if is_first and j == 0:
+                        ea = da
+                        eb = db
+                    else:
+                        ea = (ea + da) >> 1
+                        eb = (eb + db) >> 1
+                    x = (x << 1) ^ (x >> 31)
+                    y = (y << 1) ^ (y >> 31)
+                    z[64 + j] = x
+                    z[64 + cnt + j] = y
+                    l4 += x.bit_length() + y.bit_length()
+            cnt = 0
         for j in range(cnt):
             a = qa[i]
             b = qb[i]
@@ -361,7 +428,66 @@ class _Enc(object):
         pa = qa[i - 1]
         pb = qb[i - 1]
         ln = 0
-        if mode == 4:
+        if self.small:
+            # Steps under 2^30: second differences and averages stay in 32
+            # bits, so no wrapping.
+            if mode == 4:
+                for j in range(cnt):
+                    a = qa[i]
+                    b = qb[i]
+                    i += 1
+                    da = a - pa
+                    db = b - pb
+                    pa = a
+                    pb = b
+                    x = da - va
+                    y = db - vb
+                    if is_first and j == 0:
+                        va = da
+                        vb = db
+                    else:
+                        va = (va + da) >> 1
+                        vb = (vb + db) >> 1
+                    x = (x << 1) ^ (x >> 31)
+                    y = (y << 1) ^ (y >> 31)
+                    z[o + j] = x
+                    z[o2 + j] = y
+                    ln += x.bit_length() + y.bit_length()
+            elif mode == 1:
+                for j in range(cnt):
+                    a = qa[i]
+                    b = qb[i]
+                    i += 1
+                    da = a - pa
+                    db = b - pb
+                    pa = a
+                    pb = b
+                    x = da - va
+                    y = db - vb
+                    va = da
+                    vb = db
+                    x = (x << 1) ^ (x >> 31)
+                    y = (y << 1) ^ (y >> 31)
+                    z[o + j] = x
+                    z[o2 + j] = y
+                    ln += x.bit_length() + y.bit_length()
+            else:
+                for j in range(cnt):
+                    a = qa[i]
+                    b = qb[i]
+                    i += 1
+                    x = a - pa
+                    y = b - pb
+                    pa = a
+                    pb = b
+                    va = x
+                    vb = y
+                    x = (x << 1) ^ (x >> 31)
+                    y = (y << 1) ^ (y >> 31)
+                    z[o + j] = x
+                    z[o2 + j] = y
+                    ln += x.bit_length() + y.bit_length()
+        elif mode == 4:
             for j in range(cnt):
                 a = qa[i]
                 b = qb[i]
@@ -1078,21 +1204,7 @@ class _Enc(object):
         qa = self.qa
         qb = self.qb
         at = len(qa)
-        try:
-            for pt in points:
-                if len(pt) != 2:
-                    return False
-                x = _num(pt[la])
-                y = _num(pt[lo])
-                if x is None or y is None:
-                    return False
-                x *= f
-                y *= f
-                if not (x * x + y * y < 4.6e18):
-                    return False
-                qa.append(int(x - H) if x < 0 else int(x + H))
-                qb.append(int(y - H) if y < 0 else int(y + H))
-        except (TypeError, IndexError, KeyError):
+        if _quantize_all(points, la, lo, f, qa, qb) is None:
             return False
         n = len(qa) - at
         closed = 1 if kind != 2 and n > 1 and qa[at] == qa[at + n - 1] and qb[at] == qb[at + n - 1] else 0
@@ -1355,6 +1467,42 @@ def _round_fast(x):
     return int(x - H) if x < 0 else int(x + H)
 
 
+def _quantize_all(points, la, lo, f, qa=None, qb=None):
+    """Every [x, y] position rounded at f, appended to qa and qb, or None.
+
+    None where JavaScript's fast paths return null: a position that isn't 2
+    numbers, or one whose rounded value could pass 32 bits.
+    """
+    if qa is None:
+        qa = []
+        qb = []
+    ax = qa.append
+    bx = qb.append
+    try:
+        for pt in points:
+            if len(pt) != 2:
+                return None
+            x = pt[la]
+            y = pt[lo]
+            if type(x) is not float:
+                x = _num(x)
+                if x is None:
+                    return None
+            if type(y) is not float:
+                y = _num(y)
+                if y is None:
+                    return None
+            x *= f
+            y *= f
+            if not (x * x + y * y < 4.6e18):
+                return None
+            ax(int(x - 0.49999999999999994) if x < 0 else int(x + 0.49999999999999994))
+            bx(int(y - 0.49999999999999994) if y < 0 else int(y + 0.49999999999999994))
+    except (TypeError, IndexError, KeyError):
+        return None
+    return qa, qb
+
+
 def _quantize_point(pt, la, lo, f):
     """(x * f, y * f) of a 2-value position, or None where JavaScript's fast paths return null."""
     if len(pt) != 2:
@@ -1378,43 +1526,78 @@ def short_encode(e, points, ring, la, lo, prec, favor):
     z = e.z
     speed = favor == 'speed'
     mf = 1 if speed else 0
-    m = n
     mode = 0
     l0 = l1 = hm = hl = hr = 0
-    try:
-        xy = _quantize_point(points[0], la, lo, f)
-        if xy is None:
-            return None
-        lat = _round_fast(xy[0])
-        lng = _round_fast(xy[1])
-        if not (-90 * f <= lat <= 90 * f and -180 * f <= lng <= 180 * f):
-            return None
-        if n > 1:
-            xy = _quantize_point(points[n - 1], la, lo, f)
-            if xy is None:
-                return None
-            if _round_fast(xy[0]) == lat and _round_fast(xy[1]) == lng:
-                m = n - 1
-        if ring and m == n:
-            return None
-        if m > 17:
-            return None
-        cnt = m - 1
-        slope = not speed and not ring and m >= SLOPE_FROM and not (m <= 5 and m < n)
-        pa = lat
-        pb = lng
-        va = vb = 0
-        qa = [lat]
-        qb = [lng]
+    # JavaScript checks the first point, the last, then the rest, and gives
+    # up (null) on the first bad one; any bad point gives None here too.
+    q = _quantize_all(points, la, lo, f)
+    if q is None:
+        return None
+    qa, qb = q
+    lat = qa[0]
+    lng = qb[0]
+    if not (-90 * f <= lat <= 90 * f and -180 * f <= lng <= 180 * f):
+        return None
+    m = n - 1 if n > 1 and qa[n - 1] == lat and qb[n - 1] == lng else n
+    if ring and m == n:
+        return None
+    if m > 17:
+        return None
+    cnt = m - 1
+    slope = not speed and not ring and m >= SLOPE_FROM and not (m <= 5 and m < n)
+    pa = lat
+    pb = lng
+    va = vb = 0
+    if max(qa) - min(qa) < 67108864 and max(qb) - min(qb) < 67108864:
+        # Steps under 2^26: no 32-bit wrapping, and the products JavaScript
+        # takes in doubles (under 2^53) are exact, so plain ints agree.
         for i in range(1, m):
             j = i - 1
-            xy = _quantize_point(points[i], la, lo, f)
-            if xy is None:
-                return None
-            a = _round_fast(xy[0])
-            b = _round_fast(xy[1])
-            qa.append(a)
-            qb.append(b)
+            a = qa[i]
+            b = qb[i]
+            da = a - pa
+            db = b - pb
+            pa = a
+            pb = b
+            a = (da << 1) ^ (da >> 31)
+            b = (db << 1) ^ (db >> 31)
+            z[j] = a
+            z[cnt + j] = b
+            l0 += a.bit_length() + b.bit_length()
+            a = da - va
+            b = db - vb
+            a = (a << 1) ^ (a >> 31)
+            b = (b << 1) ^ (b >> 31)
+            z[32 + j] = a
+            z[32 + cnt + j] = b
+            l1 += a.bit_length() + b.bit_length()
+            if slope:
+                a = -da if da < 0 else da
+                b = -db if db < 0 else db
+                if b > a:
+                    a, b = b, a
+                if a:
+                    hm += a.bit_length() + 1
+                r = -va if va < 0 else va
+                t = -vb if vb < 0 else vb
+                if t > r:
+                    r = t
+                if a != r:
+                    hl += (a - r if a > r else r - a).bit_length() + 1
+                if r:
+                    x = da * vb - db * va
+                    if x:
+                        t = (x if x > 0 else -x).bit_length() + 1 - r.bit_length()
+                        hr += t if t > 1 else 1
+                elif b:
+                    hr += b.bit_length() + 1
+            va = da
+            vb = db
+    else:
+        for i in range(1, m):
+            j = i - 1
+            a = qa[i]
+            b = qb[i]
             da = _i32(a - pa)
             db = _i32(b - pb)
             pa = a
@@ -1457,8 +1640,6 @@ def short_encode(e, points, ring, la, lo, prec, favor):
                     hr += b.bit_length() + 1
             va = da
             vb = db
-    except (TypeError, IndexError, KeyError):
-        return None
 
     closed = n - m
     k1 = KI[prec]
@@ -1578,25 +1759,23 @@ def stream_encode_line(e, points, prec, favor):
     f = POW[prec]
     speed = favor == 'speed'
     mf = 1 if speed else 0
-    m = n
-    try:
-        xy = _quantize_point(points[0], 0, 1, f)
-        if xy is None:
-            return None
-        lat0 = _round_fast(xy[0])
-        lng0 = _round_fast(xy[1])
-        if not (-90 * f <= lat0 <= 90 * f and -180 * f <= lng0 <= 180 * f):
-            return None
-        xy = _quantize_point(points[n - 1], 0, 1, f)
-        if xy is None:
-            return None
-        if _round_fast(xy[0]) == lat0 and _round_fast(xy[1]) == lng0:
-            m = n - 1
-    except (TypeError, IndexError, KeyError):
+    # JavaScript rounds each point as it goes and gives up (null) on a bad
+    # one; rounding them all first gives up in the same cases.
+    q = _quantize_all(points, 0, 1, f)
+    if q is None:
         return None
+    qa, qb = q
+    lat0 = qa[0]
+    lng0 = qb[0]
+    if not (-90 * f <= lat0 <= 90 * f and -180 * f <= lng0 <= 180 * f):
+        return None
+    m = n - 1 if qa[n - 1] == lat0 and qb[n - 1] == lng0 else n
     if m <= 64:
         return None
 
+    # The sample: 4 to 10 windows of 16 steps. JavaScript copies them to a
+    # scratch array; the residuals only depend on the points, so the windows
+    # here index the whole line.
     total = m - 1
     windows = max(4, min(10, total >> 6))
     z = e.z
@@ -1605,35 +1784,20 @@ def stream_encode_line(e, points, prec, favor):
     c0 = c1 = 2
     c4 = 4
     pts = 0
-    qa = []
-    qb = []
     win = []
-    try:
-        for w in range(windows):
-            g = math.floor(((total - BLOCK) * w) / (windows - 1))
-            at = 1 + g
-            stop = at + BLOCK
-            inside = 1 if at > 1 else 0
-            q_start = len(qa)
-            for i in range(at - 2 if inside else 0, stop):
-                xy = _quantize_point(points[i], 0, 1, f)
-                if xy is None:
-                    return None
-                qa.append(_round_fast(xy[0]))
-                qb.append(_round_fast(xy[1]))
-            w_start = q_start + (2 if inside else 1)
-            win.append((w_start, len(qa), inside))
-            pts += BLOCK
-            st[0] = st[1] = st[2] = st[3] = 0
-            if inside:
-                e.paired_values(qa, qb, w_start - 1, 1, False, not speed)
-            e.paired_values(qa, qb, w_start, BLOCK, not inside, not speed)
-            c0 += e.quick_bits(0, 32, ls[0], True, False)[0] + 1
-            c1 += e.quick_bits(32, 32, ls[1], True, False)[0] + 1
-            if not speed:
-                c4 += e.quick_bits(64, 32, ls[4], True, False)[0] + 1
-    except (TypeError, IndexError, KeyError):
-        return None
+    for w in range(windows):
+        at = 1 + math.floor(((total - BLOCK) * w) / (windows - 1))
+        inside = 1 if at > 1 else 0
+        win.append((at, at + BLOCK, inside))
+        pts += BLOCK
+        st[0] = st[1] = st[2] = st[3] = 0
+        if inside:
+            e.paired_values(qa, qb, at - 1, 1, False, not speed)
+        e.paired_values(qa, qb, at, BLOCK, not inside, not speed)
+        c0 += e.quick_bits(0, 32, ls[0], True, False)[0] + 1
+        c1 += e.quick_bits(32, 32, ls[1], True, False)[0] + 1
+        if not speed:
+            c4 += e.quick_bits(64, 32, ls[4], True, False)[0] + 1
 
     mode = 0
     best = c0
@@ -1687,154 +1851,112 @@ def stream_encode_line(e, points, prec, favor):
     e.put_count(m)
     e.put_trunc_anchor(lat0, lng0, prec)
 
-    pa = lat0
-    pb = lng0
-    va = vb = 0
     k1 = KI[prec]
     k2 = 0
-    try:
-        if mode == 0 or mode == 1 or mode == 4:
-            lin = mode == 1
-            is_ema = mode == 4
-            i = 1
-            while i < m:
-                cnt = m - i if m - i < BLOCK else BLOCK
-                ln = 0
-                for j in range(cnt):
-                    idx = i + j
-                    xy = _quantize_point(points[idx], 0, 1, f)
-                    if xy is None:
-                        return None
-                    a = _round_fast(xy[0])
-                    b = _round_fast(xy[1])
-                    da = _i32(a - pa)
-                    db = _i32(b - pb)
-                    pa = a
-                    pb = b
-                    if is_ema:
-                        ra = _i32(da - va)
-                        rb = _i32(db - vb)
-                        if idx == 1:
-                            va = da
-                            vb = db
-                        else:
-                            va = _i32(va + da) >> 1
-                            vb = _i32(vb + db) >> 1
-                    else:
-                        if lin:
-                            ra = _i32(da - va)
-                            rb = _i32(db - vb)
-                        else:
-                            ra = da
-                            rb = db
-                        va = da
-                        vb = db
-                    ra = (ra << 1) ^ (ra >> 31)
-                    rb = (rb << 1) ^ (rb >> 31)
-                    z[j] = ra
-                    z[cnt + j] = rb
-                    ln += ra.bit_length() + rb.bit_length()
-                rk, _ = e.choose_k(0, cnt << 1, k1, ln, True, False, mf)
-                e.put_param(rk, k1, 5)
-                k1 = rk if rk > 0 else 0
-                e.put_block(0, cnt, cnt, rk, rk)
-                i += BLOCK
-        else:
-            is_lin = mode == 5
-            sw = -1
-            s = g = p_m = 0
-            inv = INV
-            i = 1
-            while i < m:
-                cnt = m - i if m - i < BLOCK else BLOCK
-                first_blk = i == 1
-                l1 = l2 = 0
-                z0a = z0b = 0
-                for j in range(cnt):
-                    idx = i + j
-                    xy = _quantize_point(points[idx], 0, 1, f)
-                    if xy is None:
-                        return None
-                    a = _round_fast(xy[0])
-                    b = _round_fast(xy[1])
-                    da = _i32(a - pa)
-                    db = _i32(b - pb)
-                    pa = a
-                    pb = b
-                    if idx == 1:
-                        z0a = (da << 1) ^ (da >> 31)
-                        z0b = (db << 1) ^ (db >> 31)
-                        z[144] = z0a
-                        z[145] = z0b
-                        l1 += z0a.bit_length() + z0b.bit_length()
-                        sw = -1 if abs(db) >= abs(da) else 0
-                        dM = db if sw else da
-                        dm = da if sw else db
-                        s = div_slope(dm, dM)
-                        p_m = dM
-                        g = (dM >> 31) if dM != 0 else 0
-                        continue
-                    dM = db if sw else da
-                    dm = da if sw else db
-                    ev = _i32(dm - (_i32(_i32(dM * s) + 2048) >> 12))
-                    ez = (ev << 1) ^ (ev >> 31)
-                    z[128 + j] = ez
-                    l2 += ez.bit_length()
-                    if is_lin:
-                        d = _i32(dM - p_m)
-                        mz = (d << 1) ^ (d >> 31)
-                    else:
-                        u = _i32((dM ^ g) - g)
-                        if u < -536870912:
-                            return None
-                        mz = ((~u) * 8 + 7) if u < 0 else u + int(u * SEVENTH)
-                    if first_blk:
-                        z[145 + j] = mz
-                    else:
-                        z[96 + j] = mz
-                    l1 += mz.bit_length()
-                    p_m = dM
-                    adm = -dm if dm < 0 else dm
-                    adM = -dM if dM < 0 else dM
-                    if adm > adM:
-                        sw = ~sw
-                        if adm < 512:
-                            q = _i32(dM * inv[adm]) >> 12
-                            s = -q if dm < 0 else q
-                        else:
-                            s = int(_i32(dM << 12) / dm)
-                        p_m = dm
-                    else:
-                        if adM < 512:
-                            q = _i32(ev * inv[adM]) >> 12
-                            ds = -q if dM < 0 else q
-                            if adM < 4:
-                                ds >>= 1
-                        else:
-                            ds = int(_i32(ev << 12) / dM)
-                        s = _i32(s + ds)
-                    if p_m != 0:
-                        g = p_m >> 31
-                if first_blk:
-                    rk1, _ = e.choose_k(144, cnt + 1, k1, l1, False, False, mf)
-                    rk2, _ = e.choose_k(129, cnt - 1, k2, l2, False, True, mf)
-                    e.put_param(rk1, k1, 5)
-                    e.put_param(rk2, k2, 5)
-                    k1 = rk1
-                    k2 = rk2 if rk2 > 0 else 0
-                    e.put_pair(z0a, z0b, rk1, rk1)
-                    e.put_block(146, 129, cnt - 1, rk1, rk2)
+    if mode == 0 or mode == 1 or mode == 4:
+        e.small = max(qa) - min(qa) < 0x40000000 and max(qb) - min(qb) < 0x40000000
+        st[0] = st[1] = 0
+        for i in range(1, m, BLOCK):
+            cnt = m - i if m - i < BLOCK else BLOCK
+            e.paired_one(qa, qb, 0, mode, i, cnt, i == 1)
+            rk, _ = e.choose_k(0, cnt << 1, k1, ls[mode], True, False, mf)
+            e.put_param(rk, k1, 5)
+            k1 = rk if rk > 0 else 0
+            e.put_block(0, cnt, cnt, rk, rk)
+        return e.text()
+
+    pa = lat0
+    pb = lng0
+    is_lin = mode == 5
+    sw = -1
+    s = g = p_m = 0
+    inv = INV
+    i = 1
+    while i < m:
+        cnt = m - i if m - i < BLOCK else BLOCK
+        first_blk = i == 1
+        l1 = l2 = 0
+        z0a = z0b = 0
+        for j in range(cnt):
+            idx = i + j
+            a = qa[idx]
+            b = qb[idx]
+            da = _i32(a - pa)
+            db = _i32(b - pb)
+            pa = a
+            pb = b
+            if idx == 1:
+                z0a = (da << 1) ^ (da >> 31)
+                z0b = (db << 1) ^ (db >> 31)
+                z[144] = z0a
+                z[145] = z0b
+                l1 += z0a.bit_length() + z0b.bit_length()
+                sw = -1 if abs(db) >= abs(da) else 0
+                dM = db if sw else da
+                dm = da if sw else db
+                s = div_slope(dm, dM)
+                p_m = dM
+                g = (dM >> 31) if dM != 0 else 0
+                continue
+            dM = db if sw else da
+            dm = da if sw else db
+            ev = _i32(dm - (_i32(_i32(dM * s) + 2048) >> 12))
+            ez = (ev << 1) ^ (ev >> 31)
+            z[128 + j] = ez
+            l2 += ez.bit_length()
+            if is_lin:
+                d = _i32(dM - p_m)
+                mz = (d << 1) ^ (d >> 31)
+            else:
+                u = _i32((dM ^ g) - g)
+                if u < -536870912:
+                    return None
+                mz = ((~u) * 8 + 7) if u < 0 else u + int(u * SEVENTH)
+            if first_blk:
+                z[145 + j] = mz
+            else:
+                z[96 + j] = mz
+            l1 += mz.bit_length()
+            p_m = dM
+            adm = -dm if dm < 0 else dm
+            adM = -dM if dM < 0 else dM
+            if adm > adM:
+                sw = ~sw
+                if adm < 512:
+                    q = _i32(dM * inv[adm]) >> 12
+                    s = -q if dm < 0 else q
                 else:
-                    rk1, _ = e.choose_k(96, cnt, k1, l1, False, False, mf)
-                    rk2, _ = e.choose_k(128, cnt, k2, l2, False, True, mf)
-                    e.put_param(rk1, k1, 5)
-                    e.put_param(rk2, k2, 5)
-                    k1 = rk1
-                    k2 = rk2 if rk2 > 0 else 0
-                    e.put_block(96, 128, cnt, rk1, rk2)
-                i += BLOCK
-    except (TypeError, IndexError, KeyError):
-        return None
+                    s = int(_i32(dM << 12) / dm)
+                p_m = dm
+            else:
+                if adM < 512:
+                    q = _i32(ev * inv[adM]) >> 12
+                    ds = -q if dM < 0 else q
+                    if adM < 4:
+                        ds >>= 1
+                else:
+                    ds = int(_i32(ev << 12) / dM)
+                s = _i32(s + ds)
+            if p_m != 0:
+                g = p_m >> 31
+        if first_blk:
+            rk1, _ = e.choose_k(144, cnt + 1, k1, l1, False, False, mf)
+            rk2, _ = e.choose_k(129, cnt - 1, k2, l2, False, True, mf)
+            e.put_param(rk1, k1, 5)
+            e.put_param(rk2, k2, 5)
+            k1 = rk1
+            k2 = rk2 if rk2 > 0 else 0
+            e.put_pair(z0a, z0b, rk1, rk1)
+            e.put_block(146, 129, cnt - 1, rk1, rk2)
+        else:
+            rk1, _ = e.choose_k(96, cnt, k1, l1, False, False, mf)
+            rk2, _ = e.choose_k(128, cnt, k2, l2, False, True, mf)
+            e.put_param(rk1, k1, 5)
+            e.put_param(rk2, k2, 5)
+            k1 = rk1
+            k2 = rk2 if rk2 > 0 else 0
+            e.put_block(96, 128, cnt, rk1, rk2)
+        i += BLOCK
     return e.text()
 
 
@@ -1851,6 +1973,7 @@ def fast_encode_geo(e, g, prec, checksum, favor, is_line):
         qb = e.qb
         if qa and not (-90 * f <= qa[0] <= 90 * f and -180 * f <= qb[0] <= 180 * f):
             return None
+        e.small = bool(qa) and max(qa) - min(qa) < 0x40000000 and max(qb) - min(qb) < 0x40000000
         e.put_header(1 if is_line else TYPE_INDEX[_geometry(g).get('type')], prec,
                      (e.eopen << 4) | (2 if checksum else 0), 0, 0, 0, 0)
         e.ek1 = KI[prec]
