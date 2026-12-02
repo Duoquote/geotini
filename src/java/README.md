@@ -101,7 +101,7 @@ Decoding gives exactly the same doubles as the JavaScript decoder: the integer i
 
 SPEC.md section 17 forbids fused multiply-adds in the rounding step. Java never fuses `x * f + h` on its own, and the library never calls `Math.fma`.
 
-The tests check all of `vectors/`: 1,780 encoder strings, 1,710 decoded values and 1,721 refused strings with their codes, on Java 8, 17 and 21. A differential test runs the JavaScript encoder and both JavaScript decoders through Node on random input. On 263,484 random encodes and 577,595 random, mutated and cut strings, over two seeds, there was no difference in a string, a number or an error code. A fuzz run of 10 million strings threw nothing but `GeotiniException`.
+The tests check all of `vectors/`: 1,780 encoder strings, 1,710 decoded values and 1,775 refused strings with their codes, on Java 8, 17 and 21. A differential test runs the JavaScript encoder and both JavaScript decoders through Node on random input. On 263,484 random encodes and 577,595 random, mutated and cut strings, over two seeds, there was no difference in a string, a number or an error code. A fuzz run of 10 million strings threw nothing but `GeotiniException`.
 
 ## Speed
 

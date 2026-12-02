@@ -107,7 +107,7 @@ polyline is faster, because it writes each number on its own. geotini spends tha
 
 ## Tests
 
-Besides unit and property tests (proptest), the suite runs every case in [`vectors/`](https://github.com/duoquote/geotini/tree/main/vectors): 1,780 strings the encoders must write byte for byte, 1,710 strings with the exact doubles they decode to, and 1,721 strings with the code they must be refused with. `tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`): it encodes random geometries and lines with both this crate and `src/js`, compares the strings, and decodes valid and damaged strings with both, comparing numbers and error codes against the JavaScript reference decoder. CI runs it on 100,000 cases. `fuzz/` has cargo-fuzz targets for the decoder, the encoder and the flat-buffer API.
+Besides unit and property tests (proptest), the suite runs every case in [`vectors/`](https://github.com/duoquote/geotini/tree/main/vectors): 1,780 strings the encoders must write byte for byte, 1,710 strings with the exact doubles they decode to, and 1,775 strings with the code they must be refused with. `tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`): it encodes random geometries and lines with both this crate and `src/js`, compares the strings, and decodes valid and damaged strings with both, comparing numbers and error codes against the JavaScript reference decoder. CI runs it on 100,000 cases. `fuzz/` has cargo-fuzz targets for the decoder, the encoder and the flat-buffer API.
 ## License
 
 MIT

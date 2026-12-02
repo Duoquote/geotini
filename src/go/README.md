@@ -72,7 +72,7 @@ The decoder never panics on any input, and it never produces more than 24 points
 
 Decoding gives exactly the same float64 values as the JavaScript decoder: the integer in the string divided by 10^precision, one correctly rounded division. Encoding writes the same string as the JavaScript encoder, byte for byte, for each `Favor`. That meant porting the JavaScript encoder's choices one for one, double arithmetic included.
 
-The tests check all of `vectors/`: 1,780 encoder strings, 1,710 decoded values with the integers behind them, and 1,721 refused strings with their codes. I also compared it with the JavaScript implementation on 110,700 more encodes and 186,153 mutated, cut and random strings, 76,685 of them through `DecodeLine`, and on 303,553 real-world geometries and lines, with no difference in a string, a number or an error code.
+The tests check all of `vectors/`: 1,780 encoder strings, 1,710 decoded values with the integers behind them, and 1,775 refused strings with their codes. I also compared it with the JavaScript implementation on 110,700 more encodes and 186,153 mutated, cut and random strings, 76,685 of them through `DecodeLine`, and on 303,553 real-world geometries and lines, with no difference in a string, a number or an error code.
 
 ## Speed
 

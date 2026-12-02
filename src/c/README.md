@@ -217,7 +217,7 @@ CI fails when the committed header differs from what cbindgen gives.
 
 The C tests are plain C99 and use [cJSON](https://github.com/DaveGamble/cJSON) 1.7.19 (MIT, vendored in `tests/vendor/cjson` with its license) to read the vectors. CMake builds each one twice, against the shared and the static library, and `ctest` runs them:
 
-- `test_vectors` runs every case in `vectors/`: the 1,780 encoder strings byte for byte through the GeoJSON, line and batch encoders, the 1,710 decoded geometries and lines double for double, and the 1,721 refused strings with their codes. Decoded numbers are also compared with the vectors' integers divided by 10^precision in C, so that check doesn't rely on `strtod`.
+- `test_vectors` runs every case in `vectors/`: the 1,780 encoder strings byte for byte through the GeoJSON, line and batch encoders, the 1,710 decoded geometries and lines double for double, and the 1,775 refused strings with their codes. Decoded numbers are also compared with the vectors' integers divided by 10^precision in C, so that check doesn't rely on `strtod`.
 - `test_api` covers versions, codes, options, NULL pointers, lengths and the batch functions with empty geometries in Z and M columns.
 - `test_threads` runs 8 threads encoding and decoding the vectors at once.
 - `test_fuzz` decodes damaged and random strings through four entry points and checks they agree on every code. `test_fuzz_static <vectors> <count> <seed>` runs it longer.
