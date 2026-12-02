@@ -4,7 +4,9 @@
 
 Every case in decode.json must decode to its geometry or line, double for
 double, and to its integers divided by 10^precision. Every case in
-invalid.json must be refused with its error code. encode.json is skipped:
+invalid.json must be refused with its error code, and keep that code with
+more characters appended when the code doesn't depend on the length (below).
+encode.json is skipped:
 this is a decoder, written from SPEC.md alone to show the spec is enough.
 """
 
@@ -63,8 +65,21 @@ def divided(case):
     return [pos(q) for q in case['integers']] if case['kind'] == 'line' else geom(case['integers'])
 
 
+# A refusal found inside the string doesn't depend on what follows it
+# (SPEC.md section 14), so appending characters keeps its code. TRUNCATED,
+# TRAILING_DATA and COUNT_TOO_LARGE depend on the length, and a checksum
+# moves with the end of the string, so those are left out.
+LENGTH_CODES = {'TRUNCATED', 'TRAILING_DATA', 'COUNT_TOO_LARGE'}
+ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+TAILS = ('A', 'AAAAAAAAAAAA', '_', 'gAAAAAAAAAAAAAAAAAAA')
+
+
+def has_checksum(s):
+    return len(s) >= 3 and '4' <= s[0] <= '7' and s[2] in ALPHABET and (ALPHABET.index(s[2]) >> 2) & 1
+
+
 def main():
-    decoded = refused = 0
+    decoded = refused = appended = 0
     for case in json.loads((VECTORS / 'decode.json').read_text(encoding='utf-8'))['cases']:
         s, line = case['string'], case['kind'] == 'line'
         want = case['line'] if line else case['geometry']
@@ -88,10 +103,22 @@ def main():
                 print(f'FAIL {case["kind"]} {s!r}: refused with {e.code}, expected {case["code"]}', file=sys.stderr)
                 sys.exit(1)
             refused += 1
+            if e.code not in LENGTH_CODES and not has_checksum(s):
+                for tail in TAILS:
+                    try:
+                        decode_line(s + tail) if case['kind'] == 'line' else decode(s + tail)
+                        code = None
+                    except GeotiniError as e2:
+                        code = e2.code
+                    if code != e.code:
+                        print(f'FAIL {case["kind"]} {s!r} + {tail!r}: {code}, expected {e.code} as without it', file=sys.stderr)
+                        sys.exit(1)
+                    appended += 1
             continue
         print(f'FAIL {case["kind"]} {s!r}: accepted, expected {case["code"]}: {got!r}', file=sys.stderr)
         sys.exit(1)
-    print(f'PASS: {decoded} strings decoded exactly, {refused} invalid strings refused with the expected code')
+    print(f'PASS: {decoded} strings decoded exactly, {refused} invalid strings refused with the expected code, '
+          f'{appended} with characters appended still refused with it')
 
 
 if __name__ == '__main__':

@@ -294,7 +294,7 @@ def _read_param(
 
 
 def _read_rice_single(reader: _BitReader, k: int, max_bits: int) -> int:
-    c = reader.read_unary(max(5, max_bits - k + 3))
+    c = reader.read_unary(max_bits - k + 3)
     field = reader.read_bits(k)
     if c < 6:
         q = c
@@ -312,8 +312,8 @@ def _read_rice_single(reader: _BitReader, k: int, max_bits: int) -> int:
 def _read_rice_pair(
     reader: _BitReader, k1: int, k2: int, max_bits: int
 ) -> tuple[int, int]:
-    c1 = reader.read_unary(max(5, max_bits - k1 + 3))
-    c2 = reader.read_unary(max(5, max_bits - k2 + 3))
+    c1 = reader.read_unary(max_bits - k1 + 3)
+    c2 = reader.read_unary(max_bits - k2 + 3)
     f1 = reader.read_bits(k1)
     f2 = reader.read_bits(k2)
     if c1 < 6:
@@ -521,30 +521,35 @@ def _decode_path(
         if mode in (0, 1, 4):
             k = _read_param(reader, st.k1, param_width, k_max, -2)
             st.k1 = k if k > 0 else 0
-            if k >= 0:
-                pairs = [_read_rice_pair(reader, k, k, max_bits) for _ in range(cnt)]
-            elif k == -1:
+            mask = 0
+            if k == -1:
                 mask = reader.read_bits(cnt)
                 if mask == 0:
                     raise GeotiniError('NON_CANONICAL', 'Sparse bitmask cannot be 0')
-                pairs = []
+
+            # Pairs are read one point at a time: a wide point's range is
+            # checked right after its pair (SPEC.md section 10), before the
+            # next pair is read.
+            def block_pairs(k=k, mask=mask):
                 for j in range(cnt):
-                    if (mask >> (cnt - 1 - j)) & 1:
+                    if k >= 0:
+                        yield _read_rice_pair(reader, k, k, max_bits)
+                    elif k == -1 and (mask >> (cnt - 1 - j)) & 1:
                         z1, z2 = _read_rice_pair(reader, 0, 0, max_bits)
                         if z1 == 0:
                             if z2 == max_z:
                                 raise GeotiniError('OUT_OF_RANGE', 'Sparse increment exceeds maxBits')
                             z2 += 1
-                        pairs.append((z1, z2))
+                        yield z1, z2
                     else:
-                        pairs.append((0, 0))
-            else:
-                pairs = [(0, 0)] * cnt
+                        yield 0, 0
+
+            pairs = block_pairs()
 
             if wide:
                 for j in range(cnt):
                     idx = i + j
-                    z1, z2 = pairs[j]
+                    z1, z2 = next(pairs)
                     ra = _unzig(z1)
                     rb = _unzig(z2)
                     if mode == 0:
@@ -569,7 +574,7 @@ def _decode_path(
             else:
                 for j in range(cnt):
                     idx = i + j
-                    z1, z2 = pairs[j]
+                    z1, z2 = next(pairs)
                     ra = _unzig32(z1)
                     rb = _unzig32(z2)
                     if mode == 0:
