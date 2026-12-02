@@ -2903,9 +2903,10 @@ SELECT CASE
       * power(2::float8, -1000::float8)
 END $$;
 
-CREATE OR REPLACE FUNCTION geotini._f8(b bytea, o integer, le boolean) RETURNS float8
+-- The 8 bytes at o as a bigint, big- or little-endian.
+CREATE OR REPLACE FUNCTION geotini._u64(b bytea, o integer, le boolean) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT geotini._f8bits(CASE WHEN le THEN
+SELECT CASE WHEN le THEN
     (get_byte(b, o + 7)::bigint << 56) | (get_byte(b, o + 6)::bigint << 48) | (get_byte(b, o + 5)::bigint << 40)
     | (get_byte(b, o + 4)::bigint << 32) | (get_byte(b, o + 3)::bigint << 24) | (get_byte(b, o + 2)::bigint << 16)
     | (get_byte(b, o + 1)::bigint << 8) | get_byte(b, o)::bigint
@@ -2913,7 +2914,17 @@ SELECT geotini._f8bits(CASE WHEN le THEN
     (get_byte(b, o)::bigint << 56) | (get_byte(b, o + 1)::bigint << 48) | (get_byte(b, o + 2)::bigint << 40)
     | (get_byte(b, o + 3)::bigint << 32) | (get_byte(b, o + 4)::bigint << 24) | (get_byte(b, o + 5)::bigint << 16)
     | (get_byte(b, o + 6)::bigint << 8) | get_byte(b, o + 7)::bigint
-  END) $$;
+  END $$;
+
+-- The double at o, for single points. PL/pgSQL on purpose: geotini._f8bits
+-- uses its argument several times, so PostgreSQL inlines it only when that
+-- argument is cheap, like a variable, and not geotini._u64's expression.
+CREATE OR REPLACE FUNCTION geotini._f8(b bytea, o integer, le boolean) RETURNS float8
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE x bigint := geotini._u64(b, o, le);
+BEGIN
+  RETURN geotini._f8bits(x);
+END $$;
 
 CREATE OR REPLACE FUNCTION geotini._u32(b bytea, o integer, le boolean) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -2932,6 +2943,7 @@ DECLARE
   len integer := length(b); pos integer := 0; stack integer[] := '{}'; sl integer := 0;
   le boolean; t bigint; base integer; hz boolean; hm boolean; d integer; n bigint; nr bigint; np bigint;
   i integer; k integer; r integer; pd integer; md integer; v float8[]; kind integer;
+  px float8[]; py float8[]; pz float8[]; pm float8[];
 BEGIN
   g := '{}'; xs := '{}'; ys := '{}'; zs := '{}'; ms := '{}'; dims := 0;
   LOOP
@@ -3050,12 +3062,20 @@ BEGIN
             IF dims <> 0 AND dims <> md THEN PERFORM geotini._raise('DIMENSION_MISMATCH', false); END IF;
             dims := md;
           END IF;
-          FOR k IN 1 .. n LOOP
-            xs := xs || geotini._f8(b, pos, le); ys := ys || geotini._f8(b, pos + 8, le);
-            zs := zs || CASE WHEN md > 2 THEN geotini._f8(b, pos + 16, le) END;
-            ms := ms || CASE WHEN md > 3 THEN geotini._f8(b, pos + 24, le) END;
-            pos := pos + 8 * md;
-          END LOOP;
+          -- One query per sequence. OFFSET 0 keeps the subquery's columns
+          -- from being replaced by their expressions, so geotini._f8bits
+          -- gets inlined (see geotini._f8).
+          IF n > 0 THEN
+            SELECT array_agg(geotini._f8bits(v.a) ORDER BY v.j), array_agg(geotini._f8bits(v.c) ORDER BY v.j),
+                   array_agg(geotini._f8bits(v.e) ORDER BY v.j), array_agg(geotini._f8bits(v.f) ORDER BY v.j)
+              INTO px, py, pz, pm
+              FROM (SELECT q.j, geotini._u64(b, pos + q.j * 8 * md, le) AS a, geotini._u64(b, pos + q.j * 8 * md + 8, le) AS c,
+                      CASE WHEN md > 2 THEN geotini._u64(b, pos + q.j * 8 * md + 16, le) END AS e,
+                      CASE WHEN md > 3 THEN geotini._u64(b, pos + q.j * 8 * md + 24, le) END AS f
+                    FROM generate_series(0, (n - 1)::integer) q(j) OFFSET 0) v;
+            xs := xs || px; ys := ys || py; zs := zs || pz; ms := ms || pm;
+            pos := pos + (8 * md * n)::integer;
+          END IF;
           g := g || n::integer;
         END LOOP;
       END LOOP;
