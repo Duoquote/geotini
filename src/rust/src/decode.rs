@@ -1280,3 +1280,68 @@ pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>) -> Result<crate::Info, Er
         checksum: h.checksum,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// cos2Int as the JavaScript codec computes it since the fix: the double
+    /// quotient, capped at 256 before truncating.
+    fn js_cos2(lat0: i32, prec: usize) -> i32 {
+        let a = (lat0 as f64).abs();
+        let x = a * 256.0 / (90.0 * 10f64.powi(prec as i32));
+        let u = if x < 256.0 { x as i32 } else { 256 };
+        let i = (u >> 4) as usize;
+        if i >= 16 {
+            return 16;
+        }
+        (COS2[i] * (16 - (u & 15)) + COS2[i + 1] * (u & 15) + 8) >> 4
+    }
+
+    /// Mode 3 exists only in ordinary strings, so lat0 is any i32. The exact
+    /// integer floor and the capped double quotient agree everywhere: a
+    /// quotient below 256 is at least 1 / (90 * 10^7) from the next integer,
+    /// far more than its rounding error. Checked at every step of u, around
+    /// the old wrap at 754,974,720 and at the ends of the range.
+    #[test]
+    fn cos2_int_matches_the_capped_double_rule() {
+        for prec in 0..=7usize {
+            let d = 90 * POW_I[prec];
+            let mut lats: Vec<i64> = vec![0, 1, i32::MAX as i64, i32::MIN as i64, i32::MIN as i64 + 1];
+            for k in 0..=260i64 {
+                let edge = (k * d + 255) / 256; // smallest a with a * 256 >= k * d
+                lats.extend((edge - 3..=edge + 3).filter(|&a| a >= 0));
+            }
+            lats.extend(754_974_700..=754_974_740);
+            let mut r: u64 = 0x9e37_79b9_7f4a_7c15 ^ prec as u64;
+            for _ in 0..200_000 {
+                r ^= r << 13;
+                r ^= r >> 7;
+                r ^= r << 17;
+                lats.push((r as u32) as i32 as i64);
+            }
+            for a in lats {
+                for lat in [a, -a] {
+                    if lat < i32::MIN as i64 || lat > i32::MAX as i64 {
+                        continue;
+                    }
+                    let lat = lat as i32;
+                    assert_eq!(cos2_int(lat, prec), js_cos2(lat, prec), "lat0 {lat} precision {prec}");
+                }
+            }
+        }
+    }
+
+    /// Every i32 at every ordinary precision. About a minute in release.
+    #[test]
+    #[ignore = "slow; run with --ignored"]
+    fn cos2_int_matches_the_capped_double_rule_everywhere() {
+        for prec in 0..=7usize {
+            for lat in i32::MIN..=i32::MAX {
+                if cos2_int(lat, prec) != js_cos2(lat, prec) {
+                    panic!("lat0 {lat} precision {prec}");
+                }
+            }
+        }
+    }
+}

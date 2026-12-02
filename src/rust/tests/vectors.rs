@@ -12,22 +12,10 @@ fn encode_json() {
     let cases = vectors("encode.json");
     assert!(cases.len() > 1000);
     let mut enc = Encoder::new();
-    let (mut dec, mut failures, mut skipped) = (Decoder::new(), Vec::new(), Vec::new());
+    let mut failures = Vec::new();
     for (i, c) in cases.iter().enumerate() {
         let o = options(&c["options"]);
         let want = c["string"].as_str().unwrap();
-        // The JavaScript encodeLine ignored zPrecision and mPrecision, and a
-        // vector written that way has the wrong precisions in its header.
-        // This crate follows the spec; the vectors are being regenerated.
-        if c["kind"] == "line" && (o.z_precision.is_some() || o.m_precision.is_some()) {
-            let info = dec.peek(want).unwrap();
-            let wrong_z = info.z_precision.is_some() && o.z_precision.is_some() && info.z_precision != o.z_precision;
-            let wrong_m = info.m_precision.is_some() && o.m_precision.is_some() && info.m_precision != o.m_precision;
-            if wrong_z || wrong_m {
-                skipped.push(want);
-                continue;
-            }
-        }
         let got = if c["kind"] == "line" {
             let pts = c["input"].as_array().unwrap();
             let dim = pts.first().map_or(2, |p| p.as_array().unwrap().len());
@@ -49,13 +37,6 @@ fn encode_json() {
             )),
         }
     }
-    if !skipped.is_empty() {
-        eprintln!(
-            "skipped {} line vectors written without their Z/M precision: {skipped:?}",
-            skipped.len()
-        );
-    }
-    assert!(skipped.len() <= 1, "more skipped vectors than expected: {skipped:?}");
     assert!(
         failures.is_empty(),
         "{} of {} encode cases failed:\n{}",

@@ -64,44 +64,6 @@ impl Case {
     }
 }
 
-fn max_abs_lat(g: &Geometry) -> f64 {
-    let c = |c: &Coords| c.iter().map(|p| p[1].abs()).fold(0.0, f64::max);
-    let cs = |v: &[Coords]| v.iter().map(c).fold(0.0, f64::max);
-    match g {
-        Geometry::Point(p) => p.as_ref().map_or(0.0, |p| p.y().abs()),
-        Geometry::MultiPoint(x) | Geometry::LineString(x) => c(x),
-        Geometry::MultiLineString(v) | Geometry::Polygon(v) => cs(v),
-        Geometry::MultiPolygon(v) => v.iter().map(|p| cs(p)).fold(0.0, f64::max),
-        Geometry::GeometryCollection(v) => v.iter().map(max_abs_lat).fold(0.0, f64::max),
-    }
-}
-
-/// Where the JavaScript encoder on this branch departs from SPEC.md, and
-/// this crate follows the spec. Fixes for both are on their way to main;
-/// once they land, these cases should match too, and this can go.
-fn known_js_difference(case: &Case, o: &Options) -> Option<&'static str> {
-    match case {
-        // encodeLine ignored zPrecision and mPrecision.
-        Case::Line(_, dim) if *dim != Dim::Xy && (o.z_precision.is_some() || o.m_precision.is_some()) => {
-            Some("encodeLine ignores zPrecision and mPrecision")
-        }
-        // cos2Int wrapped through int32 for |lat0| from about 7.55e8 units.
-        Case::Geometry(g) if o.precision == 0 && max_abs_lat(g) >= 7.5e8 => Some("cos2Int wraps at precision 0"),
-        _ => None,
-    }
-}
-
-/// `[lat, lng, ...]` values as a LineString of `[lng, lat, ...]`.
-fn flat_line_as_linestring(flat: &[f64], dim: Dim) -> Geometry {
-    let mut c = Coords::new(dim);
-    for p in flat.chunks(dim.size()) {
-        let mut q = p.to_vec();
-        q.swap(0, 1);
-        c.push(&q).unwrap();
-    }
-    Geometry::LineString(c)
-}
-
 fn line_case(pts: &[Vec<f64>], dim: usize) -> Case {
     // [lng, lat, ...] to [lat, lng, ...]
     let flat = pts
@@ -168,8 +130,8 @@ fn edge_cases() -> Vec<(Case, Options)> {
             }
         }
     }
-    // Rings far off the globe at precision 0, where JavaScript's cos2Int
-    // wraps, next to a first point on the globe.
+    // Rings far off the globe at precision 0, on both sides of 754,974,720,
+    // where cos2Int's quotient passes 2^31, next to a first point on the globe.
     for lat in [7.0e8, 7.6e8, 1.0e9, 1.9e9, 2.1e9] {
         let ring = |x0: f64, y0: f64, w: f64, h: f64| {
             gen::coords(
@@ -253,48 +215,14 @@ fn encoders_write_the_same_strings() {
     let want = node("encode.mjs", &json_cases, &format!("enc{seed}"));
     let mut enc = Encoder::new();
     let (mut failures, mut refused) = (Vec::new(), 0);
-    let mut known = std::collections::BTreeMap::new();
-    let mut z_lines = Vec::new();
     for (i, ((case, o), w)) in cases.iter().zip(&want).enumerate() {
         match (case.encode(&mut enc, o), w) {
             (Ok(s), Value::String(w)) if s == *w => {}
             (Err(_), Value::Object(_)) => refused += 1,
-            (got, w) => match known_js_difference(case, o) {
-                Some(why) => {
-                    *known.entry(why).or_insert(0) += 1;
-                    if let Case::Line(flat, dim) = case {
-                        z_lines.push((flat_line_as_linestring(flat, *dim), *o, got.ok()));
-                    }
-                }
-                None => failures.push(format!("case {i}: rust {got:?}, js {w}\n  {}", json_cases[i])),
-            },
+            (got, w) => failures.push(format!("case {i}: rust {got:?}, js {w}\n  {}", json_cases[i])),
         }
-    }
-    // JavaScript's encode() honours zPrecision and mPrecision, so a Z or M
-    // line that encodeLine gets wrong must match encode() of the same points
-    // as a LineString, refusals included (a Z past 2^50 at its own precision).
-    if !z_lines.is_empty() {
-        let json_lines = Value::Array(
-            z_lines
-                .iter()
-                .map(|(g, o, _)| Case::Geometry(g.clone()).json(o))
-                .collect(),
-        );
-        let want = node("encode.mjs", &json_lines, &format!("encz{seed}"));
-        for (i, ((_, _, s), w)) in z_lines.iter().zip(&want).enumerate() {
-            if w.as_str() != s.as_deref() {
-                failures.push(format!("z line {i}: rust {s:?}, js encode {w}\n  {}", json_lines[i]));
-            }
-        }
-        eprintln!(
-            "  {} of those lines match JavaScript's encode() as LineStrings",
-            z_lines.len()
-        );
     }
     eprintln!("{} cases, {refused} refused by both", cases.len());
-    for (why, n) in &known {
-        eprintln!("  {n:5} differ where JavaScript departs from the spec: {why}");
-    }
     let shown: Vec<String> = failures
         .iter()
         .take(5)
