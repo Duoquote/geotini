@@ -23,7 +23,10 @@ try:
 except ImportError:  # pragma: no cover
     from collections import Mapping
 
-from ._ref import crc32c, cos2_int as _cos2_int_exact
+# cos2_int is the exact one of SPEC.md section 9.4: an integer floor, capped
+# at 256, never truncated to 32 bits. JavaScript's float division then `| 0`
+# below the cap gives the same u for every |lat0| an encoder accepts.
+from ._ref import crc32c, cos2_int
 
 ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 _URLSAFE = bytes.maketrans(b'+/', b'-_')
@@ -93,13 +96,6 @@ def div_slope(a, b):
         q = _i32(a * INV[ad]) >> 12
         return -q if b < 0 else q
     return int(_i32(a << 12) / b)
-
-
-def cos2_int(lat0, prec):
-    # The JavaScript default codec computes u with `| 0`, which wraps for
-    # |lat0| above about 7.5e8 at precision 0. SPEC.md, the reference codec
-    # and every decoder here use the exact floor, so this does too.
-    return _cos2_int_exact(lat0, prec)
 
 
 def _is_array(x):

@@ -26,13 +26,6 @@ def _divided(case):
     return [pos(q) for q in case['integers']] if case['kind'] == 'line' else geom(case['integers'])
 
 
-# Vector strings written by a JavaScript bug that SPEC.md doesn't allow, and
-# that this port doesn't copy: encodeLine ignored zPrecision and wrote Z at
-# the precision instead. A fix to the JavaScript package and the vectors is
-# on its way; once the vectors are regenerated, this set should be empty.
-PENDING_JS_FIXES = {'4qQo0yWqA2KzAUknwACRKT4CT4AAkUnwA'}
-
-
 class Vectors(unittest.TestCase):
     def test_encode(self):
         cases = load('encode.json')
@@ -41,11 +34,6 @@ class Vectors(unittest.TestCase):
             for c in cases:
                 fn = impl.encode_line if c['kind'] == 'line' else impl.encode
                 got = fn(c['input'], **options(c['options']))
-                if c['string'] in PENDING_JS_FIXES:
-                    # What SPEC.md says instead: Z at zPrecision, the same values back.
-                    back = impl.decode_line(got) if c['kind'] == 'line' else impl.decode(got)
-                    self.assertEqual(diff(back, [[float(v) for v in q] for q in c['input']]), '')
-                    continue
                 self.assertEqual(got, c['string'], '%s %s' % (c['kind'], c['options']))
 
     def test_decode(self):
