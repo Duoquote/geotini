@@ -18,12 +18,15 @@ That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJS
 | Python | [`geotini`](src/python) | `pip install geotini` |
 | Rust | [`geotini`](src/rust) | `cargo add geotini` |
 | Go | [`github.com/duoquote/geotini/src/go`](src/go) | `go get github.com/duoquote/geotini/src/go` |
+| PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | not published yet; build from `src/postgres` |
 
 The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps.
 
 The Python package runs on 3.6 and newer. On CPython 3.9 and newer it's compiled from the Rust crate on Linux, macOS and Windows, and it falls back to pure Python everywhere else, with the same results. It takes GeoJSON dicts or anything with `__geo_interface__`, so Shapely geometries work as they are.
 
 The Rust crate has no required dependencies, never panics on bad input, and has optional `serde`, `geojson` and `geo-types` support. The Go module uses only the standard library.
+
+For PostgreSQL there's a native extension over the Rust crate, for 15 to 19, and the same functions in plain PL/pgSQL for 12 and newer, which also installs on managed services like RDS, Cloud SQL and Supabase. Both have optional PostGIS functions.
 
 None of them is published yet. Each folder has its own README with the API.
 
