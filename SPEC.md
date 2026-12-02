@@ -631,7 +631,7 @@ Use the canonical string wherever the string itself stands for the geometry: a c
 
 ### 16.6 Other encoders
 
-An encoder that makes other coding choices is conforming as long as its strings are valid and follow 16.1 and 16.2. The JavaScript package has two: its default, which picks modes from samples and parameters from estimates and is about 15 times faster than the canonical encoder on the research datasets, for strings about 1% longer, and `favor: "speed"`. What they write can change between releases. `vectors/encode-informative.json` records what they write today, for implementations that want to match them; it isn't normative.
+An encoder that makes other coding choices is conforming as long as its strings are valid and follow 16.1 and 16.2. The JavaScript package has two: its default, which picks modes from samples and parameters from estimates and is 5 to 17 times faster than the canonical encoder, for strings about 1% longer, and `favor: "speed"`. What they write can change between releases. `vectors/encode-informative.json` records what they write today, for implementations that want to match them; it isn't normative.
 
 For wide strings and strings with `Z` or `M`, the JavaScript encoders all use the canonical encoder.
 

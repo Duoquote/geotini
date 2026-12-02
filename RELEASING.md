@@ -2,7 +2,7 @@
 
 Two kinds of versions live in this repository:
 
-- The format version, in SPEC.md. Geotini format version 1 is what every implementation reads and writes. It's a draft until the JavaScript package reaches 1.0, and frozen after that. A new format version would get new header bits (SPEC.md section 19), never a new meaning for old strings.
+- The format version, in SPEC.md. Geotini format version 1 is what every implementation reads and writes. It's a release candidate until the JavaScript package reaches 1.0, and frozen after that. A new format version would get new header bits (SPEC.md section 19), never a new meaning for old strings.
 - Package versions, one per implementation, each moving on its own.
 
 Each implementation is released by pushing a tag:
@@ -60,7 +60,6 @@ node scripts/check-deps.js
 npx tsc -p test/types
 npm publish --dry-run
 DENO_NO_PACKAGE_JSON=1 deno publish --dry-run --allow-dirty
-node scripts/identity.js
 ```
 
 and from the root, `node vectors/generate.mjs --check` and `py reimpl/check.py`. Nothing in this list publishes anything.

@@ -12,7 +12,7 @@ A string that one implementation accepts and another refuses, or decodes differe
 
 - Keep it small and about one thing. For a bug, add a test that fails before your fix.
 - Every implementation must still pass every case in `vectors/`, and `node vectors/generate.mjs --check` must pass.
-- Don't change the wire format, the normative encoders' output or the error codes. Those are fixed for format version 1 (SPEC.md section 19).
+- Don't change the wire format, the canonical encoder's output or the error codes. Those are fixed for format version 1 (SPEC.md section 19). The other encoders can change what they write, as long as it's valid and decodes to the same numbers.
 - No runtime dependencies in any package.
 - If you say something is faster or smaller, show the numbers: before and after on the same machine, paired, with the noise level. AGENTS.md describes how.
 - Update SPEC.md, the implementation's README, types and CHANGELOG when behavior or API changes.
@@ -24,7 +24,8 @@ Each implementation is self-contained in its own folder, with its own package ma
 1. Folder: `src/<language>/`, named after the language in lower case: `src/python/`, `src/rust/`, `src/go/`.
 2. Conformance: it must pass every case in `vectors/`, read from `../../vectors/` by its own test suite:
    - Decoding is normative. Every string in `decode.json` decodes to exactly the numbers given (compare the doubles, or the integers if the language has no IEEE doubles), and every string in `invalid.json` is refused with exactly its error code.
-   - Encoding is normative too, byte for byte, for the default encoder and the `favor: "size"` and `favor: "speed"` encoders: every case in `encode.json` gives exactly its string. The JavaScript implementation in `src/js/src/geotini.js` defines those encoders (SPEC.md section 16). A port may add other encoders, but it can't call them by these names.
+   - One encoder is normative too, byte for byte: the canonical encoder of SPEC.md section 16.4, which the JavaScript package calls `favor: "size"`. Every case in `encode.json` gives exactly its string. The spec defines it completely, in integers, so it can be written without reading any code. A port needs it, and a `canonical` function that gives the canonical string for any valid string (`decode.json` has the answer for each of its strings).
+   - Any other encoder is the port's own business. A faster one that makes other coding choices is fine, as long as its strings are valid and decode to the same numbers as the canonical one. `encode-informative.json` has what the JavaScript default and `favor: "speed"` encoders write, if you want to match them; nothing requires it.
    - The error codes are the ones in SPEC.md section 14, spelled the same way, exposed however is natural for the language (an exception's field, an error enum).
 3. CI: a workflow `.github/workflows/<language>.yml` that runs the implementation's tests and the vectors, filtered to `src/<language>/**`, `vectors/**` and `SPEC.md`, like `js.yml`. Releases go through `.github/workflows/release-<language>.yml`.
 4. Versions and tags: each implementation has its own version, independent of the format version (1) and of the other languages. Release tags are `<language>-v<version>`, for example `python-v0.1.0`. Go is the exception: its module path is `github.com/duoquote/geotini/src/go`, and Go requires tags of nested modules to be `src/go/v<version>`, for example `src/go/v0.1.0`. RELEASING.md has the details.
@@ -32,7 +33,7 @@ Each implementation is self-contained in its own folder, with its own package ma
 
 ### Through C
 
-A language with a C FFI doesn't need a port. [libgeotini](src/c) is the Rust crate behind a C interface, and a binding on top of it gets the normative encoders, the exact decoding and the error codes for free. So a new binding should start there:
+A language with a C FFI doesn't need a port. [libgeotini](src/c) is the Rust crate behind a C interface, and a binding on top of it gets the canonical encoder, the exact decoding and the error codes for free. So a new binding should start there:
 
 - Call the library; don't reimplement any of the format in the binding. If the binding needs something the C interface doesn't have, add it to `src/c` (a new function, never a changed one: `src/c/README.md` has the ABI rules) with its tests, and regenerate `include/geotini.h` with cbindgen.
 - The GeoJSON functions are enough for most bindings. The batch functions over flat buffers are there for speed and for columns of geometries.
