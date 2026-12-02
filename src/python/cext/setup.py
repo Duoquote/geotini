@@ -12,8 +12,8 @@
 #   libgeotini/c, libgeotini/rust   src/c and src/rust
 #
 # build_ext runs cargo for libgeotini's static library first. The extension
-# uses CPython's stable ABI from 3.2 (Py_LIMITED_API), so the wheel is
-# tagged cp32-abi3 and one build serves every version.
+# uses CPython's stable ABI from 3.3 (Py_LIMITED_API), so the wheel is
+# tagged cp33-abi3 and one build serves every version.
 #
 # Environment:
 #   GEOTINI_C_DIR             libgeotini's sources (default libgeotini/c)
@@ -26,6 +26,7 @@ import re
 import struct
 import subprocess
 import sys
+import sysconfig
 
 from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
@@ -33,9 +34,10 @@ from setuptools.command.build_ext import build_ext
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The oldest CPython the extension loads on, as Py_LIMITED_API and as the
-# wheel's tag. _native.c only calls functions of the 3.2 stable ABI.
-LIMITED_API = 0x03020000
-ABI_TAG = 'cp32'
+# wheel's tag. _native.c calls only functions of the 3.2 stable ABI, but
+# 3.2 itself can't load it on Linux and macOS (_native.c says why).
+LIMITED_API = 0x03030000
+ABI_TAG = 'cp33'
 
 
 def _version():
@@ -98,6 +100,12 @@ class BuildExt(build_ext):
                 else:
                     ext.libraries += ['pthread', 'dl', 'm', 'rt', 'util']
                     ext.extra_link_args += ['-Wl,--exclude-libs,ALL', '-Wl,--gc-sections', '-Wl,--strip-all']
+                    if 'musl' in (sysconfig.get_config_var('HOST_GNU_TYPE') or sysconfig.get_config_var('SOABI') or ''):
+                        # libgcc's unwinder linked in, not libgcc_s.so.1:
+                        # auditwheel would bundle the musllinux image's copy,
+                        # which has RELR relocations, and musl before 1.2.4
+                        # (Alpine 3.15 and older) crashes loading it.
+                        ext.extra_link_args.append('-static-libgcc')
         if msvc:
             if not self.compiler.initialized:
                 self.compiler.initialize()

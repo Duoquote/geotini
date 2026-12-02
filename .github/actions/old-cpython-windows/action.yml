@@ -1,17 +1,17 @@
-# CPython 3.2 to 3.7 for Windows, x64 or x86, in <runner.temp>/oldpy/<version>,
+# CPython 3.3 to 3.7 for Windows, x64 or x86, in <runner.temp>/oldpy/<version>,
 # for python.yml's C extension tests and its pick-windows job. setup-python
-# and uv don't have these versions. 3.2 to 3.4 come from python.org's MSI
+# and uv don't have these versions. 3.3 and 3.4 come from python.org's MSI
 # installers, unpacked with an administrative install (msiexec /a), which
 # writes the files without installing anything; 3.5 to 3.7 from the
 # python and pythonx86 packages on nuget.org, which python.org publishes.
 #
 # Each folder has python.exe and the pip the installer ships, if any: none
-# on 3.2 and 3.3, 7.1.2 on 3.4 (after ensurepip), 9.0.1 on 3.5, 18.1 on 3.6,
+# on 3.3, 7.1.2 on 3.4 (after ensurepip), 9.0.1 on 3.5, 18.1 on 3.6,
 # 20.1.1 on 3.7. get-pip-3.3.py and get-pip-3.4.py in the same folder
 # install the newest pip for 3.3 (10.0.1) and 3.4 (19.1.1); 3.5 to 3.7 get
 # theirs with pip install -U pip.
 name: Old CPython for Windows
-description: CPython 3.2 to 3.7 for Windows in <runner.temp>/oldpy
+description: CPython 3.3 to 3.7 for Windows in <runner.temp>/oldpy
 inputs:
   arch:
     description: "'x64' or 'x86'"
@@ -30,8 +30,6 @@ runs:
         New-Item -ItemType Directory -Force $root, $dl | Out-Null
         $x64 = $env:ARCH -eq 'x64'
         $files = @(
-          @{ v = '3.2'; url = "https://www.python.org/ftp/python/3.2.5/python-3.2.5$(if ($x64) {'.amd64'}).msi"
-             sha = $(if ($x64) {'c75c2326a79edfa027fc22a9f28dcaac7f88e9969b91a391f4b211386fe6b8fc'} else {'0383b37f59c476efc02f608150618f3c3f9726a29f6790c5f4a5922fda04f3d4'}) },
           @{ v = '3.3'; url = "https://www.python.org/ftp/python/3.3.5/python-3.3.5$(if ($x64) {'.amd64'}).msi"
              sha = $(if ($x64) {'4be9dfe84fd5e0bc183fc24680a95a77a86aef21e9989d834084ee6dcc5b2cab'} else {'e233762dfe98a9cdc13c50980c668698a497e8875a575b6bbdb22f5414212297'}) },
           @{ v = '3.4'; url = "https://www.python.org/ftp/python/3.4.4/python-3.4.4$(if ($x64) {'.amd64'}).msi"
@@ -69,7 +67,7 @@ runs:
         # 3.4's installer runs ensurepip itself; the unpacked files don't.
         & (Join-Path $root '3.4\python.exe') -m ensurepip
         if ($LASTEXITCODE) { throw 'ensurepip failed on 3.4' }
-        foreach ($v in '3.2', '3.3', '3.4', '3.5', '3.6', '3.7') {
+        foreach ($v in '3.3', '3.4', '3.5', '3.6', '3.7') {
           & (Join-Path $root "$v\python.exe") -c "import sys, struct; print(sys.version.split()[0], struct.calcsize('P') * 8)"
           if ($LASTEXITCODE) { throw "Python $v does not run" }
         }

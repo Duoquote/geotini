@@ -3,9 +3,9 @@
 #   python build_cext.py --stage stage
 #   cibuildwheel --config-file cext/cibuildwheel.toml --output-dir dist stage
 #
-# The module uses the stable ABI of CPython 3.2, so each platform needs one
+# The module uses the stable ABI of CPython 3.3, so each platform needs one
 # build, with any CPython: CIBW_BUILD picks a cp312 one per platform. The
-# wheel is tagged cp32-abi3 by setup.py. Tests run in python.yml afterwards,
+# wheel is tagged cp33-abi3 by setup.py. Tests run in python.yml afterwards,
 # on the old Pythons the wheel is for, not here.
 [tool.cibuildwheel]
 build-frontend = "build"

@@ -3,7 +3,7 @@
  * C interface to the Rust crate in src/rust.
  *
  * It's the compiled module for the Pythons the PyO3 one (../native) can't
- * serve: CPython 3.2 to 3.8, and platforms PyO3 has no wheel for (32-bit
+ * serve: CPython 3.3 to 3.8, and platforms PyO3 has no wheel for (32-bit
  * Windows). Both are built from the same Rust crate and must behave the
  * same in every observable way: the same strings, the same dicts, lists and
  * floats back (keys in the same order), geotini._error.GeotiniError with the
@@ -12,17 +12,20 @@
  * encoder (geotini/_enc.py) check for check; tests/test_native.py compares
  * all three.
  *
- * It's written against the stable ABI of CPython 3.2 (Py_LIMITED_API
- * 0x03020000), so one binary loads on 3.2 and every later version that has
- * the stable ABI. That rules out a few things:
+ * It's written against the stable ABI of CPython 3.3 (Py_LIMITED_API
+ * 0x03030000), so one binary loads on 3.3 and every later version that has
+ * the stable ABI (not the free-threaded builds). 3.2 started the stable ABI,
+ * but its Linux and macOS builds export the Unicode functions only as
+ * PyUnicodeUCS2_* or PyUnicodeUCS4_*, so a module that calls
+ * PyUnicode_AsASCIIString doesn't load there ("undefined symbol"); PEP 393
+ * ended that in 3.3. The floor rules out a few things:
  *
  * - No buffer protocol (PyObject_GetBuffer is stable only from 3.11). The
  *   batch functions read buffers through memoryview(x).tobytes(), like the
  *   PyO3 module does under its abi3-py39 floor, and return memoryviews made
- *   with memoryview.cast, which arrived in 3.3. On 3.2 the module has no
- *   batch functions.
- * - No keyword-only arguments in PyArg_ParseTupleAndKeywords ('$' is 3.3),
- *   so arguments are parsed by parse_args() below.
+ *   with memoryview.cast.
+ * - No METH_FASTCALL (stable from 3.10): every function takes a tuple and a
+ *   dict, parsed by parse_args() below, as PyO3's abi3-py39 module does.
  * - Before 3.6, decode returns OrderedDicts, as geotini/_pure.py does there.
  *
  * Single geometries go to libgeotini as one-item ragged arrays (the batch
@@ -33,7 +36,7 @@
  */
 #define PY_SSIZE_T_CLEAN
 #ifndef Py_LIMITED_API
-#define Py_LIMITED_API 0x03020000
+#define Py_LIMITED_API 0x03030000
 #endif
 #include <Python.h>
 
@@ -76,7 +79,7 @@ static PyObject *OrderedDict;    /* collections.OrderedDict before 3.6, else NUL
 static PyObject *Real;           /* numbers.Real, imported on first use */
 static PyObject *Mapping;        /* collections.abc.Mapping, imported on first use */
 static PyObject *S_TYPE[7], *S_FEATURE, *S_type, *S_coordinates, *S_geometries, *S_geometry, *S_geo_interface, *S_get,
-    *S_index, *S_cast, *S_tobytes;
+    *S_index, *S_tobytes;
 
 /* ------------------------------------------------------------ small vectors */
 
@@ -212,10 +215,8 @@ static PyObject *geometry_dict(PyObject *name, PyObject *key, PyObject *value) {
     return d;
 }
 
-/* s == name for a str s, without PyUnicode_CompareWithASCIIString: Python
- * 3.2's python3.dll forwards that one to an export python32.dll doesn't
- * have, so a module calling it doesn't load there. Keyword names and type
- * names are usually interned, and the identity check answers. */
+/* s == name for a str s. Keyword names and type names written in Python
+ * source are interned, so the identity check usually answers. */
 static int str_eq(PyObject *s, PyObject *name) {
     int r;
     if (s == name) return 1;
@@ -896,12 +897,7 @@ static int is_mapping(PyObject *x) {
     if (PyDict_Check(x)) return 1;
     if (!Mapping) {
         PyObject *m = PyImport_ImportModule("collections.abc");
-        if (!m) {
-            /* Python 3.2 has no collections.abc. */
-            PyErr_Clear();
-            m = PyImport_ImportModule("collections");
-            if (!m) return -1;
-        }
+        if (!m) return -1;
         Mapping = PyObject_GetAttrString(m, "Mapping");
         Py_DECREF(m);
         if (!Mapping) return -1;
@@ -1987,7 +1983,7 @@ PyMODINIT_FUNC PyInit__native(void) {
     if (!(S_FEATURE = intern("Feature")) || !(S_type = intern("type")) || !(S_coordinates = intern("coordinates")) ||
         !(S_geometries = intern("geometries")) || !(S_geometry = intern("geometry")) ||
         !(S_geo_interface = intern("__geo_interface__")) || !(S_get = intern("get")) || !(S_index = intern("index")) ||
-        !(S_cast = intern("cast")) || !(S_tobytes = intern("tobytes")))
+        !(S_tobytes = intern("tobytes")))
         return NULL;
     hex = PySys_GetObject("hexversion"); /* borrowed */
     version = hex ? PyLong_AsLong(hex) : 0;
@@ -2013,14 +2009,6 @@ PyMODINIT_FUNC PyInit__native(void) {
         PyModule_AddStringConstant(m, "libgeotini_version", geotini_version()) < 0) {
         Py_DECREF(m);
         return NULL;
-    }
-    /* The batch functions return memoryviews made with memoryview.cast,
-     * which Python 3.2 doesn't have. */
-    if (version < 0x03030000) {
-        if (PyObject_DelAttrString(m, "encode_ragged") < 0 || PyObject_DelAttrString(m, "decode_ragged") < 0) {
-            Py_DECREF(m);
-            return NULL;
-        }
     }
     return m;
 }

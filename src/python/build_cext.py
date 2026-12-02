@@ -1,7 +1,7 @@
 """Build the C extension wheel: geotini with geotini._native compiled from
-cext/_native.c over libgeotini (src/c), for CPython 3.2 and newer.
+cext/_native.c over libgeotini (src/c), for CPython 3.3 and newer.
 
-    python build_cext.py [--outdir dist]    a cp32-abi3 wheel for this platform
+    python build_cext.py [--outdir dist]    a cp33-abi3 wheel for this platform
     python build_cext.py --inplace          the module into geotini/, to test from here
     python build_cext.py --stage DIR        only write the project, for cibuildwheel
     python build_cext.py --old-windows W..  the cp33 and cp34 copies of Windows wheels
@@ -14,7 +14,7 @@ src/c and src/rust for libgeotini, and the same pyproject.toml rewritten
 for setuptools the way build_pure.py does it, so every wheel carries the
 same metadata.
 
-The wheel is tagged cp32-abi3, so pip on CPython 3.2 to 3.8 takes it where
+The wheel is tagged cp33-abi3, so pip on CPython 3.3 to 3.8 takes it where
 the platform tag fits, and on 3.9 and newer the PyO3 wheel (cp39-abi3) ranks
 higher. README.md, "Old Pythons", says which Python and pip get which.
 """
@@ -31,8 +31,8 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..', '..')
 
-# The wheel's Requires-Python: the stable ABI starts at 3.2.
-REQUIRES_PYTHON = '>=3.2'
+# The wheel's Requires-Python: the oldest CPython the module loads on.
+REQUIRES_PYTHON = '>=3.3'
 BUILD_REQUIRES = ['setuptools>=77']
 
 
@@ -85,17 +85,18 @@ def retag(path, python_tag, abi_tag):
 
     For Windows: pip before 20.0 never takes an abi3 wheel there (it looked
     for abi3 in the extension suffixes, and Windows has only .pyd), and the
-    newest pip for Python 3.3 is 10.0.1, for 3.4 19.1.1. The module in the
-    cp32-abi3 wheel loads on both, so the same files go out again as
-    cp33-cp33m and cp34-cp34m wheels.
+    newest pip for Python 3.3 is 10.0.1, for 3.4 19.1.1. pip 8.0 and newer
+    take cp33-cp33m and cp34-cp34m wheels there, and the module in the
+    cp33-abi3 wheel loads on both, so the same files go out again with
+    those tags.
     """
     import base64
     import hashlib
 
     folder, name = os.path.split(path)
-    m = re.match(r'^(.+?-.+?)-cp32-abi3-(.+)\.whl$', name)
+    m = re.match(r'^(.+?-.+?)-cp33-abi3-(.+)\.whl$', name)
     if not m:
-        raise SystemExit('build_cext.py: %s is not a cp32-abi3 wheel' % name)
+        raise SystemExit('build_cext.py: %s is not a cp33-abi3 wheel' % name)
     new = os.path.join(folder, '%s-%s-%s-%s.whl' % (m.group(1), python_tag, abi_tag, m.group(2)))
     tag = '%s-%s-%s' % (python_tag, abi_tag, m.group(2))
     with zipfile.ZipFile(path) as src, zipfile.ZipFile(new, 'w', zipfile.ZIP_DEFLATED) as dst:
@@ -122,14 +123,14 @@ def retag(path, python_tag, abi_tag):
 
 
 def old_windows(path):
-    """The cp33-cp33m and cp34-cp34m copies of a Windows cp32-abi3 wheel."""
+    """The cp33-cp33m and cp34-cp34m copies of a Windows cp33-abi3 wheel."""
     return [retag(path, 'cp%d' % v, 'cp%dm' % v) for v in (33, 34)]
 
 
 def check_wheel(path):
     names = zipfile.ZipFile(path).namelist()
-    if '-cp32-abi3-' not in os.path.basename(path):
-        raise SystemExit('build_cext.py: %s is not a cp32-abi3 wheel' % path)
+    if '-cp33-abi3-' not in os.path.basename(path):
+        raise SystemExit('build_cext.py: %s is not a cp33-abi3 wheel' % path)
     if not any(re.match(r'geotini/_native(\.abi3)?\.(so|pyd)$', n) for n in names):
         raise SystemExit('build_cext.py: %s has no compiled module' % path)
 
@@ -142,7 +143,7 @@ def main():
     ap.add_argument('--stage', metavar='DIR', help='only write the project to DIR')
     ap.add_argument('--inplace', action='store_true', help='build geotini/_native into the source tree')
     ap.add_argument('--old-windows', nargs='+', metavar='WHEEL',
-                    help='write the cp33 and cp34 copies of these Windows cp32-abi3 wheels')
+                    help='write the cp33 and cp34 copies of these Windows cp33-abi3 wheels')
     args = ap.parse_args()
     if args.old_windows:
         for w in args.old_windows:

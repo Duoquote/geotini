@@ -123,18 +123,17 @@ def one_round(strings, line_string):
         _native.decode(b'x')
     except TypeError:
         pass
-    if hasattr(_native, 'encode_ragged'):
-        coords = array.array('d', [0, 0, 1, 1, 2, 2, 3, 3])
-        out = _native.encode_ragged('LineString', coords, [array.array('q', [0, 2, 4])])
-        _native.decode_ragged(out)
-        try:
-            _native.decode_ragged(out + ['DZqSC6hP'])
-        except geotini.GeotiniError:
-            pass
-        try:
-            _native.encode_ragged('LineString', coords, [array.array('q', [0, 9])])
-        except ValueError:
-            pass
+    coords = array.array('d', [0, 0, 1, 1, 2, 2, 3, 3])
+    out = _native.encode_ragged('LineString', coords, [array.array('q', [0, 2, 4])])
+    _native.decode_ragged(out)
+    try:
+        _native.decode_ragged(out + ['DZqSC6hP'])
+    except geotini.GeotiniError:
+        pass
+    try:
+        _native.encode_ragged('LineString', coords, [array.array('q', [0, 9])])
+    except ValueError:
+        pass
 
 
 @unittest.skipIf(_native is None, 'geotini._native is not built')

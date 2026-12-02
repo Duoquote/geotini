@@ -8,8 +8,8 @@
 #   CPython 3.9 and newer (cp39-abi3), and cp314t for free-threaded 3.14
 # - C extension wheels from build_cext.py and cibuildwheel: the package plus
 #   a geotini._native written in C over libgeotini (src/c), on the stable
-#   ABI of CPython 3.2 (cp32-abi3), and on Windows the same module again as
-#   cp33-cp33m and cp34-cp34m wheels. pip takes them on 3.2 to 3.8, and on
+#   ABI of CPython 3.3 (cp33-abi3), and on Windows the same module again as
+#   cp33-cp33m and cp34-cp34m wheels. pip takes them on 3.3 to 3.8, and on
 #   newer versions where there's no PyO3 wheel (32-bit Windows).
 # - a pure wheel (py3-none-any, Python 3.1 and newer) and the sdist, from
 #   build_pure.py, without Rust
@@ -247,12 +247,12 @@ jobs:
           name: wheels-${{ matrix.runner }}-${{ matrix.target }}-${{ matrix.manylinux || 'native' }}
           path: src/python/dist
 
-  # The C extension wheels (cext/_native.c over libgeotini): one cp32-abi3
+  # The C extension wheels (cext/_native.c over libgeotini): one cp33-abi3
   # build per platform with cibuildwheel, from the project build_cext.py
   # stages; on Windows also the cp33 and cp34 copies. Each is then installed
   # with the newest pip on the old Pythons it's for, and on a few new ones
   # (where pip falls back to it when there's no PyO3 wheel), and tested
-  # with GEOTINI_EXPECT=native. On Linux x86_64, 3.2 to 3.4 get the module
+  # with GEOTINI_EXPECT=native. On Linux, 3.3 and 3.4 get the module
   # unpacked by hand: no pip there knows a manylinux2014 tag, but the
   # module must load and pass there too. Old Pythons come from Docker
   # images on Linux, from python.org and nuget.org on Windows
@@ -288,11 +288,11 @@ jobs:
           CIBW_BUILD: ${{ matrix.build }}
           CIBW_ARCHS_WINDOWS: ${{ matrix.arch == 'x86' && 'x86' || 'AMD64' }}
       - if: runner.os == 'Windows'
-        run: python build_cext.py --old-windows dist/*-cp32-abi3-*.whl
-      - name: One cp32-abi3 wheel (and on Windows its cp33 and cp34 copies)
+        run: python build_cext.py --old-windows dist/*-cp33-abi3-*.whl
+      - name: One cp33-abi3 wheel (and on Windows its cp33 and cp34 copies)
         run: |
           ls dist
-          test "$(ls dist/*-cp32-abi3-*.whl | wc -l | tr -d " ")" = 1
+          test "$(ls dist/*-cp33-abi3-*.whl | wc -l | tr -d " ")" = 1
           test "$(ls dist | wc -l | tr -d " ")" = "${{ runner.os == 'Windows' && '3' || '1' }}"
       # A check run after every install below: the compiled module is in use,
       # from the wheel this job built.
@@ -331,17 +331,11 @@ jobs:
                 python -m unittest'
             echo "::endgroup::"
           done
-      - if: matrix.name == 'manylinux x86_64'
-        uses: ./.github/actions/old-cpython
-        with:
-          python: '3.2'
-      - name: Linux, 3.2 (x86_64 only) to 3.4 with the module unpacked by hand
+      - name: Linux, 3.3 and 3.4 with the module unpacked by hand
         if: matrix.libc == 'glibc'
         working-directory: .
         run: |
-          images="python:3.3-slim python:3.4-slim"
-          if [ "${{ matrix.name }}" = 'manylinux x86_64' ]; then images="geotini-python:3.2 $images"; fi
-          for img in $images; do
+          for img in python:3.3-slim python:3.4-slim; do
             echo "::group::$img"
             docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/show.py:/show.py:ro" -e GEOTINI_EXPECT=native \
               -e GEOTINI_VECTORS=/repo/vectors "$img" sh -ec '
@@ -374,7 +368,7 @@ jobs:
         uses: ./.github/actions/old-cpython-windows
         with:
           arch: ${{ matrix.arch }}
-      - name: Windows, 3.2 to 3.7 from python.org, 3.8 to 3.14 from uv
+      - name: Windows, 3.3 to 3.7 from python.org, 3.8 to 3.14 from uv
         if: runner.os == 'Windows'
         env:
           GEOTINI_EXPECT: native
@@ -385,11 +379,6 @@ jobs:
             work="$RUNNER_TEMP/work-$1" && rm -rf "$work" && mkdir -p "$work" && cp -r tests "$work/"
             (cd "$work" && "$2" "$RUNNER_TEMP/show.py" && "$2" -m unittest)
           }
-          # 3.2: no pip takes a compiled wheel there (pip 7.1.2 has no abi3
-          # on Windows), so the module is unpacked by hand.
-          mkdir -p "$RUNNER_TEMP/work-3.2"
-          "$old/3.2/python.exe" -c "import glob, zipfile; zipfile.ZipFile(glob.glob('dist/*-cp32-abi3-*.whl')[0]).extractall(r'$RUNNER_TEMP/work-3.2')"
-          (cd "$RUNNER_TEMP/work-3.2" && cp -r "$GITHUB_WORKSPACE/src/python/tests" . && "$old/3.2/python.exe" "$RUNNER_TEMP/show.py" && "$old/3.2/python.exe" -m unittest)
           # 3.3 and 3.4: the newest pip there is (10.0.1, 19.1.1) takes the
           # cp33 and cp34 wheels.
           for v in 3.3 3.4; do
@@ -421,8 +410,8 @@ jobs:
   # With every file side by side, as on PyPI, pip must pick the right one.
   # On Linux: the pure wheel up to 3.4 (no pip there knows manylinux2014,
   # the oldest tag Rust's standard library builds for), the C extension's
-  # cp32-abi3 wheel on 3.5 to 3.8, and the PyO3 wheels from 3.9 on, which
-  # rank above cp32-abi3 there. Each Python is checked twice: with the pip
+  # cp33-abi3 wheel on 3.5 to 3.8, and the PyO3 wheels from 3.9 on, which
+  # rank above cp33-abi3 there. Each Python is checked twice: with the pip
   # its image comes with (6.0.8 on 3.1, 7.1.2 on 3.2, 9.0.1 on 3.3, 19.0.3 on
   # 3.4, 20.2.3 on 3.5, 21.2.4 on 3.6, 23.0.1 on 3.7 and 3.8), and with the
   # newest pip it can get (pick-windows and pick-macos do the same there).
@@ -479,16 +468,16 @@ jobs:
           for pip in image newest; do
             check python:3.3-slim $pip pure py3-none-any
             check python:3.4-slim $pip pure py3-none-any
-            check python:3.5-slim $pip native cp32-abi3-manylinux
-            check python:3.6-slim $pip native cp32-abi3-manylinux
-            check python:3.7-slim $pip native cp32-abi3-manylinux
-            check python:3.8-slim $pip native cp32-abi3-manylinux
+            check python:3.5-slim $pip native cp33-abi3-manylinux
+            check python:3.6-slim $pip native cp33-abi3-manylinux
+            check python:3.7-slim $pip native cp33-abi3-manylinux
+            check python:3.8-slim $pip native cp33-abi3-manylinux
             check python:3.9-slim $pip native cp39-abi3-manylinux
             check python:3.14-slim $pip native cp39-abi3-manylinux
             # musllinux tags need pip 21.2 and musl 1.2: not on 3.5's Alpine.
             check python:3.5-alpine $pip pure py3-none-any
-            check python:3.6-alpine $pip native cp32-abi3-musllinux
-            check python:3.8-alpine $pip native cp32-abi3-musllinux
+            check python:3.6-alpine $pip native cp33-abi3-musllinux
+            check python:3.8-alpine $pip native cp33-abi3-musllinux
             check python:3.13-alpine $pip native cp39-abi3-musllinux
           done
           # Free-threaded 3.14 can't load abi3, so neither abi3 wheel fits.
@@ -542,25 +531,25 @@ jobs:
             echo "$2: $out"
             case "$out" in *" $3 "*"$4"*) ;; *) echo "expected $3 from a $4 wheel"; return 1 ;; esac
           }
-          # The pips the installers ship. 3.2 and 3.3 ship none.
+          # The pips the installers ship. 3.3 ships none.
           check "$old/3.4/python.exe" '3.4 (installer pip)' pure py3-none-any
           check "$old/3.5/python.exe" '3.5 (installer pip)' pure py3-none-any
           check "$old/3.6/python.exe" '3.6 (installer pip)' pure py3-none-any
-          check "$old/3.7/python.exe" '3.7 (installer pip)' native "cp32-abi3-$w"
+          check "$old/3.7/python.exe" '3.7 (installer pip)' native "cp33-abi3-$w"
           # The newest pips.
           "$old/3.3/python.exe" "$old/get-pip-3.3.py" -q
           "$old/3.4/python.exe" "$old/get-pip-3.4.py" -q
           for v in 3.5 3.6 3.7; do "$old/$v/python.exe" -m pip install -q -U pip; done
           check "$old/3.3/python.exe" '3.3 (newest pip)' native "cp33-cp33m-$w"
           check "$old/3.4/python.exe" '3.4 (newest pip)' native "cp34-cp34m-$w"
-          for v in 3.5 3.6 3.7; do check "$old/$v/python.exe" "$v (newest pip)" native "cp32-abi3-$w"; done
+          for v in 3.5 3.6 3.7; do check "$old/$v/python.exe" "$v (newest pip)" native "cp33-abi3-$w"; done
           arch=${{ matrix.arch == 'x86' && 'x86' || 'x86_64' }}
           for v in 3.8 3.9 3.14; do
             uv venv --seed -q --managed-python --python "cpython-$v-windows-$arch-none" "venv-$v"
             "venv-$v/Scripts/python.exe" -m pip install -q -U pip
           done
-          check venv-3.8/Scripts/python.exe '3.8 (newest pip)' native "cp32-abi3-$w"
-          if [ ${{ matrix.arch }} = x86 ]; then want=cp32-abi3-win32; else want=cp39-abi3-win_amd64; fi
+          check venv-3.8/Scripts/python.exe '3.8 (newest pip)' native "cp33-abi3-$w"
+          if [ ${{ matrix.arch }} = x86 ]; then want=cp33-abi3-win32; else want=cp39-abi3-win_amd64; fi
           check venv-3.9/Scripts/python.exe '3.9 (newest pip)' native "$want"
           check venv-3.14/Scripts/python.exe '3.14 (newest pip)' native "$want"
 
@@ -599,7 +588,7 @@ jobs:
             out=$("venv-$v/bin/python" show.py)
             echo "$v: $out"
             case "$v $out" in
-              "3.8 "*" native "*cp32-abi3-macosx_*_${{ matrix.arch }}*) ;;
+              "3.8 "*" native "*cp33-abi3-macosx_*_${{ matrix.arch }}*) ;;
               "3.9 "*" native "*cp39-abi3-macosx*|"3.14 "*" native "*cp39-abi3-macosx*) ;;
               *) echo "unexpected wheel for $v"; exit 1 ;;
             esac

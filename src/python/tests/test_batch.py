@@ -80,10 +80,6 @@ def same_floats(a, b):
 
 
 @unittest.skipIf(_native is None, 'geotini._native is not built')
-# The C module has no batch functions on Python 3.2, which has no
-# memoryview.cast to return their arrays with.
-@unittest.skipIf(_native is not None and not hasattr(_native, 'decode_ragged'),
-                 'geotini._native has no batch functions on this Python')
 class Batch(unittest.TestCase):
     def test_round_trip(self):
         r = random.Random(3)

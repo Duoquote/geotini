@@ -364,6 +364,8 @@ class Equivalence(unittest.TestCase):
             self.assert_same('decode_line', s)
 
     def test_signatures(self):
+        # Built from this version of the package, whichever module it is.
+        self.assertEqual(_native.__version__, geotini.__version__)
         self.assertEqual(_native.encode({'type': 'Point', 'coordinates': [1, 2]}, precision=6),
                          _pure.encode({'type': 'Point', 'coordinates': [1, 2]}, precision=6))
         self.assertEqual(_native.decode(s='DZqSC6hPP'), _pure.decode(s='DZqSC6hPP'))
@@ -484,8 +486,6 @@ class NativeFuzz(unittest.TestCase):
     def test_batch(self):
         # Columns of good, damaged and random strings: a GeotiniError or a
         # ValueError that says which string, nothing else.
-        if not hasattr(_native, 'decode_ragged'):
-            self.skipTest('geotini._native has no batch functions on this Python')
         r = random.Random(0xf26)
         seeds = [c['string'] for c in load('encode.json') if c['kind'] != 'line']
         for _ in range(3000):
