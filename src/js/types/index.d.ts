@@ -3,7 +3,8 @@
  * Encode and decode whole GeoJSON geometries as short, URL-safe strings:
  * points, lines, polygons with holes, the multi-geometries and collections,
  * with optional Z and M. Lossless at the precision you pick (5 decimals by
- * default), and the format is in SPEC.md.
+ * default), and the format is in SPEC.md. `canonical` gives the one string
+ * that stands for a geometry, for cache keys and comparisons.
  *
  * ```js
  * import { encode, decode } from '@duoquote/geotini';
@@ -87,16 +88,47 @@ export interface EncodeOptions {
   zPrecision?: number;
   /** Decimal places for the fourth value. Default: `precision`. */
   mPrecision?: number;
-  /** Add a CRC-32C of the string: 6 more characters, and decoding refuses a damaged copy with code `CHECKSUM`. Default false. */
-  checksum?: boolean;
   /**
-   * The encoder's trade-off. The default balances size and speed. `'size'`
-   * tries every predictor and parameter for strings about 1% smaller, and
-   * `'speed'` skips the costly predictors for a faster encode about 3%
-   * larger. Every setting decodes the same way and writes the same string
-   * on every runtime.
+   * Add a check of the string, so that decoding refuses a damaged copy with
+   * code `CHECKSUM`. `true` adds the full CRC-32C, 6 characters, which
+   * catches every wrong character. `'short'` adds 12 bits of it in 2
+   * characters, which misses about 1 damaged string in 4,096. A string with
+   * a check takes the 3-character header, so at precision 5 to 7 the short
+   * check costs 4 or 5 characters in all and the full one 8 or 9. Default
+   * false.
+   */
+  checksum?: boolean | 'short';
+  /**
+   * Which encoder writes the string. All of them write valid strings that
+   * decode to the same numbers.
+   *
+   * `'size'` is the canonical encoder of the format (SPEC.md section 16.4):
+   * it costs every predictor and every parameter exactly, and for the same
+   * geometry and options it writes the same string in every implementation
+   * and every release. Use it when the string is a key or gets compared.
+   * It's about 1% smaller than the default and many times slower.
+   *
+   * The default picks predictors from samples and parameters from estimates.
+   * `'speed'` skips the costly predictors, for strings about 3% larger.
+   * What these two write can change between releases.
+   *
+   * Wide strings (precision above 7, coordinates off the globe or past 32
+   * bits) and strings with Z or M are always written by the canonical
+   * encoder.
    */
   favor?: 'size' | 'speed';
+}
+
+/** Options for `decode` and `decodeLine`. */
+export interface DecodeOptions {
+  /**
+   * Require a check. A string that carries none, short or full, is then
+   * refused with code `CHECKSUM`. Set it when every string you decode was
+   * written with `checksum`: the header says whether a check follows, so
+   * damage to the first characters can otherwise turn a checked string into
+   * a valid one without a check. Default false.
+   */
+  checksum?: boolean;
 }
 
 /**
@@ -124,9 +156,11 @@ export function encode(geometry: Geometry | Feature, options?: number | EncodeOp
  * in the string, so `decode` takes none.
  *
  * Throws a GeotiniError with a `code` for any string that isn't valid, and
- * a TypeError if `str` isn't a string.
+ * a TypeError if `str` isn't a string. Strings longer than 2^28 characters
+ * are refused with code `LIMIT_EXCEEDED`; for untrusted input, set a much
+ * lower limit of your own before calling.
  */
-export function decode(str: string): Geometry;
+export function decode(str: string, options?: DecodeOptions): Geometry;
 
 /**
  * Encodes a line given as `[lat, lng]` points, polyline order, as a
@@ -136,6 +170,9 @@ export function decode(str: string): Geometry;
  * ```js
  * encodeLine([[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]]); // 'JXO9tgHjZgAJOtsCSe-KJgFAo4'
  * ```
+ *
+ * It writes the same string as `encode` of the LineString with the same
+ * positions, at every setting.
  */
 export function encodeLine(points: readonly (readonly number[])[], options?: number | EncodeOptions): string;
 
@@ -143,28 +180,42 @@ export function encodeLine(points: readonly (readonly number[])[], options?: num
  * Decodes a LineString string to `[lat, lng]` points, polyline order.
  * Throws a GeotiniError with code `WRONG_TYPE` for any other geometry type.
  */
-export function decodeLine(str: string): Position[];
+export function decodeLine(str: string, options?: DecodeOptions): Position[];
+
+/**
+ * The canonical string for the geometry a string decodes to: what
+ * `favor: 'size'` writes for it, at the string's own precisions and with
+ * its kind of check. Many strings can decode to the same geometry; exactly
+ * one of them is canonical, and two canonical strings are equal exactly
+ * when their geometries are. Use it for cache keys, sets and comparisons.
+ *
+ * ```js
+ * const key = canonical(str);     // the same key for every spelling
+ * canonical(str) === str;         // whether str is canonical already
+ * ```
+ *
+ * Throws what `decode` throws for a string that isn't valid.
+ */
+export function canonical(str: string): string;
 
 /**
  * Why a string was refused. The codes are stable, the same in every
  * implementation of the format (SPEC.md section 14).
  */
 export type GeotiniErrorCode =
-  /** The string is empty or ends early. */
+  /** The string is empty or ends early, or a count in it is larger than the rest of it could hold. */
   | 'TRUNCATED'
   /** A character outside base64url (`A-Z a-z 0-9 - _`). */
   | 'BAD_CHARACTER'
   /** A header reserved for a later version of the format. */
   | 'UNSUPPORTED_VERSION'
-  /** Options that can't go together. */
+  /** A precision above 7 in a string that isn't wide. */
   | 'BAD_HEADER'
-  /** A longer form where the format requires the shortest. */
+  /** A second spelling of something that has one: a longer form than needed, an option the string doesn't use, or an open path that ends on its first point. */
   | 'NON_CANONICAL'
-  /** The checksum doesn't match: the string was changed. */
+  /** The check doesn't match: the string was changed. Or a check was required and the string has none. */
   | 'CHECKSUM'
-  /** A predictor mode that isn't allowed in a wide string. */
-  | 'BAD_MODE'
-  /** A count larger than the rest of the string could hold. */
+  /** A count larger than the format can count. */
   | 'COUNT_TOO_LARGE'
   /** A value outside its allowed range. */
   | 'OUT_OF_RANGE'
@@ -175,7 +226,9 @@ export type GeotiniErrorCode =
   /** Data after the end of the geometry. */
   | 'TRAILING_DATA'
   /** `decodeLine` was given another geometry type. */
-  | 'WRONG_TYPE';
+  | 'WRONG_TYPE'
+  /** The string is longer than this decoder takes (2^28 characters). The one code that isn't about the string itself. */
+  | 'LIMIT_EXCEEDED';
 
 /** What `decode` and `decodeLine` throw for a string they refuse. Both entry points, and `/reference`, throw this same class. */
 export class GeotiniError extends Error {

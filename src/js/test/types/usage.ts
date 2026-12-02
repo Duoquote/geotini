@@ -1,6 +1,6 @@
 // Compiles against the published types through the package's own name, the
 // way an app resolves them: `npx tsc -p test/types`.
-import { encode, decode, encodeLine, decodeLine, GeotiniError, type Geometry, type GeotiniErrorCode, type Polygon } from '@duoquote/geotini';
+import { encode, decode, encodeLine, decodeLine, canonical, GeotiniError, type Geometry, type GeotiniErrorCode, type Polygon, type DecodeOptions } from '@duoquote/geotini';
 import * as ref from '@duoquote/geotini/reference';
 import { toFeature, toFeatureCollection, fromFeature, fromFeatureCollection } from '@duoquote/geotini/turf';
 import { geotiniData, geotiniSource, addGeotiniLayer, setGeotiniData } from '@duoquote/geotini/maplibre';
@@ -24,11 +24,27 @@ try {
     code.toLowerCase();
   }
 }
+const need: DecodeOptions = { checksum: true };
+const short: string = encode(poly, { checksum: 'short' });
+decode(short, need).type;
+decodeLine(encodeLine([[1, 2]], { checksum: true }), { checksum: true });
+const key: string = canonical(s);
+key.length;
+// @ts-expect-error checksum is a boolean or 'short'
+encode(poly, { checksum: 'long' });
+// @ts-expect-error BAD_MODE is not a code any more
+const gone: GeotiniErrorCode = 'BAD_MODE';
+const limit: GeotiniErrorCode = 'LIMIT_EXCEEDED';
+gone + limit;
 // @ts-expect-error favor is 'size' or 'speed'
 encode(g, { favor: 'small' });
 
 ref.encode(g, { precision: 5, mode: 3 }, (label: string, bits: string) => label + bits);
-ref.decode(s).type;
+ref.decode(s, { checksum: true }).type;
+const seen = ref.inspect(s);
+ref.encode(seen.geometry, { precision: seen.precision, checksum: seen.checksum, choices: seen.choices, force: { wide: false } });
+const modes: number[] = seen.choices.modes;
+modes.length + ref.canonical(s).length;
 const k: number = ref.KI[5] + ref.divSlope(1, 2) + ref.crc32c('x');
 try { ref.decode(''); } catch (e) { if (e instanceof ref.GeotiniError) e.code.toLowerCase(); }
 
