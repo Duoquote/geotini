@@ -215,6 +215,12 @@ unsafe impl<'fcx> ArgAbi<'fcx> for Float8Arg {
 
 // ---------------------------------------------------------------- the SQL API
 
+/// The version, and which implementation this is: native or plpgsql.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_version() -> &'static str {
+    concat!(env!("CARGO_PKG_VERSION"), " native")
+}
+
 /// Encodes a GeoJSON geometry. `z_precision` and `m_precision` of -1 mean
 /// the main precision.
 #[pg_extern(immutable, strict, parallel_safe, name = "geotini_encode")]

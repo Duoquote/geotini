@@ -1,0 +1,6 @@
+comment = 'geotini: geometry overloads for PostGIS'
+default_version = '0.1.0'
+requires = 'geotini, postgis'
+schema = geotini
+relocatable = false
+superuser = false

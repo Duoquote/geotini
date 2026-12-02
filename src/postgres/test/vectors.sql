@@ -106,5 +106,5 @@ BEGIN
   IF EXISTS (SELECT 1 FROM geotini_test.failures) THEN
     RAISE EXCEPTION '% vector checks failed', (SELECT count(*) FROM geotini_test.failures);
   END IF;
-  RAISE NOTICE 'every vector passes';
 END $$;
+SELECT 'every vector passes' AS result;

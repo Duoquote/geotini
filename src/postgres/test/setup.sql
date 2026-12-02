@@ -126,10 +126,11 @@ SELECT int4send(jsonb_array_length(c)) || coalesce((SELECT string_agg(geotini_te
   FROM jsonb_array_elements(c) WITH ORDINALITY u(p, o)), ''::bytea) $$;
 
 -- Rounds half away from zero, exactly, then divides: what decoding an
--- encoded coordinate gives (SPEC.md section 17).
+-- encoded coordinate gives (SPEC.md section 17). Adding 0 turns -0 into 0,
+-- as decoding never gives -0.
 CREATE FUNCTION geotini_test.q(x float8, p integer) RETURNS float8 LANGUAGE sql IMMUTABLE AS $$
 SELECT CASE WHEN v < 0 THEN -(trunc(-v) + CASE WHEN -v - trunc(-v) >= 0.5 THEN 1 ELSE 0 END)
-  ELSE trunc(v) + CASE WHEN v - trunc(v) >= 0.5 THEN 1 ELSE 0 END END / (10::float8 ^ p)
+  ELSE trunc(v) + CASE WHEN v - trunc(v) >= 0.5 THEN 1 ELSE 0 END END / (10::float8 ^ p) + 0::float8
 FROM (SELECT x * (10::float8 ^ p) AS v) s $$;
 
 CREATE TABLE geotini_test.failures (check_name text, n integer, detail text);
