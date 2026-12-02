@@ -47,14 +47,22 @@ test('decode.json: both decoders return every value, and the integers divide to 
   }
 });
 
-test('invalid.json: both decoders refuse every string with its code', () => {
+// The default codec refuses each string three times: after a long valid
+// string, after a one-character one, and right after the previous case. A
+// code must not depend on what an earlier call left in its module state.
+test('invalid.json: both decoders refuse every string with its code, whatever was decoded before', () => {
   const { cases } = load('invalid.json');
   ok(cases.length > 1000, 'too few invalid cases');
+  const long = Fast.encode({ type: 'LineString', coordinates: Array.from({ length: 3000 }, (_, i) => [i * 0.001, i * 0.002]) });
+  const before = [() => Fast.decode(long), () => Fast.decode('A'), () => {}];
   for (const c of cases) {
     for (const [name, fn] of c.kind === 'line' ? [['Fast', Fast.decodeLine], ['Ref', Ref.decodeLine]] : [['Fast', Fast.decode], ['Ref', Ref.decode]]) {
-      let code = 'accepted';
-      try { fn(c.string); } catch (e) { code = e.code; }
-      ok(code === c.code, `${name} ${c.kind} ${JSON.stringify(c.string)}: ${code}, expected ${c.code}`);
+      for (const prior of name === 'Fast' ? before : before.slice(2)) {
+        prior();
+        let code = 'accepted';
+        try { fn(c.string); } catch (e) { code = e.code; }
+        ok(code === c.code, `${name} ${c.kind} ${JSON.stringify(c.string)}: ${code}, expected ${c.code}`);
+      }
     }
   }
 });

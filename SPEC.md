@@ -417,7 +417,9 @@ A conforming decoder refuses a string with the code of the first rule it breaks,
 | `TRAILING_DATA` | 6 or more bits left after the geometry, or a 1 bit in the padding. |
 | `WRONG_TYPE` | A line was asked for (section 18) and the header's type isn't LineString. Checked right after the header, before the checksum. |
 
-Where this document lists two checks at the same point, the first one listed comes first. `vectors/invalid.json` has 1,665 refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. The two JavaScript decoders also agreed on all of a million random, mutated and cut strings.
+Where this document lists two checks at the same point, the first one listed comes first. The code depends only on the string: a decoder that keeps state between calls must give the same code whatever it decoded before.
+
+`vectors/invalid.json` has 1,699 refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. The two JavaScript decoders also gave the same geometry or the same code for each of 1,000,000 random, mutated and cut strings, decoded in random order through `decode` and `decodeLine` with valid long and short strings decoded in between (`src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000`).
 
 ---
 

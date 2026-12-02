@@ -241,12 +241,24 @@ addDecode('6gBr5X1UsQXP7LQXeYAAAATAGtAAWsG1h63avAABZAB3D9B8--g', 'geometry');
 // ---------------------------------------------------------------- invalid
 
 const codeOf = (fn, s) => { try { fn(s); return null; } catch (e) { return e.code; } };
+// The default codec keeps decoder state in module variables. A code must not
+// depend on what the previous call read, so each one is taken three times:
+// as it comes, after a long valid string and after a one-character one.
+const longValid = Fast.encode({ type: 'LineString', coordinates: Array.from({ length: 3000 }, (_, i) => [i * 0.001, i * 0.002]) });
+const stateless = (fn, s) => {
+  const a = codeOf(fn, s);
+  Fast.decode(longValid);
+  const b = codeOf(fn, s);
+  Fast.decode('A');
+  if (codeOf(fn, s) !== a || b !== a) throw new Error(`the default codec's code for ${JSON.stringify(s)} depends on the previous call`);
+  return a;
+};
 let wrongType = 0;
 function addInvalid(str, why) {
   for (const [kind, f, r] of [['geometry', Fast.decode, Ref.decode], ['line', Fast.decodeLine, Ref.decodeLine]]) {
     const key = 'x' + kind + ' ' + str;
     if (seen.has(key)) continue;
-    const a = codeOf(f, str), b = codeOf(r, str);
+    const a = stateless(f, str), b = codeOf(r, str);
     if (a !== b) throw new Error(`the codecs refuse ${JSON.stringify(str)} differently: ${a} / ${b}`);
     if (b === null) continue; // valid after all, as a geometry or a line
     // Every string that isn't a LineString is WRONG_TYPE for decodeLine; keep a sample.
@@ -302,6 +314,18 @@ for (let i = 0; i < 300; i++) {
   for (let j = 0, len = 1 + Math.floor(r() * 40); j < len; j++) s += A[Math.floor(r() * 64)];
   addInvalid(s);
 }
+
+// Regression cases, after the sampled ones above so those stay the same.
+// decodeLine's loops once took the end of the string from the last call to
+// decode, so these got TRUNCATED or another code depending on what was
+// decoded before. Found by a Go port and by test/fuzz.test.js.
+for (const s of [
+  'LeGIYzfctW8plg2n', 'KJFuthpsuMgB', 'In4Eh8bMtidj2YhU44CreHNCJ4o', 'L-ICqLPO_RCAFj2E', 'LzJaL6Qv-XVACgAAgACfi0V9tJoTGmUkZMxI62plJ',
+  'KK0xUvufFMQBIQZaAEAIWYG0YNuIOajOKobBaBhnAeJIACKDA', 'KMV8rMvxCZ4BwAeGZuYQCwPGcsGTzJhGQJYWj2WG16kxAAEsST7LFI8Sxa30sY11LGu_SxzvMse37LIM8w',
+  'O2wJiRTU4xDCMWDDK', 'L1G_SlJwDlAE8kR-GdA', 'OegERyQ1NjMjDHsf2fzkigxeax0ZIha', 'O4lqmIaANvSRizUt', 'L6BvzXK-8NI', 'OER1Z7bGuc3wA',
+  'KEh2iacvFtsAg', 'Oodj_u_tRRlY', 'KFdMVLTnxTmZqdocepdNN2zZusJpwlkzg',
+  'MExYqNc2FzR2A13abuFM_CitCpy70ao_AAMAAwABFubRwiyKsWjnco5QKc_Ekb1o1zKOUGjXIkUaFGmbR7oyTvvAAMAAwAAmXFJG_SX9E',
+]) addInvalid(s, 'decodeLine once took this code from the previous call');
 
 // ---------------------------------------------------------------- write
 
