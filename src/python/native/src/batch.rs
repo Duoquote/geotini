@@ -10,7 +10,7 @@
 //! `memoryview.tobytes()`, because the stable ABI before Python 3.11 has no
 //! direct buffer access; the copy is a memcpy, small next to the encoder.
 
-use geotini::{BatchError, Dim, Error, GeometryType, RaggedArray, RaggedRef};
+use geotini::{BatchError, Dim, Error, Geometry, GeometryType, RaggedArray, RaggedRef};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyList, PyMemoryView, PyString, PyTuple};
@@ -257,18 +257,18 @@ enum DecodeFail {
 }
 
 /// The array type for these strings: their own type when they all have
-/// one, the Multi type when they mix X and MultiX. Also the dimension,
-/// which they must share.
+/// one, the Multi type when they mix X and MultiX. And the largest
+/// dimension among them: an empty geometry has a 2D header whatever its
+/// column, so a smaller one is only checked when it's decoded.
 fn infer(
     strings: &[String],
     want_type: Option<GeometryType>,
     want_dim: Option<Dim>,
 ) -> Result<(GeometryType, Dim), DecodeFail> {
-    let mut ty = want_type;
-    let mut dim = want_dim;
-    if let (Some(t), Some(d)) = (ty, dim) {
+    if let (Some(t), Some(d)) = (want_type, want_dim) {
         return Ok((t, d));
     }
+    let (mut ty, mut dim) = (want_type, want_dim);
     let fail = |index, error| DecodeFail::Batch(BatchError { index, error });
     with_decoder(|dec| {
         for (i, s) in strings.iter().enumerate() {
@@ -285,12 +285,8 @@ fn infer(
                     Some(_) => return Err(fail(i, Error::WrongType)),
                 };
             }
-            if want_dim.is_none() {
-                match dim {
-                    None => dim = Some(info.dim),
-                    Some(d) if d != info.dim => return Err(fail(i, Error::DimensionMismatch)),
-                    _ => {}
-                }
+            if want_dim.is_none() && dim.is_none_or(|d| d.size() < info.dim.size()) {
+                dim = Some(info.dim);
             }
         }
         Ok((ty.unwrap_or(GeometryType::Point), dim.unwrap_or(Dim::Xy)))
@@ -307,22 +303,74 @@ fn decode_all(
         .map_err(|error| DecodeFail::Batch(BatchError { index: 0, error }))?;
     with_decoder(|dec| {
         for (index, s) in strings.iter().enumerate() {
-            dec.decode_ragged_push(s, &mut out)
-                .map_err(|error| DecodeFail::Batch(BatchError { index, error }))?;
+            match dec.decode_ragged_push(s, &mut out) {
+                Ok(()) => {}
+                Err(Error::DimensionMismatch)
+                    if dec
+                        .decode(s)
+                        .is_ok_and(|g| g.dim().is_none() && push_empty(&mut out, &g)) => {}
+                Err(error) => return Err(DecodeFail::Batch(BatchError { index, error })),
+            }
         }
         Ok(out)
     })
 }
 
-/// A memoryview of `values` with format `code` and the given shape, over
-/// a new bytearray, so numpy.asarray() takes it without a copy and it's
-/// writable.
+/// Appends an empty geometry (no positions) to `out`, whatever its
+/// dimension. `Decoder::decode_ragged_push` refuses one when the array has
+/// Z or M, because an empty geometry's header says 2D; but a Z column with
+/// an empty geometry in it is ordinary, and `encode_ragged` writes exactly
+/// such strings. False if `g` doesn't fit the array's type.
+fn push_empty(out: &mut RaggedArray, g: &Geometry) -> bool {
+    use GeometryType as T;
+    let dims = out.dim.size();
+    let at = (out.coords.len() / dims) as i64;
+    let ty = out.geometry_type;
+    let RaggedArray {
+        coords, offsets, ..
+    } = out;
+    let close = |o: &mut Vec<Vec<i64>>, level: usize| {
+        let v = o[level - 1].len() as i64 - 1;
+        o[level].push(v);
+    };
+    let parts = |o: &mut Vec<Vec<i64>>, n: usize| {
+        for _ in 0..n {
+            o[0].push(at);
+        }
+        close(o, 1);
+    };
+    match (ty, g) {
+        (T::Point, Geometry::Point(None)) => coords.extend(std::iter::repeat_n(f64::NAN, dims)),
+        (T::MultiPoint, Geometry::Point(None) | Geometry::MultiPoint(_))
+        | (T::LineString, Geometry::LineString(_)) => offsets[0].push(at),
+        (T::MultiLineString, Geometry::LineString(_)) => parts(offsets, 1),
+        (T::MultiLineString, Geometry::MultiLineString(v)) | (T::Polygon, Geometry::Polygon(v)) => {
+            parts(offsets, v.len())
+        }
+        (T::MultiPolygon, Geometry::Polygon(v)) => {
+            parts(offsets, v.len());
+            close(offsets, 2);
+        }
+        (T::MultiPolygon, Geometry::MultiPolygon(v)) => {
+            for p in v {
+                parts(offsets, p.len());
+            }
+            close(offsets, 2);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A one-dimensional memoryview of `values` with format `code`, over a new
+/// bytearray, so numpy.asarray() takes it without a copy and it's writable.
+/// Coords stay flat rather than (n, dim): a memoryview can't have a zero in
+/// its shape, so an array with no positions couldn't be returned.
 fn view<'py, T: Copy, const N: usize>(
     py: Python<'py>,
     values: &[T],
     bytes: impl Fn(T) -> [u8; N],
     code: &str,
-    shape: Bound<'py, PyTuple>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let ba = PyByteArray::new_with(py, values.len() * N, |buf| {
         for (c, &v) in buf.chunks_exact_mut(N).zip(values) {
@@ -330,33 +378,44 @@ fn view<'py, T: Copy, const N: usize>(
         }
         Ok(())
     })?;
-    PyMemoryView::from(&ba)?.call_method1("cast", (code, shape))
+    PyMemoryView::from(&ba)?.call_method1("cast", (code,))
 }
+
+/// Decoded arrays: type name, dimension, coords and offsets.
+type Decoded<'py> = (
+    Bound<'py, PyString>,
+    usize,
+    Bound<'py, PyAny>,
+    Bound<'py, PyTuple>,
+);
 
 #[pyfunction]
 #[pyo3(signature = (strings, geometry_type=None, dim=None))]
 /// decode_ragged(strings, geometry_type=None, dim=None)
-///     -> (geometry_type, coords, offsets)
+///     -> (geometry_type, dim, coords, offsets)
 ///
 /// Decode many strings into one array in Shapely's to_ragged_array layout.
 ///
 /// strings is any iterable of str. geometry_type and dim pick the array;
 /// left out, they come from the strings' headers: their common type (a mix
-/// of X and MultiX gives MultiX) and their common dimension. With no
-/// strings that's ('Point', dim 2).
+/// of X and MultiX gives MultiX) and their largest dimension. With no
+/// strings that's ('Point', 2). An empty geometry fits an array of any
+/// dimension.
 ///
-/// Returns the type name, coords as a float64 memoryview of shape (n, dim),
-/// and a tuple of int64 memoryviews, innermost first. numpy.asarray() takes
-/// each without a copy. Raises GeotiniError for a string that's refused or
-/// doesn't fit the type (WRONG_TYPE), and ValueError for a dimension that
-/// doesn't match or a GeometryCollection, which has no ragged layout; the
-/// exception's index attribute is the string that failed.
+/// Returns the type name, the dimension, coords as a flat float64
+/// memoryview of interleaved positions (numpy.asarray(coords).reshape(-1,
+/// dim) gives to_ragged_array's shape), and a tuple of int64 memoryviews,
+/// innermost first. numpy.asarray() takes each without a copy. Raises
+/// GeotiniError for a string that's refused or doesn't fit the type
+/// (WRONG_TYPE), and ValueError for a dimension that doesn't match or a
+/// GeometryCollection, which has no ragged layout; the exception's index
+/// attribute is the string that failed.
 pub(crate) fn decode_ragged<'py>(
     py: Python<'py>,
     strings: &Bound<'py, PyAny>,
     geometry_type: Option<&str>,
     dim: Option<usize>,
-) -> PyResult<(Bound<'py, PyString>, Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
+) -> PyResult<Decoded<'py>> {
     let ty = geometry_type.map(parse_type).transpose()?;
     let d = dim.map(dim_of).transpose()?;
     let mut texts = Vec::new();
@@ -375,21 +434,14 @@ pub(crate) fn decode_ragged<'py>(
                 err
             }
         })?;
-    let n = out.dim.size();
-    let shape = PyTuple::new(py, [out.coords.len() / n, n])?;
-    let coords = view(py, &out.coords, f64::to_ne_bytes, "d", shape)?;
+    let coords = view(py, &out.coords, f64::to_ne_bytes, "d")?;
     let mut offs = Vec::with_capacity(out.offsets.len());
     for o in &out.offsets {
-        offs.push(view(
-            py,
-            o,
-            i64::to_ne_bytes,
-            "q",
-            PyTuple::new(py, [o.len()])?,
-        )?);
+        offs.push(view(py, o, i64::to_ne_bytes, "q")?);
     }
     Ok((
         PyString::new(py, out.geometry_type.name()),
+        out.dim.size(),
         coords,
         PyTuple::new(py, offs)?,
     ))
