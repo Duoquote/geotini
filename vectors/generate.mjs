@@ -326,6 +326,24 @@ for (const s of [
   'KEh2iacvFtsAg', 'Oodj_u_tRRlY', 'KFdMVLTnxTmZqdocepdNN2zZusJpwlkzg',
   'MExYqNc2FzR2A13abuFM_CitCpy70ao_AAMAAwABFubRwiyKsWjnco5QKc_Ekb1o1zKOUGjXIkUaFGmbR7oyTvvAAMAAwAAmXFJG_SX9E',
 ]) addInvalid(s, 'decodeLine once took this code from the previous call');
+// A wide position outside [-2^50, 2^50] is refused after its Z and M are
+// read (SPEC.md sections 7 and 10), so one cut inside them is TRUNCATED.
+// A Python port checked the range first.
+{
+  const big = '110100 1' + '0'.repeat(49) + '10'; // a sized number: zig(2^50 + 1), 52 bits
+  const zero = '000000', one = '000001 1'; // sized numbers 0 and -1; | marks where the extra coordinates start
+  const wide = [
+    ['wide Point with Z', '1110 000 0101 101000 0001 0 1 ' + big + zero + '|' + one],
+    ['wide Point with Z and M', '1110 000 0101 101100 0001 0 0010 0 1 ' + zero + big + '|' + one + one],
+    ['wide LineString with Z', '1110 001 0101 101000 0000 0 00 0 1001 ' + big + zero + '|' + one],
+    ['wide MultiLineString with Z, second line jumping out', '1110 100 0101 101000 0000 0 00 1010 0 1001 ' + zero + zero + one + ' 0 1001 1 110011 1' + '0'.repeat(49) + '10 ' + '0'.repeat(52) + '|' + one],
+  ];
+  addInvalid('4BQDpAAAAAAAAQGo', 'wide Point outside 2^50, cut inside its Z');
+  for (const [why, bits] of wide) {
+    const full = bitsToB64(bits), from = Math.ceil(bits.split('|')[0].replace(/ /g, '').length / 6);
+    for (let cut = from; cut <= full.length; cut++) addInvalid(full.slice(0, cut), cut === full.length ? why + ', outside 2^50' : why + ', outside 2^50 and cut');
+  }
+}
 
 // ---------------------------------------------------------------- write
 
