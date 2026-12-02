@@ -1,0 +1,136 @@
+# CI for the Java library in src/java (io.github.duoquote:geotini and
+# geotini-jts on Maven Central). It runs when the library, the shared vectors
+# or the spec change; other languages have their own workflows.
+name: java
+
+on:
+  push:
+    paths: ['src/java/**', 'vectors/**', 'SPEC.md', '.github/workflows/java.yml']
+  pull_request:
+    paths: ['src/java/**', 'vectors/**', 'SPEC.md', '.github/workflows/java.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: src/java
+    shell: bash
+
+env:
+  MAVEN_ARGS: -B -ntp
+
+jobs:
+  # The jars are Java 8 bytecode, built by JDK 21 with --release 8. Each job
+  # runs the tests on another JDK through surefire's jvm setting, so Java 8
+  # itself is tested, not only Java 8 bytecode.
+  test:
+    name: test (${{ matrix.os }}, Java ${{ matrix.java }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        java: ['8', '11', '17', '21', '25', 'latest']
+        include:
+          - { os: windows-latest, java: '21' }
+          - { os: macos-latest, java: '21' }
+          - { os: ubuntu-24.04-arm, java: '21' }
+          - { os: macos-latest, java: '8' }
+    steps:
+      - uses: actions/checkout@v7
+      - name: JDK ${{ matrix.java }} for the tests
+        uses: actions/setup-java@v6
+        with:
+          distribution: ${{ matrix.java == '8' && runner.arch == 'ARM64' && 'zulu' || 'temurin' }}
+          java-version: ${{ matrix.java }}
+      - name: Remember it
+        run: |
+          echo "TEST_JAVA=$JAVA_HOME/bin/java" >> "$GITHUB_ENV"
+          "$JAVA_HOME/bin/java" -version
+      - name: JDK 21 for Maven and javac
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Every vector, round trips, the fuzz loop, the bombs, the differential
+      # test against src/js on 3,000 random cases, the JTS adapter, javadoc
+      # with doclint, and the sources and javadoc jars.
+      - name: Build and test (Unix)
+        if: runner.os != 'Windows'
+        run: ./mvnw verify "-Djvm=$TEST_JAVA"
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: mvnw.cmd verify "-Djvm=%TEST_JAVA%"
+      - name: The tests ran on the JDK asked for
+        run: |
+          grep -h 'name="java.version"' core/target/surefire-reports/TEST-*.xml | sort -u
+          want=$("$TEST_JAVA" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')
+          grep -q "name=\"java.version\" value=\"$want\"" core/target/surefire-reports/TEST-io.github.duoquote.geotini.VectorsTest.xml
+
+  # The encoders write the same strings as src/js, and the decoder agrees with
+  # the JavaScript reference decoder, on many more random cases than the
+  # default run. No npm install: the package has no dependencies.
+  javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Same strings and codes as src/js on 100,000 random cases
+        run: ./mvnw -pl core test -Dtest=JsDifferentialTest -Dgeotini.js.cases=100000 -Dgeotini.js.seed=${{ github.run_number }}
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: 10,000,000 random, mutated and cut strings
+        run: ./mvnw -pl core test -Dtest=FuzzTest -Dgeotini.fuzz=10000000 -Dgeotini.fuzz.seed=${{ github.run_number }}
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: ./mvnw package -DskipTests
+      - name: No runtime dependencies in the core
+        run: |
+          ./mvnw -q -pl core dependency:list -DincludeScope=runtime -DoutputFile=deps.txt
+          cat core/deps.txt
+          ! grep -E '^ +[a-z].*:.*:.*:' core/deps.txt
+      - name: Java 8 bytecode and a module name
+        run: |
+          for jar in core/target/geotini-0.1.0.jar jts/target/geotini-jts-0.1.0.jar; do
+            unzip -p "$jar" META-INF/MANIFEST.MF | grep Automatic-Module-Name
+            unzip -o -q "$jar" -d "classes-$(basename $jar)"
+          done
+          for f in $(find classes-* -name '*.class'); do
+            major=$(od -An -j6 -N2 -tu1 "$f" | awk '{print $1 * 256 + $2}')
+            if [ "$major" != 52 ]; then echo "$f is class file version $major"; exit 1; fi
+          done
+          test -f core/target/geotini-0.1.0-sources.jar
+          test -f core/target/geotini-0.1.0-javadoc.jar
+      - name: The benchmarks run
+        run: java -jar bench/target/benchmarks.jar -f 1 -wi 1 -i 1 -w 1s -r 1s 'CodecBench.decodeBuildings|CodecBench.encodeShortLinesFlat'
