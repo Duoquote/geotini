@@ -3,6 +3,7 @@ package geotini
 import (
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -147,5 +148,154 @@ func TestBombLongStrings(t *testing.T) {
 			t.Errorf("%q x 1M: %v", c, d)
 		}
 		t.Logf("%q x 1M: %v, %v", c, err1, err2)
+	}
+}
+
+type adversarialCase struct {
+	name string
+	s    string
+	code Code
+}
+
+// adversarial returns strings of the given length whose every count is the
+// largest the bounds rule lets through at that point, with data that is
+// refused right after the counts. A string can pass the rule at every level
+// at once: 32 nested collections of 1.5 million members each fit in a
+// megabyte, and so does a path of 24 million points.
+func adversarial(chars int) []adversarialCase {
+	// After a path's count: a p5 first position of zero bits, then a block
+	// parameter in the long form the short one could write.
+	fail := strings.Repeat("0", 49) + "00000000 00011"
+	var total int
+	var bits []byte
+	eg3 := func(n int) string { // Exp-Golomb of order 3
+		b := strconv.FormatInt(int64(n+8), 2)
+		return strings.Repeat("0", len(b)-4) + b
+	}
+	put := func(s string) { bits = append(bits, strings.ReplaceAll(s, " ", "")...) }
+	left := func(c string) int { return total - len(bits) - len(c) }
+	// The largest container count with per bits left per part; 4 is the
+	// bounds rule.
+	part := func(per int) {
+		n := total / 4
+		for c := eg3(n); n > left(c)/per; c = eg3(n) {
+			n = left(c) / per
+		}
+		put(eg3(n))
+	}
+	container := func() { part(4) }
+	// The largest point count with pct points per 100 bits left: 400 is the
+	// bounds rule in a paired mode, 100 in a split one.
+	points := func(pct int) {
+		n := 4 * total
+		for c := eg3(n); n > pct*left(c)/100+1; c = eg3(n) {
+			n = pct*left(c)/100 + 1
+		}
+		put(eg3(n))
+	}
+	path := func(split bool) {
+		if split {
+			points(100)
+		} else {
+			points(400)
+		}
+	}
+	build := func(f func()) string {
+		total, bits = 6*chars, nil
+		f()
+		for len(bits) < total {
+			bits = append(bits, '1')
+		}
+		out := make([]byte, chars)
+		for i := range out {
+			v, _ := strconv.ParseUint(string(bits[6*i:6*i+6]), 2, 8)
+			out[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[v]
+		}
+		return string(out)
+	}
+	collections := func() {
+		put("10100")
+		container()
+		for i := 0; i < 31; i++ {
+			put("110")
+			container()
+		}
+	}
+	return []adversarialCase{
+		{"path", build(func() { put("0010 00 0"); path(false); put(fail) }), CodeNonCanonical},
+		{"split path", build(func() { put("0010 10 0"); path(true); put(fail) }), CodeNonCanonical},
+		{"wide path with Z", build(func() {
+			put("1110 001 0101 101000 0101 0 00 0")
+			path(false)
+			put(strings.Repeat("0", 18) + "00000000 000011")
+		}), CodeNonCanonical},
+		{"MultiLineString", build(func() { put("10010 00"); container(); put("0"); path(false); put(fail) }), CodeNonCanonical},
+		{"MultiPolygon", build(func() {
+			put("0110 00")
+			container()
+			put("0")
+			container()
+			path(false)
+			put(fail)
+		}), CodeNonCanonical},
+		// Just under the most the decoder sizes exactly: one part per 32
+		// bits left, one point per 2 bits left.
+		{"MultiPolygon at the exact-size limits", build(func() {
+			put("0110 00")
+			part(33)
+			put("0")
+			container()
+			points(49)
+			put(fail)
+		}), CodeNonCanonical},
+		{"32 collections", build(func() { collections(); put("111") }), CodeUnsupportedVersion},
+		{"32 collections, MultiPolygon", build(func() {
+			collections()
+			put("101 00")
+			container()
+			put("0")
+			container()
+			path(false)
+			put(fail)
+		}), CodeNonCanonical},
+	}
+}
+
+func TestBombCountsWithNothingBehind(t *testing.T) {
+	// Before the slices grew with the data, a megabyte of 32 collections
+	// allocated 769 MB, and one of a single path 385 MB.
+	for _, chars := range []int{10_000, 100_000, 1_000_000} {
+		for _, c := range adversarial(chars) {
+			fns := []func(string) error{func(s string) error { _, err := Decode(s); return err }}
+			if strings.Contains(c.name, "path") {
+				fns = append(fns, func(s string) error { _, err := DecodeLine(s); return err })
+			}
+			for _, fn := range fns {
+				var err error
+				var took time.Duration
+				n := allocBytes(func() {
+					start := time.Now()
+					err = fn(c.s)
+					took = time.Since(start)
+				})
+				var gerr Error
+				if !errors.As(err, &gerr) || gerr.Code != c.code {
+					t.Errorf("%s (%d): %v, want %s", c.name, chars, err, c.code)
+				}
+				// The decoder's copy of the string, and the first part of
+				// a path and of each count: a few megabytes at most. At the
+				// exact-size limits, 16 bytes a point for half a point a bit.
+				limit := uint64(2*chars) + 4<<20
+				if strings.Contains(c.name, "limits") {
+					limit += uint64(52 * chars)
+				}
+				if n > limit {
+					t.Errorf("%s (%d): allocated %d bytes, limit %d", c.name, chars, n, limit)
+				}
+				if took > 100*time.Millisecond {
+					t.Errorf("%s (%d): took %v", c.name, chars, took)
+				}
+			}
+		}
 	}
 }
