@@ -24,7 +24,10 @@ export { GeotiniError };
 // SEND is declared, and a ReferenceError there would quietly turn off every
 // fast string-to-bytes route (long strings decoded 15 to 23% slower on V8).
 // decodeLine passes its own end (e) instead of storing SEND on every call:
-// the store cost about 3% on 3-point lines on Node.
+// the store cost about 3% on 3-point lines on Node. The body* loops pass
+// their end argument too. They used SEND, which decodeLine doesn't set, so
+// a refusal inside them took its code from whatever string decode had read
+// last (TRUNCATED in a fresh process, OUT_OF_RANGE after a long string).
 const T = 'TRUNCATED', R = 'OUT_OF_RANGE', NC = 'NON_CANONICAL', CT = 'COUNT_TOO_LARGE', BH = 'BAD_HEADER', TD = 'TRAILING_DATA';
 const err = (c, p, e) => new GeotiniError(p === undefined ? c : p > (e === undefined ? SEND : e) ? T : c);
 const verErr = () => err('UNSUPPORTED_VERSION');
@@ -193,8 +196,11 @@ function divSlope(a, b) {
   if (ad < 512) { const q = Math.imul(a, INV[ad]) >> 12; return b < 0 ? -q | 0 : q; }
   return ((a << 12) / b) | 0;
 }
+// u = min(256, floor(|lat0| * 256 / (90 * 10^p))), SPEC.md section 9.4.
+// Cap before truncating: at precision 0 the quotient passes 2^31 from
+// |lat0| = 754,974,720, and `| 0` would wrap it to a small or negative u.
 function cos2Int(lat0, prec) {
-  const a = lat0 < 0 ? -lat0 : lat0, u = Math.min(256, ((a * 256) / (90 * POW[prec])) | 0), i = u >> 4;
+  const a = lat0 < 0 ? -lat0 : lat0, x = (a * 256) / (90 * POW[prec]), u = x < 256 ? x | 0 : 256, i = u >> 4;
   return i >= 16 ? 16 : (COS2[i] * (16 - (u & 15)) + COS2[i + 1] * (u & 15) + 8) >> 4;
 }
 function readTruncAnchor(d, p, prec) {
@@ -251,8 +257,8 @@ function bodyCoord(d, p, end, out, o, m, lin, geo, a, b, f, k) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k = (k + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); k = x; p += 13; }
-    if (k < -2 || k > KMAX) throw err(R, p);
+    else { x = (w << 8) >>> 27; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
+    if (k < -2 || k > KMAX) throw err(R, p, end);
 
     if (k === -2) {
       k = 0;
@@ -262,18 +268,18 @@ function bodyCoord(d, p, end, out, o, m, lin, geo, a, b, f, k) {
     }
     if (k === -1) {
       k = 0; const cnt = stop - o, mask = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - cnt); p += cnt;
-      if (mask === 0) throw err(NC, p);
+      if (mask === 0) throw err(NC, p, end);
       for (let bit = 1 << (cnt - 1); o < stop; o++, bit >>>= 1) {
         if (mask & bit) {
           w = d.getInt32(p >> 3) << (p & 7); e = tj[w >>> 21];
           if (e !== 0) { x = e & 15; y = (e >> 4) & 15; p += e >> 8; }
           else {
-            x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12); p += x + 1; x += 24; } else p += x + 1;
-            y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12); p += y + 1; y += 24; } else p += y + 1;
-            if (x >= 6) { n = x - 4; if (n > 31) throw err(R, p - x - y + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2) throw err(R, p); }
-            if (y >= 6) { n = y - 4; if (n > 31) throw err(R, p - y + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2) throw err(R, p); }
+            x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12, end); p += x + 1; x += 24; } else p += x + 1;
+            y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12, end); p += y + 1; y += 24; } else p += y + 1;
+            if (x >= 6) { n = x - 4; if (n > 31) throw err(R, p - x - y + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2) throw err(R, p, end); }
+            if (y >= 6) { n = y - 4; if (n > 31) throw err(R, p - y + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2) throw err(R, p, end); }
           }
-          if (x === 0) { if (y === -1) throw err(R, p); y = (y + 1) | 0; }
+          if (x === 0) { if (y === -1) throw err(R, p, end); y = (y + 1) | 0; }
           n = (x ^ y) & geo; x ^= n; y ^= n;
           va = ((va & lin) + ((x >>> 1) ^ -(x & 1))) | 0; vb = ((vb & lin) + ((y >>> 1) ^ -(y & 1))) | 0;
         } else { va &= lin; vb &= lin; }
@@ -310,12 +316,12 @@ function bodyCoord(d, p, end, out, o, m, lin, geo, a, b, f, k) {
           z2 = (((e >> 4) & 15) << k) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k)); p += k;
         }
       } else {
-        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k); p += x + 1; x += 24; } else p += x + 1;
-        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k); p += y + 1; y += 24; } else p += y + 1;
+        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k, end); p += x + 1; x += 24; } else p += x + 1;
+        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k, end); p += y + 1; y += 24; } else p += y + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
         z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
-        if (x >= 6) { n = x - 4; if (n + k > 31) throw err(R, p - x - y - k - 2 * k + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k && (x >>> (32 - k)))) throw err(R, p); }
-        if (y >= 6) { n = y - 4; if (n + k > 31) throw err(R, p - y - k - 2 * k + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k && (y >>> (32 - k)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k > 31) throw err(R, p - x - y - k - 2 * k + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k && (x >>> (32 - k)))) throw err(R, p, end); }
+        if (y >= 6) { n = y - 4; if (n + k > 31) throw err(R, p - y - k - 2 * k + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k && (y >>> (32 - k)))) throw err(R, p, end); }
         z1 |= x << k; z2 |= y << k;
       }
       n = (z1 ^ z2) & geo; z1 ^= n; z2 ^= n;
@@ -338,24 +344,24 @@ function bodyEma(d, p, end, out, o, m, geo, a, b, f, k) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k = (k + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); k = x; p += 13; }
-    if (k < -2 || k > KMAX) throw err(R, p);
+    else { x = (w << 8) >>> 27; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
+    if (k < -2 || k > KMAX) throw err(R, p, end);
 
     if (k < 0) {
       let mask = 0; const cnt = stop - o;
-      if (k === -1) { mask = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - cnt); p += cnt; if (mask === 0) throw err(NC, p); }
+      if (k === -1) { mask = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - cnt); p += cnt; if (mask === 0) throw err(NC, p, end); }
       k = 0;
       for (let bit = 1 << (cnt - 1); o < stop; o++, bit >>>= 1) {
         if (mask & bit) {
           w = d.getInt32(p >> 3) << (p & 7); e = tj[w >>> 21];
           if (e !== 0) { x = e & 15; y = (e >> 4) & 15; p += e >> 8; }
           else {
-            x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12); p += x + 1; x += 24; } else p += x + 1;
-            y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12); p += y + 1; y += 24; } else p += y + 1;
-            if (x >= 6) { n = x - 4; if (n > 31) throw err(R, p - x - y + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2) throw err(R, p); }
-            if (y >= 6) { n = y - 4; if (n > 31) throw err(R, p - y + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2) throw err(R, p); }
+            x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12, end); p += x + 1; x += 24; } else p += x + 1;
+            y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12, end); p += y + 1; y += 24; } else p += y + 1;
+            if (x >= 6) { n = x - 4; if (n > 31) throw err(R, p - x - y + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2) throw err(R, p, end); }
+            if (y >= 6) { n = y - 4; if (n > 31) throw err(R, p - y + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2) throw err(R, p, end); }
           }
-          if (x === 0) { if (y === -1) throw err(R, p); y = (y + 1) | 0; }
+          if (x === 0) { if (y === -1) throw err(R, p, end); y = (y + 1) | 0; }
           n = (x ^ y) & geo; x ^= n; y ^= n; z1 = (x >>> 1) ^ -(x & 1); z2 = (y >>> 1) ^ -(y & 1);
         } else { z1 = 0; z2 = 0; }
         x = (va + z1) | 0; y = (vb + z2) | 0; va = o === 1 ? x : (va + x) >> 1; vb = o === 1 ? y : (vb + y) >> 1;
@@ -371,12 +377,12 @@ function bodyEma(d, p, end, out, o, m, geo, a, b, f, k) {
         if (one) { n = e >> 8; w = ((w << n) >>> 1) >>> (31 - kk); z1 = ((e & 15) << k) | (w >>> k); z2 = (((e >> 4) & 15) << k) | (w & mk); p += n + kk; }
         else { p += e >> 8; z1 = ((e & 15) << k) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k)); p += k; z2 = (((e >> 4) & 15) << k) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k)); p += k; }
       } else {
-        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k); p += x + 1; x += 24; } else p += x + 1;
-        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k); p += y + 1; y += 24; } else p += y + 1;
+        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k, end); p += x + 1; x += 24; } else p += x + 1;
+        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k, end); p += y + 1; y += 24; } else p += y + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
         z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
-        if (x >= 6) { n = x - 4; if (n + k > 31) throw err(R, p - x - y - k - 2 * k + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k && (x >>> (32 - k)))) throw err(R, p); }
-        if (y >= 6) { n = y - 4; if (n + k > 31) throw err(R, p - y - k - 2 * k + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k && (y >>> (32 - k)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k > 31) throw err(R, p - x - y - k - 2 * k + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k && (x >>> (32 - k)))) throw err(R, p, end); }
+        if (y >= 6) { n = y - 4; if (n + k > 31) throw err(R, p - y - k - 2 * k + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k && (y >>> (32 - k)))) throw err(R, p, end); }
         z1 |= x << k; z2 |= y << k;
       }
       n = (z1 ^ z2) & geo; z1 ^= n; z2 ^= n;
@@ -406,12 +412,12 @@ function bodyEma(d, p, end, out, o, m, geo, a, b, f, k) {
         if (one) { n = e >> 8; w = ((w << n) >>> 1) >>> (31 - kk); z1 = ((e & 15) << k) | (w >>> k); z2 = (((e >> 4) & 15) << k) | (w & mk); p += n + kk; }
         else { p += e >> 8; z1 = ((e & 15) << k) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k)); p += k; z2 = (((e >> 4) & 15) << k) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k)); p += k; }
       } else {
-        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k); p += x + 1; x += 24; } else p += x + 1;
-        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k); p += y + 1; y += 24; } else p += y + 1;
+        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k, end); p += x + 1; x += 24; } else p += x + 1;
+        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k, end); p += y + 1; y += 24; } else p += y + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
         z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
-        if (x >= 6) { n = x - 4; if (n + k > 31) throw err(R, p - x - y - k - 2 * k + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k && (x >>> (32 - k)))) throw err(R, p); }
-        if (y >= 6) { n = y - 4; if (n + k > 31) throw err(R, p - y - k - 2 * k + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k && (y >>> (32 - k)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k > 31) throw err(R, p - x - y - k - 2 * k + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k && (x >>> (32 - k)))) throw err(R, p, end); }
+        if (y >= 6) { n = y - 4; if (n + k > 31) throw err(R, p - y - k - 2 * k + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k && (y >>> (32 - k)))) throw err(R, p, end); }
         z1 |= x << k; z2 |= y << k;
       }
       n = (z1 ^ z2) & geo; z1 ^= n; z2 ^= n;
@@ -435,15 +441,15 @@ function bodySlope(d, p, end, out, o, m, lin, geo, a, b, f, k1, k2) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); k1 = x; p += 13; }
-    if (k1 >>> 0 > KMAX) throw err(R, p);
+    else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
+    if (k1 >>> 0 > KMAX) throw err(R, p, end);
 
     let bk2 = k2;
     if (!(o === 1 && m === 2)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); bk2 = x; p += 13; }
-      if (bk2 < -1 || bk2 > KMAX) throw err(R, p);
+      else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
+      if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
       k2 = bk2 < 0 ? 0 : bk2;
     }
 
@@ -454,12 +460,12 @@ function bodySlope(d, p, end, out, o, m, lin, geo, a, b, f, k1, k2) {
         z1 = ((e & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1;
         z2 = (((e >> 4) & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1;
       } else {
-        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
-        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k1); p += y + 1; y += 24; } else p += y + 1;
+        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
+        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k1, end); p += y + 1; y += 24; } else p += y + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
         z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
-        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - k1 - 2 * k1 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
-        if (y >= 6) { n = y - 4; if (n + k1 > 31) throw err(R, p - y - k1 - 2 * k1 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k1 && (y >>> (32 - k1)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - k1 - 2 * k1 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
+        if (y >= 6) { n = y - 4; if (n + k1 > 31) throw err(R, p - y - k1 - 2 * k1 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k1 && (y >>> (32 - k1)))) throw err(R, p, end); }
         z1 |= x << k1; z2 |= y << k1;
       }
       const da = (z1 >>> 1) ^ -(z1 & 1), db = (z2 >>> 1) ^ -(z2 & 1);
@@ -476,9 +482,9 @@ function bodySlope(d, p, end, out, o, m, lin, geo, a, b, f, k1, k2) {
     if (bk2 < 0) {
       for (; o < stop; o++) {
         w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
-        if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
+        if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
-        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - 2 * k1 + 35); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - 2 * k1 + 35, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
         z1 |= x << k1;
         if (lin) dM = (pM + ((z1 >>> 1) ^ -(z1 & 1))) | 0;
         else { x = z1 >>> 3; dM = (z1 & 7) === 7 ? ~x : (z1 - x) | 0; dM = ((dM ^ g) - g) | 0; }
@@ -505,12 +511,12 @@ function bodySlope(d, p, end, out, o, m, lin, geo, a, b, f, k1, k2) {
           z2 = (((e >> 4) & 15) << bk2) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2)); p += bk2;
         }
       } else {
-        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
-        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2); p += y + 1; y += 24; } else p += y + 1;
+        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
+        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2, end); p += y + 1; y += 24; } else p += y + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
         z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2); p += bk2;
-        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - bk2 - 2 * k1 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
-        if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - k1 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - bk2 - 2 * k1 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
+        if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - k1 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p, end); }
         z1 |= x << k1; z2 |= y << bk2;
       }
       if (lin) dM = (pM + ((z1 >>> 1) ^ -(z1 & 1))) | 0;
@@ -544,13 +550,13 @@ function bodyOrtho4(d, p, end, out, geo, a, b, f, prec, k1, k2) {
   const tj = TJ, inv = INV, c2 = cos2Int(geo ? b : a, prec);
   let w = d.getInt32(p >> 3) << (p & 7), x = Math.clz32(w), y = 0, n = 0, e = 0, z1 = 0, z2 = 0;
   if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-  else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); k1 = x; p += 13; }
-  if (k1 >>> 0 > KMAX) throw err(R, p);
+  else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
+  if (k1 >>> 0 > KMAX) throw err(R, p, end);
   w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
   let bk2 = k2;
   if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-  else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); bk2 = x; p += 13; }
-  if (bk2 < -1 || bk2 > KMAX) throw err(R, p);
+  else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
+  if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
   k2 = bk2 < 0 ? 0 : bk2;
 
   // Step 1
@@ -559,12 +565,12 @@ function bodyOrtho4(d, p, end, out, geo, a, b, f, prec, k1, k2) {
     if (k1 < 8) { n = e >> 8; w = ((w << n) >>> 1) >>> (31 - (k1 << 1)); z1 = ((e & 15) << k1) | (w >>> k1); z2 = (((e >> 4) & 15) << k1) | (w & ((1 << k1) - 1)); p += n + (k1 << 1); }
     else { p += e >> 8; z1 = ((e & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1; z2 = (((e >> 4) & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1; }
   } else {
-    x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
-    y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k1); p += y + 1; y += 24; } else p += y + 1;
+    x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
+    y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k1, end); p += y + 1; y += 24; } else p += y + 1;
     z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
     z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
-    if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - k1 - 2 * k1 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
-    if (y >= 6) { n = y - 4; if (n + k1 > 31) throw err(R, p - y - k1 - 2 * k1 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k1 && (y >>> (32 - k1)))) throw err(R, p); }
+    if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - k1 - 2 * k1 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
+    if (y >= 6) { n = y - 4; if (n + k1 > 31) throw err(R, p - y - k1 - 2 * k1 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k1 && (y >>> (32 - k1)))) throw err(R, p, end); }
     z1 |= x << k1; z2 |= y << k1;
   }
   const da1 = (z1 >>> 1) ^ -(z1 & 1), db1 = (z2 >>> 1) ^ -(z2 & 1);
@@ -582,9 +588,9 @@ function bodyOrtho4(d, p, end, out, geo, a, b, f, prec, k1, k2) {
   let ev = 0, ea = 0, eb = 0;
   if (bk2 < 0) {
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
-    if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
+    if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
     z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
-    if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - 2 * k1 + 35); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
+    if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - 2 * k1 + 35, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
     z1 |= x << k1;
   } else {
     const kk = k1 + bk2, m2 = (1 << bk2) - 1;
@@ -593,12 +599,12 @@ function bodyOrtho4(d, p, end, out, geo, a, b, f, prec, k1, k2) {
       if (kk < 15) { n = e >> 8; w = ((w << n) >>> 1) >>> (31 - kk); z1 = ((e & 15) << k1) | (w >>> bk2); z2 = (((e >> 4) & 15) << bk2) | (w & m2); p += n + kk; }
       else { p += e >> 8; z1 = ((e & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1; z2 = (((e >> 4) & 15) << bk2) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2)); p += bk2; }
     } else {
-      x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
-      y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2); p += y + 1; y += 24; } else p += y + 1;
+      x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
+      y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2, end); p += y + 1; y += 24; } else p += y + 1;
       z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
       z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2); p += bk2;
-      if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - bk2 - 2 * k1 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
-      if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - k1 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p); }
+      if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - bk2 - 2 * k1 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
+      if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - k1 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p, end); }
       z1 |= x << k1; z2 |= y << bk2;
     }
     ev = (z2 >>> 1) ^ -(z2 & 1);
@@ -607,12 +613,12 @@ function bodyOrtho4(d, p, end, out, geo, a, b, f, prec, k1, k2) {
       if (bk2 < 8) { n = e >> 8; w = ((w << n) >>> 1) >>> (31 - (bk2 << 1)); z2 = ((e & 15) << bk2) | (w >>> bk2); x = (((e >> 4) & 15) << bk2) | (w & m2); p += n + (bk2 << 1); }
       else { p += e >> 8; z2 = ((e & 15) << bk2) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2)); p += bk2; x = (((e >> 4) & 15) << bk2) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2)); p += bk2; }
     } else {
-      x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - bk2); p += x + 1; x += 24; } else p += x + 1;
-      y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2); p += y + 1; y += 24; } else p += y + 1;
+      x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - bk2, end); p += x + 1; x += 24; } else p += x + 1;
+      y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2, end); p += y + 1; y += 24; } else p += y + 1;
       z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2); p += bk2;
       const zb = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2); p += bk2;
-      if (x >= 6) { n = x - 4; if (n + bk2 > 31) throw err(R, p - x - y - bk2 - 2 * bk2 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (bk2 && (x >>> (32 - bk2)))) throw err(R, p); }
-      if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - bk2 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p); }
+      if (x >= 6) { n = x - 4; if (n + bk2 > 31) throw err(R, p - x - y - bk2 - 2 * bk2 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (bk2 && (x >>> (32 - bk2)))) throw err(R, p, end); }
+      if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - bk2 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p, end); }
       z2 |= x << bk2; x = zb | (y << bk2);
     }
     ea = (z2 >>> 1) ^ -(z2 & 1); eb = (x >>> 1) ^ -(x & 1);
@@ -648,15 +654,15 @@ function bodyOrtho(d, p, end, out, o, m, closed, geo, a, b, f, prec, k1, k2) {
     if (!(closingK2 && o === m - 1)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); k1 = x; p += 13; }
-      if (k1 >>> 0 > KMAX) throw err(R, p);
+      else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
+      if (k1 >>> 0 > KMAX) throw err(R, p, end);
     }
     let bk2 = k2;
     if (!(o === 1 && m === 2)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13); bk2 = x; p += 13; }
-      if (bk2 < -1 || bk2 > KMAX) throw err(R, p);
+      else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
+      if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
       k2 = bk2 < 0 ? 0 : bk2;
     }
 
@@ -667,12 +673,12 @@ function bodyOrtho(d, p, end, out, o, m, closed, geo, a, b, f, prec, k1, k2) {
         z1 = ((e & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1;
         z2 = (((e >> 4) & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1;
       } else {
-        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
-        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k1); p += y + 1; y += 24; } else p += y + 1;
+        x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
+        y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - k1, end); p += y + 1; y += 24; } else p += y + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
         z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
-        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - k1 - 2 * k1 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
-        if (y >= 6) { n = y - 4; if (n + k1 > 31) throw err(R, p - y - k1 - 2 * k1 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k1 && (y >>> (32 - k1)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - k1 - 2 * k1 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
+        if (y >= 6) { n = y - 4; if (n + k1 > 31) throw err(R, p - y - k1 - 2 * k1 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k1 && (y >>> (32 - k1)))) throw err(R, p, end); }
         z1 |= x << k1; z2 |= y << k1;
       }
       const da1 = (z1 >>> 1) ^ -(z1 & 1), db1 = (z2 >>> 1) ^ -(z2 & 1);
@@ -695,9 +701,9 @@ function bodyOrtho(d, p, end, out, o, m, closed, geo, a, b, f, prec, k1, k2) {
     if (bk2 < 0) {
       for (; o < endInt; o++) {
         w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
-        if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
+        if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
         z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
-        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - 2 * k1 + 35); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
+        if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - 2 * k1 + 35, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
         z1 |= x << k1;
         const sw = nextV ? swV : swU, cs = nextV ? sV : sU, dM = (z1 >>> 1) ^ -(z1 & 1), dm = (Math.imul(dM, cs) + 2048) >> 12;
         da = sw ? dm : dM; db = sw ? dM : dm;
@@ -726,12 +732,12 @@ function bodyOrtho(d, p, end, out, o, m, closed, geo, a, b, f, prec, k1, k2) {
           if (one) { n = e >> 8; w = ((w << n) >>> 1) >>> (31 - kk); z1 = ((e & 15) << k1) | (w >>> bk2); z2 = (((e >> 4) & 15) << bk2) | (w & m2); p += n + kk; }
           else { p += e >> 8; z1 = ((e & 15) << k1) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1)); p += k1; z2 = (((e >> 4) & 15) << bk2) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2)); p += bk2; }
         } else {
-          x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1); p += x + 1; x += 24; } else p += x + 1;
-          y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2); p += y + 1; y += 24; } else p += y + 1;
+          x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k1, end); p += x + 1; x += 24; } else p += x + 1;
+          y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2, end); p += y + 1; y += 24; } else p += y + 1;
           z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k1); p += k1;
           z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2); p += bk2;
-          if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - bk2 - 2 * k1 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p); }
-          if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - k1 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p); }
+          if (x >= 6) { n = x - 4; if (n + k1 > 31) throw err(R, p - x - y - bk2 - 2 * k1 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k1 && (x >>> (32 - k1)))) throw err(R, p, end); }
+          if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - k1 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p, end); }
           z1 |= x << k1; z2 |= y << bk2;
         }
         const sw = nextV ? swV : swU, cs = nextV ? sV : sU, dM = (z1 >>> 1) ^ -(z1 & 1), ev = (z2 >>> 1) ^ -(z2 & 1);
@@ -770,12 +776,12 @@ function bodyOrtho(d, p, end, out, o, m, closed, geo, a, b, f, prec, k1, k2) {
           z1 = ((e & 15) << bk2) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2)); p += bk2;
           z2 = (((e >> 4) & 15) << bk2) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2)); p += bk2;
         } else {
-          x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - bk2); p += x + 1; x += 24; } else p += x + 1;
-          y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2); p += y + 1; y += 24; } else p += y + 1;
+          x = Math.clz32(w); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - bk2, end); p += x + 1; x += 24; } else p += x + 1;
+          y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, p + 12 - bk2, end); p += y + 1; y += 24; } else p += y + 1;
           z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2); p += bk2;
           z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - bk2); p += bk2;
-          if (x >= 6) { n = x - 4; if (n + bk2 > 31) throw err(R, p - x - y - bk2 - 2 * bk2 + 34); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (bk2 && (x >>> (32 - bk2)))) throw err(R, p); }
-          if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - bk2 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0)); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p); }
+          if (x >= 6) { n = x - 4; if (n + bk2 > 31) throw err(R, p - x - y - bk2 - 2 * bk2 + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (bk2 && (x >>> (32 - bk2)))) throw err(R, p, end); }
+          if (y >= 6) { n = y - 4; if (n + bk2 > 31) throw err(R, p - y - bk2 - 2 * bk2 + 35 - (x >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (bk2 && (y >>> (32 - bk2)))) throw err(R, p, end); }
           z1 |= x << bk2; z2 |= y << bk2;
         }
         ea = (z1 >>> 1) ^ -(z1 & 1); eb = (z2 >>> 1) ^ -(z2 & 1);
@@ -2309,5 +2315,5 @@ export function encodeLine(points, options) {
     const p = points[i]; if (p == null || !(p.length >= 2)) throw new TypeError('Invalid point');
     coordinates.push(p.length === 2 ? [p[1], p[0]] : [p[1], p[0], ...p.slice(2)]);
   }
-  return slowEncode({ type: 'LineString', coordinates }, prec, prec, prec, checksum);
+  return slowEncode({ type: 'LineString', coordinates }, prec, OP_ZP < 0 ? prec : OP_ZP, OP_MP < 0 ? prec : OP_MP, checksum);
 }

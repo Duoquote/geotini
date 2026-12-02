@@ -377,12 +377,8 @@ def _read_position(reader: _BitReader, st: _DecodeState) -> list[float]:
     if not st.started:
         st.started = True
         if st.wide:
-            lat = _unzig(_read_sized(reader))
-            lng = _unzig(_read_sized(reader))
-            if abs(lat) > _WIDE_LIMIT or abs(lng) > _WIDE_LIMIT:
-                raise GeotiniError('OUT_OF_RANGE', 'Wide coordinate outside [-2^50, 2^50]')
-            st.lat = lat
-            st.lng = lng
+            st.lat = _unzig(_read_sized(reader))
+            st.lng = _unzig(_read_sized(reader))
         else:
             bA, TA, offA, maxA, NA, bB, TB, offB, maxB, NB = _ANCHOR[st.precision]
             st.lat = _decode_rtb(reader, bA, TA, offA, maxA, NA)
@@ -401,24 +397,24 @@ def _read_position(reader: _BitReader, st: _DecodeState) -> list[float]:
             if a < msb and b < msb:
                 raise GeotiniError('NON_CANONICAL', 'Non-canonical jump (neither MSB set)')
             if st.wide:
-                lat = st.lat + _unzig(a)
-                lng = st.lng + _unzig(b)
-                if abs(lat) > _WIDE_LIMIT or abs(lng) > _WIDE_LIMIT:
-                    raise GeotiniError('OUT_OF_RANGE', 'Wide coordinate outside [-2^50, 2^50]')
-                st.lat = lat
-                st.lng = lng
+                st.lat += _unzig(a)
+                st.lng += _unzig(b)
             else:
                 st.lat = _i32(st.lat + _unzig32(a))
                 st.lng = _i32(st.lng + _unzig32(b))
 
-    pt = [st.lng / st.factor, st.lat / st.factor]
+    # Section 7: the extra coordinates come first, then a wide position's
+    # range check (section 10), so a string cut inside them is TRUNCATED.
+    extras = []
     for d in range(st.num_extra):
         val = st.last_extra[d] + _unzig(_read_sized(reader))
         if abs(val) > _WIDE_LIMIT:
             raise GeotiniError('OUT_OF_RANGE', 'Extra coordinate outside [-2^50, 2^50]')
         st.last_extra[d] = val
-        pt.append(val / st.extra_factor[d])
-    return pt
+        extras.append(val / st.extra_factor[d])
+    if st.wide and (abs(st.lat) > _WIDE_LIMIT or abs(st.lng) > _WIDE_LIMIT):
+        raise GeotiniError('OUT_OF_RANGE', 'Wide coordinate outside [-2^50, 2^50]')
+    return [st.lng / st.factor, st.lat / st.factor] + extras
 
 
 def _decode_path(
