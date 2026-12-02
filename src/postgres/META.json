@@ -1,0 +1,55 @@
+{
+  "name": "geotini",
+  "abstract": "Compact base64url text for GeoJSON geometries, with PostGIS support",
+  "description": "geotini encodes whole GeoJSON geometries (points, lines, polygons with holes, multi-geometries and collections, with optional Z and M) as short URL-safe strings and decodes them back exactly. This distribution is the native extension, written in Rust with pgrx, and geotini_postgis, which adds geometry overloads. A plain PL/pgSQL version with the same SQL API is in plpgsql/ for servers that don't allow extensions.",
+  "version": "0.1.0",
+  "maintainer": ["Duoquote"],
+  "license": "mit",
+  "provides": {
+    "geotini": {
+      "abstract": "Encode and decode geotini strings: GeoJSON, WKB and float8[] in, GeoJSON, WKB and float8[] out",
+      "file": "pgrx/geotini.control",
+      "docfile": "README.md",
+      "version": "0.1.0"
+    },
+    "geotini_postgis": {
+      "abstract": "geotini_encode(geometry) and geotini_decode_geometry(text, srid) for PostGIS",
+      "file": "plpgsql/geotini_postgis.sql",
+      "docfile": "README.md",
+      "version": "0.1.0"
+    }
+  },
+  "prereqs": {
+    "build": {
+      "requires": {
+        "cargo-pgrx": "0.20.1"
+      }
+    },
+    "runtime": {
+      "requires": {
+        "PostgreSQL": "15.0.0"
+      },
+      "recommends": {
+        "PostGIS": "3.0.0"
+      }
+    }
+  },
+  "resources": {
+    "homepage": "https://github.com/duoquote/geotini/tree/main/src/postgres",
+    "bugtracker": {
+      "web": "https://github.com/duoquote/geotini/issues"
+    },
+    "repository": {
+      "url": "https://github.com/duoquote/geotini.git",
+      "web": "https://github.com/duoquote/geotini",
+      "type": "git"
+    }
+  },
+  "generated_by": "hand",
+  "meta-spec": {
+    "version": "1.0.0",
+    "url": "https://pgxn.org/meta/spec.txt"
+  },
+  "tags": ["geojson", "postgis", "gis", "geometry", "encoding", "polyline", "base64url"],
+  "release_status": "unstable"
+}

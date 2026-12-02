@@ -1,0 +1,7 @@
+comment = 'geotini: compact base64url text for GeoJSON geometries'
+default_version = '@CARGO_VERSION@'
+module_pathname = '$libdir/geotini'
+schema = geotini
+relocatable = false
+superuser = true
+trusted = true

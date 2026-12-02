@@ -11,6 +11,7 @@ Each implementation is released by pushing a tag:
 |---|---|---|---|
 | JavaScript | `src/js/` | `js-v<version>`, e.g. `js-v0.1.0` | `.github/workflows/release-js.yml` |
 | Python | `src/python/` | `python-v<version>`, e.g. `python-v0.1.0` | `.github/workflows/release-python.yml` |
+| PostgreSQL (planned) | `src/postgres/` | `postgres-v<version>`, e.g. `postgres-v0.1.0` | none yet: PGXN and the Docker image are uploaded by hand |
 | Go (planned) | `src/go/` | `src/go/v<version>`, as Go requires for a nested module | |
 | Java | `src/java/` | `java-v<version>`, e.g. `java-v0.1.0` | `.github/workflows/release-java.yml` |
 | Others (planned) | `src/<language>/` | `<language>-v<version>` | `release-<language>.yml` |
@@ -142,3 +143,32 @@ From `src/java/`, with JDK 9 or newer (the wrapper downloads Maven):
 ```
 
 Nothing in this list publishes anything. `./mvnw -Prelease deploy` would, so leave it to the workflow.
+
+## PostgreSQL
+
+Nothing publishes this one automatically yet. A release is a PGXN upload for the native extension and, if wanted, a Docker image with PostgreSQL, PostGIS and geotini. The PL/pgSQL files need no release step: users take `geotini.sql` and `geotini_postgis.sql` from the tag.
+
+### Every release
+
+1. Bump the version in `src/postgres/pgrx/Cargo.toml` (then `cargo update -p geotini-postgres` in `src/postgres/pgrx`), in `src/postgres/META.json` (three places), in `default_version` of `src/postgres/pgrx/postgis/geotini_postgis.control`, and in `geotini._version()` in `src/postgres/plpgsql/geotini.sql`. Move the "Unreleased" notes in `src/postgres/CHANGELOG.md` under the new version.
+2. For an upgrade path from the previous version, add `src/postgres/pgrx/sql/geotini--<old>--<new>.sql` with the changes (written by hand; comparing `cargo pgrx schema` output for both versions shows what changed), and the same for `geotini_postgis` if its SQL changed. Without one, users drop and recreate the extension. The PL/pgSQL version upgrades by running the new `geotini.sql`, as long as no function's arguments changed; if one did, say so in the changelog, since the old one stays until `geotini_uninstall.sql` removes it.
+3. Check that `postgres.yml` passed on the commit, then tag it:
+
+   ```sh
+   git tag postgres-v0.1.0
+   git push origin postgres-v0.1.0
+   ```
+
+### PGXN
+
+PGXN takes a zip with `META.json` at its top, and the extension builds from the crate in `src/rust` by path, so the zip needs both. There's no script for this yet. By hand, from the tag: copy `src/postgres` to `geotini-0.1.0/` and `src/rust` to `geotini-0.1.0/rust/`, change the crate's path in `geotini-0.1.0/pgrx/Cargo.toml` to `../rust`, check that `make install` works in that folder, and zip it. Upload the zip on manager.pgxn.org with the maintainer account. `pgxn install geotini` then runs the `Makefile`, which needs Rust and cargo-pgrx on the user's machine.
+
+### Docker image
+
+```sh
+for pg in 15 16 17 18 19; do
+  docker build -t duoquote/geotini-postgis:$pg-0.1.0 --build-arg PG_MAJOR=$pg -f src/postgres/docker/Dockerfile .
+done
+```
+
+Use a PostGIS version that has an image for each PostgreSQL version (`POSTGIS`, default 3.7). Run `test/postgis.sql` against each image before pushing it to the registry.

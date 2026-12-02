@@ -1,0 +1,47 @@
+[package]
+name = "geotini-postgres"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.1"
+description = "geotini for PostgreSQL: compact base64url text for GeoJSON geometries, as a native extension."
+license = "MIT"
+repository = "https://github.com/duoquote/geotini"
+homepage = "https://github.com/duoquote/geotini/tree/main/src/postgres"
+publish = false
+
+[lib]
+# The library is named after the extension: `CREATE EXTENSION geotini`.
+name = "geotini"
+crate-type = ["cdylib", "lib"]
+
+[features]
+default = ["pg18"]
+pg15 = ["pgrx/pg15", "pgrx-tests/pg15"]
+pg16 = ["pgrx/pg16", "pgrx-tests/pg16"]
+pg17 = ["pgrx/pg17", "pgrx-tests/pg17"]
+pg18 = ["pgrx/pg18", "pgrx-tests/pg18"]
+pg19 = ["pgrx/pg19", "pgrx-tests/pg19"]
+pg_test = []
+
+[dependencies]
+pgrx = "=0.20.1"
+# The codec, renamed because the library above takes its name.
+codec = { package = "geotini", path = "../../rust" }
+# float_roundtrip: every JSON number parses to the nearest double, as
+# JSON.parse does. Without it serde_json can be one ulp off.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+pgrx-tests = "=0.20.1"
+
+[profile.dev]
+panic = "unwind"
+
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release]
+panic = "unwind"
+opt-level = 3
+lto = "fat"
+codegen-units = 1

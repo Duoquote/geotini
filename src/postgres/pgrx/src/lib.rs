@@ -1,0 +1,488 @@
+//! geotini for PostgreSQL, as a native extension over the geotini crate.
+//!
+//! The SQL API is the same as the PL/pgSQL implementation's
+//! (../plpgsql/geotini.sql): same names, arguments, results and error codes,
+//! so a database can switch from one to the other. src/postgres/README.md
+//! describes it.
+
+use codec::{Dim, Error, Favor, Geometry, Options};
+use pgrx::callconv::{Arg, ArgAbi, BoxRet, FcInfo};
+use pgrx::datum::Datum;
+use pgrx::nullable::Nullable;
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::prelude::*;
+use std::ffi::CString;
+use std::ptr::NonNull;
+
+mod json;
+mod wkb;
+
+::pgrx::pg_module_magic!(name, version);
+
+// ---------------------------------------------------------------- errors
+
+/// What each code means, for the HINT. The decode codes are SPEC.md section
+/// 14's; the rest are the encoder's and this extension's own.
+fn describe(code: &str) -> &'static str {
+    match code {
+        "TRUNCATED" => "the string ends too early",
+        "BAD_CHARACTER" => "a character outside base64url",
+        "UNSUPPORTED_VERSION" => "a later version of the format",
+        "BAD_HEADER" => "an invalid header",
+        "NON_CANONICAL" => "a field not in its shortest form",
+        "CHECKSUM" => "the checksum doesn't match",
+        "BAD_MODE" => "a split predictor in a wide string",
+        "COUNT_TOO_LARGE" => "a count larger than the string can hold",
+        "OUT_OF_RANGE" => "a value out of range",
+        "EMPTY_CLOSED_PATH" => "a closed path with no points",
+        "TOO_DEEP" => "collections nested more than 32 deep",
+        "TRAILING_DATA" => "data after the geometry",
+        "WRONG_TYPE" => "not a LineString",
+        "INVALID_PRECISION" => "precision must be 0 to 15, or -1 for the main precision",
+        "INVALID_COORDINATE" => "a coordinate that isn't a finite number",
+        "COORDINATE_TOO_LARGE" => "a coordinate past 2^50 after rounding",
+        "DIMENSION_MISMATCH" => "positions with different numbers of values",
+        "INVALID_OPTION" => "favor must be 'default', 'size' or 'speed'",
+        "INVALID_GEOJSON" => "not a GeoJSON geometry object",
+        "INVALID_WKB" => "not valid WKB",
+        "UNSUPPORTED_GEOMETRY" => "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint",
+        "INVALID_ARRAY" => "points must be a two-dimensional float8 array of [lat, lng], 2 to 4 values each, without NULLs",
+        _ => "",
+    }
+}
+
+/// Raises `geotini: CODE`, with the code alone in DETAIL. Refused strings
+/// get SQLSTATE 22P02 (invalid_text_representation), input an encoder can't
+/// take gets 22023 (invalid_parameter_value).
+fn raise(code: &str) -> ! {
+    let state = match code {
+        "INVALID_PRECISION"
+        | "INVALID_COORDINATE"
+        | "COORDINATE_TOO_LARGE"
+        | "DIMENSION_MISMATCH"
+        | "INVALID_OPTION"
+        | "INVALID_GEOJSON"
+        | "INVALID_WKB"
+        | "UNSUPPORTED_GEOMETRY"
+        | "INVALID_ARRAY" => PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+        // TOO_DEEP and COUNT_TOO_LARGE come from both sides; when encoding
+        // they're raised through `encode_error`.
+        _ => PgSqlErrorCode::ERRCODE_INVALID_TEXT_REPRESENTATION,
+    };
+    raise_with(state, code)
+}
+
+fn raise_with(state: PgSqlErrorCode, code: &str) -> ! {
+    ErrorReport::new(state, format!("geotini: {code}"), "geotini")
+        .set_detail(code)
+        .set_hint(describe(code))
+        .report(PgLogLevel::ERROR);
+    unreachable!("ERROR does not return")
+}
+
+fn encode_error(e: Error) -> ! {
+    raise_with(PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE, e.code())
+}
+
+fn decode_error(e: Error) -> ! {
+    raise_with(
+        PgSqlErrorCode::ERRCODE_INVALID_TEXT_REPRESENTATION,
+        e.code(),
+    )
+}
+
+// ---------------------------------------------------------------- options
+
+fn options(
+    precision: i32,
+    z_precision: i32,
+    m_precision: i32,
+    checksum: bool,
+    favor: &str,
+) -> Options {
+    let p = |v: i32| -> Option<u8> {
+        match v {
+            -1 => None,
+            0..=15 => Some(v as u8),
+            _ => raise("INVALID_PRECISION"),
+        }
+    };
+    if !(0..=15).contains(&precision) {
+        raise("INVALID_PRECISION");
+    }
+    let favor = match favor {
+        "default" => Favor::Default,
+        "size" => Favor::Size,
+        "speed" => Favor::Speed,
+        _ => raise("INVALID_OPTION"),
+    };
+    Options {
+        precision: precision as u8,
+        z_precision: p(z_precision),
+        m_precision: p(m_precision),
+        checksum,
+        favor,
+    }
+}
+
+fn encode_geometry(g: &Geometry, o: &Options) -> String {
+    codec::encode(g, o).unwrap_or_else(|e| encode_error(e))
+}
+
+// ---------------------------------------------------------------- jsonb and float8[] results
+
+/// GeoJSON text returned as jsonb, parsed by jsonb_in like a cast would.
+pub struct JsonbText(String);
+
+impl_sql_translatable!(JsonbText, "jsonb");
+
+unsafe impl BoxRet for JsonbText {
+    unsafe fn box_into<'fcx>(self, fcinfo: &mut FcInfo<'fcx>) -> Datum<'fcx> {
+        let c = CString::new(self.0).expect("GeoJSON has no NUL");
+        unsafe {
+            let d =
+                pgrx::direct_function_call_as_datum(pg_sys::jsonb_in, &[Some(c.as_ptr().into())]);
+            fcinfo.return_optional_datum(d)
+        }
+    }
+}
+
+/// Points as a two-dimensional float8[]: one row per point.
+pub struct Float8Rows {
+    data: Vec<f64>,
+    cols: usize,
+}
+
+impl_sql_translatable!(Float8Rows, "double precision[]");
+
+unsafe impl BoxRet for Float8Rows {
+    unsafe fn box_into<'fcx>(self, fcinfo: &mut FcInfo<'fcx>) -> Datum<'fcx> {
+        unsafe {
+            if self.data.is_empty() {
+                let a = pg_sys::construct_empty_array(pg_sys::FLOAT8OID);
+                return fcinfo.return_raw_datum(pg_sys::Datum::from(a));
+            }
+            let mut elems: Vec<pg_sys::Datum> = self
+                .data
+                .iter()
+                .map(|x| pg_sys::Datum::from(x.to_bits()))
+                .collect();
+            let mut dims = [(self.data.len() / self.cols) as i32, self.cols as i32];
+            let mut lbs = [1i32, 1];
+            let a = pg_sys::construct_md_array(
+                elems.as_mut_ptr(),
+                std::ptr::null_mut(),
+                2,
+                dims.as_mut_ptr(),
+                lbs.as_mut_ptr(),
+                pg_sys::FLOAT8OID,
+                8,
+                true,
+                pg_sys::TYPALIGN_DOUBLE as _,
+            );
+            fcinfo.return_raw_datum(pg_sys::Datum::from(a))
+        }
+    }
+}
+
+/// A float8[] argument with its shape: `rows` points of `cols` values.
+pub struct Float8Arg {
+    data: Vec<f64>,
+    rows: usize,
+    cols: usize,
+}
+
+impl_sql_translatable!(Float8Arg, "double precision[]");
+
+impl FromDatum for Float8Arg {
+    unsafe fn from_polymorphic_datum(
+        datum: pg_sys::Datum,
+        is_null: bool,
+        _: pg_sys::Oid,
+    ) -> Option<Self> {
+        if is_null {
+            return None;
+        }
+        unsafe {
+            let ptr = pg_sys::pg_detoast_datum(datum.cast_mut_ptr()) as *mut pg_sys::ArrayType;
+            let raw = pgrx::array::RawArray::from_ptr(NonNull::new(ptr)?);
+            let dims = raw.dims().to_vec();
+            let (mut elems, mut nulls, mut n) = (std::ptr::null_mut(), std::ptr::null_mut(), 0);
+            pg_sys::deconstruct_array(
+                ptr,
+                pg_sys::FLOAT8OID,
+                8,
+                true,
+                pg_sys::TYPALIGN_DOUBLE as _,
+                &mut elems,
+                &mut nulls,
+                &mut n,
+            );
+            let n = n as usize;
+            let mut data = Vec::with_capacity(n);
+            for i in 0..n {
+                if *nulls.add(i) {
+                    raise("INVALID_ARRAY");
+                }
+                data.push(f64::from_bits((*elems.add(i)).value() as u64));
+            }
+            let (rows, cols) = match dims.as_slice() {
+                [] => (0, 2),
+                [r, c] => (*r as usize, *c as usize),
+                _ => raise("INVALID_ARRAY"),
+            };
+            Some(Float8Arg { data, rows, cols })
+        }
+    }
+}
+
+unsafe impl<'fcx> ArgAbi<'fcx> for Float8Arg {
+    unsafe fn unbox_arg_unchecked(arg: Arg<'_, 'fcx>) -> Self {
+        unsafe { arg.unbox_arg_using_from_datum().expect("strict function") }
+    }
+    unsafe fn unbox_nullable_arg(arg: Arg<'_, 'fcx>) -> Nullable<Self> {
+        unsafe { arg.unbox_arg_using_from_datum().into() }
+    }
+}
+
+// ---------------------------------------------------------------- the SQL API
+
+/// The version, and which implementation this is: native or plpgsql.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_version() -> &'static str {
+    concat!(env!("CARGO_PKG_VERSION"), " native")
+}
+
+/// Encodes a GeoJSON geometry. `z_precision` and `m_precision` of -1 mean
+/// the main precision.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_encode")]
+fn geotini_encode_jsonb(
+    geojson: pgrx::JsonB,
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(bool, false),
+    favor: default!(&str, "'default'"),
+) -> String {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    let g = json::to_geometry(&geojson.0).unwrap_or_else(|c| raise(c));
+    encode_geometry(&g, &o)
+}
+
+/// Encodes GeoJSON given as text.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_encode")]
+fn geotini_encode_text(
+    geojson: &str,
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(bool, false),
+    favor: default!(&str, "'default'"),
+) -> String {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    let v: serde_json::Value =
+        serde_json::from_str(geojson).unwrap_or_else(|_| raise(json::INVALID_GEOJSON));
+    let g = json::to_geometry(&v).unwrap_or_else(|c| raise(c));
+    encode_geometry(&g, &o)
+}
+
+/// Encodes WKB or EWKB, in either byte order. The SRID is dropped.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_encode_wkb(
+    wkb: &[u8],
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(bool, false),
+    favor: default!(&str, "'default'"),
+) -> String {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    let g = wkb::read(wkb).unwrap_or_else(|c| raise(c));
+    encode_geometry(&g, &o)
+}
+
+/// Encodes `[lat, lng(, z(, m))]` rows as a LineString, in polyline order.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_encode_line(
+    points: Float8Arg,
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(bool, false),
+    favor: default!(&str, "'default'"),
+) -> String {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    let dim = if points.rows == 0 {
+        Dim::Xy
+    } else {
+        Dim::from_size(points.cols).unwrap_or_else(|| raise("INVALID_ARRAY"))
+    };
+    let mut s = String::new();
+    codec::Encoder::new()
+        .encode_line_into(&points.data, dim, &o, &mut s)
+        .unwrap_or_else(|e| encode_error(e));
+    s
+}
+
+fn decode_json(s: &str) -> Result<String, Error> {
+    let g = codec::decode(s)?;
+    let mut out = String::with_capacity(s.len() * 4);
+    json::write_geometry(&g, &mut out);
+    Ok(out)
+}
+
+/// Decodes a string to GeoJSON.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_decode(s: &str) -> JsonbText {
+    JsonbText(decode_json(s).unwrap_or_else(|e| decode_error(e)))
+}
+
+/// Like geotini_decode, but NULL for a string that isn't valid.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_try_decode(s: &str) -> Option<JsonbText> {
+    decode_json(s).ok().map(JsonbText)
+}
+
+/// Decodes a LineString to `[lat, lng(, z(, m))]` rows.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_decode_line(s: &str) -> Float8Rows {
+    let mut data = Vec::new();
+    let (_, dim) = codec::Decoder::new()
+        .decode_line_into(s, &mut data)
+        .unwrap_or_else(|e| decode_error(e));
+    Float8Rows {
+        data,
+        cols: dim.size(),
+    }
+}
+
+/// Decodes a string to big-endian EWKB, with the SRID when it's above 0.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_decode_wkb(s: &str, srid: default!(i32, 0)) -> Vec<u8> {
+    let mut d = codec::Decoder::new();
+    let g = d.decode(s).unwrap_or_else(|e| decode_error(e));
+    let dim = d.peek(s).map(|i| i.dim).unwrap_or(Dim::Xy);
+    let mut out = Vec::with_capacity(s.len() * 6 + 16);
+    wkb::write(&g, dim, srid, &mut out);
+    out
+}
+
+// ---------------------------------------------------------------- tests
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pg_schema]
+mod tests {
+    use pgrx::prelude::*;
+
+    fn one<T: IntoDatum + FromDatum>(q: &str) -> Option<T> {
+        Spi::get_one::<T>(q).unwrap()
+    }
+
+    #[pg_test]
+    fn encodes_the_spec_examples() {
+        let s: String = one("SELECT geotini.geotini_encode('{\"type\":\"Point\",\"coordinates\":[13.40495,52.52001]}'::jsonb)").unwrap();
+        assert_eq!(s, "DZqSC6hPP");
+        let s: String = one("SELECT geotini.geotini_encode('{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}', 6)").unwrap();
+        assert_eq!(s, "HAZGCClk6a");
+        let s: String = one(
+            "SELECT geotini.geotini_encode_line('{{38.5,-120.2},{40.7,-120.95},{43.252,-126.453}}'::float8[])",
+        )
+        .unwrap();
+        assert_eq!(s, "JXO9tgHjZgAJOtsCSe-KJgFAo4");
+        let s: String = one(
+            "SELECT geotini.geotini_encode('{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}', 6, checksum => true)",
+        )
+        .unwrap();
+        assert_eq!(s, "4MFgMjBBSydNAh6svhg");
+    }
+
+    #[pg_test]
+    fn decodes() {
+        let ok: bool = one("SELECT geotini.geotini_decode('DZqSC6hPP') = '{\"type\":\"Point\",\"coordinates\":[13.40495,52.52001]}'::jsonb").unwrap();
+        assert!(ok);
+        let ok: bool = one("SELECT geotini.geotini_decode_line('JXO9tgHjZgAJOtsCSe-KJgFAo4') = '{{38.5,-120.2},{40.7,-120.95},{43.252,-126.453}}'::float8[]").unwrap();
+        assert!(ok);
+        let ok: bool = one("SELECT geotini.geotini_try_decode('DZqSC6hP') IS NULL").unwrap();
+        assert!(ok);
+        let ok: bool = one("SELECT geotini.geotini_decode_line('IQ') = '{}'::float8[]").unwrap();
+        assert!(ok);
+    }
+
+    #[pg_test]
+    fn errors_carry_the_code() {
+        let detail: String =
+            one("SELECT public.geotini_test_detail('SELECT geotini.geotini_decode(''DZqSC6hP'')')")
+                .unwrap();
+        assert_eq!(detail, "22P02 geotini: TRUNCATED TRUNCATED");
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_encode(''{}''::jsonb, 16)')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22023 geotini: INVALID_PRECISION INVALID_PRECISION");
+        let detail: String =
+            one("SELECT public.geotini_test_detail('SELECT geotini.geotini_decode_line(''DZqSC6hPP'')')").unwrap();
+        assert_eq!(detail, "22P02 geotini: WRONG_TYPE WRONG_TYPE");
+    }
+
+    #[pg_test]
+    fn wkb_round_trip_keeps_z_and_m() {
+        let ok: bool = one(
+            "SELECT geotini.geotini_encode_wkb(geotini.geotini_decode_wkb(s), 5, 2, 3) = s \
+             FROM (SELECT geotini.geotini_encode('{\"type\":\"LineString\",\"coordinates\":[[1,2,3.25,4.125],[5,6,7.5,8.25]]}', 5, 2, 3) AS s) t",
+        )
+        .unwrap();
+        assert!(ok);
+        let hex: String =
+            one("SELECT encode(geotini.geotini_decode_wkb('DZqSC6hPP', 4326), 'hex')").unwrap();
+        assert!(hex.starts_with("0020000001000010e6"), "{hex}");
+    }
+
+    #[pg_test]
+    fn functions_are_immutable_strict_and_parallel_safe() {
+        let bad: i64 = one(
+            "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'geotini' AND (p.provolatile <> 'i' OR NOT p.proisstrict OR p.proparallel <> 's')",
+        )
+        .unwrap();
+        assert_eq!(bad, 0);
+    }
+
+    #[pg_test]
+    fn strict_and_defaults() {
+        let n: bool = one("SELECT geotini.geotini_encode(NULL::jsonb) IS NULL").unwrap();
+        assert!(n);
+        let s: String = one(
+            "SELECT geotini.geotini_encode('{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008,34.5]}', \"precision\" => 6, z_precision => 1)",
+        )
+        .unwrap();
+        assert_eq!(s, "4MQLAZGCClk6aKrI");
+    }
+}
+
+/// Required by `cargo pgrx test`.
+#[cfg(test)]
+pub mod pg_test {
+    pub fn setup(_options: Vec<&str>) {}
+
+    #[must_use]
+    pub fn postgresql_conf_options() -> Vec<&'static str> {
+        vec![]
+    }
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+extension_sql!(
+    r#"
+-- Test helper: runs a statement and returns its SQLSTATE, message and detail.
+CREATE FUNCTION public.geotini_test_detail(q text) RETURNS text LANGUAGE plpgsql AS $f$
+DECLARE s text; m text; d text;
+BEGIN
+  EXECUTE q;
+  RETURN 'no error';
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS s = RETURNED_SQLSTATE, m = MESSAGE_TEXT, d = PG_EXCEPTION_DETAIL;
+  RETURN s || ' ' || m || ' ' || d;
+END $f$;
+"#,
+    name = "test_helpers",
+);
