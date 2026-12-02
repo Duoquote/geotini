@@ -1,0 +1,81 @@
+# Publishes src/java to Maven Central (io.github.duoquote:geotini and
+# io.github.duoquote:geotini-jts, with their parent POM) when a java-v* tag
+# is pushed. It runs java.yml first, then uploads signed artifacts through
+# the Sonatype Central Portal and waits for them to validate; the release
+# goes public when the maintainer presses Publish on central.sonatype.com.
+#
+# Needs, in the "maven-central" environment (RELEASING.md has the setup):
+#   CENTRAL_USERNAME, CENTRAL_TOKEN   a Central Portal user token
+#   MAVEN_GPG_PRIVATE_KEY             an ASCII-armored secret key
+#   MAVEN_GPG_PASSPHRASE              its passphrase
+name: release-java
+
+on:
+  push:
+    tags: ['java-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-java-${{ github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: src/java
+    shell: bash
+
+env:
+  MAVEN_ARGS: -B -ntp
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Every POM's version must match the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          want="${TAG#java-v}"
+          for m in . core jts bench; do
+            got=$(./mvnw -q -f "$m/pom.xml" help:evaluate -Dexpression=project.version -DforceStdout)
+            if [ "$got" != "$want" ]; then echo "$m/pom.xml has $got, the tag says $want"; exit 1; fi
+          done
+          echo "version $want matches"
+
+  test:
+    needs: version
+    uses: ./.github/workflows/java.yml
+
+  central:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    environment:
+      name: maven-central
+      url: https://central.sonatype.com/publishing/deployments
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          # settings.xml gets a server "central" with these two variables.
+          server-id: central
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_TOKEN
+      - name: Sign, upload and validate
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+          # maven-gpg-plugin's bc signer reads the key and passphrase from these.
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: ./mvnw -Prelease deploy -DskipTests

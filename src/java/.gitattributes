@@ -1,0 +1,3 @@
+# The Windows wrapper script needs CRLF line endings for cmd.exe.
+mvnw.cmd text eol=crlf
+mvnw text eol=lf

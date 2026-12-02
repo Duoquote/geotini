@@ -12,6 +12,7 @@ Each implementation is released by pushing a tag:
 | JavaScript | `src/js/` | `js-v<version>`, e.g. `js-v0.1.0` | `.github/workflows/release-js.yml` |
 | Python | `src/python/` | `python-v<version>`, e.g. `python-v0.1.0` | `.github/workflows/release-python.yml` |
 | Go (planned) | `src/go/` | `src/go/v<version>`, as Go requires for a nested module | |
+| Java | `src/java/` | `java-v<version>`, e.g. `java-v0.1.0` | `.github/workflows/release-java.yml` |
 | Others (planned) | `src/<language>/` | `<language>-v<version>` | `release-<language>.yml` |
 
 A tag releases only its own implementation. Before tagging any of them, the vectors must be current (`node vectors/generate.mjs --check`) and every implementation must pass them.
@@ -95,3 +96,49 @@ python build_pure.py
 ```
 
 `dist/` then has a wheel for this platform, the pure wheel and the sdist. Nothing in this list publishes anything.
+
+## Java
+
+Releases go out from GitHub Actions to Maven Central, from `src/java/`, through the Sonatype Central Portal. Three artifacts go up together: `io.github.duoquote:geotini`, `io.github.duoquote:geotini-jts` and their parent POM `io.github.duoquote:geotini-parent`, each with a sources jar, a javadoc jar and GPG signatures. The benchmarks module is never published.
+
+### Every release
+
+1. Bump the version in `src/java/pom.xml` and in the `<parent>` of `src/java/core/pom.xml`, `src/java/jts/pom.xml` and `src/java/bench/pom.xml` (from `src/java/`, `./mvnw versions:set -DnewVersion=0.1.0 -DgenerateBackupPoms=false` does all four), and move the "Unreleased" notes in `src/java/CHANGELOG.md` under the new version.
+2. Commit, then push the tag:
+
+   ```sh
+   git tag java-v0.1.0
+   git push origin java-v0.1.0
+   ```
+
+The workflow checks that every POM has the tag's version, runs `java.yml` (the tests on Java 8 to the latest, the JavaScript comparison, the fuzz loop and the bytecode checks), then runs `./mvnw -Prelease deploy`. That signs everything and uploads it to the Central Portal, which validates the bundle. It doesn't publish it: the deployment waits on central.sonatype.com under Publishing > Deployments until you press Publish, or Drop to throw it away. A version Maven Central already has can't be uploaded again, so a fixed release needs a new version.
+
+### One-time setup
+
+Central Portal: sign in to [central.sonatype.com](https://central.sonatype.com) with the GitHub account that owns `Duoquote/geotini`. The `io.github.duoquote` namespace is verified for that account automatically. Then generate a user token (account menu > View Account > Generate User Token); it's a username and a password.
+
+GPG: make a signing key for the project and publish its public half, since Central checks signatures against the public keyservers:
+
+```sh
+gpg --quick-generate-key "geotini releases <you@example.com>" ed25519 sign 3y
+gpg --keyserver keyserver.ubuntu.com --send-keys <KEYID>
+gpg --armor --export-secret-keys <KEYID>   # for the secret below
+```
+
+GitHub: create an environment `maven-central` (Settings > Environments) with these secrets, and add yourself as a required reviewer so every upload waits for a click:
+
+- `CENTRAL_USERNAME` and `CENTRAL_TOKEN`: the two halves of the user token.
+- `MAVEN_GPG_PRIVATE_KEY`: the armored secret key.
+- `MAVEN_GPG_PASSPHRASE`: its passphrase.
+
+### Checking a release locally
+
+From `src/java/`, with JDK 9 or newer (the wrapper downloads Maven):
+
+```sh
+./mvnw verify                          # tests, javadoc, sources and javadoc jars
+./mvnw verify -Djvm=/path/to/jdk8/bin/java   # the tests on Java 8
+./mvnw -Prelease verify -Dgpg.skip     # the release profile, without signing
+```
+
+Nothing in this list publishes anything. `./mvnw -Prelease deploy` would, so leave it to the workflow.

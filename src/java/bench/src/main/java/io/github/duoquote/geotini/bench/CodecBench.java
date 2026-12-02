@@ -1,0 +1,239 @@
+package io.github.duoquote.geotini.bench;
+
+import io.github.duoquote.geotini.Coords;
+import io.github.duoquote.geotini.Decoder;
+import io.github.duoquote.geotini.Encoder;
+import io.github.duoquote.geotini.FlatLine;
+import io.github.duoquote.geotini.Geometry;
+import io.github.duoquote.geotini.LineString;
+import io.github.duoquote.geotini.MultiPolygon;
+import io.github.duoquote.geotini.Options;
+import io.github.duoquote.geotini.Polygon;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.SplittableRandom;
+import java.util.concurrent.TimeUnit;
+import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.BenchmarkMode;
+import org.openjdk.jmh.annotations.Fork;
+import org.openjdk.jmh.annotations.Measurement;
+import org.openjdk.jmh.annotations.Mode;
+import org.openjdk.jmh.annotations.OperationsPerInvocation;
+import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.Warmup;
+import org.openjdk.jmh.infra.Blackhole;
+
+/**
+ * Encode and decode time per position, on four sets of 100,000 positions
+ * each at precision 6:
+ *
+ * <ul>
+ *   <li>short: 10,000 GPS-like lines of 10 points,
+ *   <li>long: 100 GPS-like lines of 1,000 points,
+ *   <li>buildings: 20,000 right-angled polygons of 5 positions (4 corners and
+ *       the closing one), the ortho predictor's case,
+ *   <li>multi: 1,000 MultiPolygons of 10 polygons of 10 positions.
+ * </ul>
+ *
+ * <p>Every benchmark goes through a whole set, so the score is nanoseconds
+ * per position. Run with {@code java -jar bench/target/benchmarks.jar}.
+ */
+@State(Scope.Thread)
+@BenchmarkMode(Mode.AverageTime)
+@OutputTimeUnit(TimeUnit.NANOSECONDS)
+@Warmup(iterations = 5, time = 1)
+@Measurement(iterations = 5, time = 1)
+@Fork(value = 2, jvmArgsAppend = {"-Xms1g", "-Xmx1g"})
+public class CodecBench {
+  static final int POSITIONS = 100_000;
+  static final Options OPTS = Options.precision(6);
+
+  Encoder enc;
+  Decoder dec;
+
+  double[][] shortFlat;
+  double[][] longFlat;
+  double[][][] shortRows;
+  double[][][] longRows;
+  Geometry[] buildings;
+  Geometry[] multis;
+  Geometry[] longGeoms;
+
+  String[] shortStrings;
+  String[] longStrings;
+  String[] buildingStrings;
+  String[] multiStrings;
+
+  /** A GPS-like line in [lat, lng] order, flat. */
+  static double[] track(SplittableRandom r, int n) {
+    double lat = 48 + r.nextDouble() * 4, lng = 2 + r.nextDouble() * 10;
+    double vlat = (r.nextDouble() - 0.5) * 2e-4, vlng = (r.nextDouble() - 0.5) * 2e-4;
+    double[] out = new double[2 * n];
+    for (int i = 0; i < n; i++) {
+      out[2 * i] = lat;
+      out[2 * i + 1] = lng;
+      vlat += (r.nextDouble() - 0.5) * 3e-5;
+      vlng += (r.nextDouble() - 0.5) * 3e-5;
+      lat += vlat;
+      lng += vlng;
+    }
+    return out;
+  }
+
+  /** A rotated rectangle, closed, in GeoJSON order. */
+  static Coords building(SplittableRandom r, double x, double y) {
+    double a = r.nextDouble() * Math.PI, w = 5e-5 + r.nextDouble() * 2e-4, h = 5e-5 + r.nextDouble() * 2e-4;
+    double ux = Math.cos(a) * w, uy = Math.sin(a) * w * 0.66, vx = -Math.sin(a) * h, vy = Math.cos(a) * h * 0.66;
+    return Coords.of(new double[][] {{x, y}, {x + ux, y + uy}, {x + ux + vx, y + uy + vy}, {x + vx, y + vy}, {x, y}});
+  }
+
+  static double[][] rows(double[] flat) {
+    double[][] out = new double[flat.length / 2][];
+    for (int i = 0; i < out.length; i++) out[i] = new double[] {flat[2 * i], flat[2 * i + 1]};
+    return out;
+  }
+
+  @Setup
+  public void setup() {
+    enc = new Encoder();
+    dec = new Decoder();
+    SplittableRandom r = new SplittableRandom(1);
+    shortFlat = new double[10_000][];
+    shortRows = new double[10_000][][];
+    for (int i = 0; i < shortFlat.length; i++) {
+      shortFlat[i] = track(r, 10);
+      shortRows[i] = rows(shortFlat[i]);
+    }
+    longFlat = new double[100][];
+    longRows = new double[100][][];
+    longGeoms = new Geometry[100];
+    for (int i = 0; i < longFlat.length; i++) {
+      longFlat[i] = track(r, 1000);
+      longRows[i] = rows(longFlat[i]);
+      double[] lngLat = new double[longFlat[i].length];
+      for (int j = 0; j < lngLat.length; j += 2) {
+        lngLat[j] = longFlat[i][j + 1];
+        lngLat[j + 1] = longFlat[i][j];
+      }
+      longGeoms[i] = LineString.of(Coords.ofFlat(lngLat, 2));
+    }
+    buildings = new Geometry[20_000];
+    for (int i = 0; i < buildings.length; i++) buildings[i] = Polygon.of(building(r, 2.3 + r.nextDouble() * 0.1, 48.8 + r.nextDouble() * 0.1));
+    multis = new Geometry[1_000];
+    for (int i = 0; i < multis.length; i++) {
+      List<Polygon> ps = new ArrayList<>();
+      double x = 2.3 + r.nextDouble() * 0.1, y = 48.8 + r.nextDouble() * 0.1;
+      for (int k = 0; k < 10; k++) {
+        double[] t = track(r, 9);
+        double[][] ring = new double[10][];
+        for (int j = 0; j < 9; j++) ring[j] = new double[] {x + (t[2 * j + 1] - t[1]), y + (t[2 * j] - t[0])};
+        ring[9] = ring[0];
+        ps.add(Polygon.of(Coords.of(ring)));
+        x += 1e-3;
+      }
+      multis[i] = MultiPolygon.of(ps);
+    }
+    shortStrings = new String[shortFlat.length];
+    for (int i = 0; i < shortFlat.length; i++) shortStrings[i] = enc.encodeLineFlat(shortFlat[i], 2, OPTS);
+    longStrings = new String[longFlat.length];
+    for (int i = 0; i < longFlat.length; i++) longStrings[i] = enc.encodeLineFlat(longFlat[i], 2, OPTS);
+    buildingStrings = new String[buildings.length];
+    for (int i = 0; i < buildings.length; i++) buildingStrings[i] = enc.encode(buildings[i], OPTS);
+    multiStrings = new String[multis.length];
+    for (int i = 0; i < multis.length; i++) multiStrings[i] = enc.encode(multis[i], OPTS);
+  }
+
+  // ------------------------------------------------------------------ decode
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeShortLinesFlat(Blackhole bh) {
+    for (String s : shortStrings) bh.consume(dec.decodeLineFlat(s));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeShortLinesArrays(Blackhole bh) {
+    for (String s : shortStrings) bh.consume(dec.decodeLine(s));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeLongLinesFlat(Blackhole bh) {
+    for (String s : longStrings) bh.consume(dec.decodeLineFlat(s));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeLongLinesGeometry(Blackhole bh) {
+    for (String s : longStrings) bh.consume(dec.decode(s));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeBuildings(Blackhole bh) {
+    for (String s : buildingStrings) bh.consume(dec.decode(s));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeMultiPolygons(Blackhole bh) {
+    for (String s : multiStrings) bh.consume(dec.decode(s));
+  }
+
+  // ------------------------------------------------------------------ encode
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeShortLinesFlat(Blackhole bh) {
+    for (double[] l : shortFlat) bh.consume(enc.encodeLineFlat(l, 2, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeShortLinesArrays(Blackhole bh) {
+    for (double[][] l : shortRows) bh.consume(enc.encodeLine(l, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeLongLinesFlat(Blackhole bh) {
+    for (double[] l : longFlat) bh.consume(enc.encodeLineFlat(l, 2, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeLongLinesGeometry(Blackhole bh) {
+    for (Geometry g : longGeoms) bh.consume(enc.encode(g, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeBuildings(Blackhole bh) {
+    for (Geometry g : buildings) bh.consume(enc.encode(g, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeMultiPolygons(Blackhole bh) {
+    for (Geometry g : multis) bh.consume(enc.encode(g, OPTS));
+  }
+
+  /** Characters per position for each set, printed once so the sizes go with the times. */
+  public static void main(String[] args) {
+    CodecBench b = new CodecBench();
+    b.setup();
+    long[] chars = new long[4];
+    for (String s : b.shortStrings) chars[0] += s.length();
+    for (String s : b.longStrings) chars[1] += s.length();
+    for (String s : b.buildingStrings) chars[2] += s.length();
+    for (String s : b.multiStrings) chars[3] += s.length();
+    String[] names = {"short", "long", "buildings", "multi"};
+    for (int i = 0; i < 4; i++) System.out.printf("%-10s %.2f characters per position%n", names[i], chars[i] / (double) POSITIONS);
+    FlatLine f = b.dec.decodeLineFlat(b.longStrings[0]);
+    System.out.println("check: " + f.size() + " points in the first long line");
+  }
+}
