@@ -234,7 +234,8 @@ final class Gen {
           break;
         default:
           if (b.length() > 0) {
-            int v = Tables.B64[b.charAt(i)] ^ (1 << below(6));
+            char ch = b.charAt(i);
+            int v = ch < 128 && Tables.B64[ch] >= 0 ? Tables.B64[ch] ^ (1 << below(6)) : below(64);
             b.setCharAt(i, Tables.ALPHABET.charAt(v));
           }
       }
