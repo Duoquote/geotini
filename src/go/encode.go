@@ -182,26 +182,6 @@ func roundJS(x float64) int32 {
 	return int32(x + roundH)
 }
 
-// cos2JS is cos2Int of the JavaScript encoder, which truncates with |0.
-// For precision 0 and |lat0| from about 7.55e8 to 1.51e9 that wraps and
-// gives 0 instead of SPEC.md's 16; the encoder must match it byte for byte.
-func cos2JS(lat0 int32, prec int) int32 {
-	a := float64(abs32(lat0))
-	u := jsToInt32(float64(a*256) / (90 * pow10[prec]))
-	if u > 256 {
-		u = 256
-	}
-	i := u >> 4
-	if i >= 16 {
-		return 16
-	}
-	if i < 0 {
-		return 0
-	}
-	rem := u & 15
-	return (cos2tab[i]*(16-rem) + cos2tab[i+1]*rem + 8) >> 4
-}
-
 // ---------------------------------------------------------------- collecting
 
 func (e *encoder) resetCollect() {
@@ -759,7 +739,7 @@ func (e *encoder) emitOrthoBlock(cnt, i, n int, closingK2 bool, rk1, rk2 int) {
 // worth trying. It's double arithmetic in JavaScript, so it is here too.
 func (e *encoder) orthoHope(at, m, prec int) bool {
 	qa, qb := e.qa, e.qb
-	c2 := float64(cos2JS(qa[at], prec)) * (1.0 / 4096)
+	c2 := float64(cos2Spec(qa[at], prec)) * (1.0 / 4096)
 	d := func(t int, q []int32) int64 { return int64(q[t+1]) - int64(q[t]) }
 	da1, db1 := d(at, qa), d(at, qb)
 	da2, db2 := d(at+1, qa), d(at+1, qb)
@@ -791,7 +771,7 @@ func (e *encoder) orthoPath(at, m, closed, prec, ck1, ck2, mf int, emit, quickOn
 	n := m - 1
 	lat0, lng0 := qa[at], qb[at]
 	var fr orthoFrame
-	fr.c2 = cos2JS(lat0, prec)
+	fr.c2 = cos2Spec(lat0, prec)
 	c2s := fr.c2 >> 4
 	if m == 4 && closed == 1 {
 		e.orSteps = 3
@@ -2054,11 +2034,9 @@ func (e *encoder) encodeLineFast(points [][2]float64, prec int, opts Options) (s
 }
 
 // EncodeLinePositions is EncodeLine for positions in [lat, lng, z, m]
-// order, so a line can carry Z and M. Like JavaScript's encodeLine, it
-// writes Z and M at Precision and ignores ZPrecision and MPrecision; use
-// Encode with a LineString to choose them.
+// order, so a line can carry Z and M, at ZPrecision and MPrecision.
 func EncodeLinePositions(points []Position, opts Options) (string, error) {
-	prec, _, _, err := opts.resolve()
+	prec, zp, mp, err := opts.resolve()
 	if err != nil {
 		return "", err
 	}
@@ -2088,5 +2066,5 @@ func EncodeLinePositions(points []Position, opts Options) (string, error) {
 	}
 	e := getEncoder()
 	defer putEncoder(e)
-	return e.slowEncode(LineString{Coordinates: coords}, prec, prec, prec, opts.Checksum)
+	return e.slowEncode(LineString{Coordinates: coords}, prec, zp, mp, opts.Checksum)
 }

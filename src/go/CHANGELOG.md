@@ -10,6 +10,4 @@ The first release of the Go module `github.com/duoquote/geotini/src/go`: an enco
 - `Error` with a `Code` for every refusal rule, named as in SPEC.md section 14, and one `Err` variable per code for `errors.Is`.
 - `github.com/duoquote/geotini/src/go/orb`, a separate module, converts to and from `github.com/paulmach/orb`.
 
-It passes every case in `vectors/`: the 1,721 encoder strings byte for byte, the 1,653 decoded values bit for bit, and the 1,665 refused strings with their codes. Before release it was also checked against the JavaScript implementation on 435,679 more encodes, 303,553 of them from the research datasets, and on 150,394 mutated and random strings decoded by the reference decoder, with no difference.
-
-In two places it does what the JavaScript encoder does and not what SPEC.md says, so the strings stay byte-identical: `EncodeLinePositions` writes Z and M at `Precision` and ignores `ZPrecision` and `MPrecision`, like `encodeLine`, and at precision 0 a ring whose first latitude is between about 7.55e8 and 1.51e9 uses JavaScript's wrapped ortho scale. `TestJSQuirks` pins both.
+It passes every case in `vectors/`: the 1,753 encoder strings byte for byte, the 1,683 decoded values bit for bit, and the 1,721 refused strings with their codes. Before release it was also checked against the JavaScript implementation on 110,700 more encodes, 186,153 mutated, cut and random strings decoded by `Decode` and `DecodeLine`, and 303,553 geometries and lines from the research datasets, with no difference.

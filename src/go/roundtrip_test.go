@@ -464,49 +464,49 @@ func TestErrors(t *testing.T) {
 	}
 }
 
-// TestJSQuirks pins two places where the JavaScript implementation and
-// SPEC.md part ways, so a change to either side shows up here.
-func TestJSQuirks(t *testing.T) {
-	// 1. encodeLine writes Z and M at the line's precision, whatever
-	//    zPrecision says. vectors/encode.json pins it.
-	s, err := EncodeLinePositions([]Position{{1, 2, 3}, {4, 5, 6}, {1, 2, 3}}, Options{Precision: 5, ZPrecision: Prec(2)})
-	if err != nil || s != "4qQo0yWqA2KzAUknwACRKT4CT4AAkUnwA" {
-		t.Errorf("encodeLine with zPrecision: %q (%v)", s, err)
+// TestFormerQuirks covers two places where the JavaScript encoder once
+// differed from SPEC.md, both fixed there: the strings are the JavaScript
+// encoder's, and each decodes back to its input.
+func TestFormerQuirks(t *testing.T) {
+	// 1. Lines take ZPrecision and MPrecision like any geometry.
+	line := []Position{{1, 2, 3}, {4, 5, 6}, {1, 2, 3}}
+	s, err := EncodeLinePositions(line, Options{Precision: 5, ZPrecision: Prec(2)})
+	if err != nil || s != "4qQQ0yWqA2KzAKlgAkSk-Ak-BAASs" {
+		t.Errorf("EncodeLinePositions with ZPrecision: %q (%v)", s, err)
 	}
-
-	// 2. At precision 0, the JavaScript encoder's cos2Int truncates with |0,
-	//    which wraps for |lat0| from about 7.55e8 to 1.51e9 and gives 0
-	//    where SPEC.md section 9.4 gives 16. Its ortho strings for such
-	//    rings decode (by the spec and the reference decoder) to other
-	//    points. Go writes the same strings as JavaScript and decodes them
-	//    by the spec. These are the JavaScript encoder's outputs and the
-	//    reference decoder's values.
+	if got, err := DecodeLinePositions(s); err != nil || !samePath(got, line) {
+		t.Errorf("decode %q: %v (%v)", s, got, err)
+	}
+	// 2. At precision 0, the ortho scale of a ring whose first latitude is
+	//    past 7.5e8 is SPEC.md section 9.4's, with no 32-bit wrap, so these
+	//    rectangles survive the round trip.
 	rect := func(w, h float64) MultiPolygon {
 		return MultiPolygon{Coordinates: [][][]Position{
 			{{{0, 0}, {10, 0}, {10, 10}, {0, 10}, {0, 0}}},
 			{{{1000, 8e8}, {1000 + w, 8e8}, {1003 + w, 8e8 + h}, {1003, 8e8 + h}, {1000, 8e8}}},
 		}}
 	}
-	quirks := []struct {
-		w, h   float64
-		s      string
-		second []Position
+	for _, q := range []struct {
+		w, h float64
+		s    string
 	}{
-		{1000, 400, "6gBq5S0sCyIZz6-vB_YAAAfQIYAQDuACxGw", []Position{{1000, 8e8}, {2000, 8e8}, {2400, 800000003}, {1400, 800000003}, {1000, 8e8}}},
-		{7000, 3000, "6gBq5S0sCyIZz6-vB_YAAAfQCBgAQQs4ACYOzA", []Position{{1000, 8e8}, {8000, 8e8}, {11000, 800000003}, {4000, 800000003}, {1000, 8e8}}},
-		{123, 4567, "6gBq5S0sCyIZz6-vB_YAAAfQgBIBGyAA7hxgA", []Position{{1000, 8e8}, {1123, 8e8}, {1126, 800004567}, {1003, 800004567}, {1000, 8e8}}},
-	}
-	for _, q := range quirks {
-		s, err := Encode(rect(q.w, q.h), Options{Precision: 0})
+		{1000, 400, "6gBq5S0sCyIZz6-vB_YAAAfQAE4gDoIGQG"},
+		{7000, 3000, "6gBq5S0sCyIZz6-vB_YAAAfQAGYgANYIF3Aw"},
+		{123, 4567, "6gBq5S0sCyIZz6-vB_YAAAfQgBIBGyAA7hxgA"},
+	} {
+		g := rect(q.w, q.h)
+		s, err := Encode(g, Options{Precision: 0})
 		if err != nil || s != q.s {
 			t.Errorf("encode %v x %v: %q (%v), want %q", q.w, q.h, s, err, q.s)
 		}
-		g, err := Decode(q.s)
-		if err != nil {
-			t.Fatal(err)
+		back, err := Decode(q.s)
+		if err != nil || !sameGeometry(back, g) {
+			t.Errorf("decode %q: %v (%v)", q.s, back, err)
 		}
-		if got := g.(MultiPolygon).Coordinates[1][0]; !samePath(got, q.second) {
-			t.Errorf("decode %q: %v, want %v", q.s, got, q.second)
+	}
+	for _, lat := range []int32{754974719, 754974720, 1e9, 1509949439, 1509949440, 2147483647, -2147483648} {
+		if c := cos2Spec(lat, 0); c != 16 {
+			t.Errorf("cos2Spec(%d, 0) = %d, want 16", lat, c)
 		}
 	}
 }

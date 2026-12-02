@@ -88,22 +88,6 @@ func walkPositions(g Geometry, f func(Position)) {
 	}
 }
 
-// cos2Quirk reports whether g could hit the JavaScript encoder's cos2Int
-// wrap at precision 0 (see TestJSQuirks), where an exact round trip isn't
-// expected.
-func cos2Quirk(g Geometry, prec int) bool {
-	if prec != 0 {
-		return false
-	}
-	found := false
-	walkPositions(g, func(p Position) {
-		if math.Abs(p[1]) >= 7e8 {
-			found = true
-		}
-	})
-	return found
-}
-
 func FuzzDecode(f *testing.F) {
 	addVectorStrings(f)
 	f.Fuzz(func(t *testing.T, s string) {
@@ -132,7 +116,7 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			t.Fatalf("decoding re-encoded %q: %v", s2, err)
 		}
-		if !sameGeometry(g, g2) && !cos2Quirk(g, precs[0]) {
+		if !sameGeometry(g, g2) {
 			a, _ := json.Marshal(g)
 			b, _ := json.Marshal(g2)
 			t.Fatalf("%q -> %s\nre-encoded %q -> %s", s, a, s2, b)
@@ -279,7 +263,7 @@ func FuzzEncode(f *testing.F) {
 			t.Fatalf("decoding %q: %v", str, err)
 		}
 		want := quantizeGeometry(g, prec, zp, mp)
-		if !sameGeometry(got, want) && !cos2Quirk(want, prec) {
+		if !sameGeometry(got, want) {
 			a, _ := json.Marshal(got)
 			b, _ := json.Marshal(want)
 			t.Fatalf("%+v %q:\n got %s\nwant %s", opts, str, a, b)
@@ -312,13 +296,9 @@ func FuzzEncodeLine(f *testing.F) {
 		if err != nil || len(got) != len(pts) {
 			t.Fatalf("decoding %q: %d points, %v", str, len(got), err)
 		}
-		quirk := false
 		for i, p := range pts {
 			want := [2]float64{quantized(p[0], prec), quantized(p[1], prec)}
-			if prec == 0 && math.Abs(want[0]) >= 7e8 {
-				quirk = true
-			}
-			if got[i] != want && !quirk {
+			if got[i] != want {
 				t.Fatalf("%+v %q: point %d is %v, want %v", opts, str, i, got[i], want)
 			}
 		}

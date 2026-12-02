@@ -70,12 +70,9 @@ The decoder never panics on any input, and it never produces more than 24 points
 
 ## The same string everywhere
 
-Decoding gives exactly the same float64 values as the JavaScript decoder: the integer in the string divided by 10^precision, one correctly rounded division. Encoding writes the same string as the JavaScript encoder, byte for byte, for each `Favor`. The tests check all of `vectors/`: 1,721 encoder strings, 1,653 decoded values and 1,665 refused strings with their codes. I also compared it with the JavaScript implementation on 435,679 more encodes, 303,553 of them real-world geometries and lines, and on 150,394 mutated and random strings, with no difference.
+Decoding gives exactly the same float64 values as the JavaScript decoder: the integer in the string divided by 10^precision, one correctly rounded division. Encoding writes the same string as the JavaScript encoder, byte for byte, for each `Favor`. That meant porting the JavaScript encoder's choices one for one, double arithmetic included.
 
-That meant porting the JavaScript encoder's choices one for one, double arithmetic included. Two of them differ from SPEC.md, and the Go encoder does what JavaScript does:
-
-- `EncodeLinePositions` writes Z and M at `Precision` and ignores `ZPrecision` and `MPrecision`, like JavaScript's `encodeLine`. Use `Encode` with a `LineString` to choose them.
-- At precision 0, a ring whose first latitude is between about 7.55e8 and 1.51e9 "degrees" gets JavaScript's wrapped ortho scale, so its string decodes to different points. You won't meet this with real coordinates.
+The tests check all of `vectors/`: 1,753 encoder strings, 1,683 decoded values with the integers behind them, and 1,721 refused strings with their codes. I also compared it with the JavaScript implementation on 110,700 more encodes and 186,153 mutated, cut and random strings, 76,685 of them through `DecodeLine`, and on 303,553 real-world geometries and lines, with no difference in a string, a number or an error code.
 
 ## Speed
 

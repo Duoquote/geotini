@@ -203,6 +203,13 @@ func TestVectorsDecode(t *testing.T) {
 			for j, p := range c.Line {
 				want[j] = p
 			}
+			var ints []Position
+			if err := json.Unmarshal(c.Integers, &ints); err != nil {
+				t.Fatalf("case %d: integers: %v", i, err)
+			}
+			if div := c.dividePath(ints); !samePath(div, want) {
+				t.Errorf("case %d %q: integers %s divide to %v, not %v", i, c.String, c.Integers, div, want)
+			}
 			if err != nil || !samePath(got, want) {
 				t.Errorf("case %d line %q: got %v (%v), want %v", i, c.String, got, err, want)
 				continue
@@ -224,6 +231,13 @@ func TestVectorsDecode(t *testing.T) {
 		want, err := UnmarshalGeometry(c.Geometry)
 		if err != nil {
 			t.Fatalf("case %d: geometry %s: %v", i, c.Geometry, err)
+		}
+		ints, err := UnmarshalGeometry(c.Integers)
+		if err != nil {
+			t.Fatalf("case %d: integers %s: %v", i, c.Integers, err)
+		}
+		if div := c.divideIntegers(ints); !sameGeometry(div, want) {
+			t.Errorf("case %d %q: integers %s divide differently from %s", i, c.String, c.Integers, c.Geometry)
 		}
 		got, err := Decode(c.String)
 		if err != nil || !sameGeometry(got, want) {
@@ -253,4 +267,66 @@ func TestVectorsInvalid(t *testing.T) {
 		}
 	}
 	t.Logf("%d invalid cases", len(cases))
+}
+
+// dividePath divides each integer by 10^precision of its axis, as a decoder
+// does.
+func (c decodeCase) dividePath(ps []Position) []Position {
+	p := [4]int{c.Precision, c.Precision, c.Precision, c.Precision}
+	if c.ZPrecision != nil {
+		p[2] = *c.ZPrecision
+	}
+	if c.MPrecision != nil {
+		p[3] = *c.MPrecision
+	}
+	out := make([]Position, len(ps))
+	for i, pos := range ps {
+		out[i] = make(Position, len(pos))
+		for j, v := range pos {
+			out[i][j] = v / pow10[p[j]]
+		}
+	}
+	return out
+}
+
+func (c decodeCase) divideIntegers(g Geometry) Geometry {
+	switch g := g.(type) {
+	case Point:
+		if len(g.Coordinates) == 0 {
+			return g
+		}
+		return Point{Coordinates: c.dividePath([]Position{g.Coordinates})[0]}
+	case MultiPoint:
+		return MultiPoint{Coordinates: c.dividePath(g.Coordinates)}
+	case LineString:
+		return LineString{Coordinates: c.dividePath(g.Coordinates)}
+	case MultiLineString:
+		out := make([][]Position, len(g.Coordinates))
+		for i, l := range g.Coordinates {
+			out[i] = c.dividePath(l)
+		}
+		return MultiLineString{Coordinates: out}
+	case Polygon:
+		out := make([][]Position, len(g.Coordinates))
+		for i, l := range g.Coordinates {
+			out[i] = c.dividePath(l)
+		}
+		return Polygon{Coordinates: out}
+	case MultiPolygon:
+		out := make([][][]Position, len(g.Coordinates))
+		for i, poly := range g.Coordinates {
+			out[i] = make([][]Position, len(poly))
+			for j, l := range poly {
+				out[i][j] = c.dividePath(l)
+			}
+		}
+		return MultiPolygon{Coordinates: out}
+	case GeometryCollection:
+		out := make([]Geometry, len(g.Geometries))
+		for i, m := range g.Geometries {
+			out[i] = c.divideIntegers(m)
+		}
+		return GeometryCollection{Geometries: out}
+	}
+	return g
 }
