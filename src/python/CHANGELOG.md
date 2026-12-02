@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-The first release of `geotini` for Python: an encoder and decoder for the geotini format, version 1 (SPEC.md, a draft until the JavaScript package reaches 1.0). Pure Python, no dependencies, Python 3.6 and newer.
+The first release of `geotini` for Python: an encoder and decoder for the geotini format, version 1 (SPEC.md, a draft until the JavaScript package reaches 1.0). No dependencies, Python 3.6 and newer, compiled from the Rust crate where there's a wheel and pure Python everywhere else.
 
 - `encode` and `decode` for GeoJSON geometries, `[lng, lat]`: Point, MultiPoint, LineString, MultiLineString, Polygon with holes, MultiPolygon and GeometryCollection, nested up to 32 deep, empties included, with optional Z and M. `encode` also takes a Feature, and anything with `__geo_interface__`.
 - `encode_line` and `decode_line` for a single line in `[lat, lng]` order.
@@ -10,4 +10,7 @@ The first release of `geotini` for Python: an encoder and decoder for the geotin
 - The encoders are a port of the JavaScript ones, so the same input and options give the same string, byte for byte. Every case in `vectors/` passes.
 - `GeotiniError` with a stable `code` for every refusal rule, the same codes as SPEC.md section 14 and every other implementation. It's a `ValueError`.
 - Type stubs (`__init__.pyi` and `py.typed`).
-- `geotini/__init__.py` picks the implementation. It's always the pure one for now; a compiled `geotini._native` will be used first once there is one, and `GEOTINI_PURE=1` forces pure Python.
+- `geotini._native`, PyO3 bindings over the Rust crate in `src/rust`, with the same four functions, results and errors as the pure module (checked against it on every vector and on random and damaged input). It decodes about 10 times and encodes about 30 times faster than pure Python, and releases the GIL for long strings and big geometries.
+- Platform wheels with the compiled module for Linux x86_64 and aarch64 (manylinux and musllinux), macOS x86_64 and arm64, and Windows x64 and arm64: one abi3 wheel for CPython 3.9 and newer, and one for free-threaded CPython 3.14 (3.14t). Every other Python and platform gets the pure `py3-none-any` wheel, and the sdist builds the pure package without Rust.
+- `geotini.implementation` says which one runs, `'native'` or `'pure'`, and `GEOTINI_PURE=1` forces pure Python.
+- `geotini._native.encode_ragged` and `decode_ragged` encode and decode a column of geometries in the flat layout of Shapely's `to_ragged_array`, from any buffer (numpy isn't needed). They're for the adapters to come and aren't public API yet.

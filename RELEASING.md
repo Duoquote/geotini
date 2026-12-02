@@ -10,6 +10,7 @@ Each implementation is released by pushing a tag:
 | Implementation | Folder | Tag | Workflow |
 |---|---|---|---|
 | JavaScript | `src/js/` | `js-v<version>`, e.g. `js-v0.1.0` | `.github/workflows/release-js.yml` |
+| Python | `src/python/` | `python-v<version>`, e.g. `python-v0.1.0` | `.github/workflows/release-python.yml` |
 | Go (planned) | `src/go/` | `src/go/v<version>`, as Go requires for a nested module | |
 | Others (planned) | `src/<language>/` | `<language>-v<version>` | `release-<language>.yml` |
 
@@ -61,3 +62,36 @@ node scripts/identity.js
 ```
 
 and from the root, `node vectors/generate.mjs --check` and `py reimpl/check.py`. Nothing in this list publishes anything.
+
+## Python
+
+Releases go out from GitHub Actions to PyPI, from `src/python/`, with PyPI's trusted publishing, so there's no stored token either.
+
+### Every release
+
+1. Bump the version in `src/python/pyproject.toml`, `src/python/native/Cargo.toml` and `__version__` in `src/python/geotini/__init__.py` (then `cargo update -p geotini-python` in `src/python/native` for the lock file), and move the "Unreleased" notes in `src/python/CHANGELOG.md` under the new version.
+2. Commit, then push the tag:
+
+   ```sh
+   git tag python-v0.1.0
+   git push origin python-v0.1.0
+   ```
+
+The workflow checks that the three versions match the tag, runs `python.yml` (which builds and tests every wheel, the pure wheel and the sdist), checks that all 16 platform wheels, the pure wheel and the sdist are there, and uploads them. A rerun skips files PyPI already has.
+
+### One-time setup
+
+On pypi.org, add a pending trusted publisher for the project `geotini` (Account > Publishing): owner `Duoquote`, repository `geotini`, workflow `release-python.yml`, environment `pypi`. The first tag then creates the project. GitHub creates the `pypi` environment the first time the workflow uses it; adding required reviewers to it there is a good way to make every upload wait for a click.
+
+### Checking a release locally
+
+From `src/python/`, with Rust and `pip install maturin build`:
+
+```sh
+python -m unittest
+maturin develop --release && python -m unittest   # the same suite against the compiled module
+maturin build --release --out dist
+python build_pure.py
+```
+
+`dist/` then has a wheel for this platform, the pure wheel and the sdist. Nothing in this list publishes anything.

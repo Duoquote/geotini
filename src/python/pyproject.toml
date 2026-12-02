@@ -1,17 +1,29 @@
+# One distribution, geotini, built three ways from this folder:
+#
+#   maturin build --release    platform wheels: the package plus the compiled
+#                              geotini._native, abi3 for CPython 3.9 and newer
+#                              (cp39-abi3), or cp314t for free-threaded 3.14
+#   python build_pure.py       the pure wheel (py3-none-any, Python 3.6 and
+#                              newer) and the sdist, with setuptools, no Rust
+#
+# build_pure.py reads this file and writes a setuptools copy of it with
+# requires-python = ">=3.6", so the metadata below is the one source for both.
+# pip on CPython 3.9+ picks a platform wheel when one matches, and the pure
+# wheel everywhere else.
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
 name = "geotini"
 version = "0.1.0"
-description = "A compact, URL-safe text encoding for GeoJSON geometries: points, lines, polygons with holes, multi-geometries and collections, with optional Z and M. Pure Python, no dependencies."
+description = "A compact, URL-safe text encoding for GeoJSON geometries: points, lines, polygons with holes, multi-geometries and collections, with optional Z and M. Compiled from Rust where there's a wheel, pure Python everywhere else, no dependencies."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-# The wheel is pure Python (py3-none-any) and runs on 3.6 and newer. Building
-# it from source needs a newer Python, because setuptools 77 does.
-requires-python = ">=3.6"
+# The platform wheels need PyO3's minimum, CPython 3.9. build_pure.py
+# rewrites this line to ">=3.6" for the pure wheel and the sdist.
+requires-python = ">=3.9"
 authors = [{ name = "Güven Değirmenci" }]
 keywords = ["geojson", "geometry", "encoding", "compression", "polygon", "polyline", "encoded polyline",
             "base64url", "url-safe", "gis", "geospatial"]
@@ -30,7 +42,9 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Free Threading :: 3 - Stable",
     "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: GIS",
     "Typing :: Typed",
 ]
@@ -41,8 +55,19 @@ Specification = "https://github.com/Duoquote/geotini/blob/main/SPEC.md"
 Changelog = "https://github.com/Duoquote/geotini/blob/main/src/python/CHANGELOG.md"
 Issues = "https://github.com/Duoquote/geotini/issues"
 
+[tool.maturin]
+manifest-path = "native/Cargo.toml"
+module-name = "geotini._native"
+python-packages = ["geotini"]
+bindings = "pyo3"
+exclude = ["geotini/**/__pycache__/**"]
+
+# Used by build_pure.py only (maturin ignores these).
 [tool.setuptools]
 packages = ["geotini"]
 
 [tool.setuptools.package-data]
 geotini = ["py.typed", "*.pyi"]
+
+[tool.setuptools.exclude-package-data]
+geotini = ["_native*"]

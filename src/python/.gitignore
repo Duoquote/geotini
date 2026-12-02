@@ -1,3 +1,6 @@
 dist/
 build/
 *.egg-info/
+# The compiled module, from maturin develop or a copied build.
+geotini/_native*.pyd
+geotini/_native*.so

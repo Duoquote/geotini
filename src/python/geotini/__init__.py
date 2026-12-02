@@ -18,25 +18,28 @@ __all__ = ['encode', 'decode', 'encode_line', 'decode_line', 'GeotiniError', 'im
 
 # Which implementation runs.
 #
-# The pure-Python one in _pure.py always works. A compiled accelerator,
-# geotini._native (the Rust layer, not written yet), will be tried first
-# once it ships: it may provide any of encode, decode, encode_line and
-# decode_line, with the same signatures, and must raise
+# The pure-Python one in _pure.py always works. The compiled one,
+# geotini._native (PyO3 bindings over the Rust crate, in the platform
+# wheels), is tried first: it provides encode, decode, encode_line and
+# decode_line with the same signatures and results, and raises
 # geotini._error.GeotiniError with the same codes. Whatever it doesn't
 # provide comes from _pure. Setting GEOTINI_PURE=1 skips it and uses pure
 # Python only, which is how the tests check both.
 #
-# Today there's no _native module, so this always picks pure Python.
-_native = None
+# The module is bound as _compiled, never as a package attribute `_native`
+# set to None: `from . import _native` (or `from geotini import _native`
+# elsewhere) takes an existing attribute of that name instead of importing
+# the submodule.
+_compiled = None
 if os.environ.get('GEOTINI_PURE', '') in ('', '0'):
     try:
-        from . import _native
+        from . import _native as _compiled
     except ImportError:
-        _native = None
+        pass
 
 
 def _pick(name):
-    return getattr(_native, name, None) or getattr(_pure, name)
+    return getattr(_compiled, name, None) or getattr(_pure, name)
 
 
 encode = _pick('encode')
@@ -45,4 +48,4 @@ encode_line = _pick('encode_line')
 decode_line = _pick('decode_line')
 
 #: 'native' when any function comes from geotini._native, else 'pure'.
-implementation = 'native' if _native is not None else 'pure'
+implementation = 'native' if _compiled is not None else 'pure'

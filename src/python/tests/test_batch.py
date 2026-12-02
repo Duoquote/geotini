@@ -1,0 +1,215 @@
+"""geotini._native.encode_ragged and decode_ragged, the batch functions for the
+array adapters, against encode and decode one geometry at a time."""
+
+import array
+import math
+import random
+import unittest
+
+import geotini
+
+from .test_native import rand_path
+
+try:
+    from geotini import _native
+except ImportError:  # pragma: no cover
+    _native = None
+
+try:
+    import numpy
+except ImportError:  # pragma: no cover
+    numpy = None
+
+LEVELS = {'Point': 0, 'LineString': 1, 'MultiPoint': 1, 'Polygon': 2, 'MultiLineString': 2, 'MultiPolygon': 3}
+
+
+def to_ragged(geoms, kind, dims):
+    """Shapely's to_ragged_array layout, built by hand: flat coords and offsets, innermost first."""
+    coords = []
+    offsets = [[0] for _ in range(LEVELS[kind])]
+
+    def pos(p):
+        coords.extend(float(v) for v in p)
+
+    def path(pts, level=0):
+        for p in pts:
+            pos(p)
+        offsets[level].append(len(coords) // dims)
+
+    for g in geoms:
+        c = g['coordinates']
+        if kind == 'Point':
+            pos(c if c else [float('nan')] * dims)
+        elif kind in ('LineString', 'MultiPoint'):
+            path(c)
+        elif kind in ('Polygon', 'MultiLineString'):
+            for part in c:
+                path(part)
+            offsets[1].append(len(offsets[0]) - 1)
+        else:
+            for poly in c:
+                for ring in poly:
+                    path(ring)
+                offsets[1].append(len(offsets[0]) - 1)
+            offsets[2].append(len(offsets[1]) - 1)
+    return coords, offsets
+
+
+def geometries(r, kind, dims, n):
+    out = []
+    for _ in range(n):
+        k = r.choice((0, 1, 2, 5, 17, 40))
+        if kind == 'Point':
+            c = [] if r.random() < 0.1 else rand_path(r, 1, dims, 180)[0]
+        elif kind in ('LineString', 'MultiPoint'):
+            c = rand_path(r, k, dims, 180)
+        elif kind == 'Polygon':
+            c = [rand_path(r, max(k, 3), dims, 180, True) for _ in range(r.choice((0, 1, 2)))]
+        elif kind == 'MultiLineString':
+            c = [rand_path(r, k, dims, 180) for _ in range(r.randrange(3))]
+        else:
+            c = [[rand_path(r, max(k, 3), dims, 180, True) for _ in range(r.choice((1, 2)))]
+                 for _ in range(r.randrange(3))]
+        out.append({'type': kind, 'coordinates': c})
+    return out
+
+
+def same_floats(a, b):
+    return len(a) == len(b) and all((x == y and math.copysign(1, x) == math.copysign(1, y))
+                                    or (math.isnan(x) and math.isnan(y)) for x, y in zip(a, b))
+
+
+@unittest.skipIf(_native is None, 'geotini._native is not built')
+class Batch(unittest.TestCase):
+    def test_round_trip(self):
+        r = random.Random(3)
+        for kind in LEVELS:
+            for dims in (2, 3, 4):
+                geoms = geometries(r, kind, dims, 60)
+                coords, offsets = to_ragged(geoms, kind, dims)
+                for kw in ({}, {'precision': 6, 'favor': 'speed'}, {'precision': 9, 'checksum': True},
+                           {'precision': 5, 'z_precision': 1, 'm_precision': 0, 'favor': 'size'}):
+                    want = [geotini.encode(g, **kw) for g in geoms]
+                    got = _native.encode_ragged(kind, array.array('d', coords),
+                                                [array.array('q', o) for o in offsets], dim=dims, **kw)
+                    self.assertEqual(got, want, '%s %d %s' % (kind, dims, kw))
+                    back = [geotini.decode(s) for s in want]
+                    back_coords, back_offsets = to_ragged(back, kind, dims)
+                    # The type and dim from the headers, then given.
+                    for args in ((), (kind, dims)):
+                        t, d, c, o = _native.decode_ragged(got, *args)
+                        self.assertEqual((t, d), (kind, dims), args)
+                        self.assertEqual((c.format, c.ndim), ('d', 1))
+                        self.assertTrue(same_floats(c.tolist(), back_coords), (kind, dims, args))
+                        self.assertEqual([(x.format, x.tolist()) for x in o], [('q', x) for x in back_offsets])
+                        self.assertEqual(_native.encode_ragged(t, c, o, dim=d, **kw), got)
+
+    def test_inferred_type(self):
+        p = geotini.encode({'type': 'Point', 'coordinates': [1, 2]})
+        mp = geotini.encode({'type': 'MultiPoint', 'coordinates': [[1, 2], [3, 4]]})
+        ln = geotini.encode({'type': 'LineString', 'coordinates': [[1, 2], [3, 4]]})
+        self.assertEqual(_native.decode_ragged([p, p])[:2], ('Point', 2))
+        t, d, c, o = _native.decode_ragged([p, mp])
+        self.assertEqual((t, d), ('MultiPoint', 2))
+        self.assertEqual(c.tolist(), [1.0, 2.0, 1.0, 2.0, 3.0, 4.0])
+        self.assertEqual(o[0].tolist(), [0, 1, 3])
+        t, d, c, o = _native.decode_ragged([])
+        self.assertEqual((t, d, c.tolist(), o), ('Point', 2, [], ()))
+        # Empty geometries have a 2D header, and fit a Z array.
+        for kind, empty, full in (
+                ('Point', [], [1, 2, 3]), ('LineString', [], [[1, 2, 3], [4, 5, 6]]),
+                ('Polygon', [], [[[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 0, 1]]]),
+                ('MultiPolygon', [[]], [[[[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 0, 1]]]]),
+                ('MultiLineString', [[], []], [[[1, 2, 3], [4, 5, 6]]])):
+            strings = [geotini.encode({'type': kind, 'coordinates': c}) for c in (empty, full, empty)]
+            t, d, c, o = _native.decode_ragged(strings)
+            self.assertEqual((t, d), (kind, 3))
+            back = [geotini.decode(s) for s in strings]
+            want_c, want_o = to_ragged(back, kind, 3)
+            self.assertTrue(same_floats(c.tolist(), want_c), kind)
+            self.assertEqual([x.tolist() for x in o], want_o, kind)
+            self.assertEqual(_native.encode_ragged(t, c, o, dim=d), strings, kind)
+        with self.assertRaises(geotini.GeotiniError) as cm:
+            _native.decode_ragged([p, ln])
+        self.assertEqual((cm.exception.code, cm.exception.index), ('WRONG_TYPE', 1))
+        gc = geotini.encode({'type': 'GeometryCollection', 'geometries': []})
+        with self.assertRaises(ValueError) as cm:
+            _native.decode_ragged([p, gc])
+        self.assertEqual(cm.exception.index, 1)
+        z = geotini.encode({'type': 'Point', 'coordinates': [1, 2, 3]})
+        with self.assertRaises(ValueError) as cm:
+            _native.decode_ragged([p, z])
+        self.assertNotIsInstance(cm.exception, geotini.GeotiniError)
+        # The array takes the largest dimension, Z, so the 2D point is the one that doesn't fit.
+        self.assertEqual(cm.exception.index, 0)
+        with self.assertRaises(ValueError):
+            _native.decode_ragged([p], 'Point', 3)
+
+    def test_errors(self):
+        good = geotini.encode({'type': 'Point', 'coordinates': [1, 2]})
+        with self.assertRaises(geotini.GeotiniError) as cm:
+            _native.decode_ragged([good, good, 'DZqSC6hP'])
+        self.assertEqual((cm.exception.code, cm.exception.index), ('TRUNCATED', 2))
+        with self.assertRaises(geotini.GeotiniError) as cm:
+            _native.decode_ragged([good, 'DZqSC6hP'], 'Point', 2)
+        self.assertEqual((cm.exception.code, cm.exception.index), ('TRUNCATED', 1))
+        with self.assertRaises(TypeError):
+            _native.decode_ragged([good, b'x'])
+        with self.assertRaises(TypeError):
+            _native.decode_ragged(5)
+        coords = array.array('d', [0, 0, 1, 1, float('nan'), 0])
+        with self.assertRaises(ValueError) as cm:
+            _native.encode_ragged('LineString', coords, [array.array('q', [0, 2, 3])])
+        self.assertEqual(cm.exception.index, 1)
+        for bad in ([array.array('q', [0, 2, 9])], [array.array('q', [1, 0])], [], [array.array('q', [])]):
+            with self.assertRaises(ValueError):
+                _native.encode_ragged('LineString', coords, bad)
+        with self.assertRaises(ValueError):
+            _native.encode_ragged('GeometryCollection', coords, [])
+        with self.assertRaises(ValueError):
+            _native.encode_ragged('Polygon', coords, [array.array('q', [0, 3])])
+        with self.assertRaises(ValueError):
+            _native.encode_ragged('Point', array.array('d', [1, 2, 3]))
+        with self.assertRaises(ValueError):
+            _native.encode_ragged('Point', coords, precision=16)
+        with self.assertRaises(TypeError):
+            _native.encode_ragged('Point', [1.0, 2.0])
+        with self.assertRaises(TypeError):
+            _native.encode_ragged('Point', array.array('q', [1, 2]))
+        with self.assertRaises(TypeError):
+            _native.encode_ragged('LineString', coords, [array.array('d', [0, 3])])
+        self.assertEqual(_native.encode_ragged('Point', array.array('d')), [])
+        # A flat buffer with dim, and the empty point as NaN.
+        self.assertEqual(_native.encode_ragged('Point', array.array('d', [1, 2, 3, float('nan'), 0, 0]), dim=3),
+                         [geotini.encode({'type': 'Point', 'coordinates': [1, 2, 3]}),
+                          geotini.encode({'type': 'Point', 'coordinates': []})])
+
+    @unittest.skipIf(numpy is None, 'numpy is not installed')
+    def test_numpy(self):
+        r = random.Random(5)
+        geoms = geometries(r, 'Polygon', 2, 50)
+        coords, offsets = to_ragged(geoms, 'Polygon', 2)
+        want = [geotini.encode(g) for g in geoms]
+        c2 = numpy.array(coords).reshape(-1, 2)
+        for c in (c2, numpy.asfortranarray(c2), numpy.array(coords)):
+            for dtype in ('int64', 'int32', 'uint32'):
+                o = [numpy.array(x, dtype=dtype) for x in offsets]
+                self.assertEqual(_native.encode_ragged('Polygon', c, o), want)
+        # Every other row of a bigger array: not contiguous.
+        wide = numpy.zeros((len(c2) * 2, 2))
+        wide[::2] = c2
+        self.assertEqual(_native.encode_ragged('Polygon', wide[::2], tuple(offsets and
+                                                                          [numpy.array(x) for x in offsets])), want)
+        with self.assertRaises(ValueError):
+            _native.encode_ragged('Polygon', c2, [numpy.array(x) for x in offsets], dim=3)
+        t, d, c, o = _native.decode_ragged(numpy.array(want, dtype=object), 'Polygon')
+        arr = numpy.asarray(c).reshape(-1, d)
+        self.assertEqual((arr.dtype, arr.shape), (numpy.float64, c2.shape))
+        self.assertTrue(arr.flags.writeable)
+        self.assertEqual([numpy.asarray(x).dtype for x in o], [numpy.int64, numpy.int64])
+        self.assertEqual([numpy.asarray(x).tolist() for x in o], offsets)
+        self.assertEqual(_native.encode_ragged(t, arr, [numpy.asarray(x) for x in o]), want)
+
+
+if __name__ == '__main__':
+    unittest.main()

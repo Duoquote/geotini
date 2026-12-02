@@ -123,7 +123,21 @@ class Api(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_implementation(self):
-        self.assertEqual(geotini.implementation, 'pure')
+        try:
+            from geotini import _native
+        except ImportError:
+            _native = None
+        forced = os.environ.get('GEOTINI_PURE', '') not in ('', '0')
+        self.assertEqual(geotini.implementation, 'native' if _native and not forced else 'pure')
+        if geotini.implementation == 'native':
+            for name in ('encode', 'decode', 'encode_line', 'decode_line'):
+                self.assertIs(getattr(geotini, name), getattr(_native, name))
+            self.assertEqual(_native.__version__, geotini.__version__)
+        # CI sets GEOTINI_EXPECT so a wheel that lost its compiled module
+        # (or a pure run that picked one up) fails instead of passing quietly.
+        expect = os.environ.get('GEOTINI_EXPECT')
+        if expect:
+            self.assertEqual(geotini.implementation, expect)
         self.assertEqual(geotini.__version__, '0.1.0')
         env = dict(os.environ, GEOTINI_PURE='1')
         # Run where this geotini is importable: the source tree, or anywhere
