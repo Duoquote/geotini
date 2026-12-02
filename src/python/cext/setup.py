@@ -88,14 +88,16 @@ class BuildExt(build_ext):
             else:
                 ext.extra_objects.append(os.path.join(out, 'libgeotini.a'))
                 ext.extra_compile_args += ['-std=c99', '-ffp-contract=off', '-fvisibility=hidden']
+                # Export only PyInit__native, so another Rust-built module in
+                # the same process can't bind to this one's copy of Rust's
+                # standard library, and leave out the symbols and debug
+                # information (on Linux x86_64 that takes the module from
+                # 2.55 MB to 0.61 MB).
                 if sys.platform == 'darwin':
-                    ext.extra_link_args += ['-Wl,-exported_symbol,_PyInit__native', '-Wl,-dead_strip']
+                    ext.extra_link_args += ['-Wl,-exported_symbol,_PyInit__native', '-Wl,-dead_strip', '-Wl,-S']
                 else:
                     ext.libraries += ['pthread', 'dl', 'm', 'rt', 'util']
-                    # Keep Rust's symbols out of the module's dynamic symbol
-                    # table, so another Rust-built module in the same
-                    # process can't bind to them.
-                    ext.extra_link_args += ['-Wl,--exclude-libs,ALL', '-Wl,--gc-sections']
+                    ext.extra_link_args += ['-Wl,--exclude-libs,ALL', '-Wl,--gc-sections', '-Wl,--strip-all']
         if msvc:
             if not self.compiler.initialized:
                 self.compiler.initialize()
