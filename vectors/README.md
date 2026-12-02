@@ -83,7 +83,9 @@ The canonical strings, the decoded values and the error codes come from the refe
 
 A test of the tests: change one rule of the reference codec at a time, the way a careful reader could misread SPEC.md, and see whether any vector notices.
 
-- Decoder: 151 such changes. 144 fail at least one vector. The other 7 change nothing a string can show: for example, wrapping `|x|` where the value is always below 2^18.
-- Canonical encoder: 71 such changes, and all 71 fail at least one vector.
+- Decoder: 169 such changes. 161 fail at least one vector. The other 8 change nothing a string can show: for example, wrapping `|x|` where the value is always below 2^18.
+- Canonical encoder: 74 such changes, and all 74 fail at least one vector.
 
 Before this set, 43 of 83 decoder changes passed every vector.
+
+The other test was a second implementation. A decoder and a canonical encoder were written in Python from SPEC.md alone, without the code and without looking at these files, and then run: every decode, invalid and encode case passed on the first run. Dropping rules from that decoder one at a time, and from `reimpl/decode.py`, found eight more that no case noticed, like the range of Z and M and what makes a string need `wide` after its first position. Those have cases now, at the end of each file.

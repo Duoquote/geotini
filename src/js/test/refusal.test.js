@@ -152,6 +152,8 @@ test('decode(str, { checksum: true }) refuses a string that carries no check', (
     }
     ok(codeOf(mod.decode, plain, { checksum: true }) === 'CHECKSUM' && codeOf(mod.decodeLine, plain, { checksum: true }) === 'CHECKSUM', `${name}: a string without a check, when one is required`);
     ok(codeOf(mod.decode, 'A', { checksum: true }) === 'CHECKSUM', `${name}: the shortest string`);
+    ok(codeOf(mod.decodeLine, 'A', { checksum: true }) === 'CHECKSUM', `${name}: a missing check comes before the wrong type`);
+    for (const t of ['8A', '_A', '1A', '3A']) ok(codeOf(mod.decode, t, { checksum: true }) === 'UNSUPPORTED_VERSION' && codeOf(mod.decodeLine, t, { checksum: true }) === 'UNSUPPORTED_VERSION', `${name}: the reserved header of ${t} comes before a missing check`);
     ok(codeOf(mod.decode, bitsToB64(ext(0, 8, { wide: 1 }) + '0'), { checksum: true }) === 'CHECKSUM', `${name}: an extended header without a check`);
     // the two characters swapped at the front of a checked string: a short header, no check
     const swapped = full[1] + full[0] + full.slice(2);

@@ -1,4 +1,4 @@
-// Canonical form (SPEC.md sections 12 and 13). A valid string is its
+// Canonical form (SPEC.md sections 16.3 to 16.5). A valid string is its
 // geometry, its header options and its coding choices, and nothing else:
 // written again from those three, it's the same string. The canonical
 // encoder fixes the coding choices too, so of all the strings for a geometry

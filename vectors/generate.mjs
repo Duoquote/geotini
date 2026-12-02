@@ -4,7 +4,7 @@
 //   node vectors/generate.mjs           rewrite the four files
 //   node vectors/generate.mjs --check   exit 1 if any file would change
 //
-// encode.json holds what the canonical encoder writes (SPEC.md section 12).
+// encode.json holds what the canonical encoder writes (SPEC.md section 16.4).
 // Its strings come from the reference codec (src/js/src/reference.js), and
 // the fast codec's favor: 'size' (src/js/src/geotini.js) must write the same
 // ones, or this fails. decode.json and invalid.json come from the reference
@@ -146,7 +146,7 @@ function addDecode(str, kind, why) {
   if (d) throw new Error(`the codecs disagree on ${str}: ${d}`);
   // A valid string is its geometry, its header options and its coding
   // choices, and nothing else: written again from those, it's the same
-  // string (SPEC.md section 13).
+  // string (SPEC.md section 16.3).
   const same = { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum };
   if (Ref.encode(h.geometry, { ...same, choices: h.choices }) !== str) throw new Error(`${str} isn't what its geometry and coding choices give`);
   const canonical = Ref.canonical(str);
@@ -299,7 +299,7 @@ corpus().forEach(({ geometry, options }, i) => {
 // ---------------------------------------------------------------- rules pinned one by one
 
 // Rounding. Products that land within an ulp of .5: x * 10^p must be rounded
-// to a double before the half is added (SPEC.md section 5). A fused
+// to a double before the half is added (SPEC.md section 17). A fused
 // multiply-add skips that rounding: Go on arm64 encoded 48.05 at precision 1
 // as 480 instead of 481.
 const halves = [[48.05, 1], [-48.05, 1], [0.15, 1], [1.005, 2], [-2.675, 2], [8.345, 2], [1.0000005, 6], [-50.000005, 6], [14.000005, 5], [0.0000125, 6], [123.4567895, 6], [-0.5, 0], [2.5, 0]];
@@ -796,6 +796,129 @@ for (const s of [
   '4rAKAABAAAAAAAAAA', 'IUAAAAAAAAgAAAAC', 'XWzg-YwAAAAKEAAAABA', '4rAKAAANCA', '4xAKDgUAaA', 'IUAAAAAAAAAMAAQ', 'KWAAAAAAAABAMYAAAAAIAE', '4rAKAAANC', '4rAKAAANDAAAAAAAAAAAAAAAAAA',
   '5jA6VP-kAAAAAAAAMgEAMkAAAA',
 ]) addInvalid(s, 'a value too large inside the string: refused where it is, not as a cut string');
+
+// Rules that a decoder written from SPEC.md alone could drop or move and
+// still pass every case above: the range of Z and M, the quotient check on
+// the second value of a pair and on a value on its own, WRONG_TYPE before
+// the Z precision, and the range of each kind of parameter.
+{
+  const L = 2 ** 50, zHead = '0000 0', zmHead = '0000 0 0000 0';
+  // Z and M outside [-2^50, 2^50]: in a first position, in a later one and
+  // in a block. 2^50 itself is fine.
+  const point = (z) => ext(0, 5, { z: 1 }) + zHead + '1' + p5 + z;
+  addValid(b64(point(sized(L))), 'Z of 2^50 in a Point');
+  addValid(b64(point(sized(-L))), 'Z of -2^50 in a Point');
+  addInvalid(b64(point(sized(L + 1))), 'Z of 2^50 + 1 in a Point', OR);
+  addInvalid(b64(point(sized(-L - 1))), 'Z of -2^50 - 1 in a Point', OR);
+  addInvalid(b64(point('110101' + '1'.repeat(53))), 'Z of -2^52 in a Point, the largest sized number', OR);
+  addInvalid(b64(point('110110')), 'Z as a sized number of 54 bits: refused at its length', OR);
+  addInvalid(b64(point('000010' + '01')), 'Z as a sized number with a leading zero bit', NC);
+  const pointM = (m) => ext(0, 5, { z: 1, m: 1 }) + zmHead + '1' + p5 + sized(0) + sized(m);
+  addValid(b64(pointM(-L)), 'M of -2^50 in a Point');
+  addInvalid(b64(pointM(-L - 1)), 'M of -2^50 - 1 in a Point', OR);
+  addInvalid(b64(pointM(L + 1)), 'M of 2^50 + 1 in a Point', OR);
+  // a later position: the second Point of a collection keeps its place and moves Z by one
+  const two = (dz) => ext(6, 5, { z: 1 }) + zHead + count(2) + '000' + '1' + p5 + sized(L) + '000' + '1' + '0' + sized(dz);
+  addValid(b64(two(-1)), 'a second Point one below a Z of 2^50');
+  addInvalid(b64(two(1)), 'a second Point one above a Z of 2^50', OR);
+  // a block: one step, then its Z with the parameter 0
+  const line = (pred, z) => ext(1, 5, { z: 1 }) + '0000' + pred + '00 0' + count(2) + p5 + sized(L) + '1' + pairBits(2, 2, 3, 3) + '1' + z;
+  for (const pred of [0, 1]) {
+    addValid(b64(line(pred, '01')), 'a step down from a Z of 2^50, predictor bit ' + pred);
+    addInvalid(b64(line(pred, '001')), 'a step up from a Z of 2^50, predictor bit ' + pred, OR);
+  }
+  const lineM = (m) => ext(1, 5, { z: 1, m: 1 }) + zmHead + '00 0' + count(2) + p5 + sized(0) + sized(-L) + '1' + pairBits(2, 2, 3, 3) + '1 1' + '1' + m;
+  addValid(b64(lineM('001')), 'a step up from an M of -2^50');
+  addInvalid(b64(lineM('01')), 'a step down from an M of -2^50', OR);
+
+  // The quotient check (SPEC.md section 8.4) on the second value of a pair
+  // and on a value on its own. The top class with one of its two largest
+  // extra parts is 2^32 or 2^32 + 1; one less is 2^32 - 1, the largest value.
+  const top = (e) => '0'.repeat(35) + '1' + bin(2 ** 31 - e, 31);
+  const pair2 = (v) => '0010' + '00 0' + count(2) + p5 + '000001' + '1' + v;
+  addValid(b64(pair2(top(3))), 'second value of a pair 2^32 - 1, the largest');
+  addInvalid(b64(pair2(top(2))), 'second value of a pair 2^32', OR);
+  addInvalid(b64(pair2(top(1))), 'second value of a pair 2^32 + 1', OR);
+  addInvalid(b64(pair2(top(2))).slice(0, -1), 'second value of a pair 2^32, cut inside its extra part', TR);
+  addInvalid(b64(pair2('0'.repeat(36))), 'second value of a pair with a class of 36 zeros', OR);
+  for (const [mode, name] of [['10', 'slope-fold'], ['110', 'ortho'], ['1111', 'slope-lin']]) {
+    const alone = (v) => '0010' + mode + '0' + count(3) + p5 + '000001' + '01' + '1 1' + v;
+    addValid(b64(alone(top(3))), name + ': a value on its own of 2^32 - 1, the largest');
+    addInvalid(b64(alone(top(2))), name + ': a value on its own of 2^32', OR);
+    addInvalid(b64(alone(top(2))).slice(0, -1), name + ': a value on its own of 2^32, cut inside its extra part', TR);
+    addInvalid(b64(alone('0'.repeat(36))), name + ': a value on its own with a class of 36 zeros', OR);
+  }
+  // With the parameter 52 a wide value has one bit of quotient: classes 2,
+  // 3 and 4 are refused, but only after the fields are read.
+  const w52 = (c1, c2, lng0) => ext(1, 8, { wide: 1 }) + '00 0' + count(2) + sized(0) + sized(lng0) + '00000000' + bin(52, 6) + c1 + c2 + bin(0, 52) + bin(0, 52);
+  addValid(b64(w52('1', '01', -L)), 'wide: a second value of 2^52 with the parameter 52, from -2^50 to 2^50');
+  addInvalid(b64(w52('1', '001', -L)), 'wide: second value of a pair with class 2 and the parameter 52, refused after the fields', OR);
+  addInvalid(b64(w52('1', '00001', -L)), 'wide: second value of a pair with class 4 and the parameter 52', OR);
+  addInvalid(b64(w52('001', '1', 0)), 'wide: first value of a pair with class 2 and the parameter 52, refused after the fields', OR);
+  addInvalid(b64(w52('001', '1', 0)).slice(0, -3), 'wide: first value of a pair with class 2 and the parameter 52, cut inside the fields', TR);
+  const z52 = (v) => ext(1, 5, { z: 1 }) + zHead + '00 0' + count(2) + p5 + sized(0) + '1' + pairBits(2, 2, 3, 3) + '00000000' + bin(52, 6) + v;
+  addInvalid(b64(z52('001' + bin(0, 52))), 'Z value with class 2 and the parameter 52, refused after its field', OR);
+  addInvalid(b64(z52('001' + bin(0, 40))), 'Z value with class 2 and the parameter 52, cut inside its field', TR);
+
+  // decodeLine refuses another type before it reads the Z and M precisions.
+  addInvalid(b64(ext(0, 5, { z: 1 }) + '0'), 'a Point with Z, cut inside its Z precision: WRONG_TYPE as a line', TR);
+  addInvalid(b64(ext(2, 5, { z: 1, m: 1 }) + '0000 0 00'), 'a Polygon with Z and M, cut inside its M precision: WRONG_TYPE as a line', TR);
+
+  // Each kind of parameter outside its range.
+  addInvalid(b64('0010' + '10 0' + count(3) + p5 + '1' + '0001'), 'slope-fold k2 = 0 - 2 in the short form: below what k2 can be', OR);
+  const first16 = '1' + '0000001' + pairBits(2, 2, 3, 3) + pairBits(0, 0, 3, 3).repeat(15); // a block that leaves k2 at 3
+  addInvalid(b64('0010' + '10 0' + count(18) + p5 + first16 + '1' + '00000000' + bin(26, 5)), 'slope-fold k2 = -2 in the long form after 3', OR);
+  const zk = (v) => ext(1, 5, { z: 1 }) + zHead + '00 0' + count(2) + p5 + sized(0) + '1' + pairBits(2, 2, 3, 3) + v;
+  addInvalid(b64(zk('0001')), 'Z parameter 0 - 2 in the short form: below what it can be', OR);
+  addInvalid(b64(zk('00000000' + bin(55, 6))), 'Z long-form parameter code 55', OR);
+  // two lines, so the second starts from the parameter the first left
+  const zLines = (ke, v, tail) => ext(4, 5, { z: 1 }) + zHead + '00' + count(2) + '0' + count(2) + p5 + sized(0) + '1' + pairBits(2, 2, 3, 3) + ke + v + '0' + count(2) + '0' + sized(0) + '1' + pairBits(2, 2, 3, 3) + tail;
+  addInvalid(b64(zLines('0000001', '1000', '00000000' + bin(54, 6))), 'Z parameter -2 in the long form after 3', OR);
+  addValid(b64(zLines('00000000' + bin(52, 6), '1' + bin(2, 52), '1' + '1' + bin(2, 52))), 'a Z parameter kept at 52 in a second line');
+  addInvalid(b64(zLines('00000000' + bin(52, 6), '1' + bin(2, 52), '001')), 'Z parameter 52 + 1 in the short form', OR);
+  const k24 = (tail) => '10010' + '00' + count(2) + '0' + count(2) + p5 + '00000000' + bin(24, 5) + pairBits(0, 2 ** 24, 24, 24) + '0' + count(2) + '0' + tail;
+  addValid(b64(k24('1' + pairBits(2 ** 24, 0, 24, 24))), 'a second line that keeps the parameter 24');
+  addInvalid(b64(k24('001')), 'paired parameter 24 + 1 in the short form', OR);
+  const k52 = (tail) => ext(4, 8, { wide: 1 }) + '00' + count(2) + '0' + count(2) + sized(0) + sized(0) + '00000000' + bin(52, 6) + '1 1' + bin(2, 52) + bin(2, 52) + '0' + count(2) + '0' + tail;
+  addValid(b64(k52('1' + '1 1' + bin(2, 52) + bin(2, 52))), 'wide: a second line that keeps the parameter 52');
+  addInvalid(b64(k52('001')), 'wide paired parameter 52 + 1 in the short form', OR);
+  // A split block after a parameter above 24: precision 12 starts at 26. The
+  // short form still reaches 24, 23 and 22, and its other targets are out of range.
+  const s12 = (k1bits, k1) => ext(1, 12, { wide: 1 }) + '10 0' + count(2) + sized(0) + sized(0) + k1bits + (k1 === null ? '' : pairBits(2, 4, k1, k1));
+  addValid(b64(s12('0001', 24)), 'wide slope-fold at precision 12: k1 = 26 - 2 in the short form');
+  addValid(b64(s12('00000001', 22)), 'wide slope-fold at precision 12: k1 = 26 - 4 in the short form');
+  addValid(b64(s12('00000000' + bin(21, 5), 21)), 'wide slope-fold at precision 12: k1 = 21 in the long form');
+  addInvalid(b64(s12('1', null)), 'wide slope-fold at precision 12: k1 stays 26, above what a split mode holds', OR);
+  addInvalid(b64(s12('01', null)), 'wide slope-fold at precision 12: k1 = 26 - 1 in the short form', OR);
+  addInvalid(b64(s12('00000000' + bin(24, 5), null)), 'wide slope-fold at precision 12: k1 = 24 in the long form, which the short form reaches', NC);
+  // What makes a string need wide after its first position: an integer
+  // outside 32 bits, also when a jump lands on it. A later position off the
+  // globe that fits 32 bits doesn't.
+  const pair0 = ext(6, 0, { wide: 1 }) + count(2) + '000' + '1' + sized(0) + sized(0) + '000' + '1';
+  addInvalid(b64(pair0 + '1' + bin(7, 6) + bin(200, 8) + bin(0, 8)), 'wide: only a later Point is off the globe, at latitude 100, and it fits 32 bits', NC);
+  addValid(b64(pair0 + '1' + bin(32, 6) + bin(0, 33) + bin(2 ** 32, 33)), 'wide: only a jump lands outside 32 bits');
+  both('geometry', { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [0, 0] }, { type: 'Point', coordinates: [2147483648, 0] }] }, { precision: 0 }, 'a second Point at 2^31: wide');
+  both('geometry', { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [0, 0] }, { type: 'Point', coordinates: [0, 100] }] }, { precision: 0 }, 'a second Point off the globe that fits 32 bits: not wide');
+  both('geometry', { type: 'MultiLineString', coordinates: [[[0, 0], [1, 1]], [[5, -2147483649]]] }, { precision: 0 }, 'a second line that starts below -2^31: wide');
+  // A split-mode point of a wide string is held to 2^50 like any other.
+  for (const [mode, name] of [['10', 'slope-fold'], ['110', 'ortho'], ['1111', 'slope-lin']]) {
+    const first = (z2) => ext(1, 8, { wide: 1 }) + mode + '0' + count(2) + sized(0) + sized(L) + '1' + pairBits(0, z2, 13, 13);
+    addValid(b64(first(1)), 'wide ' + name + ': a first step from 2^50 back by one');
+    addInvalid(b64(first(2)), 'wide ' + name + ': a first step past 2^50', OR);
+  }
+  const later = (z1) => ext(1, 8, { wide: 1 }) + '10 0' + count(3) + sized(0) + sized(L) + '1' + '1' + pairBits(2, 1, 13, 13) + pairBits(z1, 2, 13, 0);
+  addValid(b64(later(7)), 'wide slope-fold: a second step that turns back to 2^50');
+  addInvalid(b64(later(15)), 'wide slope-fold: a second step past 2^50', OR);
+  // Jumps wrap at 32 bits like steps do: from 2^31 - 1 to -2^31 is a jump of one.
+  both('geometry', { type: 'MultiLineString', coordinates: [[[0, 0]], [[2147483647, 2147483647]], [[-2147483648, -2147483648]], [[2147483647, -2147483648]]] }, { precision: 0 }, 'jumps that wrap at 32 bits');
+  both('geometry', { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [0, 0] }, { type: 'Point', coordinates: [-2147483648, 2147483647] }, { type: 'Point', coordinates: [2147483647, -2147483648] }] }, { precision: 0 }, 'jumps that wrap at 32 bits, between Points');
+  // and what the canonical encoder writes from there, at 26 and at 36
+  for (const p of [12, 15]) {
+    const u = 10 ** -p, sq = { type: 'Polygon', coordinates: [[[0, 0], [4000 * u, 0], [4000 * u, 3000 * u], [0, 3000 * u], [0, 0]]] };
+    both('geometry', sq, { precision: p }, 'a rectangle at precision ' + p + ': a split mode after a parameter above 24');
+    forced(sq, { precision: p }, 'a rectangle at precision ' + p + ', every mode');
+  }
+}
 
 // ---------------------------------------------------------------- write
 
