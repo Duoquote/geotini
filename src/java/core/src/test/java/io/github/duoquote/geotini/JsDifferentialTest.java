@@ -65,6 +65,26 @@ class JsDifferentialTest {
     }
   }
 
+  /**
+   * Runs a script on JSON items in batches, so no file gets near Node's
+   * limit on string length (about 512 MB), and returns the results in order.
+   */
+  private static List<Object> runBatched(String script, List<String> items, String tag) throws Exception {
+    List<Object> out = new ArrayList<>(items.size());
+    int batch = 5000;
+    for (int from = 0; from < items.size(); from += batch) {
+      int to = Math.min(items.size(), from + batch);
+      StringBuilder sb = new StringBuilder("[");
+      for (int i = from; i < to; i++) {
+        if (i > from) sb.append(',');
+        sb.append(items.get(i));
+      }
+      sb.append(']');
+      out.addAll((List<?>) runNode(script, sb.toString(), tag + "_" + from));
+    }
+    return out;
+  }
+
   private static final class Case {
     final Geometry geometry; // or
     final double[][] line; // [lat, lng, ...]
@@ -208,13 +228,13 @@ class JsDifferentialTest {
     assumeTrue(node, "node is not on the PATH");
     List<Case> cases = edges();
     cases.addAll(random(new Gen(seed()), cases()));
-    StringBuilder sb = new StringBuilder("[");
-    for (int i = 0; i < cases.size(); i++) {
-      if (i > 0) sb.append(',');
-      cases.get(i).json(sb);
+    List<String> items = new ArrayList<>(cases.size());
+    for (Case c : cases) {
+      StringBuilder sb = new StringBuilder();
+      c.json(sb);
+      items.add(sb.toString());
     }
-    sb.append(']');
-    List<?> want = (List<?>) runNode("encode.mjs", sb.toString(), "enc" + seed());
+    List<?> want = runBatched("encode.mjs", items, "enc" + seed());
     Encoder enc = new Encoder();
     List<String> failures = new ArrayList<>();
     int refused = 0;
@@ -265,13 +285,9 @@ class JsDifferentialTest {
       kinds.add(kind.equals("line") ? "geometry" : "line");
       strings.add(g.mutate(s));
     }
-    StringBuilder sb = new StringBuilder("[");
-    for (int i = 0; i < strings.size(); i++) {
-      if (i > 0) sb.append(',');
-      sb.append("{\"kind\":\"").append(kinds.get(i)).append("\",\"string\":\"").append(strings.get(i)).append("\"}");
-    }
-    sb.append(']');
-    List<?> want = (List<?>) runNode("decode.mjs", sb.toString(), "dec" + seed());
+    List<String> items = new ArrayList<>(strings.size());
+    for (int i = 0; i < strings.size(); i++) items.add("{\"kind\":\"" + kinds.get(i) + "\",\"string\":\"" + strings.get(i) + "\"}");
+    List<?> want = runBatched("decode.mjs", items, "dec" + seed());
     Decoder dec = new Decoder();
     List<String> failures = new ArrayList<>();
     int refused = 0, jsSplit = 0;
