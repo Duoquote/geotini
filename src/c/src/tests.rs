@@ -791,3 +791,157 @@ fn threads_share_nothing() {
         h.join().unwrap();
     }
 }
+
+/// Counts the bytes each thread has allocated and not freed, and the most
+/// at once, for `peak_bytes`.
+struct Counting;
+
+thread_local! {
+    static LIVE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static PEAK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+fn count(d: isize) {
+    let _ = LIVE.try_with(|live| {
+        let v = live.get() + d;
+        live.set(v);
+        let _ = PEAK.try_with(|p| p.set(p.get().max(v)));
+    });
+}
+
+// SAFETY: forwards to the system allocator; the counting touches only
+// thread-locals that don't allocate.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        count(l.size() as isize);
+        // SAFETY: as the caller promised.
+        unsafe { std::alloc::System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        count(-(l.size() as isize));
+        // SAFETY: as the caller promised.
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new: usize) -> *mut u8 {
+        count(new as isize - l.size() as isize);
+        // SAFETY: as the caller promised.
+        unsafe { std::alloc::System.realloc(p, l, new) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+fn peak_bytes<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let base = LIVE.with(|l| l.get());
+    PEAK.with(|p| p.set(base));
+    let r = f();
+    (r, (PEAK.with(|p| p.get()) - base) as usize)
+}
+
+/// A string of `chars` characters from bit fields, with the largest
+/// container count ("n"), paired-mode point count ("m") or split-mode
+/// point count ("s") the bounds rule lets through in place of those
+/// letters, and 1 bits after the last field.
+fn forge(chars: usize, steps: &[&str]) -> String {
+    let total = 6 * chars;
+    let mut bits = String::new();
+    let eg3 = |n: usize| {
+        let b = format!("{:b}", n + 8);
+        "0".repeat(b.len() - 4) + &b
+    };
+    for s in steps {
+        let most = |bits: &str, c: &str| {
+            let left = total - bits.len() - c.len();
+            match *s {
+                "n" => left / 4,
+                "m" => 4 * left + 1,
+                _ => left + 1,
+            }
+        };
+        if matches!(*s, "n" | "m" | "s") {
+            let mut n = 4 * total;
+            while n > most(&bits, &eg3(n)) {
+                n = most(&bits, &eg3(n));
+            }
+            bits += &eg3(n);
+        } else {
+            bits.extend(s.chars().filter(|&c| c != ' '));
+        }
+    }
+    let mut b = bits.into_bytes();
+    b.resize(total, b'1');
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    b.chunks(6)
+        .map(|c| A[c.iter().fold(0, |v, &x| v << 1 | (x - b'0') as usize)] as char)
+        .collect()
+}
+
+/// Counts that pass the bounds rule at every level at once, with data
+/// refused right after them: 32 nested collections of 1.5 million members
+/// each fit in a megabyte. The crate used to reserve each count up front,
+/// 1.9 GB for that megabyte; through the C interface too.
+#[test]
+fn counts_with_nothing_behind_them_allocate_little() {
+    // A p5 first position, then a block parameter in the long form.
+    let fail = "0000000000000000000000000000000000000000000000000 00000000 00011";
+    let mut gcs = vec!["10100", "n"];
+    for _ in 0..31 {
+        gcs.extend(["110", "n"]);
+    }
+    let cases: Vec<(&str, Vec<&str>, &str, i32)> = vec![
+        (
+            "path",
+            vec!["0010 00 0", "m", fail],
+            "NON_CANONICAL",
+            geotini_geometry_type::GEOTINI_LINESTRING as i32,
+        ),
+        (
+            "split path",
+            vec!["0010 10 0", "s", fail],
+            "NON_CANONICAL",
+            geotini_geometry_type::GEOTINI_LINESTRING as i32,
+        ),
+        (
+            "MultiPolygon",
+            vec!["0110 00", "n", "0", "n", "m", fail],
+            "NON_CANONICAL",
+            geotini_geometry_type::GEOTINI_MULTIPOLYGON as i32,
+        ),
+        (
+            "32 collections",
+            [&gcs[..], &["111"]].concat(),
+            "UNSUPPORTED_VERSION",
+            0,
+        ),
+        (
+            "32 collections, MultiPolygon",
+            [&gcs[..], &["101 00", "n", "0", "n", "m", fail]].concat(),
+            "NON_CANONICAL",
+            0,
+        ),
+    ];
+    for chars in [100_000, 1_000_000] {
+        let limit = chars + (4 << 20);
+        for (what, steps, code, ty) in &cases {
+            let s = forge(chars, steps);
+            let (r, bytes) = peak_bytes(|| decode_json(&s).map(|_| ()));
+            assert_eq!(r, Err(*code), "{what} ({chars})");
+            assert!(bytes <= limit, "{what} ({chars}): {bytes} bytes");
+            if *ty != 0 {
+                let (r, bytes) = peak_bytes(|| decode_ragged(&[s.as_str(); 4], *ty, 2).map(|_| ()));
+                assert_eq!(
+                    r.map_err(|(c, at)| (name(c), at)).err(),
+                    Some((*code, 0)),
+                    "{what} ({chars})"
+                );
+                assert!(bytes <= limit, "{what} ({chars}), ragged: {bytes} bytes");
+            }
+            if what.contains("path") {
+                let (r, bytes) = peak_bytes(|| decode_line(&s).map(|_| ()));
+                assert_eq!(r, Err(*code), "{what} ({chars}), line");
+                assert!(bytes <= limit, "{what} ({chars}), line: {bytes} bytes");
+            }
+        }
+    }
+}
