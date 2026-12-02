@@ -102,6 +102,7 @@ public final class GeotiniException extends RuntimeException {
     }
   }
 
+  /** The reason for the refusal. */
   private final Code code;
 
   /**
