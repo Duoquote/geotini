@@ -1,10 +1,18 @@
 # Geotini format, version 1
 
-**Status: draft.** The format can still change until the JavaScript package reaches 1.0. From then on, version 1 is frozen: any string a version 1 decoder accepts keeps its meaning, and the encoders keep writing the same strings. Section 19 lists the hooks reserved for later versions.
+**Status: release candidate.** Nothing is published yet. This is the text version 1 is meant to be frozen at. From the first release on, any string a version 1 decoder accepts keeps its meaning, every decoder refuses the same strings with the same codes, and the canonical encoder keeps writing the same strings. Section 19 lists the hooks reserved for later versions.
 
-Geotini is a compact, URL-safe text encoding for whole GeoJSON geometries: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon` (with holes), `MultiPolygon` and `GeometryCollection`, each with an optional third (`Z`) and fourth (`M`) coordinate. A geotini string uses only the 64 characters of unpadded base64url (`A`–`Z`, `a`–`z`, `0`–`9`, `-`, `_`), with no marker, padding or escaping. It's lossless at a decimal precision from 0 to 15 that the writer picks, and decodes to exactly the IEEE-754 doubles that Google's encoded polyline algorithm gives at the same precision.
+Geotini is a compact, URL-safe text encoding for whole GeoJSON geometries: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon` (with holes), `MultiPolygon` and `GeometryCollection`, each with an optional third (`Z`) and fourth (`M`) coordinate. A geotini string uses only the 64 characters of unpadded base64url (`A` to `Z`, `a` to `z`, `0` to `9`, `-`, `_`), with no marker, padding or escaping. It keeps every coordinate as a whole number of `10^-p` units, at a decimal precision `p` from 0 to 15 that the writer picks, and decodes to exactly the IEEE-754 doubles that Google's encoded polyline algorithm gives at the same precision. The integers must stay within `[-2^50, 2^50]`, which covers the globe up to precision 12 (section 17).
 
-This document is complete enough to write a decoder in any language without reading any code. `src/js/src/reference.js` follows it bit for bit, and `reimpl/decode.py` is a Python decoder written from an earlier copy of this text alone. The conformance vectors in `vectors/` are the test every implementation must pass; `vectors/README.md` describes them.
+What this document fixes:
+
+- **Decoding** (sections 2 to 15): which strings are valid, what each one decodes to, and the code each other string is refused with.
+- **One encoder**, the canonical encoder (section 16): for a geometry and its options, exactly one string. It's specified here in full, in integers, so every implementation writes the same string.
+- **Canonical form**: a valid string holds its geometry, its header options and its coding choices, and nothing else. The canonical encoder fixes the coding choices too, so two canonical strings are equal exactly when their geometries are (section 16.5).
+
+Other encoders are free to make other coding choices (section 16.6). Any valid string is accepted by every decoder.
+
+This document is complete enough to write a decoder and the canonical encoder in any language without reading any code. `src/js/src/reference.js` follows it bit for bit, and `reimpl/decode.py` is a Python decoder written from this text alone. The conformance vectors in `vectors/` are the test every implementation must pass; `vectors/README.md` describes them.
 
 Geotini started as a companion to [polytini](https://github.com/Duoquote/polytini), which encodes single lines in Google's polyline format; geotini covers whole geometries in its own format.
 
@@ -16,44 +24,48 @@ Geotini started as a companion to [polytini](https://github.com/Duoquote/polytin
 4. Geometries and carried state
 5. Counts
 6. Paths
-7. Positions and rotated truncated binary anchors
+7. Positions
 8. Blocks, Rice parameters and Rice-T6 values
 9. Predictor modes
 10. Wide strings
 11. Third and fourth coordinates (`Z` and `M`)
-12. Optional checksum (CRC-32C)
+12. The check (CRC-32C, short or full)
 13. End of string
 14. Refusal rules and error codes
-15. The bounds rule
-16. Encoders
+15. The bounds rule and allocation
+16. Encoders and canonical form
 17. Quantization and dequantization
-18. Axis order
+18. Axis order and the geometry model
 19. Versioning and extensibility
 20. Worked examples
 21. Conformance strings
+22. Security considerations
 
 ---
 
 ## 1. Conventions and integer arithmetic
 
 - **Refuse**: stop decoding and report an error with one of the codes of section 14. Never return a geometry for a string that must be refused.
-- **Read**: consume the next bits of the string, most significant bit first. Reading a bit past the end of the string (or, with a checksum, past the start of the checksum) refuses with `TRUNCATED`.
+- **Read**: consume the next bits of the string, most significant bit first. Reading a bit past the end of the string (or, with a check, past the start of the check) refuses with `TRUNCATED`.
 - **Bit length** `bitlen(x)` of an integer `x >= 0`: the number of binary digits without leading zeros. `bitlen(0) = 0`, `bitlen(1) = 1`, `bitlen(5) = 3`.
 - **Zigzag** maps a signed integer `v` to `zig(v) = 2v` for `v >= 0` and `-2v - 1` for `v < 0`, so `0, -1, 1, -2, 2` become `0, 1, 2, 3, 4`. The inverse is `unzig(z) = z / 2` for even `z` and `-(z + 1) / 2` for odd `z`.
 - **Unary**: an integer `c >= 0` written as `c` zero bits and then one `1` bit.
+- **Precision** `p` is an integer from 0 to 15, and the scale factor is `f = 10^p`.
 - **Ordinary and wide strings**:
-  - An ordinary string (`wide = 0`) does all coordinate arithmetic (deltas, predictors, additions) in 32-bit two's complement, like C's `int32_t`.
-  - A wide string (`wide = 1`, section 10) uses exact integers, and every latitude and longitude integer must stay within `[-2^50, 2^50]`.
-- **32-bit notation**, for ordinary strings:
+  - An ordinary string (`wide = 0`) keeps every latitude and longitude integer in 32-bit two's complement, like C's `int32_t`, and adds steps to positions with wrapping.
+  - A wide string (`wide = 1`, section 10) keeps them as exact integers within `[-2^50, 2^50]`.
+- **32-bit operations**. Only the operations in this list wrap or truncate to 32 bits:
   - `i32(x)` wraps an integer `x` modulo `2^32` into `[-2^31, 2^31 - 1]`.
   - `mul32(a, b) = i32(a * b)`.
-  - `x >> n` is an arithmetic right shift: `floor(x / 2^n)` for an `int32` `x`.
+  - `x >> n` is an arithmetic right shift of an `int32` `x`: `floor(x / 2^n)`. It's used with `0 <= n <= 31`.
   - `x >>> n` is a logical right shift of the 32-bit pattern of `x`.
-  - `x << n` keeps the low 32 bits, as a signed `int32`.
+  - `x << n` keeps the low 32 bits, as a signed `int32`. It's used with `n = 1` and `n = 12`.
   - `zig32(v) = ((v << 1) ^ (v >> 31)) >>> 0`, unsigned; `unzig32(z) = i32((z >>> 1) ^ -(z & 1))`, signed.
-  - `|x|` is the mathematical absolute value: `|-2^31| = 2^31`, never wrapped.
-  - `div32(a, b)` divides signed 32-bit `a` by signed 32-bit `b`, truncating toward zero, then applies `i32`. `div32(a, 0) = 0`.
-- **Precision** `p` is an integer from 0 to 15, and the scale factor is `f = 10^p`.
+  - `div32(a, b)` divides signed 32-bit `a` by signed 32-bit `b`, truncating toward zero, then applies `i32`. `div32(a, 0) = 0`, and `div32(-2^31, -1) = -2^31` (the quotient `2^31` wraps).
+- **Everything else is exact.** A `+`, `-`, `*`, comparison or `|x|` written without one of the operations above is plain integer arithmetic on the mathematical values. In particular:
+  - `|x|` is the mathematical absolute value: `|-2^31| = 2^31`, never wrapped. In C, Go, Rust and Java, `abs` of the smallest `int32` wraps, so widen first.
+  - `|da| + |db|` (section 9.4) can be `2^32`; it isn't a 32-bit sum.
+  - The closing corner of section 9.4 needs products up to `2^48`. 64-bit integers hold everything in this document, and so do IEEE-754 doubles, which are exact for integers up to `2^53`.
 
 ---
 
@@ -75,31 +87,37 @@ A string starts with a header of variable length. The common cases (no options, 
 
 | Prefix bits | Total bits | Geometry type | Precision | Options | First character |
 |---|--:|---|--:|---|---|
-| `0` + `t2` (2 bits) + `p6` (1 bit) | 4 | `t2`: 0 Point, 1 LineString, 2 Polygon, 3 MultiPolygon | `5 + p6` | none | `A`–`D` Point p5, `E`–`H` Point p6, `I`–`L` LineString p5, `M`–`P` LineString p6, `Q`–`T` Polygon p5, `U`–`X` Polygon p6, `Y`–`b` MultiPolygon p5, `c`–`f` MultiPolygon p6 |
-| `10` + `s2` (2 bits) + `p6` (1 bit) | 5 | `s2 = 0` MultiPoint, `1` MultiLineString, `2` GeometryCollection; `s2 = 3`: LineString if `p6 = 0`, Polygon if `p6 = 1` | `5 + p6` for `s2 < 3`, `7` for `s2 = 3` | none | `g`–`h` MultiPoint p5, `i`–`j` MultiPoint p6, `k`–`l` MultiLineString p5, `m`–`n` MultiLineString p6, `o`–`p` GeometryCollection p5, `q`–`r` GeometryCollection p6, `s`–`t` LineString p7, `u`–`v` Polygon p7 |
-| `110` + `s3` (3 bits) | 6 | `s3`: 0 Point, 1 MultiPoint, 2 MultiLineString, 3 MultiPolygon, 4 GeometryCollection; 5 to 7 refuse with `UNSUPPORTED_VERSION` | 7 | none | `w` Point, `x` MultiPoint, `y` MultiLineString, `z` MultiPolygon, `0` GeometryCollection; `1`–`3` reserved |
-| `1110` + 13 bits | 17 | extended header, below | 0 to 15 | 6 option bits | `4`–`7` |
+| `0` + `t2` (2 bits) + `p6` (1 bit) | 4 | `t2`: 0 Point, 1 LineString, 2 Polygon, 3 MultiPolygon | `5 + p6` | none | `A` to `D` Point p5, `E` to `H` Point p6, `I` to `L` LineString p5, `M` to `P` LineString p6, `Q` to `T` Polygon p5, `U` to `X` Polygon p6, `Y` to `b` MultiPolygon p5, `c` to `f` MultiPolygon p6 |
+| `10` + `s2` (2 bits) + `p6` (1 bit) | 5 | `s2 = 0` MultiPoint, `1` MultiLineString, `2` GeometryCollection; `s2 = 3`: LineString if `p6 = 0`, Polygon if `p6 = 1` | `5 + p6` for `s2 < 3`, `7` for `s2 = 3` | none | `g`, `h` MultiPoint p5, `i`, `j` MultiPoint p6, `k`, `l` MultiLineString p5, `m`, `n` MultiLineString p6, `o`, `p` GeometryCollection p5, `q`, `r` GeometryCollection p6, `s`, `t` LineString p7, `u`, `v` Polygon p7 |
+| `110` + `s3` (3 bits) | 6 | `s3`: 0 Point, 1 MultiPoint, 2 MultiLineString, 3 MultiPolygon, 4 GeometryCollection; 5 to 7 refuse with `UNSUPPORTED_VERSION` | 7 | none | `w` Point, `x` MultiPoint, `y` MultiLineString, `z` MultiPolygon, `0` GeometryCollection; `1`, `2`, `3` reserved |
+| `1110` + 13 bits | 17 | extended header, below | 0 to 15 | 6 option bits | `4` to `7` |
 | `1111` | 4 | refuse with `UNSUPPORTED_VERSION` (reserved for version 2) | | | `8`, `9`, `-`, `_` |
 
 ### Extended header (after `1110`)
 
 | Bits | Field |
 |--:|---|
-| 3 | `type`: 0 Point, 1 LineString, 2 Polygon, 3 MultiPoint, 4 MultiLineString, 5 MultiPolygon, 6 GeometryCollection. 7 refuses with `UNSUPPORTED_VERSION` as soon as it's read. |
+| 3 | `type`: 0 Point, 1 LineString, 2 Polygon, 3 MultiPoint, 4 MultiLineString, 5 MultiPolygon, 6 GeometryCollection, 7 reserved. |
 | 4 | `precision`, 0 to 15. |
-| 6 | `options`, read first to last: `wide` (section 10), `openRings` (polygon rings each carry a closed bit, section 6), `hasZ` (section 11), `hasM` (section 11), `checksum` (section 12), and a reserved bit. |
+| 4 | Four option bits, read first to last: `wide` (section 10), `openRings` (polygon rings each carry a closed bit, section 6), `hasZ` and `hasM` (section 11). |
+| 2 | `check` (section 12): `00` none, `01` the short check (2 characters), `10` the full check (6 characters), `11` reserved. |
 
-After reading all 6 option bits, a decoder checks, in this order:
+A decoder reads all 13 bits before it judges any of them, so a string whose first 4 bits are `1110` and that has fewer than 3 characters is `TRUNCATED`. It then checks, in this order:
 
-1. The reserved bit is 1: refuse with `UNSUPPORTED_VERSION`.
-2. All six option bits are 0 and the precision is 5, 6 or 7: refuse with `NON_CANONICAL` (the short header must be used).
-3. `hasM = 1` and `hasZ = 0`: refuse with `BAD_HEADER`.
-4. The precision is above 7 and `wide = 0`: refuse with `BAD_HEADER`.
+1. `check = 11`: refuse with `UNSUPPORTED_VERSION`.
+2. `check = 01` or `10`: verify the check and remove its characters now (section 12). This refuses with `TRUNCATED` or `CHECKSUM`.
+3. `type = 7`: refuse with `UNSUPPORTED_VERSION`.
+4. `hasM = 1` and `hasZ = 0`: refuse with `UNSUPPORTED_VERSION`. This combination is reserved for positions with `M` and no `Z`.
+5. The precision is above 7 and `wide = 0`: refuse with `BAD_HEADER`.
+6. All six option bits are 0 and the precision is 5, 6 or 7: refuse with `NON_CANONICAL` (the short header must be used).
+7. `openRings = 1` and the type is Point, LineString, MultiPoint or MultiLineString: refuse with `NON_CANONICAL`. These types can't hold a ring. For the other types the bit is judged at the end of the string (section 13).
+
+So in a string with a check, the only bits judged before the check are the 4 prefix bits and the 2 `check` bits. Damage anywhere else in the header, like damage anywhere else in the string, is `CHECKSUM`.
 
 Then, for any header:
 
+- If the caller required a check (section 12) and the string has none, refuse with `CHECKSUM`. For an extended header this comes at step 2 above.
 - If the caller asked for a line (section 18) and the type isn't LineString, refuse with `WRONG_TYPE`.
-- If `checksum = 1`, check and remove the last 6 characters now (section 12), before reading anything else.
 - If `hasZ = 1`, read `zPrecision` (4 bits, 0 to 15) and `zPred` (1 bit: 0 delta, 1 second difference).
 - If `hasM = 1`, read `mPrecision` (4 bits) and `mPred` (1 bit) the same way.
 
@@ -117,11 +135,13 @@ The body for the header's type:
 - **MultiPoint (3)**: a mode, then one path of kind `points`.
 - **MultiLineString (4)**: a mode, a container count `n` (section 15), then `n` paths of kind `line`.
 - **MultiPolygon (5)**: a mode, a container count `n`, then `n` times `rings`.
-- **GeometryCollection (6)**: refuse with `TOO_DEEP` if this collection is at depth 32 (the outermost geometry is at depth 0, so at most 32 collections nest). Then a container count `n`, then `n` members. Each member is a 3-bit type (7 refuses with `UNSUPPORTED_VERSION`) followed by that type's body, one level deeper. Members share the header's precision and options; they have no header of their own.
+- **GeometryCollection (6)**: refuse with `TOO_DEEP` if this collection is at depth 32 (the outermost geometry is at depth 0, so at most 32 collections nest). This comes before its count is read. Then a container count `n`, then `n` members. Each member is a 3-bit type (7 refuses with `UNSUPPORTED_VERSION`) followed by that type's body, one level deeper. Members share the header's precision and options; they have no header of their own.
 
 **Rings** of a polygon: 1 bit. `1` means one ring. `0` means a container count `n` follows; then refuse with `NON_CANONICAL` if `n = 1`. `n = 0` is an empty polygon. Then `n` paths of kind `ring`. Rings keep their winding order exactly as written.
 
 The mode is read once per geometry and applies to all of its paths. A GeometryCollection has no mode; each member reads its own.
+
+**A mode needs a step.** A step is a point of a path after its first, so a path of `m` coded points has `m - 1` steps. After the last path of a geometry that has a mode, refuse with `NON_CANONICAL` if the mode isn't 0 and none of the geometry's paths has a step. The mode of such a geometry changes nothing, so it must be `00`.
 
 ### State carried through the whole string
 
@@ -133,6 +153,8 @@ This state is never reset between parts, rings, polygons or collection members:
 
 The predictor state of section 9 (`va`, `vb`, the slope and ortho state, and the extra-coordinate velocities `ve[d]`) starts fresh at every path.
 
+A decoder also keeps what section 13 asks about at the end: whether any position was read, whether any path had a step, whether any ring was open, and whether the string needed to be wide.
+
 ---
 
 ## 5. Counts
@@ -142,7 +164,7 @@ A count is an Exp-Golomb code of order 3:
 - Read zero bits until a `1` bit. Refuse with `COUNT_TOO_LARGE` when the 24th zero is read (more than 23 zeros). Let `z` be the number of zeros.
 - Read `z + 3` more bits as `rem`. The count is `2^(z+3) + rem - 8`.
 
-So counts 0 to 7 take 4 bits (`1000` to `1111`), 8 to 23 take 6 bits, 24 to 55 take 8 bits, and so on, up to 134,217,719 with `z = 23`. Every count is checked against the bounds rule (section 15) as soon as it's read, before anything is allocated.
+So counts 0 to 7 take 4 bits (`1000` to `1111`), 8 to 23 take 6 bits, 24 to 55 take 8 bits, and so on, up to 134,217,719 with `z = 23`. Every count is checked against the bounds rule (section 15) as soon as it's read.
 
 ---
 
@@ -157,36 +179,38 @@ A path (kind `line`, `ring` or `points`) is:
 2. **Coded point count** `m` (section 5). If the path is closed and `m = 0`, refuse with `EMPTY_CLOSED_PATH`. If `m > 0`, apply the bounds rule for paths (section 15). If `m = 0`, the path is empty: `[]`.
 3. **First point** `P[0]`: a position (section 7).
 4. **The other** `m - 1` **points** in blocks of 16 (section 8).
-5. **Closing point**: if the path is closed, append a copy of `P[0]`, extra coordinates included. A closed path decodes to `m + 1` points, an open one to `m`.
+5. **An open path can't end where it started.** If the path's closed bit was read as `0`, `m >= 2`, and the last coded point `P[m - 1]` equals `P[0]` in latitude, longitude and every extra coordinate, refuse with `NON_CANONICAL` once the path's last block, extra coordinates included, has been read. Such a path is written closed, with one point fewer. A `points` path has no closed bit, so this doesn't apply to it, and neither does it to a ring when `openRings = 0`.
+6. **Closing point**: if the path is closed, append a copy of `P[0]`, extra coordinates included. A closed path decodes to `m + 1` points, an open one to `m`.
+
+A ring read with a closed bit of `0` is an open ring (section 13 asks whether there was one).
 
 ---
 
-## 7. Positions and rotated truncated binary anchors
+## 7. Positions
 
 ### The first position of the string (`started` is false)
 
 Set `started` to true. In an ordinary string, the latitude integer `lat` in `[-90f, 90f]` (`NA = 180f + 1` values) and the longitude integer `lng` in `[-180f, 180f]` (`NB = 360f + 1` values) are each written with rotated truncated binary coding:
 
-- For `N` values, `b = bitlen(N) - 1` and `T = 2^(b+1) - N`.
-- The offsets rotate the range so that most populated places land in the short `b`-bit codes `[0, T - 1]`:
-  - precision 5: `offA = 65f`, `offB = 140f` (`[-65°, 90°]` in 24 bits, `[-140°, 171°]` in 25 bits);
-  - precision 6: `offA = 15f`, `offB = 30f` (`[-15°, 73.4°]` in 27 bits, `[-30°, 146.8°]` in 28 bits);
-  - precisions 0 to 4 and 7: `offA = 90f`, `offB = 180f`.
+- For `N` values, `b = bitlen(N) - 1` and `T = 2^(b+1) - N`. Codes `0` to `T - 1` take `b` bits, the others `b + 1`.
+- An offset rotates the range so that the short codes start where most first positions are. The short codes of latitude start at `-offA` units and those of longitude at `-offB`, and both wrap around the range.
 
-| `p` | `bA` | `TA` | `offA` | `bB` | `TB` | `offB` |
-|--:|--:|--:|--:|--:|--:|--:|
-| 0 | 7 | 75 | 90 | 8 | 151 | 180 |
-| 1 | 10 | 247 | 900 | 11 | 495 | 1800 |
-| 2 | 14 | 14767 | 9000 | 15 | 29535 | 18000 |
-| 3 | 17 | 82143 | 90000 | 18 | 164287 | 180000 |
-| 4 | 20 | 297151 | 900000 | 21 | 594303 | 1800000 |
-| 5 | 24 | 15554431 | 6500000 | 25 | 31108863 | 14000000 |
-| 6 | 27 | 88435455 | 15000000 | 28 | 176870911 | 30000000 |
-| 7 | 30 | 347483647 | 900000000 | 31 | 694967295 | 1800000000 |
+| `p` | `bA` | `TA` | `offA` | short latitude codes | `bB` | `TB` | `offB` | short longitude codes |
+|--:|--:|--:|--:|---|--:|--:|--:|---|
+| 0 | 7 | 75 | 10 | -10° to 64° | 8 | 151 | 10 | -10° to 140° |
+| 1 | 10 | 247 | -290 | 29° to 53.6° | 11 | 495 | 50 | -5° to 44.4° |
+| 2 | 14 | 14767 | 6500 | -65° to 82.66° | 15 | 29535 | 12500 | -125° to 170.34° |
+| 3 | 17 | 82143 | 15000 | -15° to 67.142° | 18 | 164287 | 10000 | -10° to 154.286° |
+| 4 | 20 | 297151 | -230000 | 23° to 52.715° | 21 | 594303 | 100000 | -10° to 49.4302° |
+| 5 | 24 | 15554431 | 6500000 | -65° to 90° | 25 | 31108863 | 14000000 | -140° to 171.08862° |
+| 6 | 27 | 88435455 | 15000000 | -15° to 73.435454° | 28 | 176870911 | 30000000 | -30° to 146.87091° |
+| 7 | 30 | 347483647 | -190000000 | 19° to 53.7483646° | 31 | 694967295 | 100000000 | -10° to 59.4967294° |
+
+The offsets are whole degrees: `offA = -startLat * f` and `offB = -startLng * f`, with `(startLat, startLng)` = `(-10, -10)`, `(29, -5)`, `(-65, -125)`, `(-15, -10)`, `(23, -10)`, `(-65, -140)`, `(-15, -30)`, `(19, -10)` for precisions 0 to 7. They're part of the format. They were chosen from city populations and real geometries. Where the short codes span most of the range they take in nearly every populated place. Where they span little of it (precisions 1, 4 and 7) they take in the band from North Africa and the Middle East to central Europe.
 
 - **Encode** `val`, with `max = 90f` or `180f`: `u = val + off`; if `u < 0`, `u += N`; if `u >= N`, `u -= N`. If `u < T`, write `u` in `b` bits; otherwise write `u + T` in `b + 1` bits.
 - **Decode**: read `v` in `b` bits. If `v < T`, `u = v`. Otherwise read one more bit `bit` and set `u = 2v + bit - T`; this is always below `N`, because truncated binary maps the codes one to one onto `0` to `N - 1`, but a decoder may still refuse `u >= N` with `OUT_OF_RANGE` as a guard. Then `val = u - off`; if `val > max`, `val -= N`; if `val < -max`, `val += N`.
-- Latitude comes first, then longitude. Every integer position on the globe has a code.
+- Latitude comes first, then longitude. Every integer position on the globe has exactly one code.
 
 In a wide string, the first position is two sized numbers (section 10): `zig(lat)`, then `zig(lng)`.
 
@@ -195,7 +219,7 @@ In a wide string, the first position is two sized numbers (section 10): `zig(lat
 Read 1 bit:
 
 - `0`: the position is `(lastLat, lastLng)` again, at no cost. This is how a path that starts where the previous one ended is written.
-- `1`: a jump. Read `L - 1` in 5 bits (6 bits in a wide string), then unsigned `a` and `b` in `L` bits each. In a wide string, refuse with `OUT_OF_RANGE` right after reading `L` if `L > 53`. After reading `b`, refuse with `NON_CANONICAL` if neither `a` nor `b` has its top bit (`2^(L-1)`) set. Then `lastLat += unzig(a)` and `lastLng += unzig(b)`, with 32-bit wrapping in an ordinary string and exactly in a wide one.
+- `1`: a jump. Read `L - 1` in 5 bits (6 bits in a wide string), then unsigned `a` and `b` in `L` bits each. In a wide string, refuse with `OUT_OF_RANGE` right after reading `L` if `L > 53`. After reading `b`, refuse with `NON_CANONICAL` if neither `a` nor `b` has its top bit (`2^(L-1)`) set. Then `lastLat += unzig(a)` and `lastLng += unzig(b)`, with 32-bit wrapping in an ordinary string (`lastLat = i32(lastLat + unzig32(a))`) and exactly in a wide one.
 
 ### Extra coordinates of a position
 
@@ -211,10 +235,14 @@ The `n = m - 1` points after `P[0]` come in blocks of up to 16: the block starti
 
 Read bits until a `1` bit, but at most 8 bits:
 
-- If a `1` came after `zeros < 8` zero bits: `target = prev + unzig(zeros)`.
-- If 8 zero bits came: read `target` as an unsigned number in `width` bits. Refuse with `NON_CANONICAL` if `zig(target - prev) < 8`, because the short form could have written it.
+- **Short form**, a `1` after `zeros < 8` zero bits: `target = prev + unzig(zeros)`. Refuse with `OUT_OF_RANGE` if `target < minTarget` or `target > kMax`.
+- **Long form**, 8 zero bits: read `t` as an unsigned number in `width` bits.
+  1. Refuse with `OUT_OF_RANGE` if `t > kMax + 2`.
+  2. `target = t` if `t <= kMax`. The two codes above `kMax` are the negative parameters: `t = kMax + 1` is `target = -1` and `t = kMax + 2` is `target = -2`.
+  3. Refuse with `NON_CANONICAL` if `zig(target - prev) < 8`, because the short form could have written it.
+  4. Refuse with `OUT_OF_RANGE` if `target < minTarget`.
 
-Then refuse with `OUT_OF_RANGE` if `target < minTarget` or `target > kMax`. For latitude and longitude, `width = 5` and `kMax = 24` in an ordinary string, and `width = 6` and `kMax = 52` in a wide one. Extra coordinates always use `width = 6` and `kMax = 52`.
+`prev` is the carried parameter, which is never negative. For latitude and longitude in a paired mode, `width = 5` and `kMax = 24` in an ordinary string, and `width = 6` and `kMax = 52` in a wide one. Split modes always use `width = 5` and `kMax = 24`. Extra coordinates always use `width = 6` and `kMax = 52`. So the long-form codes of -1 and -2 are 25 and 26, or 53 and 54.
 
 ### 8.2 Paired modes: 0 (delta), 1 (d2) and 4 (ema)
 
@@ -226,7 +254,7 @@ Each block starts with `k = param(k1, width, kMax, -2)`, and the carried `k1` be
 
 ### 8.3 Split modes: 2 (slope-fold), 3 (ortho) and 5 (slope-lin)
 
-Split modes only exist in ordinary strings, so here `width = 5` and `kMax = 24`. In a path of `n = m - 1` steps, numbered `idx = 0` to `n - 1`:
+Split modes are the same in ordinary and wide strings: `width = 5`, `kMax = 24`, and 32-bit values (`maxBits = 32`). In a path of `n = m - 1` steps, numbered `idx = 0` to `n - 1`:
 
 - Step 1 (`idx = 0`) is a pair with parameters `(k1, k1)`.
 - The closing corner exists only in mode 3, on a closed path with `m >= 4`, at `idx = n - 1`. It's a pair with `(k2, k2)`, or nothing at all, meaning `(0, 0)`, when this block's `k2 = -1`.
@@ -240,16 +268,18 @@ Which parameters a block reads:
 
 ### 8.4 Rice-T6 values
 
-A value `z` with `0 <= z < 2^maxBits` and parameter `k >= 0` is split into a quotient `q = floor(z / 2^k)` and a field of `k` bits, `z mod 2^k`. `maxBits` is 32 for latitude and longitude in an ordinary string, and 53 in a wide string and for every extra coordinate.
+A value `z` with `0 <= z < 2^maxBits` and parameter `k >= 0` is split into a quotient `q = floor(z / 2^k)` and a field of `k` bits, `z mod 2^k`. `maxBits` is 32 for latitude and longitude in an ordinary string and in every split mode, and 53 in the paired modes of a wide string and for every extra coordinate.
 
 - Writing: if `q < 6`, the class is `c = q`. If `q >= 6`, let `v = q - 2` (at least 4) and `n = bitlen(v) - 1` (at least 2); the class is `c = n + 4` and the extra part is `v - 2^n`, in `n` bits.
 - Reading the class `c` in unary: refuse with `OUT_OF_RANGE` as soon as the run reaches `maxBits + 4 - k` zeros, before reading on. Such a class could only stand for a value of `2^maxBits` or more.
-- Reading the quotient: if `c < 6`, `q = c`. Otherwise `n = c - 4`, read `n` bits as `extra`, and `q = 2^n + extra + 2`. Refuse with `OUT_OF_RANGE` if `q >= 2^(maxBits - k)`, so that `z = q * 2^k + field` is below `2^maxBits`.
+- Reading the quotient: if `c < 6`, `q = c`. Otherwise `n = c - 4`, read `n` bits as `extra`, and `q = 2^n + extra + 2`. Then refuse with `OUT_OF_RANGE` if `q >= 2^(maxBits - k)`, so that `z = q * 2^k + field` is below `2^maxBits`. A class below 6 has no extra part, and its check is made at the same place, where the extra part would be.
 
 The order of the bits:
 
-- A pair `(z1, z2)` with `(k1, k2)`: the class of `z1` in unary, the class of `z2` in unary, the field of `z1` (`k1` bits), the field of `z2` (`k2` bits), the extra part of `z1` if its class is 6 or more, then the extra part of `z2` if its class is 6 or more. The quotient check for `z1` happens right after its extra part is read, before `z2`'s.
-- A single value `z` with `k`: its class in unary, its field, then its extra part if its class is 6 or more.
+- A pair `(z1, z2)` with `(k1, k2)`: the class of `z1` in unary, the class of `z2` in unary, the field of `z1` (`k1` bits), the field of `z2` (`k2` bits), the extra part of `z1` if its class is 6 or more, then the extra part of `z2` if its class is 6 or more. The quotient check for `z1` comes right after its extra part (or, for a class below 6, right after the two fields), before `z2`'s extra part is read.
+- A single value `z` with `k`: its class in unary, its field, then its extra part if its class is 6 or more, then its quotient check.
+
+So with `k = 52` and `maxBits = 53` the only classes are 0 and 1: a fifth zero is refused when it's read, and classes 2, 3 and 4 after the fields.
 
 ---
 
@@ -257,24 +287,28 @@ The order of the bits:
 
 The mode of a geometry is a prefix code:
 
-| Bits | Mode | Name | Kind | In a wide string |
-|---|--:|---|---|---|
-| `00` | 0 | `delta` | paired | yes |
-| `01` | 1 | `d2` | paired | yes |
-| `10` | 2 | `slope-fold` | split | no |
-| `110` | 3 | `ortho` | split | no |
-| `1110` | 4 | `ema` | paired | yes |
-| `1111` | 5 | `slope-lin` | split | no |
+| Bits | Mode | Name | Kind |
+|---|--:|---|---|
+| `00` | 0 | `delta` | paired |
+| `01` | 1 | `d2` | paired |
+| `10` | 2 | `slope-fold` | split |
+| `110` | 3 | `ortho` | split |
+| `1110` | 4 | `ema` | paired |
+| `1111` | 5 | `slope-lin` | split |
 
-In a wide string, modes 2, 3 and 5 refuse with `BAD_MODE` as soon as the mode is read. In an ordinary string, all arithmetic of the modes is 32-bit (section 1). After computing a step `(da, db)`, `lat = i32(lat + da)` and `lng = i32(lng + db)`; a wide string adds exactly.
+Every mode turns the values of a step into the step itself, `(da, db)`: the change of latitude and of longitude from the previous point. The step is then added to the position: `lat = i32(lat + da)` and `lng = i32(lng + db)` in an ordinary string, and exactly in a wide one.
+
+All six modes are valid in ordinary and in wide strings. The paired modes of a wide string work on exact integers (section 9.1). The split modes are 32-bit in every string: their steps are `int32` values and all their arithmetic is what sections 9.2 to 9.4 say, whether the string is wide or not. A wide string only adds the step to the position exactly.
 
 ### 9.1 Paired modes 0, 1 and 4
 
-At the start of each path, `va = vb = 0`. For each step `idx = 0` to `n - 1`, with `ra = unzig32(z1)` and `rb = unzig32(z2)` (`unzig` in a wide string):
+At the start of each path, `va = vb = 0`. For each step `idx = 0` to `n - 1`, in an ordinary string, with `ra = unzig32(z1)` and `rb = unzig32(z2)`:
 
 - Mode 0 (`delta`): `da = ra`, `db = rb`.
 - Mode 1 (`d2`): `da = i32(va + ra)`, `db = i32(vb + rb)`; then `va = da`, `vb = db`.
-- Mode 4 (`ema`): `da = i32(va + ra)`, `db = i32(vb + rb)`; then if `idx = 0`, `va = da` and `vb = db`; otherwise `va = i32(va + da) >> 1` and `vb = i32(vb + db) >> 1`. A wide string uses `floor((va + da) / 2)`.
+- Mode 4 (`ema`): `da = i32(va + ra)`, `db = i32(vb + rb)`; then if `idx = 0`, `va = da` and `vb = db`; otherwise `va = i32(va + da) >> 1` and `vb = i32(vb + db) >> 1`.
+
+In a wide string, `ra = unzig(z1)`, `rb = unzig(z2)`, nothing wraps, and mode 4 updates with `va = floor((va + da) / 2)` and `vb = floor((vb + db) / 2)`. That's a floor, also for negative sums: `floor(-3 / 2) = -2`.
 
 ### 9.2 Division without division: `divSlope(a, b)`, for modes 2, 3 and 5
 
@@ -290,6 +324,8 @@ For signed 32-bit `a` and `b`:
 - Let `ad = |b|`. If `ad < 512`: `q = mul32(a, INV[ad]) >> 12`, and return `i32(-q)` if `b < 0`, else `q`.
 - Otherwise return `div32(i32(a << 12), b)`.
 
+`|b|` is exact (section 1): for `b = -2^31` it's `2^31`, which isn't below 512.
+
 ### 9.3 Modes 2 (slope-fold) and 5 (slope-lin)
 
 At the start of each path: `sw = -1`, `s = 0`, `g = 0`, `pM = 0`.
@@ -302,27 +338,38 @@ At the start of each path: `sw = -1`, `s = 0`, `g = 0`, `pM = 0`.
   - `pM = dM`; `g = dM >> 31` if `dM != 0` (−1 for negative), else 0.
 - Each later step, coded with `(k1, k2)` (or `z1` alone and `z2 = 0` when `k2 = -1`):
   - The major step `dM`:
-    - Mode 2: `u = unfold7(z1)`, where `unfold7(z) = i32(~(z >>> 3))` if `z & 7 = 7`, else `i32(z - (z >>> 3))`. Then `dM = i32((u ^ g) - g)`. The writer's `fold7(u)` is `u + floor(u / 7)` for `u >= 0` and `(-u - 1) * 8 + 7` for `u < 0`; it can't fold `u < -2^29`, so a writer that meets one uses another mode.
+    - Mode 2: `u = unfold7(z1)`, where `unfold7(z) = i32(~(z >>> 3))` if `z & 7 = 7`, else `i32(z - (z >>> 3))`. Then `dM = i32((u ^ g) - g)`.
     - Mode 5: `dM = i32(pM + unzig32(z1))`.
   - The minor step: `err = unzig32(z2)` and `dm = i32((i32(mul32(dM, s) + 2048) >> 12) + err)`.
   - `da = sw ? dm : dM`, `db = sw ? dM : dm`.
-  - Update: `pM = dM`. If `|dm| > |dM|`: `sw = ~sw`, `s = divSlope(dM, dm)`, `pM = dm`. Otherwise, if `err != 0` and `dM != 0`: `ds = divSlope(err, dM)`; if `|dM| < 4`, `ds = ds >> 1`; `s = i32(s + ds)`. Finally, if `pM != 0`, `g = pM >> 31`.
+  - Update: `pM = dM`. If `|dm| > |dM|`: `sw = ~sw`, `s = divSlope(dM, dm)`, `pM = dm`. Otherwise, if `err != 0` and `dM != 0`: `ds = divSlope(err, dM)`; if `|dM| < 4`, `ds = ds >> 1` (an arithmetic shift: -2731 becomes -1366); `s = i32(s + ds)`. Finally, if `pM != 0`, `g = pM >> 31`.
+
+**The fold**, for a writer: with `u = i32((dM ^ g) - g)`, the major step made positive when it keeps its direction,
+
+- `fold7(u) = u + floor(u / 7)` for `u >= 0`;
+- `fold7(u) = (-u - 1) * 8 + 7` for `-2^29 <= u < 0`;
+- `fold7(u) = fold7(u + 2^32)` for `u < -2^29`, that is `u' + floor(u' / 7)` with `u' = u + 2^32`.
+
+Every `int32` has exactly one fold, every fold is below `2^32`, and `unfold7` of it is `u` again: a step back of more than `2^29` units is written as the large positive step that wraps to it.
 
 ### 9.4 Mode 3 (ortho): right-angle buildings in integers
 
-A 17-entry table of `4096 * cos²(θ)` for `θ = 0°, 5.625°, ..., 90°`:
+A 17-entry table. Its values are the ones printed here; they're close to `4096 * cos²(θ)` at 16 equal steps from 0° to 90° but aren't that formula rounded, so copy them:
 
 ```
 COS2_17 = [4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048,
            1658, 1270, 913, 601, 345, 156, 39, 16]
 ```
 
-At the start of each path, with `(lat0, lng0) = P[0]`:
+At the start of each path, with `(lat0, lng0) = P[0]`, the scale `c2` between a unit of longitude and a unit of latitude, squared, times 4096:
 
-- `u = min(256, floor(|lat0| * 256 / (90 * 10^p)))`, `i = u >> 4`, `rem = u & 15`.
-  Compute `u` without 32-bit truncation. At precision 0, `|lat0| * 256 / 90` reaches 2^31 when `|lat0| >= 754,974,720`, which the first point of a later path can reach in an ordinary string; there `u` is 256.
-- `c2 = 16` if `i >= 16`, else `(COS2_17[i] * (16 - rem) + COS2_17[i + 1] * rem + 8) >> 4`; and `c2s = c2 >> 4`.
+- If `|lat0| > 90 * 10^p`, the path doesn't start on the globe and its coordinates are taken as planar: `c2 = 4096`.
+- Otherwise `u = floor(|lat0| * 256 / (90 * 10^p))`, from 0 to 256, `i = u >> 4`, `rem = u & 15`, and `c2 = 16` if `i = 16`, else `(COS2_17[i] * (16 - rem) + COS2_17[i + 1] * rem + 8) >> 4`.
+- `u` is an exact integer quotient. `|lat0| * 256` passes 32 bits (and in a wide string reaches `2^58`), so use 64-bit integers. In doubles, `floor(|lat0| / (90 * 10^p / 256))` is exact: the divisor is exact, and the quotient is never within a rounding error of the next integer.
+- `c2s = c2 >> 4`.
 - `swU = 0`, `sU = 0`, `swV = 0`, `sV = 0`, `maxL1 = 0`, `nextV = 1`, `da1 = 0`, `db1 = 0`.
+
+`lat0` is the first point of the path, not of the string, and in a wide string it's the exact integer.
 
 `setFrame(ua, ub)`, for signed 32-bit `ua` and `ub`:
 
@@ -333,15 +380,15 @@ At the start of each path, with `(lat0, lng0) = P[0]`:
 
 For each step `idx = 0` to `n - 1`:
 
-- **Step 1** (`idx = 0`), coded with `(k1, k1)`: `da = unzig32(z1)`, `db = unzig32(z2)`, then `da1 = da`, `db1 = db`, `setFrame(da, db)`, `maxL1 = |da| + |db|`, `nextV = 1`.
+- **Step 1** (`idx = 0`), coded with `(k1, k1)`: `da = unzig32(z1)`, `db = unzig32(z2)`, then `da1 = da`, `db1 = db`, `setFrame(da, db)`, `maxL1 = |da| + |db|` (exact, up to `2^32`), `nextV = 1`.
 - **Closing corner** (closed path, `m >= 4`, `idx = n - 1`), coded with `(k2, k2)` or `(0, 0)` when `k2 = -1`: `ea = unzig32(z1)`, `eb = unzig32(z2)`, and the prediction `(pda, pdb)`:
   - If `m = 4`, the corner closes a parallelogram: `pda = i32(-da1)`, `pdb = i32(-db1)`.
   - If `m >= 5`, project what's left to close onto the predicted axis:
     - `sw = nextV ? swV : swU`, `s = nextV ? sV : sU`.
     - `pA = sw ? (s >> 4) : 256`, `pB = sw ? 256 : (s >> 4)`.
     - `wB = (c2s * pB + 128) >> 8`, `denom = pA * pA + wB * pB` (at least 256).
-    - `remA = i32(lat0 - lat)`, `remB = i32(lng0 - lng)`, from the current position.
-    - With exact integers (`|num * pA|` is at most 2^48, so 53-bit floating point is exact too): `num = remA * pA + remB * wB`, `pda = i32(trunc(num * pA / denom))`, `pdb = i32(trunc(num * pB / denom))`.
+    - `remA = i32(lat0 - lat)`, `remB = i32(lng0 - lng)`, from the current position: the exact differences, wrapped to 32 bits. In an ordinary string they can pass 32 bits before the wrap, and in a wide string too.
+    - With exact integers (`|num * pA|` is at most `2^48`): `num = remA * pA + remB * wB`, `pda = i32(trunc(num * pA / denom))`, `pdb = i32(trunc(num * pB / denom))`. `trunc` rounds toward zero.
   - `da = i32(pda + ea)`, `db = i32(pdb + eb)`.
 - **Every other step**, coded with `(k1, k2)` (or `z1` alone and `z2 = 0` when `k2 = -1`):
   - `sw = nextV ? swV : swU`, `s = nextV ? sV : sU`.
@@ -356,13 +403,23 @@ Everything in mode 3 is integer arithmetic. There's no floating point and no tri
 
 ## 10. Wide strings
 
-A writer sets `wide = 1` when the precision is above 7, when any latitude or longitude integer is outside the 32-bit range, or when the first position is outside `[-90f, 90f] × [-180f, 180f]`. In a wide string:
+A string is wide exactly when it has to be. A writer sets `wide = 1` if and only if at least one of these holds:
 
-- Coordinates are exact integers. After each point's latitude and longitude are known, refuse with `OUT_OF_RANGE` if either is outside `[-2^50, 2^50]`. For a block point that's right after its pair; for a position (section 7), after its extra coordinates.
-- Only modes 0, 1 and 4 are allowed (section 9).
+- the precision is above 7;
+- some latitude or longitude integer is outside `[-2^31, 2^31 - 1]`;
+- the first position of the string is off the globe, outside `[-90f, 90f] × [-180f, 180f]`, so it has no code in section 7.
+
+A decoder refuses a wide string that none of these holds for (section 13). `-2^31` is an ordinary integer and `2^31` isn't.
+
+In a wide string:
+
+- Latitudes and longitudes are exact integers. After each point's latitude and longitude are known, refuse with `OUT_OF_RANGE` if either is outside `[-2^50, 2^50]`. For a block point that's right after its values are read; for a position (section 7), after its extra coordinates.
 - The first position is two sized numbers. A **sized number** is a 6-bit length `len`, then `len` bits as an unsigned `z`. Refuse with `OUT_OF_RANGE` if `len > 53`, right after reading `len`, and with `NON_CANONICAL` if `len > 0` and `z < 2^(len - 1)`.
 - Jumps use a 6-bit width (section 7).
-- Rice parameters use `width = 6` and `kMax = 52`, and Rice-T6 values `maxBits = 53`.
+- Paired modes use `width = 6`, `kMax = 52` and `maxBits = 53`, with exact arithmetic (section 9.1).
+- Split modes are unchanged (sections 8.3 and 9): `width = 5`, `kMax = 24`, `maxBits = 32`, 32-bit steps. Only the sum is different: `lat = lat + da`, `lng = lng + db`, exact.
+
+What a writer can use follows from that. A split mode can write a path only if every one of its steps fits 32 bits. Mode 1 or 4 can write a path only if every value it gives is below `2^53`. Mode 0 always can: a step between two coordinates within `[-2^50, 2^50]` has a zigzag value of at most `2^52`.
 
 ---
 
@@ -374,26 +431,57 @@ With `hasZ = 1`, and optionally `hasM = 1`, every position has 3 or 4 values. Ea
 - **In a block**, after the block's `cnt` points (for every block of every mode, including all-zero blocks), for each extra coordinate in order, `Z` then `M`:
   - `ke = param(ke[d], 6, 52, -1)`, and the carried `ke[d]` becomes `max(0, ke)`.
   - For each of the `cnt` points: `z = 0` if `ke = -1` (nothing read), else a single Rice-T6 value with `ke` and `maxBits = 53`.
-  - `rv = unzig(z)`; `dv = pred_d ? ve[d] + rv : rv`; `ve[d] = dv`; `lastExtra[d] += dv`, refusing with `OUT_OF_RANGE` if `|lastExtra[d]| > 2^50`. `ve[d]` starts at 0 in each path.
+  - `rv = unzig(z)`; `dv = pred_d ? ve[d] + rv : rv`; `ve[d] = dv`; `lastExtra[d] += dv`, refusing with `OUT_OF_RANGE` if `|lastExtra[d]| > 2^50`.
+- `ve[d]` starts at 0 in each path. `lastExtra[d]` and `ke[d]` are carried through the whole string (section 4).
 - The decoded value is `lastExtra[d] / 10^p_d` (section 17).
+
+`hasZ` and `hasM` say how many values every position of the string has. A string without a position can't have them, and a predictor bit must be 0 when the string has no step to predict (section 13).
 
 ---
 
-## 12. Optional checksum (CRC-32C)
+## 12. The check (CRC-32C, short or full)
 
-With `checksum = 1`, the last 6 characters hold CRC-32C (Castagnoli: reflected polynomial `0x82F63B78`, initial value `0xFFFFFFFF`, final XOR `0xFFFFFFFF`; `"123456789"` gives `0xE3069283`) of the ASCII bytes of every character before them. They're the 32 CRC bits, most significant first, then 4 zero bits.
+A string can end in a check of its own characters. Both kinds use CRC-32C (Castagnoli: reflected polynomial `0x82F63B78`, initial value `0xFFFFFFFF`, final XOR `0xFFFFFFFF`; `"123456789"` gives `0xE3069283`) of the ASCII bytes of every character before the check.
 
-Right after the header (section 3):
+- **Full** (`check = 10`): the last 6 characters hold the 32 CRC bits, most significant first, then 4 zero bits.
+- **Short** (`check = 01`): the last 2 characters hold the 12 most significant bits of the CRC.
 
-1. Refuse with `TRUNCATED` if the string has fewer than 9 characters (at least 3 for the header and body, and 6 for the checksum).
-2. Refuse with `CHECKSUM` if the CRC doesn't match or any of the 4 trailing bits is 1.
-3. Decode the rest as a string that ends before the checksum. Reading into the checksum characters is reading past the end (`TRUNCATED`), and section 13 applies to the bits before them.
+When the header says a check follows (section 3, step 2):
+
+1. Refuse with `TRUNCATED` if the string has fewer than 9 characters for the full check, or fewer than 5 for the short one (3 for the header, the rest for the check).
+2. Refuse with `CHECKSUM` if the bits don't match the CRC, or, for the full check, if any of the 4 trailing bits is 1.
+3. Decode the rest as a string that ends before the check. Reading into the check characters is reading past the end (`TRUNCATED`), and section 13 applies to the bits before them.
+
+**What they catch.** A change to one character changes 8 bits of what the CRC covers, and the full check sees every change of up to 32 bits in a row there, so it catches every single wrong character, and every run of up to 4 wrong characters before the check. Beyond that it misses about 1 change in `2^32`. The short check keeps 12 of the 32 bits and so has no such guarantee: it misses about 1 change in 4,096, whatever the change is.
+
+**Requiring a check.** The bits that say a check follows are in the header, and the check can't protect them from turning into a header without one: swap the first two characters of a checked string and the result starts with a short header. A decoder should let its caller say that a string must carry a check (in JavaScript, `decode(str, { checksum: true })`), and then refuse a string that has none with `CHECKSUM`, at the points section 3 gives. Either kind of check satisfies the requirement.
+
+Measured on 655 strings of every type, with 200 random edits of each of seven kinds per string: a character replaced, dropped or added, two neighbours swapped, two characters replaced, a piece cut out, a cut at the end.
+
+| | damaged strings | still decode | and still decode when a check is required |
+|---|--:|--:|--:|
+| no check | 916,906 | 285,024 (31.09%) | |
+| short check | 925,333 | 174 (0.0188%) | 28 |
+| full check | 922,534 | 446 (0.0483%) | 0 |
+
+Every one of the 446, and 146 of the 174, was a string whose damage had removed the check, most often by swapping two of its first characters. The other 28 passed the short check by chance.
+
+The check is for accidents: a truncated paste, a mangled URL. It isn't a signature (section 22).
 
 ---
 
 ## 13. End of string
 
-After the geometry, fewer than 6 bits may remain before the end of the string (or before the checksum), and all of them must be 0. Refuse with `TRAILING_DATA` if 6 or more bits remain or any remaining bit is 1.
+After the geometry, a decoder makes these checks, in this order. Each one refuses a string that spells its structure in a second way:
+
+1. `wide = 1` and the string didn't need it (section 10): the precision is 7 or less, the first position (if any) is on the globe, and every latitude and longitude integer is within `[-2^31, 2^31 - 1]`. Refuse with `NON_CANONICAL`.
+2. `openRings = 1` and no ring of the string was open (section 6). Refuse with `NON_CANONICAL`.
+3. `hasZ = 1` and the string has no position. Refuse with `NON_CANONICAL`.
+4. `zPred = 1` or `mPred = 1` and no path of the string has a step. Refuse with `NON_CANONICAL`.
+
+Then fewer than 6 bits may remain before the end of the string (or before the check), and all of them must be 0. Refuse with `TRAILING_DATA` if 6 or more bits remain or any remaining bit is 1.
+
+A string that ends before its geometry does is `TRUNCATED`, and never reaches these checks.
 
 ---
 
@@ -403,102 +491,195 @@ A conforming decoder refuses a string with the code of the first rule it breaks,
 
 | Code | Refused when |
 |---|---|
-| `TRUNCATED` | The string is empty, a read goes past the end (or into the checksum), or a checksummed string has fewer than 9 characters. |
+| `TRUNCATED` | The string is empty, a read goes past the end (or into the check), an extended header has fewer than 3 characters, a string with a check is too short to hold it, or a count is larger than the rest of the string can hold (the bounds rule, section 15). |
 | `BAD_CHARACTER` | Any character is outside the base64url alphabet. Checked before anything else. |
-| `UNSUPPORTED_VERSION` | A header reserved for a later version: `1111`, `110101` to `110111`, extended type 7, collection member type 7, or the reserved option bit. |
-| `BAD_HEADER` | `hasM` without `hasZ`, or a precision above 7 without `wide`. |
-| `NON_CANONICAL` | A longer form where the format requires the shortest: the extended header for a short one, a ring count of 1 written as a count, a Rice parameter in the long form when the short one fits, a jump where neither value has its top bit set, a sized number with a leading zero bit, or a sparse block with an empty mask. |
-| `CHECKSUM` | The CRC-32C doesn't match, or its 4 padding bits aren't 0. |
-| `BAD_MODE` | Mode 2, 3 or 5 in a wide string. |
-| `COUNT_TOO_LARGE` | A count with more than 23 leading zeros, or one that breaks the bounds rule (section 15). |
-| `OUT_OF_RANGE` | A Rice parameter outside its range, a Rice-T6 class or value too large for `maxBits`, a sparse value that overflows, a wide jump width or sized-number length above 53, a wide coordinate or any extra coordinate outside `[-2^50, 2^50]`, or (as a guard) a first position outside the globe. |
+| `UNSUPPORTED_VERSION` | Something reserved for a later version: the headers `1111` and `110101` to `110111`, extended type 7, collection member type 7, the `check` field `11`, or `hasM` without `hasZ`. |
+| `BAD_HEADER` | A precision above 7 without `wide`. |
+| `NON_CANONICAL` | A second spelling of something that has one. A longer form where the format requires the shortest: the extended header for a short one, a ring count of 1 written as a count, a Rice parameter in the long form when the short one reaches it, a jump where neither value has its top bit set, a sized number with a leading zero bit, a sparse block with an empty mask. Or an option the string doesn't use: `openRings` without an open ring, `wide` without a coordinate that needs it, `hasZ` without a position, a predictor bit or a mode without a step. Or an open path that ends on its first point. |
+| `CHECKSUM` | The check doesn't match, the full check's 4 padding bits aren't 0, or the caller required a check and the string has none. |
+| `COUNT_TOO_LARGE` | A count with more than 23 leading zeros: more than the format can count. |
+| `OUT_OF_RANGE` | A Rice parameter outside its range, a long-form parameter code above `kMax + 2`, a Rice-T6 class or value too large for `maxBits`, a sparse value that overflows, a wide jump width or sized-number length above 53, a wide coordinate or any extra coordinate outside `[-2^50, 2^50]`, or (as a guard) a first position outside the globe. |
 | `EMPTY_CLOSED_PATH` | A closed path with no points. |
 | `TOO_DEEP` | A collection at depth 32, that is, more than 32 nested collections. |
 | `TRAILING_DATA` | 6 or more bits left after the geometry, or a 1 bit in the padding. |
-| `WRONG_TYPE` | A line was asked for (section 18) and the header's type isn't LineString. Checked right after the header, before the checksum. |
+| `WRONG_TYPE` | A line was asked for (section 18) and the header's type isn't LineString. Checked after the header's own checks and after the check is verified. |
+| `LIMIT_EXCEEDED` | The string is valid or not, but it's longer, or its geometry larger, than this decoder takes. See below. |
 
 Where this document lists two checks at the same point, the first one listed comes first. The code depends only on the string: a decoder that keeps state between calls must give the same code whatever it decoded before.
 
-`vectors/invalid.json` has 1,775 refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. `src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000` decodes 1,000,000 random, mutated and cut strings in random order through `decode` and `decodeLine`, with valid long and short strings decoded in between; some are valid strings cut where a Rice-T6 value starts and then ended inside a class that's too large. It also builds 40,000 strings field by field (a header, a first position, a Rice parameter anywhere in its range, then runs of zeros around each class limit) and cuts each one at every length, 1,032,847 strings in all. The two JavaScript decoders gave the same geometry or the same code on every one of them, and on 4,991,630 more strings of the same kinds from a separate generator, and their refusals other than `TRUNCATED`, `TRAILING_DATA` and `COUNT_TOO_LARGE` kept the same code with characters appended.
+Every cut of a valid string without a check is `TRUNCATED`: a count that the cut left too large for what remains is the same accident as a field that runs off the end, and gets the same code.
 
-Earlier versions of these checks had no strings where a class is too large inside the string and the string ends soon after. On those, the fast JavaScript decoder said `TRUNCATED` where this section gives `OUT_OF_RANGE` (58,294 of the 4,991,630 strings), and so did `reimpl/` (1,319 of 171,771 strings built field by field). A Java port's differential test and two audits of this document found them.
+**A decoder's own limits.** A decoder may refuse input longer than it's willing to read, or stop when its output passes a size it's willing to build, and should say so in its documentation. It reports `LIMIT_EXCEEDED`, the one code that isn't a property of the string: another decoder may accept the same string. A length limit is checked before anything else, so a string over it gets `LIMIT_EXCEEDED` whatever it holds. The JavaScript fast decoder takes strings of up to `2^28` characters. Callers that decode untrusted input should set their own, much lower, limit (section 22).
+
+**Encoders** don't use these codes. What an encoder refuses is in section 16.2.
+
+`vectors/invalid.json` holds refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. `src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000` decodes 1,000,000 random, mutated and cut strings in random order through `decode` and `decodeLine`, with valid long and short strings decoded in between, and builds 40,000 more field by field (a header, a first position, a Rice parameter anywhere in its range, then runs of zeros around each class limit), each cut at every length. The two JavaScript decoders give the same geometry or the same code on every one, and refusals other than `TRUNCATED` and `TRAILING_DATA` keep their code with characters appended.
 
 ---
 
-## 15. The bounds rule
+## 15. The bounds rule and allocation
 
-Every count is checked against `bitsLeft`, the number of bits left after the count itself, up to the end of the string or the start of the checksum, before anything is allocated:
+Every count is checked against `bitsLeft`, the number of bits left after the count itself, up to the end of the string or the start of the check, padding included:
 
-- **Point count** `m > 0` of a path: in split modes (2, 3, 5), refuse with `COUNT_TOO_LARGE` if `m - 1 > bitsLeft`, since every point after the first takes at least one bit. In paired modes (0, 1, 4), refuse if `m - 1 > 4 * bitsLeft`, since an all-zero block (`k = -2`) holds 16 points in no fewer than 4 bits.
-- **Container counts** (lines of a MultiLineString, polygons of a MultiPolygon, rings of a Polygon, members of a GeometryCollection): refuse with `COUNT_TOO_LARGE` if `n * 4 > bitsLeft`, since every part takes at least 4 bits. For a ring count, this comes before the `NON_CANONICAL` check for `n = 1`.
+- **Point count** `m > 0` of a path: in split modes (2, 3, 5), refuse with `TRUNCATED` if `m - 1 > bitsLeft`, since every point after the first takes at least one bit. In paired modes (0, 1, 4), refuse if `m - 1 > 4 * bitsLeft`, since an all-zero block (`k = -2`) holds 16 points in no fewer than 4 bits.
+- **Container counts** (lines of a MultiLineString, polygons of a MultiPolygon, rings of a Polygon, members of a GeometryCollection): refuse with `TRUNCATED` if `n * 4 > bitsLeft`, since every part takes at least 4 bits. For a ring count, this comes before the `NON_CANONICAL` check for `n = 1`.
+
+A count that passes is read on, even if what follows is too short for it; the string is then refused by whatever rule it breaks first. So the rule is checked where the count is, with these exact comparisons, and not left to the reads that follow.
 
 Geotini has no run-length codes, no back-references and no dictionary, so a decoder's output and its running time are both linear in the length of the string: at most 24 points per character in any mode.
 
+**Allocation.** The bounds rule limits what a valid string can hold, not what a decoder may reserve before it reads the elements. A string can pass the rule at every level at once and be refused right after its counts: up to 32 collections, a MultiPolygon, a polygon's rings and a path can all hold counts near their limits before any member is read. A decoder must not reserve memory for all of them up front. It may size at most `min(n, 1,024)` parts for a collection or a polygon's rings; `min(n, 1,024)` parts, or all `n` if `n * 32 <= bitsLeft`, for a MultiLineString or MultiPolygon; and `min(m + 1, 65,536)` positions, or all of them if `2m <= bitsLeft`, for a path. It then grows the output as elements are decoded. A decoder may be stricter. This keeps what a refused string can cost below a fixed amount plus a small multiple of its length, at any depth.
+
 ---
 
-## 16. Encoders
+## 16. Encoders and canonical form
 
-### What every encoder must do
+### 16.1 What every encoder must do
+
+These aren't choices. A decoder refuses a string that does otherwise.
 
 - Round with Google's rule, half away from zero (section 17).
-- Mark a path closed if and only if it isn't a MultiPoint, it has more than one position, and its first and last positions are equal in every coordinate after rounding. The last position is then left out of the coded points.
-- Set `openRings = 1` if and only if at least one ring in the string isn't closed.
+- Give every position of the string the same number of values, 2, 3 or 4, and set `hasZ` and `hasM` from that number. A string without a position has neither.
+- Mark a path closed if and only if it isn't a MultiPoint's, it has more than one position, and its first and last positions are equal in every coordinate after rounding. The last position is then left out of the coded points.
+- Set `openRings = 1` if and only if at least one ring in the string isn't closed. An empty ring isn't closed.
 - Set `wide = 1` if and only if section 10 requires it.
-- Use the short header whenever there are no options and the precision is 5, 6 or 7, and every other shortest form that section 14 requires.
-- Give every position of a geometry the same number of values, 2, 3 or 4, and refuse input that mixes them.
+- Use the short header whenever there are no options and the precision is 5, 6 or 7, and every other shortest form that section 14 lists under `NON_CANONICAL`.
+- Write mode 0 for a geometry none of whose paths has a step, and predictor bit 0 for `Z` and `M` in a string none of whose paths has a step.
+- Write a line the same way whichever function it came through: the points of a line and the LineString with those positions are the same geometry and get the same string.
 
-### Which strings are normative
+### 16.2 What every encoder must refuse
 
-Any string that follows sections 2 to 15 decodes the same everywhere. But an encoder also has choices: the mode, each block's Rice parameters, and each extra coordinate's predictor. Geotini makes those choices normative too, so the same input and options give the same string in every implementation. That matters for a format that ends up in URLs, share links and cache keys.
+- A coordinate that isn't a finite number, or whose rounded integer is outside `[-2^50, 2^50]`. This holds for latitude, longitude, `Z` and `M`, at any precision.
+- A position with fewer than 2 or more than 4 values, and a string whose positions don't all have the same number of values.
+- A precision, `zPrecision` or `mPrecision` that isn't an integer from 0 to 15.
+- More than 32 nested collections.
+- A path with more than 134,217,719 coded points, or a container with more parts than that.
+- Anything that isn't one of the seven geometry types. Whether an encoder unwraps a GeoJSON Feature to its geometry is up to its API; the JavaScript one does.
 
-There are three normative encoders, chosen with the `favor` option: the default, `favor: "size"` and `favor: "speed"`. Each has two entry points with slightly different choices for the same line: a GeoJSON geometry (`encode`), and a list of `[lat, lng]` points written as a LineString (`encodeLine`). For example, `encodeLine` uses its short-line path for up to 18 points and `encode` for up to 17, so on 32 of 102,954 real lines the two give different, equally valid strings.
+These are errors of the caller's input, reported the way the language reports them. They have no codes in this format.
 
-The algorithm is defined by the default codec of the JavaScript implementation, `src/js/src/geotini.js`, and `vectors/encode.json` holds 1,753 strings that every implementation must reproduce exactly. The outline below is a map of that code, not a replacement for it. Where they differ, the code wins and the outline has a bug.
+### 16.3 Coding choices
 
-The reference encoder in `src/js/src/reference.js` isn't normative. It tries every mode and Rice parameter, so it sometimes writes a shorter string than the default encoder.
+Three things about a string are left to its encoder, and every choice gives a valid string that decodes to the same geometry:
 
-### Outline of the normative encoders
+- the mode of each geometry that has a step (section 9);
+- the Rice parameters of each block (section 8), among those the block's values allow;
+- the predictor bit of each extra coordinate, in a string that has a step.
 
-All arithmetic is IEEE-754 double or 32-bit integer arithmetic, as in JavaScript. A few estimates use doubles (the `orthoHope` angle test, average-based Rice parameter guesses, the sampling positions and the 0.94 and `1 - threshold` comparisons), and a port must reproduce them with doubles, not exact or higher-precision arithmetic.
+Nothing else is. A valid string is its geometry, its header options (the precisions and the kind of check) and these choices: written again from the three, bit for bit the same string comes out. `vectors/decode.json` and the property tests of the JavaScript package check that on every valid string they have, including about 1,090,000 found by damaging valid strings 4,000,000 times.
 
-1. **Entry.** Precisions 8 to 15, wide coordinates, Z and M, and inputs the fast paths can't take go to the general exact encoder (step 6). Otherwise:
-   - A Point at precision 5 to 7 is its header, the presence bit and the anchor; there's no choice to make.
-   - Without a checksum and with `favor` other than `"size"`, at precision 5 to 7: a LineString or a Polygon with one closed ring, of at most 17 coded points, takes the short path (step 3). `encode` only tries it for a LineString of at most 17 positions, `encodeLine` for at most 18, so a closed line of 18 positions takes it only through `encodeLine`.
-   - `encodeLine` with more than 64 positions under the same conditions takes the streaming path (step 4).
-   - Everything else takes the geometry path (step 5).
-2. **Parameters.** Every block chooses its Rice parameters by estimated cost. The default and `"speed"` estimate the bits for the parameter from the block's average bit length and the next one up (`"speed"` stops there; the default also tries a parameter from the mean value when values are large, and the sparse escape when the block is mostly zero). `"size"` counts the exact cost of every parameter from 0 to 24. Ties keep the smaller parameter.
-3. **Short path.** It computes the delta and second-difference costs in one pass, and picks ortho for closed rings that look rectangular, or a slope mode when its estimate beats the paired mode by at least 8% (ortho: 5%).
-4. **Streaming path.** It samples 4 to 10 windows of 16 steps spread over the line, picks a mode from their estimated costs (ema must win by 1.5%, the slope modes by 8%), and writes the whole line in one pass.
-5. **Geometry path.** It picks one mode per geometry from a sample of up to 160 steps (all of them with `"size"`), trying ortho only when the geometry has a closed ring that `orthoHope` accepts, and the slope modes only when a cheap estimate (`slopeHope`) suggests they can win. `"speed"` tries only delta and d2. If slope-fold meets a value it can't fold, the whole geometry is written again with `"speed"`.
-6. **General exact encoder.** For wide strings and Z/M, it tries modes 0, 1 and 4 with exact costs for every Rice parameter, and keeps the cheapest (the first on a tie). Each extra coordinate uses the second-difference predictor if that makes the sum of its residuals' bit lengths smaller.
+### 16.4 The canonical encoder
+
+The canonical encoder makes the coding choices with the rules below. It's normative: for the same geometry, precisions and kind of check, every implementation of it writes the same string, and `vectors/encode.json` holds strings it must reproduce exactly. It uses integers only. In the JavaScript package it's `favor: "size"`.
+
+It's a greedy encoder: it takes the cheapest mode for each geometry in turn and the cheapest parameter for each block in turn, without looking ahead. Its string isn't always the shortest there is. A string that pays more for one block's parameter to pay less in the blocks after it can be shorter.
+
+**Costs**, in bits:
+
+- A parameter `k` after the carried `prev`: `pbits(k, prev, far) = zig(k - prev) + 1` if `zig(k - prev) < 8`, else `far`, where `far = 8 + width` (13, or 14 for the paired modes of a wide string and for extra coordinates).
+- A Rice-T6 value `z` with parameter `k`: with `q = floor(z / 2^k)`, `rbits(z, k) = q + 1 + k` if `q < 6`, else `2 * (bitlen(q - 2) - 1) + 5 + k`.
+- A mode: 2, 2, 2, 3, 4 and 4 bits for modes 0 to 5.
+
+**The parameter of a block** is the candidate with the lowest cost, and the smallest candidate among those with the lowest cost. The candidates and their costs depend on what the parameter codes:
+
+- A paired block (modes 0, 1 and 4), whose values are the `z1` and `z2` of its `cnt` points, with `prev = k1`:
+  - if every value is 0: `k = -2`, which costs `pbits(-2, prev, far)`;
+  - otherwise `k = -1`, the sparse block, which costs `pbits(-1, prev, far) + cnt`, plus, for each point that isn't `(0, 0)`, `rbits(z1, 0) + rbits(z2', 0)` with `z2' = z2 - 1` if `z1 = 0` and `z2` otherwise;
+  - and in both cases every `k` from 0 to `kMax`, which costs `pbits(k, prev, far)` plus `rbits(z, k)` for each of the `2 * cnt` values.
+- `k1` of a split block, whose values are the `z1` and `z2` of step 1 (if the block has it) and the `z1` of every other step that isn't a closing corner, with `prev = k1`: every `k` from 0 to 24, which costs `pbits(k, prev, 13)` plus `rbits(z, k)` for each value.
+- `k2` of a split block, whose values are the `z2` of every step that's neither step 1 nor a closing corner, and both values of the closing corner, with `prev = k2`: `k = -1` if every value is 0, which costs `pbits(-1, prev, 13)`; and every `k` from 0 to 24, as for `k1`.
+- `ke` of an extra coordinate's block, whose values are its `cnt` values, with `prev = ke[d]`: `k = -1` if every value is 0, which costs `pbits(-1, prev, 14)`; and every `k` from 0 to 52, which costs `pbits(k, prev, 14)` plus `rbits(z, k)` for each value.
+
+A parameter a block doesn't read (section 8.3) isn't chosen and costs nothing. After each block the carried parameters change as in decoding: `k1` and `k2` become `max(0, k)` of what was written.
+
+**The predictor bit of an extra coordinate** `d` is chosen once, before anything is written, over every path of the string in order. For each path, with `pv = 0` at its start, and for each of its steps, with `dv` the change of the coordinate's integer from the previous coded point:
+
+```
+c0 += bitlen(zig(dv))
+z   = zig(dv - pv)
+c1 += bitlen(z)
+pv  = dv
+```
+
+`pred_d = 1` if `c1 < c0` and every `z` was below `2^53`; otherwise 0. A string without a step gets 0.
+
+**The mode of a geometry** is chosen when the geometry is reached, with the `k1` and `k2` carried from what was written before it:
+
+- If none of its paths has a step, the mode is 0.
+- Otherwise, for each mode from 0 to 5 that can write every path of the geometry (section 10: in a wide string, a split mode needs every step within 32 bits, and modes 1 and 4 need every value below `2^53`), compute its cost: the bits of the mode, plus, going through the paths in order and through each path's blocks in order, the cost of each block's parameters chosen as above and carried from block to block and from path to path. Closed bits, counts, positions and extra coordinates aren't counted; they cost the same in every mode.
+- The mode is the one with the lowest cost, and the lowest-numbered among those.
+
+The values a mode writes for a path are the ones its decoding rule (section 9) turns back into the path's steps: for each step, run the predictor exactly as a decoder would, and write the difference it leaves.
+
+Then the string is written: the header, the body with these choices, and the check if one was asked for.
+
+### 16.5 Canonical form
+
+A string is **canonical** when it's what the canonical encoder writes for the geometry it decodes to, at the string's own `precision`, `zPrecision` and `mPrecision` and with its own kind of check. To test a string or to make it canonical: decode it, encode the result with the canonical encoder at those settings, and compare. In JavaScript that's `canonical(str)`, and a string is canonical when `canonical(str) === str`.
+
+- Every valid string has exactly one canonical string, and the canonical string of a canonical string is itself.
+- Two canonical strings with the same precisions and kind of check are equal if and only if they decode to the same geometry: the same types, the same structure and the same integers.
+- A valid string that isn't canonical is still valid. Decoders accept it and must not refuse it for that.
+
+Use the canonical string wherever the string itself stands for the geometry: a cache key, an allow-list, a set that removes duplicates, a signature over the text. Any other valid string has other spellings, through its coding choices, that decode the same.
+
+### 16.6 Other encoders
+
+An encoder that makes other coding choices is conforming as long as its strings are valid and follow 16.1 and 16.2. The JavaScript package has two: its default, which picks modes from samples and parameters from estimates and is about 15 times faster than the canonical encoder on the research datasets, for strings about 1% longer, and `favor: "speed"`. What they write can change between releases. `vectors/encode-informative.json` records what they write today, for implementations that want to match them; it isn't normative.
+
+For wide strings and strings with `Z` or `M`, the JavaScript encoders all use the canonical encoder.
 
 ---
 
 ## 17. Quantization and dequantization
 
-- **Encode**: for a coordinate `x` (an IEEE-754 double) and precision `p`, compute the double product `v = x * 10^p` (one correctly rounded multiplication; `10^p` is exact for these `p`), then `q = sign(v) * floor(|v| + 0.5)`, rounding half away from zero, with `-0` written as 0. In JavaScript, `x < 0 ? -Math.round(-x * 10^p) : Math.round(x * 10^p)`. For `|v| < 2^31`, `(v < 0 ? v - 0.49999999999999994 : v + 0.49999999999999994) | 0` gives the same integer. An encoder refuses a coordinate that isn't a finite number, or whose `q` is outside `[-2^50, 2^50]`.
+- **Encode**: for a coordinate `x` (an IEEE-754 double) and precision `p`, compute the double product `v = x * 10^p` (one correctly rounded multiplication; `10^p` is exact for these `p`), then round `v` to the nearest integer, half away from zero: `q = sign(v) * floor(|v| + 1/2)`, taken exactly. A zero is written as 0, never as a negative zero.
+- **Rounding exactly.** `floor(|v| + 0.5)` computed in doubles is wrong: `0.49999999999999994 + 0.5` rounds to 1. Use a rounding function that's exact on doubles (JavaScript `Math.round` on `|v|`, C `round`, Rust `f64::round`), or add the largest double below one half instead: `floor(|v| + 0.49999999999999994)` gives the right integer for every `|v| < 2^52`, and from `2^52` on `v` is an integer already. Half to even (Python's `round`, C#'s default) and half up for negative numbers (Java's `Math.round`) are different rules.
 - **No fused multiply-add**: the product `v` must be rounded to a double before anything is added to it. A compiler that contracts `x * 10^p + 0.49999999999999994` into one fused multiply-add skips that rounding and gets a different integer for products within an ulp of .5 (48.05 at precision 1 becomes 480 instead of 481). Go may fuse on arm64, ppc64le, s390x and riscv64 unless the product is converted explicitly (`float64(x * f) + h`). C and C++ need `-ffp-contract=off` or the equivalent. JavaScript, Python and Rust never fuse on their own. The same applies to every other multiply followed by an add or subtract in this spec.
-- **Decode**: divide, `q / 10^p`, as one correctly rounded IEEE-754 division. Never multiply by a reciprocal. The doubles are then exactly what `@duoquote/polytini` gives for `decode(encode(points, p), p)`, compared with `Object.is`.
+- **Decode**: divide, `q / 10^p`, as one correctly rounded IEEE-754 division. Never multiply by a reciprocal. A zero integer gives `+0`: a decoder never returns `-0`. The doubles are then exactly what `@duoquote/polytini` gives for `decode(encode(points, p), p)`, compared with `Object.is`.
+
+**What's lossless.** The integers are what a string holds. Decoding a string and encoding the result at the same precisions gives back the same integers, for every integer within `[-2^50, 2^50]`: the division and the multiplication together err by at most a quarter of a unit there. A coordinate with at most `p` decimals survives encoding and decoding exactly as long as its integer is within that range, which limits the coordinates a precision can hold:
+
+| Precision | Largest coordinate | |
+|--:|--:|---|
+| 0 to 12 | at least 1,125 | the whole globe, and projected coordinates up to `2^50 / 10^p` |
+| 13 | 112.58 | every latitude, longitudes within ±112.58° |
+| 14 | 11.25 | |
+| 15 | 1.12 | |
 
 ---
 
-## 18. Axis order
+## 18. Axis order and the geometry model
 
 Inside the bitstream, latitude always comes before longitude. The APIs:
 
 - `encode(geometry, options)` and `decode(string)` use GeoJSON order, `[lng, lat]`, then `z` and `m`.
-- `encodeLine(points, options)` and `decodeLine(string)` use polyline order, `[lat, lng]`, then `z` and `m`, for a single LineString. `decodeLine` refuses any other type with `WRONG_TYPE` (section 3).
+- `encodeLine(points, options)` and `decodeLine(string)` use polyline order, `[lat, lng]`, then `z` and `m`, for a single LineString. `decodeLine` refuses any other type with `WRONG_TYPE` (section 3). `encodeLine(points)` and `encode` of the LineString with the same positions write the same string (section 16.1).
+
+The format doesn't care what the two axes mean. "Latitude" is the second GeoJSON value and "longitude" the first; projected coordinates in metres work the same, usually as a wide string (section 10).
+
+**Against GeoJSON (RFC 7946).** Geotini holds geometries, and what it accepts is wider than the RFC in some places and narrower in others:
+
+- It has no Feature, FeatureCollection, properties, `bbox` or `crs`. A geometry is all a string holds.
+- A position has 2, 3 or 4 values, the same number everywhere in a string. The fourth is `M`. The RFC allows a third and discourages more.
+- A Point can be empty (`"coordinates": []`), a LineString can have 0 or 1 positions, and a ring can have any number of positions and needn't be closed. The RFC asks for 2 or more positions in a line and for closed rings of 4 or more.
+- Rings keep the winding order they came with. Nothing is rewound, and geometries that cross the antimeridian aren't cut.
+- Coordinates aren't checked against the globe. A string can hold a latitude of 500.
+- Coordinates are rounded to the precision. Two positions that round to the same integers become equal, so a ring whose last position rounds onto its first becomes closed.
 
 ---
 
 ## 19. Versioning and extensibility
 
-This is format version 1. Its common headers spend no bits on a version number. Four hooks are reserved, and a version 1 decoder refuses each with `UNSUPPORTED_VERSION`:
+This is format version 1. Its common headers spend no bits on a version number. Five hooks are reserved, and a version 1 decoder refuses each with `UNSUPPORTED_VERSION`:
 
 1. Leading bits `1111` (first characters `8`, `9`, `-`, `_`), for a later header or layout.
 2. The short precision-7 codes `110101` to `110111` (first characters `1`, `2`, `3`).
 3. Type 7, in the extended header or as a collection member.
-4. The sixth option bit, to chain a second group of options.
+4. The `check` field `11`, for another kind of check or a second group of options.
+5. `hasM = 1` with `hasZ = 0`, for positions with `M` and no `Z`.
+
+Hooks 4 and 5 are inside the extended header, so in a string with a check they can only be met after the check has passed.
 
 Package versions are separate from the format version: each implementation has its own (see RELEASING.md).
 
@@ -506,7 +687,7 @@ Package versions are separate from the format version: each implementation has i
 
 ## 20. Worked examples
 
-Each string below is the one the normative default encoder writes (section 16), and the bits below it are that string, field by field. `src/js/test/spec.test.js` checks both against the code. The reference encoder writes the same strings for 20.1 and 20.2, and `node src/js/scripts/example.js` prints its bits; for 20.3 and 20.4 it picks other Rice parameters, as noted there.
+Each string below is the canonical one (section 16.4), and the bits below it are that string, field by field. `src/js/test/spec.test.js` checks both against the code, and `node src/js/scripts/example.js` prints them.
 
 ### 20.1 A Point
 
@@ -545,6 +726,8 @@ Google's example line `[[-120.2,38.5],[-120.95,40.7],[-126.453,43.252]]` at prec
 (3 zero pad bits -> 156 bits = 26 chars)
 ```
 
+The mode is 1 because it's the cheapest. Counting the mode's own bits and its one block, mode 1 costs 95 bits, modes 0 and 4 cost 97, and the split modes 108 to 112. The parameter is 18 because no other costs less for the block's four values: 13 bits for the long form, which every parameter from 7 up needs after 3, and 80 for the values, against 81 with 19 and 84 with 17.
+
 ### 20.3 A Polygon with a hole, mode 3 (ortho)
 
 ```json
@@ -553,7 +736,7 @@ Google's example line `[[-120.2,38.5],[-120.95,40.7],[-126.453,43.252]]` at prec
   [[0.0002,0.0002],[0.0004,0.0002],[0.0004,0.0004],[0.0002,0.0002]]]}
 ```
 
-At precision 5 this is `TKxjLqBqz8AWAhCAYVzz5RyEHA`: 26 characters, 153 bits.
+At precision 5 this is `TKxjLqBqz8ABYgECRc8-ULQIUA`: 26 characters, 151 bits.
 
 ```
 0100                        header: Polygon, p5
@@ -563,27 +746,27 @@ At precision 5 this is `TKxjLqBqz8AWAhCAYVzz5RyEHA`: 26 characters, 153 bits.
 1100                        ring 1: m = 4 coded points (the closing point is left out)
 011000110010111010100000    ring 1 P0 lat 0 + 6500000 = 6500000 (24 bits)
 0110101011001111110000000   ring 1 P0 lng 0 + 14000000 = 14000000 (25 bits)
-001                         k1: 3 -> 4 (dk = +1, zig = 2)
-01                          k2: 0 -> -1 (all-zero minor block, dk = -1, zig = 1)
-1 00000001                  step 1 (k1=4, k1=4): (da=0, db=100) -> z=(0, 200), q=(0, 12), classes 0 and 7
-0000 1000                   fields: 0, 8 (4 bits each)
-010                         z2 extra part: 12 = 2^3 + 2 + 2, so 2 in 3 bits; sets U=(0,100), V=(-100,0)
-00000001 1000 010           step 2 (k1=4, z2 left out): dM=+100, z1=200 (class 7, f=8, extra 2), err=0
-                            step 3 (closing corner, m=4): exact parallelogram (-0,-100), k2=-1 -> 0 bits
+0000001                     k1: 3 -> 6 (dk = +3, zig = 6)
+01                          k2: 0 -> -1 (every minor value of the block is 0)
+1 0001                      step 1 (k1=6, k1=6): (da=0, db=100) -> z=(0, 200), q=(0, 3): classes 0 and 3
+000000 001000               fields: 0 and 200 - 3*64 = 8 (6 bits each); sets U=(0,100), V=(-100,0)
+0001 001000                 step 2 (k1=6, z2 left out): dM=+100, z1=200 (class 3, field 8), err=0
+                            step 3 (closing corner, m=4): the parallelogram (0,-100), k2=-1 -> 0 bits
 1011                        ring 2: m = 3 coded points (a triangle)
 1 00111                     P0 jump: width L = 8 (7 + 1)
 10011111                    dlat = 20 - 100 = -80 -> zig = 159 (8 bits)
 00101000                    dlng = 20 - 0 = +20 -> zig = 40 (8 bits)
-1                           k1: 4 -> 4 (unchanged)
-1                           k2: 0 -> 0 (unchanged)
-1 001 0000 1000             step 1 (k1=4, k1=4): (0, 20) -> z=(0, 40), q=(0, 2), f=(0, 8)
-001 1 1000                  step 2 (k1=4, k2=0): dM=+20, z1=40 (q=2, f=8), err=0 -> z2=0 (class 0, no field bits)
-(3 zero pad bits -> 156 bits = 26 chars)
+01                          k1: 6 -> 5 (dk = -1, zig = 1)
+01                          k2: 0 -> -1
+1 01                        step 1 (k1=5, k1=5): (0, 20) -> z=(0, 40), q=(0, 1)
+00000 01000                 fields: 0 and 40 - 32 = 8 (5 bits each)
+01 01000                    step 2 (k1=5, z2 left out): dM=+20, z1=40 (class 1, field 8), err=0
+(5 zero pad bits -> 156 bits = 26 chars)
 ```
 
 The second ring starts with a jump from where the first ring's last coded point was, `(100, 0)`, not from its closing point.
 
-The reference encoder (section 16) picks other Rice parameters here, `k1 = 6` for the first ring and `k1 = 5, k2 = -1` for the second, and writes `TKxjLqBqz8ABYgECRc8-ULQIUA`, 151 bits. That string is valid and decodes to the same polygon, but it isn't the normative one.
+The JavaScript default encoder (section 16.6) picks other Rice parameters here, `k1 = 4` for both rings and `k2 = 0` in the second, and writes `TKxjLqBqz8AWAhCAYVzz5RyEHA`, 153 bits. That string is valid and decodes to the same polygon. It isn't canonical: `canonical()` of it is the string above.
 
 ### 20.4 A MultiPolygon
 
@@ -593,7 +776,7 @@ The reference encoder (section 16) picks other Rice parameters here, `k1 = 6` fo
   [[[2.3541,48.857],[2.3546,48.857],[2.3546,48.8575],[2.3541,48.8575],[2.3541,48.857]]]]}
 ```
 
-At precision 5 this is `bVutuzxsmyoHAgQDxycntLEBBI`: 26 characters, 155 bits.
+At precision 5 this is `bVutuzxsmyoBYgEPHJye0tAkZA`: 26 characters, 152 bits.
 
 ```
 0110                        header: MultiPolygon, p5
@@ -603,48 +786,74 @@ At precision 5 this is `bVutuzxsmyoHAgQDxycntLEBBI`: 26 characters, 155 bits.
 1011                        ring 1: m = 3 coded points
 101011011011101100111100    P0 lat 4885660 + 6500000 (24 bits)
 0110110010011011001010100   P0 lng 235220 + 14000000 (25 bits)
-00001                       k1: 3 -> 5 (dk = +2, zig = 4)
-1                           k2: 0 -> 0 (unchanged)
-1 0000001 00000 01000 00    step 1 (k1=5, k1=5): (0, +100) -> z=(0, 200), q=(0, 6): class 6, f=(0, 8), extra 0 in 2 bits
-0001 1 11000                step 2 (k1=5, k2=0): dM=+60 -> z1=120 (q=3, f=24), err=0 -> z2=0
+0000001                     k1: 3 -> 6 (dk = +3, zig = 6)
+01                          k2: 0 -> -1
+1 0001 000000 001000        step 1 (k1=6, k1=6): (0, +100) -> z=(0, 200), q=(0, 3), fields (0, 8)
+01 111000                   step 2 (k1=6, z2 left out): dM=+60 -> z1=120 (q=1, field 56), err=0
 1                           polygon 2: a single ring
 1100                        ring 1: m = 4 coded points
 1 00111 00100111 10110100   jump (-20, +90) -> zig=(39, 180) in 8 bits
-1                           k1: 5 -> 5 (unchanged)
-01                          k2: 0 -> -1 (all-zero minor block)
-1 0001 00000 00100          step 1 (k1=5, k1=5): (0, +50) -> z=(0, 100), q=(0, 3), f=(0, 4)
-0001 00100                  step 2 (k1=5, z2 left out): dM=+50 -> z1=100 (q=3, f=4)
+1                           k1: 6 -> 6 (unchanged)
+01                          k2: 0 -> -1
+1 01 000000 100100          step 1 (k1=6, k1=6): (0, +50) -> z=(0, 100), q=(0, 1), fields (0, 36)
+01 100100                   step 2 (k1=6, z2 left out): dM=+50 -> z1=100 (q=1, field 36)
                             step 3 (m=4, closing parallelogram): k2=-1 -> 0 bits
-(1 zero pad bit -> 156 bits = 26 chars)
+(4 zero pad bits -> 156 bits = 26 chars)
 ```
 
-The reference encoder picks `k1 = 6` and `k2 = -1` for the first polygon and writes `bVutuzxsmyoBYgEPHJye0tAkZA`, 152 bits, which decodes the same.
+The mode is chosen once for both polygons: ortho costs the least over the two rings together.
 
 ---
 
 ## 21. Conformance strings
 
-A few short strings to start with, at precision 5 unless stated. `vectors/` has thousands more, with error codes for the invalid ones.
+A few short canonical strings to start with, at precision 5 unless stated. `vectors/` has thousands more, with error codes for the invalid ones.
 
 | String | Geometry |
 |---|---|
 | `A` | empty `Point` |
 | `Cxl1A1Z-A` | `Point [0, 0]` |
 | `D2QXD4XuAA` | `Point [-180, -90]` |
-| `w__________8` | `Point [180, 90]` at precision 7 |
+| `wvwfrf5qsDv8` | `Point [180, 90]` at precision 7 |
 | `DZqSC6hPP` | `Point [13.40495, 52.52001]` |
 | `HAZGCClk6a` | `Point [13.404954, 52.520008]` at precision 6 |
-| `4EB3qpcY` | `Point [13.4, 52.5]` at precision 2 |
+| `4EBt5mwg` | `Point [13.4, 52.5]` at precision 2 |
 | `4LBbvrwgDd9eEA` | `Point [500, 500]`, wide |
 | `4MQLAZGCClk6aKrI` | `Point [13.404954, 52.520008, 34.5]` at precision 6, `zPrecision` 1 |
-| `4MFgMjBBSydNAh6svhg` | `Point [13.404954, 52.520008]` at precision 6 with CRC-32C |
+| `4MFgMjBBSydNAh6svhg` | `Point [13.404954, 52.520008]` at precision 6 with the full check |
+| `4MDgMjBBSydNArK` | the same `Point` with the short check |
 | `IQ` | empty `LineString` |
 | `ISzHfA1yYg` | `LineString [[1, 2]]` |
 | `IyzHfA1yYg` | `LineString [[1, 2], [1, 2]]` (closed, `m = 1`) |
 | `IUxl1A1Z-Aeg` | `LineString [[0, 0], [0.00001, 0.00001]]` |
+| `4lAse_qGNkbvrwmTAACAAKJHC` | `LineString [[500000.25, 5340000.5], [500012.75, 5340007], [500025.25, 5340013.5], [500037.75, 5340020]]` at precision 2: projected metres, wide |
 | `QQ` | empty `Polygon` |
 | `TcscPQarw4FggA4` | `Polygon [[[-0.1, 51.5], [-0.0996, 51.5], [-0.0996, 51.5003], [-0.1, 51.5003], [-0.1, 51.5]]]` (ortho) |
-| `5KgVsZdQNWfgACEQAADUAYagAAA` | `Polygon [[[0, 0], [1, 0], [1, 1]]]` (`openRings`) |
+| `5Khq2MuoGrPwABFoAAIagMNQA` | `Polygon [[[0, 0], [1, 0], [1, 1]]]` (`openRings`) |
 | `kUljLqBqz8AmHg` | `MultiLineString [[[0, 0]], [[0.00001, -0.00002]]]` |
 | `pA` | empty `GeometryCollection` |
 | `pQsx3wNcmICKAElhqAhqA` | `GeometryCollection [Point [1, 2], LineString [[1, 2], [3, 4]]]` |
+
+Some strings that decoded in earlier drafts and are refused now, each a second spelling of a string above:
+
+| String | Refused with | Why |
+|---|---|---|
+| `4KQI` | `NON_CANONICAL` | an empty `Point` with `hasZ` |
+| `JSzHfA1yYg` | `NON_CANONICAL` | `LineString [[1, 2]]` with mode 1 |
+| `IWxl1A1Z-ABJU` | `NON_CANONICAL` | an open `LineString` whose last point repeats its first |
+
+---
+
+## 22. Security considerations
+
+A geotini string is input like any other. What a decoder of untrusted strings should know:
+
+- **Size.** A string expands by at most 24 points per character, so the output is bounded by the input and there's no decompression bomb. That's still a lot: 1 MB of characters can be 24 million points, a few hundred megabytes of arrays in most languages. Cap the length of what you decode. A decoder may have its own limit and reports `LIMIT_EXCEEDED` (section 14).
+- **Allocation.** A decoder must not reserve memory from a count before it has read what the count stands for, beyond the small amounts of section 15. Without that rule a 1 MB string that's refused at once could make a decoder reserve about 2 GB first.
+- **Time** is linear in the length of the string, and nesting stops at 32 collections, so recursion is bounded.
+- **The check isn't a signature.** CRC-32C catches accidents. Anyone can compute it, so it says nothing about who wrote a string or whether it was changed on purpose. To authenticate a string, sign it or MAC it outside the format.
+- **The check can be dropped.** A string says in its own header whether it has a check. A reader that expects checked strings must require the check (section 12), or a damaged or altered string without one passes.
+- **Equal strings, equal geometries.** Two different valid strings can decode to the same geometry, through their coding choices. Compare, deduplicate, cache or allow-list on the canonical string (section 16.5), never on whatever string arrived. Canonical strings compare the geometry at the string's precision; two inputs that round to the same integers are the same string.
+- **Coordinates aren't validated.** A valid string can hold positions off the globe, rings that aren't closed or that cross themselves, and empty parts (section 18). Check what your application needs after decoding.
+- **Numbers** that come out are always finite doubles, never NaN or infinity, and at most `2^50 / 10^p` in size.
+- **Strings are plain ASCII** in the base64url alphabet, safe in URLs, JSON and file names without escaping. They can contain any sequence of those characters, including ones that read as words.

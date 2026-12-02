@@ -30,16 +30,18 @@ test('turf: every sampled vector round-trips through a Feature and a FeatureColl
 });
 
 test('turf: Turf reads the Features, and what it returns encodes', () => {
-  const blocks = sample((g) => g.type === 'Polygon' && g.coordinates.length > 0 && g.coordinates[0].length >= 4, 40);
+  // The vectors also hold shapes far off the globe, which Turf's spherical area has no answer for.
+  const onGlobe = (ring) => ring.every(([x, y]) => Math.abs(x) <= 180 && Math.abs(y) <= 90);
+  const blocks = sample((g) => g.type === 'Polygon' && g.coordinates.length > 0 && g.coordinates[0].length >= 4 && g.coordinates.every(onGlobe), 40);
   ok(blocks.length >= 10, 'too few polygons in the sample');
   for (const c of blocks) {
     const f = toFeature(c.string, { bbox: true });
-    ok(turf.area(f) >= 0, 'area');
+    ok(Number.isFinite(turf.area(f)), 'area');
     exact(f.bbox, turf.bbox(f), 'bbox matches Turf ' + c.string);
     const s = fromFeature(turf.centroid(f), 6);
     ok(decode(s).type === 'Point', 'centroid');
   }
-  const lines = sample((g) => g.type === 'LineString' && g.coordinates.length > 2, 20);
+  const lines = sample((g) => g.type === 'LineString' && g.coordinates.length > 2 && onGlobe(g.coordinates) && g.coordinates.some((c) => c[0] !== g.coordinates[0][0] || c[1] !== g.coordinates[0][1]), 20);
   for (const c of lines) ok(turf.length(toFeature(c.string)) > 0, 'length');
   throws(() => fromFeature({ type: 'Feature', properties: {}, geometry: null }), (e) => e instanceof TypeError, 'no geometry');
   throws(() => fromFeatureCollection({ type: 'Feature' }), (e) => e instanceof TypeError, 'not a collection');

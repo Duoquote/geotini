@@ -25,11 +25,10 @@ const points = (g) => {
 // A refusal found inside the string doesn't depend on what follows it, so
 // the string with anything appended must get the same code (SPEC.md section
 // 14). This needs no second decoder. Codes that depend on the length are
-// left out: TRUNCATED, TRAILING_DATA and COUNT_TOO_LARGE (the bounds rule
-// counts the bits left), and so are checksummed strings, whose checksum
-// moves with the end.
-const LENGTH_CODES = new Set(['TRUNCATED', 'TRAILING_DATA', 'COUNT_TOO_LARGE']);
-const hasChecksum = (s) => s.length >= 3 && s[0] >= '4' && s[0] <= '7' && (A.indexOf(s[2]) >> 2) & 1;
+// left out: TRUNCATED (the bounds rule counts the bits left) and
+// TRAILING_DATA, and so are strings with a check, which moves with the end.
+const LENGTH_CODES = new Set(['TRUNCATED', 'TRAILING_DATA']);
+const hasChecksum = (s) => s.length >= 3 && s[0] >= '4' && s[0] <= '7' && ((A.indexOf(s[2]) >> 1) & 3) !== 0;
 function appendKeeps(s, r) {
   if (hasChecksum(s)) return;
   for (const [name, fn] of [['Fast.decode', Fast.decode], ['Fast.decodeLine', Fast.decodeLine], ['Ref.decode', Ref.decode], ['Ref.decodeLine', Ref.decodeLine]]) {
@@ -69,7 +68,7 @@ test('mutated and cut corpus strings: swaps, inserts, deletes, bit flips and pre
   const r = rng(0xcafe);
   const seeds = [];
   for (const { geometry, options } of corpus()) {
-    for (const checksum of [false, true]) {
+    for (const checksum of [false, true, 'short']) {
       const s = Fast.encode(geometry, typeof options === 'number' ? { precision: options, checksum } : { ...options, checksum });
       if (s.length < 600) seeds.push(s);
     }
@@ -121,8 +120,7 @@ test('random order, with valid decodes in between: the same values and codes as 
   }
   // Strings from the reference encoder, cut where a Rice-T6 value starts,
   // with the value's k parameters read from the encoder's trace (a field of
-  // k bits, absent when k is 0). Only strings whose trace covers every bit:
-  // the extra coordinates of a block aren't traced.
+  // k bits, absent when k is 0).
   const bitsOf = (s) => { const b = []; for (const c of s) for (let v = A.indexOf(c), i = 5; i >= 0; i--) b.push((v >> i) & 1); return b; };
   const textOf = (b) => { let s = ''; for (let i = 0; i < b.length; i += 6) s += A[parseInt(b.slice(i, i + 6).join('').padEnd(6, '0'), 2)]; return s; };
   const riceSeeds = [];
@@ -222,7 +220,8 @@ test('strings built field by field and cut at every length: the same codes as th
     const put = (v, n) => { for (let j = n - 1; j >= 0; j--) b.push(Math.floor(v / 2 ** j) % 2); };
     const unary = (c) => { put(0, c); b.push(1); };
     const count = (n) => { const v = n + 8, len = v.toString(2).length; put(0, len - 4); put(v, len); };
-    const param = (k, prev, width) => { const d = k >= prev ? 2 * (k - prev) : 2 * (prev - k) - 1; if (d < 8) unary(d); else { put(0, 8); put(k, width); } };
+    // The long form writes -1 and -2 as kMax + 1 and kMax + 2; now and then a code past those.
+    const param = (k, prev, width) => { const d = k >= prev ? 2 * (k - prev) : 2 * (prev - k) - 1, top = width === 6 ? 52 : 24; if (d < 8 && r() < 0.97) unary(d); else { put(0, 8); put(r() < 0.03 ? top + 3 + below(3) : k < 0 ? top - k : k, width); } };
     const ext = r() < 0.6, type = r() < 0.8 ? 1 : 3;
     let prec, wide = 0, z = 0, m = 0;
     if (!ext) {
@@ -236,7 +235,7 @@ test('strings built field by field and cut at every length: the same codes as th
       put(0b1110, 4); put(type, 3); put(prec, 4); put(wide, 1); put(0, 1); put(z, 1); put(m, 1); put(0, 2);
       for (let d = 0; d < z + m; d++) { put(below(16), 4); put(below(2), 1); }
     }
-    const mode = wide ? [0, 1, 4][below(3)] : below(6);
+    const mode = below(6), split = mode === 2 || mode === 3 || mode === 5;
     put([0, 1, 2, 6, 14, 15][mode], [2, 2, 2, 3, 4, 4][mode]);
     const closed = type === 1 && mode === 3 && r() < 0.5 ? 1 : 0;
     if (type === 1) put(closed, 1);
@@ -245,10 +244,11 @@ test('strings built field by field and cut at every length: the same codes as th
     if (wide) for (let d = 0; d < 2; d++) { const len = below(20); put(len, 6); if (len) put(2 ** (len - 1) + below(2 ** (len - 1)), len); }
     else { const a = Ref.ANCHOR[prec]; put(below(a.TA), a.bA); put(below(a.TB), a.bB); }
     for (let d = 0; d < z + m; d++) put(0, 6);
-    const maxBits = wide ? 53 : 32, kMax = wide ? 52 : 24, pick = () => (r() < 0.5 ? kMax - below(4) : below(kMax + 1));
+    // A split mode keeps 32-bit values and 5-bit parameters in a wide string too.
+    const maxBits = wide && !split ? 53 : 32, kMax = wide && !split ? 52 : 24, pick = () => (r() < 0.5 ? kMax - below(4) : below(kMax + 1));
     const from = Math.ceil(b.length / 6);
     let kx, ky;
-    if (mode === 2 || mode === 3 || mode === 5) {
+    if (split) {
       kx = r() < 0.3 ? 0 : pick(); ky = below(26) - 1;
       param(kx, Ref.KI[prec], 5); if (n > 2) param(ky, 0, 5);
       if (ky < 0) ky = kx;
