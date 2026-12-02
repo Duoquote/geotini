@@ -1,0 +1,57 @@
+# CPython 3.1 or 3.2 as a local Docker image, geotini-python:<version>, for
+# python.yml. Docker Hub's python:3.2 still uses the schema 1 manifest,
+# which current Docker can't pull, and 3.1 never had an image, so this
+# builds python.org's source in the python:3.3 image (Debian jessie, whose
+# gcc 4.9 still compiles it). The image has `python` on its PATH, with the
+# newest pip and setuptools that run on that version, installed offline:
+# 3.1 has no SNI, so it can't reach PyPI at all.
+name: Old CPython
+description: CPython 3.1 or 3.2 from source, in a Docker image tagged geotini-python:<version>
+inputs:
+  python:
+    description: "'3.1' or '3.2'"
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        PY: ${{ inputs.python }}
+      run: |
+        # pip 6.1 and newer fail on 3.1 (their logging setup), pip 8 and
+        # newer on 3.2; setuptools 30 needs 3.3.
+        case "$PY" in
+          3.1) src=3.1.5; sha=d12dae6d06f52ef6bf1271db4d5b4d14b5dd39813e324314e72b648ef1bc0103
+               pip=https://files.pythonhosted.org/packages/63/65/55b71647adec1ad595bf0e5d76d028506dfc002df30c256f022ff7a660a5/pip-6.0.8-py2.py3-none-any.whl
+               pipsha=3c22b0a8ff92727bd737a82f72700790591f177541df08c07bc1f90d6b72ac19 ;;
+          3.2) src=3.2.6; sha=fc1e41296e29d476f696303acae293ae7a2310f0f9d0d637905e722a3f16163e
+               pip=https://files.pythonhosted.org/packages/b2/d0/cd115fe345dd6f07ec1c780020a7dfe74966fceeb171e0f20d1d4905b0b7/pip-7.1.2-py2.py3-none-any.whl
+               pipsha=b9d3983b5cce04f842175e30169d2f869ef12c3546fd274083a65eada4e9708c ;;
+          *) echo "no recipe for CPython $PY"; exit 1 ;;
+        esac
+        st=https://files.pythonhosted.org/packages/06/4b/86a670fd21f7849adb092e40883c48dcd0d66b8a878fc8d63b7f0ea04213/setuptools-29.0.1-py2.py3-none-any.whl
+        stsha=2b55dc2fe3cc72b5d6769f6099af35b061d5a76b4a907cadf8aaae4b41176252
+        mkdir -p "cpython-$PY" && cd "cpython-$PY"
+        curl -sSfLO "https://www.python.org/ftp/python/$src/Python-$src.tgz"
+        curl -sSfLO "$pip"
+        curl -sSfLO "$st"
+        printf '%s  %s\n' "$sha" "Python-$src.tgz" "$pipsha" "${pip##*/}" "$stsha" "${st##*/}" | sha256sum -c
+        cat > Dockerfile <<'EOF'
+        FROM python:3.3
+        ARG SRC
+        ARG PIP
+        ARG ST
+        COPY Python-${SRC}.tgz ${PIP} ${ST} /src/
+        # setup.py of 3.1 and 3.2 doesn't look in Debian's multiarch folders
+        # for zlib and the other libraries, hence LDFLAGS and CPPFLAGS.
+        RUN cd /src && tar xzf Python-${SRC}.tgz && cd Python-${SRC} \
+         && LDFLAGS=-L/usr/lib/x86_64-linux-gnu CPPFLAGS=-I/usr/include/x86_64-linux-gnu ./configure -q --prefix=/opt/py \
+         && (make -j"$(nproc)" >/tmp/make.log 2>&1 || (tail -50 /tmp/make.log; false)) \
+         && make install >/dev/null 2>&1 && ln -s python3 /opt/py/bin/python \
+         && /opt/py/bin/python /src/${PIP}/pip install -q --no-index /src/${PIP} /src/${ST} \
+         && cd / && rm -rf /src /tmp/make.log
+        ENV PATH=/opt/py/bin:$PATH
+        EOF
+        docker build -q -t "geotini-python:$PY" --build-arg "SRC=$src" --build-arg "PIP=${pip##*/}" --build-arg "ST=${st##*/}" .
+        docker run --rm "geotini-python:$PY" sh -c 'python -V; python -m pip --version' 2>&1
