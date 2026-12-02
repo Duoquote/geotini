@@ -163,6 +163,41 @@ class Leaks(unittest.TestCase):
         # One leaked float per call would be over 300 KB here.
         self.assertLess(grown, 64 * 1024, 'Python memory grew by %d bytes' % grown)
 
+    def test_shared_objects(self):
+        # A reference kept to an object that lives forever anyway (None, an
+        # interned key, a class) costs no memory, so the two tests here
+        # can't see it, but it's still a bug: a 32-bit Python would wrap
+        # None's count after 2^31 calls. So count the references to every
+        # such object the module touches. From 3.12 on most of them are
+        # immortal and their count doesn't move; it's checked anyway.
+        import collections
+        import numbers
+        try:
+            from collections.abc import Mapping
+        except ImportError:  # pragma: no cover
+            Mapping = None
+        names = ['Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon',
+                 'GeometryCollection', 'Feature', 'type', 'coordinates', 'geometries', 'geometry',
+                 '__geo_interface__', 'get', 'index', 'tobytes', 'precision', 'z_precision', 'm_precision',
+                 'checksum', 'favor', 's', 'points', 'geometry_type', 'coords', 'offsets', 'dim', 'strings']
+        shared = [None, True, False, Ellipsis, NotImplemented, geotini.GeotiniError, numbers.Real, Mapping,
+                  collections.OrderedDict, float, int, list, tuple, dict, str, bytes, TypeError, ValueError,
+                  OverflowError, IndexError, KeyError, AttributeError, SystemError, MemoryError] + \
+            [sys.intern(n) for n in names] + list(range(-1, 20))
+
+        def counts():
+            gc.collect()
+            return [sys.getrefcount(x) for x in shared]
+
+        for _ in range(5):
+            one_round(self.strings, self.line_string)
+        before = counts()
+        for _ in range(100):
+            one_round(self.strings, self.line_string)
+        after = counts()
+        grown = [(repr(x), a - b) for x, a, b in zip(shared, after, before) if a - b > 20]
+        self.assertEqual(grown, [], 'references kept over 100 rounds')
+
     def test_process_memory(self):
         before = rss()
         if before is None:
