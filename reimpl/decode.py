@@ -2,7 +2,8 @@
 
 Written from the specification alone, without the JavaScript source, to show
 that SPEC.md is complete. check.py runs it against ../vectors/. Error codes are
-the stable codes of SPEC.md section 14.
+the stable codes of SPEC.md section 14. This decoder sets no limits of its own,
+so it never reports LIMIT_EXCEEDED.
 """
 
 from __future__ import annotations
@@ -28,7 +29,20 @@ _POW10 = tuple(10 ** _p for _p in range(16))
 # Initial k1 by precision 0..15 (Section 4)
 _KI = (0, 0, 0, 0, 0, 3, 6, 9, 13, 16, 19, 23, 26, 29, 33, 36)
 
-# Anchor parameters for ordinary strings p = 0..7 (Section 7):
+# Offsets (offA, offB) of the first-position codes for p = 0..7 (Section 7).
+# They're part of the format: whole degrees, -start * 10^p, and some are negative.
+_ANCHOR_OFF = (
+    (10, 10),
+    (-290, 50),
+    (6500, 12500),
+    (15000, 10000),
+    (-230000, 100000),
+    (6500000, 14000000),
+    (15000000, 30000000),
+    (-190000000, 100000000),
+)
+
+# Anchor (first-position) parameters for ordinary strings p = 0..7 (Section 7):
 # (bA, TA, offA, maxA, NA, bB, TB, offB, maxB, NB)
 _ANCHOR = []
 for _p in range(8):
@@ -41,19 +55,14 @@ for _p in range(8):
     _bB = _NB.bit_length() - 1
     _TA = (1 << (_bA + 1)) - _NA
     _TB = (1 << (_bB + 1)) - _NB
-    if _p == 5:
-        _offA, _offB = 65 * _f, 140 * _f
-    elif _p == 6:
-        _offA, _offB = 15 * _f, 30 * _f
-    else:
-        _offA, _offB = 90 * _f, 180 * _f
+    _offA, _offB = _ANCHOR_OFF[_p]
     _ANCHOR.append((_bA, _TA, _offA, _maxA, _NA, _bB, _TB, _offB, _maxB, _NB))
 _ANCHOR = tuple(_ANCHOR)
 
-# 511-entry reciprocal table for divSlope (Section 9.2)
+# 512-entry reciprocal table for divSlope, d = 1..511; entry 0 is unused (Section 9.2)
 _INV = (0,) + tuple((16777216 + (_d >> 1)) // _d for _d in range(1, 512))
 
-# 17-entry 4096 * cos^2(theta) table for mode 3 ortho (Section 9.4)
+# 17-entry table for mode 3 ortho, close to 4096 * cos^2(theta); copied, not computed (Section 9.4)
 _COS2_17 = (
     4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048,
     1658, 1270, 913, 601, 345, 156, 39, 16,
@@ -69,6 +78,10 @@ for _i in range(256):
 _CRC32C_TABLE = tuple(_CRC32C_TABLE)
 
 _WIDE_LIMIT = 1 << 50
+
+# The range of an ordinary string's latitude and longitude integers (Section 10)
+_I32_MIN = -(1 << 31)
+_I32_MAX = (1 << 31) - 1
 
 # Geometry type IDs matching extended header (Section 3 & 4)
 _T_POINT = 0
@@ -170,16 +183,18 @@ class _BitReader:
     def bits_left(self) -> int:
         return self.total_bits - self.pos
 
-    def strip_checksum(self) -> tuple[int, int]:
+    def strip_check(self, chars: int) -> int:
+        # Section 12: the last `chars` characters are the check. Their bits are
+        # returned, and from here on the string ends before them.
         vals = self.vals
         n = len(vals)
         raw = 0
-        for i in range(n - 6, n):
+        for i in range(n - chars, n):
             raw = (raw << 6) | vals[i]
-        self.total_bits -= 36
+        self.total_bits -= 6 * chars
         if self.pos > self.total_bits:
             raise GeotiniError('TRUNCATED', 'Unexpected end of bitstream')
-        return raw >> 4, raw & 0xF
+        return raw
 
     def read_bits(self, n: int) -> int:
         if n == 0:
@@ -217,6 +232,7 @@ class _DecodeState:
         'k_max', 'max_bits',
         'num_extra', 'extra_prec', 'extra_pred', 'extra_factor',
         'started', 'lat', 'lng', 'k1', 'k2', 'last_extra', 'ke',
+        'has_position', 'step_paths', 'has_open_ring', 'needs_wide',
     )
 
     def __init__(
@@ -231,6 +247,7 @@ class _DecodeState:
         self.factor = _POW10[precision]
         self.wide = wide
         self.open_rings = open_rings
+        # Paired modes (Section 8.1 and 8.4); split modes always use 24 and 32
         self.k_max = 52 if wide else 24
         self.max_bits = 53 if wide else 32
         self.num_extra = len(extra_prec)
@@ -244,6 +261,11 @@ class _DecodeState:
         self.k2 = 0
         self.last_extra = [0] * self.num_extra
         self.ke = [0] * self.num_extra
+        # What section 13 asks about at the end of the string (Section 4)
+        self.has_position = False
+        self.step_paths = 0  # paths with a step so far
+        self.has_open_ring = False
+        self.needs_wide = precision > 7  # Section 10
 
 
 def _read_count(reader: _BitReader) -> int:
@@ -277,15 +299,29 @@ def _read_param(
             break
         zeros += 1
     if zeros < 8:
+        # Short form
         target = prev + _unzig(zeros)
-    else:
-        target = reader.read_bits(width)
-        if _zig(target - prev) < 8:
+        if target < min_target or target > k_max:
             raise GeotiniError(
-                'NON_CANONICAL',
-                'Long Rice parameter form used where short unary form applies',
+                'OUT_OF_RANGE',
+                f'Rice parameter {target} out of range [{min_target}, {k_max}]',
             )
-    if target < min_target or target > k_max:
+        return target
+    # Long form (Section 8.1), with its four steps in order. The two codes
+    # above kMax are the negative parameters: kMax + 1 is -1, kMax + 2 is -2.
+    t = reader.read_bits(width)
+    if t > k_max + 2:
+        raise GeotiniError(
+            'OUT_OF_RANGE',
+            f'Long-form Rice parameter code {t} exceeds {k_max + 2}',
+        )
+    target = t if t <= k_max else k_max - t
+    if _zig(target - prev) < 8:
+        raise GeotiniError(
+            'NON_CANONICAL',
+            'Long Rice parameter form used where short unary form applies',
+        )
+    if target < min_target:
         raise GeotiniError(
             'OUT_OF_RANGE',
             f'Rice parameter {target} out of range [{min_target}, {k_max}]',
@@ -339,7 +375,8 @@ def _read_rice_pair(
     return (q1 << k1) | f1, (q2 << k2) | f2
 
 
-def _read_mode(reader: _BitReader, wide: bool) -> int:
+def _read_mode(reader: _BitReader) -> int:
+    # Section 9: all six modes are valid in ordinary and in wide strings
     b0 = reader.read_bits(1)
     b1 = reader.read_bits(1)
     if b0 == 0:
@@ -351,9 +388,14 @@ def _read_mode(reader: _BitReader, wide: bool) -> int:
             mode = 3
         else:
             mode = 4 + reader.read_bits(1)
-    if wide and mode in (2, 3, 5):
-        raise GeotiniError('BAD_MODE', f'Split mode {mode} is not allowed in wide strings')
     return mode
+
+
+def _mode_needs_step(st: _DecodeState, mode: int, paths_before: int) -> None:
+    # Section 4: after the last path of a geometry that has a mode, the mode
+    # must be 0 if none of the geometry's paths has a step.
+    if mode != 0 and st.step_paths == paths_before:
+        raise GeotiniError('NON_CANONICAL', f'Mode {mode} on a geometry none of whose paths has a step')
 
 
 def _decode_rtb(reader: _BitReader, b: int, t: int, off: int, max_val: int, n: int) -> int:
@@ -374,7 +416,8 @@ def _decode_rtb(reader: _BitReader, b: int, t: int, off: int, max_val: int, n: i
 
 
 def _read_position(reader: _BitReader, st: _DecodeState) -> list[float]:
-    if not st.started:
+    first = not st.started
+    if first:
         st.started = True
         if st.wide:
             st.lat = _unzig(_read_sized(reader))
@@ -412,20 +455,34 @@ def _read_position(reader: _BitReader, st: _DecodeState) -> list[float]:
             raise GeotiniError('OUT_OF_RANGE', 'Extra coordinate outside [-2^50, 2^50]')
         st.last_extra[d] = val
         extras.append(val / st.extra_factor[d])
-    if st.wide and (abs(st.lat) > _WIDE_LIMIT or abs(st.lng) > _WIDE_LIMIT):
-        raise GeotiniError('OUT_OF_RANGE', 'Wide coordinate outside [-2^50, 2^50]')
+    if st.wide:
+        if abs(st.lat) > _WIDE_LIMIT or abs(st.lng) > _WIDE_LIMIT:
+            raise GeotiniError('OUT_OF_RANGE', 'Wide coordinate outside [-2^50, 2^50]')
+        # Section 10: a first position off the globe, or an integer that
+        # doesn't fit 32 bits, is what a string needs to be wide for.
+        if first and (abs(st.lat) > 90 * st.factor or abs(st.lng) > 180 * st.factor):
+            st.needs_wide = True
+        if not (_I32_MIN <= st.lat <= _I32_MAX and _I32_MIN <= st.lng <= _I32_MAX):
+            st.needs_wide = True
+    st.has_position = True
     return [st.lng / st.factor, st.lat / st.factor] + extras
 
 
 def _decode_path(
     reader: _BitReader, st: _DecodeState, mode: int, kind: str
 ) -> list[list[float]]:
+    # open_bit: the path's closed bit was read, as 0 (Section 6, steps 1 and 5)
     if kind == 'line':
         closed = reader.read_bits(1)
+        open_bit = not closed
     elif kind == 'ring':
         closed = reader.read_bits(1) if st.open_rings else 1
+        open_bit = not closed
+        if open_bit:
+            st.has_open_ring = True
     else:
         closed = 0
+        open_bit = False
 
     m = _read_count(reader)
     if closed and m == 0:
@@ -433,14 +490,15 @@ def _decode_path(
     if m == 0:
         return []
 
+    # The bounds rule (Section 15): a count the rest of the string can't hold
     n = m - 1
     bits_left = reader.bits_left()
     if mode in (2, 3, 5):
         if n > bits_left:
-            raise GeotiniError('COUNT_TOO_LARGE', 'Path point count exceeds split-mode bit bound')
+            raise GeotiniError('TRUNCATED', 'Path point count exceeds split-mode bit bound')
     else:
         if n > 4 * bits_left:
-            raise GeotiniError('COUNT_TOO_LARGE', 'Path point count exceeds paired-mode bit bound')
+            raise GeotiniError('TRUNCATED', 'Path point count exceeds paired-mode bit bound')
 
     p0 = _read_position(reader, st)
     pts: list[list[float]] = [p0]
@@ -449,10 +507,12 @@ def _decode_path(
             pts.append(list(p0))
         return pts
 
+    st.step_paths += 1
     lat = st.lat
     lng = st.lng
     lat0 = lat
     lng0 = lng
+    extra0 = list(st.last_extra)
     factor = st.factor
     wide = st.wide
     max_bits = st.max_bits
@@ -480,13 +540,17 @@ def _decode_path(
     da1 = 0
     db1 = 0
     if mode == 3:
-        u = min(256, (abs(lat0) * 256) // (90 * factor))
-        cidx = u >> 4
-        rem = u & 15
-        if cidx >= 16:
-            c2 = 16
+        if abs(lat0) > 90 * factor:
+            # The path doesn't start on the globe: planar coordinates
+            c2 = 4096
         else:
-            c2 = (_COS2_17[cidx] * (16 - rem) + _COS2_17[cidx + 1] * rem + 8) >> 4
+            u = (abs(lat0) * 256) // (90 * factor)
+            cidx = u >> 4
+            rem = u & 15
+            if cidx == 16:
+                c2 = 16
+            else:
+                c2 = (_COS2_17[cidx] * (16 - rem) + _COS2_17[cidx + 1] * rem + 8) >> 4
         c2s = c2 >> 4
 
     def set_frame(ua: int, ub: int) -> None:
@@ -570,6 +634,8 @@ def _decode_path(
                     lng += db
                     if abs(lat) > _WIDE_LIMIT or abs(lng) > _WIDE_LIMIT:
                         raise GeotiniError('OUT_OF_RANGE', 'Wide coordinate outside [-2^50, 2^50]')
+                    if not (_I32_MIN <= lat <= _I32_MAX and _I32_MIN <= lng <= _I32_MAX):
+                        st.needs_wide = True
                     block_pts.append([lng / factor, lat / factor])
             else:
                 for j in range(cnt):
@@ -595,7 +661,10 @@ def _decode_path(
                     lng = _i32(lng + db)
                     block_pts.append([lng / factor, lat / factor])
         else:
-            # Split modes: 2 (slope-fold), 3 (ortho), 5 (slope-lin)
+            # Split modes: 2 (slope-fold), 3 (ortho), 5 (slope-lin). They're
+            # the same in ordinary and wide strings (Section 8.3): width 5,
+            # kMax 24, 32-bit values and steps. A wide string only adds the
+            # step to the position exactly (Section 10).
             has_k1 = not (is_closing_ortho and cnt == 1 and i == n - 1)
             has_k2 = not (i == 0 and cnt == 1)
             k1 = 0
@@ -712,8 +781,16 @@ def _decode_path(
                             else:
                                 set_frame(db, _i32(-_div32(_i32(da << 12), c2)))
 
-                lat = _i32(lat + da)
-                lng = _i32(lng + db)
+                if wide:
+                    lat += da
+                    lng += db
+                    if abs(lat) > _WIDE_LIMIT or abs(lng) > _WIDE_LIMIT:
+                        raise GeotiniError('OUT_OF_RANGE', 'Wide coordinate outside [-2^50, 2^50]')
+                    if not (_I32_MIN <= lat <= _I32_MAX and _I32_MIN <= lng <= _I32_MAX):
+                        st.needs_wide = True
+                else:
+                    lat = _i32(lat + da)
+                    lng = _i32(lng + db)
                 block_pts.append([lng / factor, lat / factor])
 
         # Extra coordinates Z, M for this block (Section 11)
@@ -738,6 +815,10 @@ def _decode_path(
 
     st.lat = lat
     st.lng = lng
+    # Section 6, step 5: an open path can't end where it started. Checked once
+    # the last block, extra coordinates included, has been read.
+    if open_bit and lat == lat0 and lng == lng0 and st.last_extra == extra0:
+        raise GeotiniError('NON_CANONICAL', 'Open path ends on its first point')
     if closed:
         pts.append(list(pts[0]))
     return pts
@@ -749,7 +830,7 @@ def _decode_rings(reader: _BitReader, st: _DecodeState, mode: int) -> list[list[
     else:
         n = _read_count(reader)
         if n * 4 > reader.bits_left():
-            raise GeotiniError('COUNT_TOO_LARGE', 'Ring count exceeds bitstream bound')
+            raise GeotiniError('TRUNCATED', 'Ring count exceeds bitstream bound')
         if n == 1:
             raise GeotiniError('NON_CANONICAL', 'Single-ring polygon must use 1-bit flag')
     return [_decode_path(reader, st, mode, 'ring') for _ in range(n)]
@@ -762,43 +843,52 @@ def _decode_body(reader: _BitReader, st: _DecodeState, gtype: int, depth: int) -
         return {'type': 'Point', 'coordinates': _read_position(reader, st)}
 
     if gtype == _T_LINESTRING:
-        mode = _read_mode(reader, st.wide)
-        return {'type': 'LineString', 'coordinates': _decode_path(reader, st, mode, 'line')}
+        mode = _read_mode(reader)
+        before = st.step_paths
+        coords = _decode_path(reader, st, mode, 'line')
+        _mode_needs_step(st, mode, before)
+        return {'type': 'LineString', 'coordinates': coords}
 
     if gtype == _T_POLYGON:
-        mode = _read_mode(reader, st.wide)
-        return {'type': 'Polygon', 'coordinates': _decode_rings(reader, st, mode)}
+        mode = _read_mode(reader)
+        before = st.step_paths
+        coords = _decode_rings(reader, st, mode)
+        _mode_needs_step(st, mode, before)
+        return {'type': 'Polygon', 'coordinates': coords}
 
     if gtype == _T_MULTIPOINT:
-        mode = _read_mode(reader, st.wide)
-        return {'type': 'MultiPoint', 'coordinates': _decode_path(reader, st, mode, 'points')}
+        mode = _read_mode(reader)
+        before = st.step_paths
+        coords = _decode_path(reader, st, mode, 'points')
+        _mode_needs_step(st, mode, before)
+        return {'type': 'MultiPoint', 'coordinates': coords}
 
     if gtype == _T_MULTILINESTRING:
-        mode = _read_mode(reader, st.wide)
+        mode = _read_mode(reader)
+        before = st.step_paths
         n = _read_count(reader)
         if n * 4 > reader.bits_left():
-            raise GeotiniError('COUNT_TOO_LARGE', 'MultiLineString count exceeds bitstream bound')
-        return {
-            'type': 'MultiLineString',
-            'coordinates': [_decode_path(reader, st, mode, 'line') for _ in range(n)],
-        }
+            raise GeotiniError('TRUNCATED', 'MultiLineString count exceeds bitstream bound')
+        coords = [_decode_path(reader, st, mode, 'line') for _ in range(n)]
+        _mode_needs_step(st, mode, before)
+        return {'type': 'MultiLineString', 'coordinates': coords}
 
     if gtype == _T_MULTIPOLYGON:
-        mode = _read_mode(reader, st.wide)
+        mode = _read_mode(reader)
+        before = st.step_paths
         n = _read_count(reader)
         if n * 4 > reader.bits_left():
-            raise GeotiniError('COUNT_TOO_LARGE', 'MultiPolygon count exceeds bitstream bound')
-        return {
-            'type': 'MultiPolygon',
-            'coordinates': [_decode_rings(reader, st, mode) for _ in range(n)],
-        }
+            raise GeotiniError('TRUNCATED', 'MultiPolygon count exceeds bitstream bound')
+        coords = [_decode_rings(reader, st, mode) for _ in range(n)]
+        _mode_needs_step(st, mode, before)
+        return {'type': 'MultiPolygon', 'coordinates': coords}
 
     if gtype == _T_GEOMETRYCOLLECTION:
         if depth >= 32:
             raise GeotiniError('TOO_DEEP', 'GeometryCollection nesting depth exceeds 32')
         n = _read_count(reader)
         if n * 4 > reader.bits_left():
-            raise GeotiniError('COUNT_TOO_LARGE', 'GeometryCollection count exceeds bitstream bound')
+            raise GeotiniError('TRUNCATED', 'GeometryCollection count exceeds bitstream bound')
         geometries = []
         for _ in range(n):
             mtype = reader.read_bits(3)
@@ -810,19 +900,23 @@ def _decode_body(reader: _BitReader, st: _DecodeState, gtype: int, depth: int) -
     raise GeotiniError('UNSUPPORTED_VERSION', f'Reserved geometry type {gtype}')
 
 
-def decode(s: str) -> dict:
-    """Decode a Geotini format version 1 string into a GeoJSON geometry dict."""
-    return _decode(s, False)
+def decode(s: str, checksum: bool = False) -> dict:
+    """Decode a Geotini format version 1 string into a GeoJSON geometry dict.
+
+    With checksum=True the string must carry a check, short or full; one
+    that has none is refused with CHECKSUM (SPEC.md section 12).
+    """
+    return _decode(s, False, checksum)
 
 
-def _decode(s: str, expect_line: bool) -> dict:
+def _decode(s: str, expect_line: bool, require_check: bool = False) -> dict:
     reader = _BitReader(s)
 
     wide = False
     open_rings = False
     has_z = False
     has_m = False
-    has_checksum = False
+    check = 0  # 0 none, 1 short (2 characters), 2 full (6 characters)
 
     if reader.read_bits(1) == 0:
         t2 = reader.read_bits(2)
@@ -848,40 +942,56 @@ def _decode(s: str, expect_line: bool) -> dict:
         gtype = _SHORT_S3[s3]
         precision = 7
     elif reader.read_bits(1) == 0:
-        # Extended header (1110)
+        # Extended header (1110): all 13 bits are read before any is judged,
+        # so fewer than 3 characters is TRUNCATED. The six option bits are
+        # wide, openRings, hasZ, hasM and the 2-bit check field.
         gtype = reader.read_bits(3)
-        if gtype == 7:
-            raise GeotiniError('UNSUPPORTED_VERSION', 'Reserved extended geometry type 7')
         precision = reader.read_bits(4)
         options = reader.read_bits(6)
         wide = bool(options & 0x20)
         open_rings = bool(options & 0x10)
         has_z = bool(options & 0x08)
         has_m = bool(options & 0x04)
-        has_checksum = bool(options & 0x02)
-        if options & 0x01:
-            raise GeotiniError('UNSUPPORTED_VERSION', 'Reserved extended option bit 6 is set')
+        check = options & 0x03
+        # Then the checks of Section 3, in its order (steps 1 to 7)
+        if check == 3:
+            raise GeotiniError('UNSUPPORTED_VERSION', 'Reserved check field 11')
+        if check:
+            # Section 12: verify the check and remove its characters now
+            chars = 6 if check == 2 else 2
+            if len(s) < 3 + chars:
+                raise GeotiniError('TRUNCATED', f'String with a check must be at least {3 + chars} characters')
+            raw = reader.strip_check(chars)
+            crc = _crc32c(s[:-chars].encode('ascii'))
+            if check == 2:
+                # The 32 CRC bits, then 4 zero bits
+                if raw & 0xF:
+                    raise GeotiniError('CHECKSUM', 'Non-zero trailing padding bits in the full check')
+                if raw >> 4 != crc:
+                    raise GeotiniError('CHECKSUM', 'CRC-32C full check mismatch')
+            elif raw != crc >> 20:
+                # The 12 most significant bits of the CRC
+                raise GeotiniError('CHECKSUM', 'CRC-32C short check mismatch')
+        elif require_check:
+            raise GeotiniError('CHECKSUM', 'A check is required and the string has none')
+        if gtype == 7:
+            raise GeotiniError('UNSUPPORTED_VERSION', 'Reserved extended geometry type 7')
         if has_m and not has_z:
-            raise GeotiniError('BAD_HEADER', 'Option hasM requires hasZ')
-        if options == 0 and precision in (5, 6, 7):
-            raise GeotiniError('NON_CANONICAL', 'Short header must be used when options=0 and precision in 5..7')
+            raise GeotiniError('UNSUPPORTED_VERSION', 'Option hasM without hasZ is reserved')
         if precision > 7 and not wide:
             raise GeotiniError('BAD_HEADER', 'Precision > 7 requires wide=1')
+        if options == 0 and precision in (5, 6, 7):
+            raise GeotiniError('NON_CANONICAL', 'Short header must be used when options=0 and precision in 5..7')
+        if open_rings and gtype in (_T_POINT, _T_LINESTRING, _T_MULTIPOINT, _T_MULTILINESTRING):
+            raise GeotiniError('NON_CANONICAL', 'Option openRings on a type that cannot hold a ring')
     else:
         raise GeotiniError('UNSUPPORTED_VERSION', 'Reserved version prefix 1111')
 
+    # Then, for any header (Section 3)
+    if require_check and not check:
+        raise GeotiniError('CHECKSUM', 'A check is required and the string has none')
     if expect_line and gtype != _T_LINESTRING:
         raise GeotiniError('WRONG_TYPE', 'Expected a LineString')
-
-    if has_checksum:
-        if len(s) < 9:
-            raise GeotiniError('TRUNCATED', 'Checksummed string must be at least 9 characters')
-        expected_crc, pad = reader.strip_checksum()
-        if pad != 0:
-            raise GeotiniError('CHECKSUM', 'Non-zero trailing padding bits in checksum')
-        computed_crc = _crc32c(s[:-6].encode('ascii'))
-        if computed_crc != expected_crc:
-            raise GeotiniError('CHECKSUM', 'CRC-32C checksum mismatch')
 
     extra_prec: list[int] = []
     extra_pred: list[int] = []
@@ -895,6 +1005,17 @@ def _decode(s: str, expect_line: bool) -> dict:
     st = _DecodeState(precision, wide, open_rings, extra_prec, extra_pred)
     geom = _decode_body(reader, st, gtype, 0)
 
+    # End of string (Section 13): first the options the string didn't need,
+    # in this order, then the padding.
+    if wide and not st.needs_wide:
+        raise GeotiniError('NON_CANONICAL', 'Option wide on a string that does not need it')
+    if open_rings and not st.has_open_ring:
+        raise GeotiniError('NON_CANONICAL', 'Option openRings on a string without an open ring')
+    if has_z and not st.has_position:
+        raise GeotiniError('NON_CANONICAL', 'Option hasZ on a string without a position')
+    if any(extra_pred) and st.step_paths == 0:
+        raise GeotiniError('NON_CANONICAL', 'Predictor bit set on a string none of whose paths has a step')
+
     rem = reader.bits_left()
     if rem < 0 or rem >= 6:
         raise GeotiniError('TRAILING_DATA', f'Unexpected {rem} trailing bits at end of string')
@@ -904,15 +1025,36 @@ def _decode(s: str, expect_line: bool) -> dict:
     return geom
 
 
-def decode_line(s: str) -> list[list[float]]:
-    """Decode a Geotini format version 1 LineString into [[lat, lng(, z(, m))], ...] polyline order."""
-    geom = _decode(s, True)
+def decode_line(s: str, checksum: bool = False) -> list[list[float]]:
+    """Decode a Geotini format version 1 LineString into [[lat, lng(, z(, m))], ...] polyline order.
+
+    Any other type is refused with WRONG_TYPE. checksum=True requires a check, as in decode().
+    """
+    geom = _decode(s, True, checksum)
     return [[pt[1], pt[0], *pt[2:]] for pt in geom['coordinates']]
 
 
 if __name__ == '__main__':
     # 1. Verify CRC-32C check value (Section 12)
     assert _crc32c(b'123456789') == 0xE3069283, 'CRC-32C check value mismatch'
+
+    # Verify the first-position table (Section 7): bA, TA, offA, bB, TB, offB
+    # as printed, and the offsets as whole degrees, off = -start * 10^p
+    table7 = [
+        (7, 75, 10, 8, 151, 10),
+        (10, 247, -290, 11, 495, 50),
+        (14, 14767, 6500, 15, 29535, 12500),
+        (17, 82143, 15000, 18, 164287, 10000),
+        (20, 297151, -230000, 21, 594303, 100000),
+        (24, 15554431, 6500000, 25, 31108863, 14000000),
+        (27, 88435455, 15000000, 28, 176870911, 30000000),
+        (30, 347483647, -190000000, 31, 694967295, 100000000),
+    ]
+    starts7 = [(-10, -10), (29, -5), (-65, -125), (-15, -10), (23, -10), (-65, -140), (-15, -30), (19, -10)]
+    for p, row in enumerate(table7):
+        bA, TA, offA, _maxA, _NA, bB, TB, offB, _maxB, _NB = _ANCHOR[p]
+        assert (bA, TA, offA, bB, TB, offB) == row, f'First-position table mismatch at precision {p}'
+        assert (offA, offB) == (-starts7[p][0] * 10 ** p, -starts7[p][1] * 10 ** p)
 
     # 2. Verify all 4 worked examples (Section 20)
     worked_examples = [
@@ -971,24 +1113,43 @@ if __name__ == '__main__':
     ]
     assert decode_line('IQ') == []
 
-    # 3. Verify all 20 conformance test strings (Section 21)
+    # 3. Verify all 22 conformance strings (Section 21)
     conformance = [
         ('A', {'type': 'Point', 'coordinates': []}),
         ('Cxl1A1Z-A', {'type': 'Point', 'coordinates': [0.0, 0.0]}),
         ('D2QXD4XuAA', {'type': 'Point', 'coordinates': [-180.0, -90.0]}),
-        ('w__________8', {'type': 'Point', 'coordinates': [180.0, 90.0]}),
+        ('wvwfrf5qsDv8', {'type': 'Point', 'coordinates': [180.0, 90.0]}),
         ('DZqSC6hPP', {'type': 'Point', 'coordinates': [13.40495, 52.52001]}),
         ('HAZGCClk6a', {'type': 'Point', 'coordinates': [13.404954, 52.520008]}),
-        ('4EB3qpcY', {'type': 'Point', 'coordinates': [13.4, 52.5]}),
+        ('4EBt5mwg', {'type': 'Point', 'coordinates': [13.4, 52.5]}),
         ('4LBbvrwgDd9eEA', {'type': 'Point', 'coordinates': [500.0, 500.0]}),
         ('4MQLAZGCClk6aKrI', {'type': 'Point', 'coordinates': [13.404954, 52.520008, 34.5]}),
-        ('4MFgMjBBSydNAh6svhg', {'type': 'Point', 'coordinates': [13.404954, 52.520008]}),
+        ('4MFgMjBBSydNAh6svhg', {'type': 'Point', 'coordinates': [13.404954, 52.520008]}),  # full check
+        ('4MDgMjBBSydNArK', {'type': 'Point', 'coordinates': [13.404954, 52.520008]}),  # short check
         ('IQ', {'type': 'LineString', 'coordinates': []}),
         ('ISzHfA1yYg', {'type': 'LineString', 'coordinates': [[1.0, 2.0]]}),
         ('IyzHfA1yYg', {'type': 'LineString', 'coordinates': [[1.0, 2.0], [1.0, 2.0]]}),
         ('IUxl1A1Z-Aeg', {'type': 'LineString', 'coordinates': [[0.0, 0.0], [0.00001, 0.00001]]}),
+        (
+            '4lAse_qGNkbvrwmTAACAAKJHC',  # projected metres at precision 2, wide
+            {
+                'type': 'LineString',
+                'coordinates': [
+                    [500000.25, 5340000.5],
+                    [500012.75, 5340007.0],
+                    [500025.25, 5340013.5],
+                    [500037.75, 5340020.0],
+                ],
+            },
+        ),
         ('QQ', {'type': 'Polygon', 'coordinates': []}),
-        ('TcscPQarw4FggA4', None),  # 5-point London building rectangle (ortho)
+        (
+            'TcscPQarw4FggA4',  # London building rectangle (ortho)
+            {
+                'type': 'Polygon',
+                'coordinates': [[[-0.1, 51.5], [-0.0996, 51.5], [-0.0996, 51.5003], [-0.1, 51.5003], [-0.1, 51.5]]],
+            },
+        ),
         ('5Khq2MuoGrPwABFoAAIagMNQA', {'type': 'Polygon', 'coordinates': [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]]}),
         ('kUljLqBqz8AmHg', {'type': 'MultiLineString', 'coordinates': [[[0.0, 0.0]], [[0.00001, -0.00002]]]}),
         ('pA', {'type': 'GeometryCollection', 'geometries': []}),
@@ -1005,19 +1166,10 @@ if __name__ == '__main__':
     ]
     for i, (enc, expected) in enumerate(conformance, 1):
         got = decode(enc)
-        if expected is not None:
-            assert got == expected, f'Conformance #{i} ({enc}) failed:\n  got:      {got}\n  expected: {expected}'
-            print(f'PASS Conformance #{i:02d}: {enc}')
-        else:
-            # Verify 5-point closed London building rectangle
-            assert got['type'] == 'Polygon'
-            assert len(got['coordinates']) == 1
-            ring = got['coordinates'][0]
-            assert len(ring) == 5 and ring[0] == ring[4]
-            assert -1.0 < ring[0][0] < 1.0 and 51.0 < ring[0][1] < 52.0
-            print(f'PASS Conformance #{i:02d}: {enc} -> {got}')
+        assert got == expected, f'Conformance #{i} ({enc}) failed:\n  got:      {got}\n  expected: {expected}'
+        print(f'PASS Conformance #{i:02d}: {enc}')
 
-    # 4. Verify refusal rules & edge cases (Sections 4-15, 19)
+    # 4. Verify refusal rules & edge cases (Sections 2-15, 19)
     def assert_refused(fn, arg, expected_code=None):
         try:
             res = fn(arg)
@@ -1027,6 +1179,11 @@ if __name__ == '__main__':
             return
         raise AssertionError(f'Expected GeotiniError for {arg!r}, got {res!r}')
 
+    # The second spellings Section 21 lists as refused
+    assert_refused(decode, '4KQI', 'NON_CANONICAL')  # an empty Point with hasZ
+    assert_refused(decode, 'JSzHfA1yYg', 'NON_CANONICAL')  # LineString [[1, 2]] with mode 1
+    assert_refused(decode, 'IWxl1A1Z-ABJU', 'NON_CANONICAL')  # open LineString ending on its first point
+
     def pack_bits(bitstr: str) -> str:
         bits = bitstr.replace(' ', '').replace('_', '')
         pad = (-len(bits)) % 6
@@ -1034,9 +1191,15 @@ if __name__ == '__main__':
         return ''.join(_ALPHABET[int(bits[i:i + 6], 2)] for i in range(0, len(bits), 6))
 
     def with_crc(payload_str: str) -> str:
+        # Full check: the 32 CRC bits, then 4 zero bits (6 characters)
         crc = _crc32c(payload_str.encode('ascii'))
         tail_bits = f'{crc:032b}0000'
         return payload_str + pack_bits(tail_bits)
+
+    def with_short_crc(payload_str: str) -> str:
+        # Short check: the 12 most significant CRC bits (2 characters)
+        crc = _crc32c(payload_str.encode('ascii'))
+        return payload_str + pack_bits(f'{crc >> 20:012b}')
 
     def eg3(n: int) -> str:
         v = n + 8
@@ -1050,50 +1213,118 @@ if __name__ == '__main__':
         bl = z.bit_length()
         return f'{bl:06b}{z:0{bl}b}'
 
-    # Rule 1: empty, non-str, invalid chars, premature EOF
-    assert_refused(decode, '')
-    assert_refused(decode, None)
-    assert_refused(decode, 'A=')
-    assert_refused(decode, 'A+')
-    assert_refused(decode, 'A/')
-    assert_refused(decode, 'A ')
-    assert_refused(decode, 'A\n')
-    assert_refused(decode, 'Aé')
-    assert_refused(decode, 'D')  # Point present, truncated anchor
+    def first_pos(p: int, lat: int, lng: int) -> str:
+        # The first position of an ordinary string (Section 7, "Encode")
+        bA, TA, offA, _maxA, NA, bB, TB, offB, _maxB, NB = _ANCHOR[p]
 
-    # Rule 2 & Sec 19: reserved headers -> UNSUPPORTED_VERSION
+        def rtb(val: int, b: int, t: int, off: int, n: int) -> str:
+            u = val + off
+            if u < 0:
+                u += n
+            if u >= n:
+                u -= n
+            return f'{u:0{b}b}' if u < t else f'{u + t:0{b + 1}b}'
+
+        return rtb(lat, bA, TA, offA, NA) + rtb(lng, bB, TB, offB, NB)
+
+    # Section 7: first positions at every precision, with the offsets that are
+    # negative: the edges of the globe, 0, and both ends of the short codes
+    # (they start at -off and wrap around the range)
+    for p in range(8):
+        bA, TA, offA, maxA, NA, bB, TB, offB, maxB, NB = _ANCHOR[p]
+        point_header = {5: '0000', 6: '0001', 7: '110000'}.get(p, f'1110 000 {p:04b} 0000 00')
+        for lat in (-maxA, maxA, 0, -offA, -offA - 1, -offA + TA - 1, -offA + TA):
+            lat = (lat + maxA) % NA - maxA
+            for lng in (-maxB, maxB, 0, -offB, -offB - 1, -offB + TB - 1, -offB + TB):
+                lng = (lng + maxB) % NB - maxB
+                enc = pack_bits(point_header + '1' + first_pos(p, lat, lng))
+                want = {'type': 'Point', 'coordinates': [lng / 10 ** p, lat / 10 ** p]}
+                assert decode(enc) == want, f'First position ({lat}, {lng}) at precision {p}: {enc}'
+
+    # Characters and the end of the string (Section 2)
+    assert_refused(decode, '', 'TRUNCATED')
+    assert_refused(decode, None)
+    assert_refused(decode, 'A=', 'BAD_CHARACTER')
+    assert_refused(decode, 'A+', 'BAD_CHARACTER')
+    assert_refused(decode, 'A/', 'BAD_CHARACTER')
+    assert_refused(decode, 'A ', 'BAD_CHARACTER')
+    assert_refused(decode, 'A\n', 'BAD_CHARACTER')
+    assert_refused(decode, 'Aé', 'BAD_CHARACTER')
+    assert_refused(decode, 'D', 'TRUNCATED')  # Point present, truncated first position
+
+    # Sections 3 & 19: reserved for later versions -> UNSUPPORTED_VERSION
     for ch in ('8', '9', '-', '_', '1', '2', '3'):
         assert_refused(decode, ch, 'UNSUPPORTED_VERSION')
-    assert_refused(decode, pack_bits('1110 111 0000 000000'), 'UNSUPPORTED_VERSION')  # ext type 7
-    assert_refused(decode, pack_bits('1110 000 0101 000001'), 'UNSUPPORTED_VERSION')  # opt bit 6
+    assert_refused(decode, pack_bits('1110 111 0000 0000 00'), 'UNSUPPORTED_VERSION')  # ext type 7
+    assert_refused(decode, pack_bits('1110 000 0101 0000 11'), 'UNSUPPORTED_VERSION')  # check field 11
+    assert_refused(decode, pack_bits('1110 000 0101 0001 00 0'), 'UNSUPPORTED_VERSION')  # hasM without hasZ
     assert_refused(decode, pack_bits('10100 1001 111 0'), 'UNSUPPORTED_VERSION')  # GC member type 7
 
-    # Rule 3: canonicality & header validity
+    # Section 3: the extended header is read whole, then judged in order
+    assert_refused(decode, pack_bits('1110 111 0000 0'), 'TRUNCATED')  # type 7, but only 2 characters
+    assert_refused(decode, pack_bits('1110 111 0000 0000 11'), 'UNSUPPORTED_VERSION')  # step 1: check = 11
+    assert_refused(decode, pack_bits('1110 111 0000 0000 10'), 'TRUNCATED')  # step 2: too short for its check
+    assert_refused(decode, pack_bits('1110 111 0000 0000 10') + 'AAAAAA', 'CHECKSUM')  # step 2 before step 3
     for p in (5, 6, 7):
-        assert_refused(decode, pack_bits(f'1110 000 {p:04b} 000000 0'))
-    assert_refused(decode, pack_bits('1110 000 0101 000100 0'))  # hasM without hasZ
-    assert_refused(decode, pack_bits('1110 000 1000 000000 0'))  # p8 without wide
+        assert_refused(decode, pack_bits(f'1110 000 {p:04b} 0000 00 0'), 'NON_CANONICAL')  # short header exists
+    assert_refused(decode, pack_bits('1110 000 1000 0000 00 0'), 'BAD_HEADER')  # p8 without wide
+    assert_refused(decode, pack_bits('1110 000 1000 0100 00 0'), 'BAD_HEADER')  # step 5 before step 7
+    for type_bits in ('000', '001', '011', '100'):
+        # openRings on a type that can't hold a ring
+        assert_refused(decode, pack_bits(f'1110 {type_bits} 0000 0100 00 0'), 'NON_CANONICAL')
 
-    # Rule 4: checksum
-    min_crc_empty_pt = with_crc(pack_bits('1110 000 0101 000010 0'))
-    assert len(min_crc_empty_pt) == 9
-    assert decode(min_crc_empty_pt) == {'type': 'Point', 'coordinates': []}
-    assert_refused(decode, '4MFgMjBBSydNAh6svhh')  # mismatch
-    assert_refused(decode, '4MFgMjBB')  # < 9 chars
-    # Non-zero 4-bit checksum padding
-    bad_pad_crc = pack_bits('1110 000 0101 000010 0')
+    # Section 12: the full and the short check
+    full_empty_pt = with_crc(pack_bits('1110 000 0101 0000 10 0'))
+    assert len(full_empty_pt) == 9
+    assert decode(full_empty_pt) == {'type': 'Point', 'coordinates': []}
+    short_empty_pt = with_short_crc(pack_bits('1110 000 0101 0000 01 0'))
+    assert len(short_empty_pt) == 5
+    assert decode(short_empty_pt) == {'type': 'Point', 'coordinates': []}
+    assert_refused(decode, with_crc(pack_bits('1110 111 0000 0000 10')), 'UNSUPPORTED_VERSION')  # type 7, check passed
+    assert_refused(decode, '4MFgMjBBSydNAh6svhh', 'CHECKSUM')  # a padding bit of the full check is 1
+    assert_refused(decode, '4MFgMjBBSydNAh6swhg', 'CHECKSUM')  # full check mismatch
+    assert_refused(decode, '4MDgMjBBSydNArL', 'CHECKSUM')  # short check mismatch
+    assert_refused(decode, '4MFgMjBB', 'TRUNCATED')  # full check, < 9 chars
+    assert_refused(decode, '4MDg', 'TRUNCATED')  # short check, < 5 chars
+    # Non-zero 4-bit padding after a matching CRC
+    bad_pad_crc = pack_bits('1110 000 0101 0000 10 0')
     crc_val = _crc32c(bad_pad_crc.encode('ascii'))
-    assert_refused(decode, bad_pad_crc + pack_bits(f'{crc_val:032b}0001'))
-    # Trailing zero char before checksum
-    assert_refused(decode, with_crc(pack_bits('1110 000 0101 000010 0') + 'A'))
-    # Geometry trying to read into checksum characters (Point present=1 with no coords)
-    assert_refused(decode, with_crc(pack_bits('1110 000 0101 000010 1')))
+    assert_refused(decode, bad_pad_crc + pack_bits(f'{crc_val:032b}0001'), 'CHECKSUM')
+    # Trailing zero char before the check
+    assert_refused(decode, with_crc(pack_bits('1110 000 0101 0000 10 0') + 'A'), 'TRAILING_DATA')
+    assert_refused(decode, with_short_crc(pack_bits('1110 000 0101 0000 01 0') + 'A'), 'TRAILING_DATA')
+    # Geometry trying to read into the check characters (Point present=1 with no coords)
+    assert_refused(decode, with_crc(pack_bits('1110 000 0101 0000 10 1')), 'TRUNCATED')
+    assert_refused(decode, with_short_crc(pack_bits('1110 000 0101 0000 01 1')), 'TRUNCATED')
 
-    # Rule 5: split modes in wide string
-    for mode_bits in ('10', '110', '1111'):
-        assert_refused(decode, pack_bits(f'1110 001 0101 100000 {mode_bits} 0 1000'))
+    # Section 12: a caller can require a check; either kind satisfies it
+    point6 = {'type': 'Point', 'coordinates': [13.404954, 52.520008]}
+    assert decode('4MFgMjBBSydNAh6svhg', checksum=True) == point6
+    assert decode('4MDgMjBBSydNArK', checksum=True) == point6
 
-    # Rule 6: GeometryCollection nesting depth (32 allowed, 33 refused)
+    def decode_checked(s: str) -> dict:
+        return decode(s, checksum=True)
+
+    def decode_line_checked(s: str) -> list:
+        return decode_line(s, checksum=True)
+
+    assert_refused(decode_checked, 'HAZGCClk6a', 'CHECKSUM')  # short header: no check
+    assert_refused(decode_checked, '4EBt5mwg', 'CHECKSUM')  # extended header, check = 00 (step 2)
+    assert_refused(decode_checked, pack_bits('1110 111 0000 0000 00'), 'CHECKSUM')  # step 2 before step 3
+    assert_refused(decode_checked, pack_bits('1110 000 0101 0000 11'), 'UNSUPPORTED_VERSION')  # step 1 first
+    assert_refused(decode_checked, '8', 'UNSUPPORTED_VERSION')  # a reserved header is refused as such
+    assert_refused(decode_line_checked, 'HAZGCClk6a', 'CHECKSUM')  # before WRONG_TYPE
+
+    # Section 4: a mode needs a step. An empty LineString has none, so only
+    # mode 0 is left (here in a wide string at precision 8; no mode is refused
+    # for being in a wide string, see the synthetic tests below).
+    assert decode(pack_bits('1110 001 1000 1000 00 00 0 1000')) == {'type': 'LineString', 'coordinates': []}
+    for mode_bits in ('01', '10', '110', '1110', '1111'):
+        assert_refused(decode, pack_bits(f'1110 001 1000 1000 00 {mode_bits} 0 1000'), 'NON_CANONICAL')
+    assert decode(pack_bits('10010 00 1000')) == {'type': 'MultiLineString', 'coordinates': []}
+    assert_refused(decode, pack_bits('10010 01 1000'), 'NON_CANONICAL')  # no path at all, mode 1
+
+    # Section 4: GeometryCollection nesting depth (32 allowed, 33 refused)
     def nested_gc(levels: int) -> str:
         # Outermost GC (depth 0) + (levels - 1) nested GCs + empty Point leaf
         bits = '10100'  # GC p5
@@ -1108,86 +1339,140 @@ if __name__ == '__main__':
         assert cur['type'] == 'GeometryCollection' and len(cur['geometries']) == 1
         cur = cur['geometries'][0]
     assert cur == {'type': 'Point', 'coordinates': []}
-    assert_refused(decode, nested_gc(33))
+    assert_refused(decode, nested_gc(33), 'TOO_DEEP')
 
-    # Rule 7: counts, ring count 1 via count, closed m=0, bounds rule
-    assert_refused(decode, pack_bits('0010 00 0 ' + '0' * 24 + '1'))  # z > 23
-    assert_refused(decode, pack_bits('0100 00 0 1001'))  # Polygon ring count = 1 via count
-    assert_refused(decode, pack_bits('0010 00 1 1000'))  # closed LineString m=0
-    assert_refused(decode, pack_bits('0010 10 0 ' + eg3(20)))  # split bounds exceeded
-    assert_refused(decode, pack_bits('0010 00 0 ' + eg3(100)))  # paired bounds exceeded
-    assert_refused(decode, pack_bits('10010 00 ' + eg3(10)))  # MultiLineString bounds exceeded
+    # Sections 5, 6 and 15: counts, ring count 1 via count, closed m=0, bounds rule
+    assert_refused(decode, pack_bits('0010 00 0 ' + '0' * 24 + '1'), 'COUNT_TOO_LARGE')  # the 24th zero
+    assert_refused(decode, pack_bits('0010 00 0 ' + '0' * 23), 'TRUNCATED')  # cut after 23 zeros
+    assert_refused(decode, pack_bits('0100 00 0 1001 000000'), 'NON_CANONICAL')  # Polygon ring count = 1 via count
+    assert_refused(decode, pack_bits('0100 00 0 1001'), 'TRUNCATED')  # the same, cut: the bounds rule comes first
+    assert_refused(decode, pack_bits('0010 00 1 1000'), 'EMPTY_CLOSED_PATH')  # closed LineString m=0
+    assert_refused(decode, pack_bits('0010 10 0 ' + eg3(20)), 'TRUNCATED')  # split bounds exceeded
+    assert_refused(decode, pack_bits('0010 00 0 ' + eg3(100)), 'TRUNCATED')  # paired bounds exceeded
+    assert_refused(decode, pack_bits('10010 00 ' + eg3(10)), 'TRUNCATED')  # MultiLineString bounds exceeded
 
-    # Rule 8: ordinary anchor u >= N (p0: bA=7, TA=75, NA=181; v=127, bit=1 -> u=255-75=180 OK;
-    # wait: for p0, 2*127+1-75 = 180 = NA-1, so u < NA always holds when 2^(b+1)-T == N!
-    # Check: 2*(2^b - 1) + 1 - (2^(b+1) - N) = 2^(b+1) - 1 - 2^(b+1) + N = N - 1!
-    # So u >= N is actually unreachable for b = bitlen(N)-1, T = 2^(b+1)-N!)
+    # Section 7: u >= N can't be reached in a first position, since
+    # 2 * (2^b - 1) + 1 - T = N - 1; the OUT_OF_RANGE in _decode_rtb is only a guard.
 
-    # Rule 9: non-canonical jump, wide jump L>53, bad sized numbers
-    # MultiPoint p0, mode 0, m=2, P0=(0,0) -> lat u=90 (75+90=165 in 8 bits: 10100101), lng u=180 (151+180=331 in 9 bits: 101001011)
-    # Use wide LineString to test sized numbers & jumps cleanly
-    assert_refused(decode, pack_bits('1110 000 0000 100000 1 ' + '110110'))  # sized len=54 > 53
-    assert_refused(decode, pack_bits('1110 000 0000 100000 1 000010 01 000000'))  # non-canonical sized MSB=0
-    # Wide GC: Point(0,0) then Point with jump L=1, a=0, b=0 (non-canonical)
-    assert_refused(decode, pack_bits('1110 110 0000 100000 1010 000 1 000000 000000 000 1 1 000000 0 0'))
-    # Wide GC: Point(0,0) then Point with jump L=54 (L-1=53 = 110101)
-    assert_refused(decode, pack_bits('1110 110 0000 100000 1010 000 1 000000 000000 000 1 1 110101'))
+    # Sections 7 and 10: bad sized numbers, non-canonical jump, wide jump L>53.
+    # Wide strings at precision 0 with the first position off the globe at
+    # (lat 100, lng 0), so that they need to be wide.
+    wide_p0 = sized(_zig(100)) + sized(0)
+    assert_refused(decode, pack_bits('1110 000 0000 1000 00 1 ' + '110110'), 'OUT_OF_RANGE')  # sized len=54 > 53
+    assert_refused(decode, pack_bits('1110 000 0000 1000 00 1 000010 01 000000'), 'NON_CANONICAL')  # sized MSB=0
+    # Wide GC: Point(100,0) then Point with jump L=1, a=0, b=0 (non-canonical)
+    assert_refused(
+        decode,
+        pack_bits('1110 110 0000 1000 00 1010 000 1 ' + wide_p0 + ' 000 1 1 000000 0 0'),
+        'NON_CANONICAL',
+    )
+    # Wide GC: Point(100,0) then Point with jump L=54 (L-1=53 = 110101)
+    assert_refused(
+        decode,
+        pack_bits('1110 110 0000 1000 00 1010 000 1 ' + wide_p0 + ' 000 1 1 110101'),
+        'OUT_OF_RANGE',
+    )
 
-    # Rule 10: non-canonical param, out-of-range param, sparse mask=0
-    # Wide LineString p0, mode 0 (delta), open, m=2, P0=(0,0)
-    # prev k1=0; long form 00000000 + target=3 (000011) -> zig(3)=6 < 8 -> non-canonical!
-    assert_refused(decode, pack_bits('1110 001 0000 100000 00 0 1010 000000 000000 00000000 000011 1 1'))
-    # prev k1=0; target=53 (> kMax=52)
-    assert_refused(decode, pack_bits('1110 001 0000 100000 00 0 1010 000000 000000 00000000 110101'))
-    # prev k1=0; target=-3 (zeros=5 -> 000001, unzig(5)=-3 < minTarget=-2)
-    assert_refused(decode, pack_bits('1110 001 0000 100000 00 0 1010 000000 000000 000001'))
+    # Section 8.1: Rice parameters. Wide LineString p0, mode 0 (delta), open, m=2, P0=(100,0); prev k1=0
+    wide_line = '1110 001 0000 1000 00 00 0 1010 ' + wide_p0
+    # long form 00000000 + t=3 (000011) -> zig(3)=6 < 8 -> non-canonical!
+    assert_refused(decode, pack_bits(wide_line + ' 00000000 000011 1 1'), 'NON_CANONICAL')
+    # long form t=53 = kMax + 1 -> target=-1, which the short form reaches from 0
+    assert_refused(decode, pack_bits(wide_line + ' 00000000 110101'), 'NON_CANONICAL')
+    # long form t=55 > kMax + 2 = 54
+    assert_refused(decode, pack_bits(wide_line + ' 00000000 110111'), 'OUT_OF_RANGE')
+    # short form target=-3 (zeros=5 -> 000001, unzig(5)=-3 < minTarget=-2)
+    assert_refused(decode, pack_bits(wide_line + ' 000001'), 'OUT_OF_RANGE')
     # Sparse mask = 0 (k = -1 via zeros=1 -> '01', cnt=1, mask='0')
-    assert_refused(decode, pack_bits('1110 001 0000 100000 00 0 1010 000000 000000 01 0'))
+    assert_refused(decode, pack_bits(wide_line + ' 01 0'), 'NON_CANONICAL')
 
-    # Rule 11: Rice-T6 overflow & sparse increment overflow
-    # Wide LineString p0, mode 0, open, m=2, P0=(0,0), k=52 (long form 110100), c1=2 (001) -> q=2 >= 2^1!
-    assert_refused(decode, pack_bits('1110 001 0000 100000 00 0 1010 000000 000000 00000000 110100 001 1 ' + '0' * 104))
+    # The long form writes -1 and -2 as kMax + 1 and kMax + 2 once the short
+    # form can't reach them. LineString p6, mode 0, closed, m=2, P0=(0,0); prev k1 = KI[6] = 6
+    line_p6 = '0011 00 1 1010 ' + first_pos(6, 0, 0)
+    # t=26 -> k=-2, an all-zero block: P1 = P0
+    assert decode(pack_bits(line_p6 + ' 00000000 11010')) == {
+        'type': 'LineString',
+        'coordinates': [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
+    }
+    # t=25 -> k=-1, a sparse block: mask 1, then (z1, z2) = (1, 0) -> step (-1, 0)
+    assert decode(pack_bits(line_p6 + ' 00000000 11001 1 01 1')) == {
+        'type': 'LineString',
+        'coordinates': [[0.0, 0.0], [0.0, -0.000001], [0.0, 0.0]],
+    }
+    # t=27 > kMax + 2 = 26
+    assert_refused(decode, pack_bits(line_p6 + ' 00000000 11011'), 'OUT_OF_RANGE')
+    # The order of the long form's checks, with k1 of a split mode (minTarget 0) and t=25 -> -1:
+    # from prev=6, zig(-7)=13 passes the short-form check and -1 < 0 is OUT_OF_RANGE;
+    # from prev=3 (precision 5), zig(-4)=7 < 8 is NON_CANONICAL first.
+    assert_refused(decode, pack_bits('0011 10 1 1010 ' + first_pos(6, 0, 0) + ' 00000000 11001'), 'OUT_OF_RANGE')
+    assert_refused(decode, pack_bits('0010 10 1 1010 ' + first_pos(5, 0, 0) + ' 00000000 11001'), 'NON_CANONICAL')
+
+    # Sections 8.2 and 8.4: Rice-T6 overflow & sparse increment overflow
+    # Wide LineString, k=52 (long form 110100), c1=2 (001) -> q=2 >= 2^1, refused after the two fields
+    assert_refused(decode, pack_bits(wide_line + ' 00000000 110100 001 1 ' + '0' * 104), 'OUT_OF_RANGE')
+    # The same with a fifth zero in the class: refused when it's read, before the fields
+    assert_refused(decode, pack_bits(wide_line + ' 00000000 110100 00000'), 'OUT_OF_RANGE')
     # Sparse z1=0, z2=2^32-1 (ordinary p0, mode 0, open, m=2, P0=(0,0), k=-1, mask=1)
-    # p0 anchor (0,0): lat u=90 (bA=7, TA=75 -> 90+75=165 = 10100101), lng u=180 (bB=8, TB=151 -> 180+151=331 = 101001011)
     # sparse k=-1 ('01'), mask='1', z1=0 (c1=0 -> '1'), z2=2^32-1 (q=2^32-1, v=2^32-3, n=31, c2=35, extra=2^31-3)
     z2_max32_extra = f'{(1 << 31) - 3:031b}'
     assert_refused(
         decode,
-        pack_bits('1110 001 0000 000000 00 0 1010 10100101 101001011 01 1 1 ' + '0' * 35 + '1' + z2_max32_extra),
+        pack_bits(
+            '1110 001 0000 0000 00 00 0 1010 ' + first_pos(0, 0, 0) + ' 01 1 1 ' + '0' * 35 + '1' + z2_max32_extra
+        ),
+        'OUT_OF_RANGE',
     )
 
-    # Rule 12: wide lat/lng and extra coords outside [-2^50, 2^50]
-    ok_wide_pt = pack_bits('1110 000 0000 100000 1 ' + sized(_zig(1 << 50)) + sized(_zig(-(1 << 50))))
+    # Sections 10 and 11: wide lat/lng and extra coords outside [-2^50, 2^50]
+    ok_wide_pt = pack_bits('1110 000 0000 1000 00 1 ' + sized(_zig(1 << 50)) + sized(_zig(-(1 << 50))))
     assert decode(ok_wide_pt) == {'type': 'Point', 'coordinates': [float(-(1 << 50)), float(1 << 50)]}
-    bad_wide_pt = pack_bits('1110 000 0000 100000 1 ' + sized(_zig((1 << 50) + 1)) + sized(0))
-    assert_refused(decode, bad_wide_pt)
-    bad_z_pt = pack_bits('1110 000 0000 101000 0000 0 1 ' + sized(0) + sized(0) + sized(_zig((1 << 50) + 1)))
-    assert_refused(decode, bad_z_pt)
+    bad_wide_pt = pack_bits('1110 000 0000 1000 00 1 ' + sized(_zig((1 << 50) + 1)) + sized(0))
+    assert_refused(decode, bad_wide_pt, 'OUT_OF_RANGE')
+    bad_z_pt = pack_bits('1110 000 0000 1010 00 0000 0 1 ' + wide_p0 + sized(_zig((1 << 50) + 1)))
+    assert_refused(decode, bad_z_pt, 'OUT_OF_RANGE')
+    # A split-mode step is 32-bit, but a wide string adds it exactly, so the sum can leave the range:
+    # wide slope-fold LineString, open, m=2, P0=(2^50, 0), k1=0, then step (-1, 0) or (+1, 0)
+    wide_edge = '1110 001 0000 1000 00 10 0 1010 ' + sized(_zig(1 << 50)) + sized(0) + ' 1 '
+    assert decode(pack_bits(wide_edge + '01 1')) == {  # z1 = zig(-1) = 1 (class 1), z2 = 0 (class 0)
+        'type': 'LineString',
+        'coordinates': [[0.0, float(1 << 50)], [0.0, float((1 << 50) - 1)]],
+    }
+    assert_refused(decode, pack_bits(wide_edge + '001 1'), 'OUT_OF_RANGE')  # z1 = zig(1) = 2 (class 2)
 
-    # Rule 13: trailing chars & non-zero padding
-    assert_refused(decode, 'AA')
-    assert_refused(decode, 'B')
+    # Section 13: options the string didn't need, then trailing chars & non-zero padding
+    # wide: a Point at (0, 0) needs it at precision 8 and not at precision 0
+    assert decode(pack_bits('1110 000 1000 1000 00 1 000000 000000')) == {'type': 'Point', 'coordinates': [0.0, 0.0]}
+    assert_refused(decode, pack_bits('1110 000 0000 1000 00 1 000000 000000'), 'NON_CANONICAL')
+    # wide: after a Point at (0, 0), a second Point's longitude 2^31 doesn't fit 32 bits, and 2^31 - 1 does
+    wide_gc = '1110 110 0000 1000 00 1010 000 1 000000 000000 000 1 1 '
+    for lng, needs_wide in ((1 << 31, True), ((1 << 31) - 1, False)):
+        width = _zig(lng).bit_length()  # the jump: L - 1, then a = 0 and b = zig(lng) in L bits each
+        enc = pack_bits(wide_gc + f'{width - 1:06b}' + '0' * width + f'{_zig(lng):0{width}b}')
+        if needs_wide:
+            assert decode(enc)['geometries'][1] == {'type': 'Point', 'coordinates': [float(lng), 0.0]}
+        else:
+            assert_refused(decode, enc, 'NON_CANONICAL')
+    # wide: only the first position has to be on the globe. A second Point at lat 100 fits 32 bits,
+    # and an ordinary string reaches it with a jump (L=8, a=zig(100), b=0), so wide isn't needed.
+    assert_refused(decode, pack_bits(wide_gc + '000111 11001000 00000000'), 'NON_CANONICAL')
+    # openRings: a Polygon with one ring [[0, 0]], read with a closed bit of 0 or 1
+    ring_p5 = '1110 010 0101 0100 00 00 1 {} 1001 ' + first_pos(5, 0, 0)
+    assert decode(pack_bits(ring_p5.format('0'))) == {'type': 'Polygon', 'coordinates': [[[0.0, 0.0]]]}
+    assert_refused(decode, pack_bits(ring_p5.format('1')), 'NON_CANONICAL')
+    # hasZ on a string without a position is '4KQI' above; a predictor bit on a string without a step:
+    point_z = '1110 000 0101 0010 00 0001 {} 1 ' + first_pos(5, 0, 0) + sized(_zig(345))
+    assert decode(pack_bits(point_z.format('0'))) == {'type': 'Point', 'coordinates': [0.0, 0.0, 34.5]}
+    assert_refused(decode, pack_bits(point_z.format('1')), 'NON_CANONICAL')
+    # These come before the padding is looked at
+    assert_refused(decode, pack_bits(point_z.format('1')) + 'AA', 'NON_CANONICAL')
+    assert_refused(decode, 'AA', 'TRAILING_DATA')
+    assert_refused(decode, 'B', 'TRAILING_DATA')
     assert_refused(decode_line, 'DZqSC6hPP', 'WRONG_TYPE')
 
     # Synthetic positive tests: Z+M with closed path & jump, mode 2 (slope-fold), mode 4 (ema), mode 5 (slope-lin),
-    # and mode 3 (ortho) m=18 omitting k1 on block 2!
-    # 1) MultiLineString p0, wide, hasZ (p0, pred=1 d2), hasM (p1, pred=0 delta), mode 4 (ema):
-    #    Line 1: closed, m=2: P0=(0,0,10,1.0), P1=(2,4,15,1.5) -> closing P2=(0,0,10,1.0)
-    #    Line 2: open, m=1: jump=0 (reuses P1=(2,4) NOT P0!), dZ=+5 -> Z=20, dM=-5 -> M=1.0
-    bits_zm = (
-        '1110 100 0000 101100'  # MultiLineString, p0, wide+hasZ+hasM
-        ' 0000 1'  # zPrec=0, zPred=1 (d2)
-        ' 0001 0'  # mPrec=1, mPred=0 (delta)
-        ' 1110'  # mode 4 (ema)
-        ' 1010'  # n=2 lines
-        # Line 1: closed=1, m=2
-        ' 1 1010'
-        + sized(0) + sized(0) + sized(_zig(10)) + sized(_zig(10))  # P0: lat=0, lng=0, z=10, m=10 (1.0)
-        + '1'  # lat/lng k=0 (prev=0)
-        + '00001' + '0000001' + '00'  # step 1: z1=zig(2)=4 (c=4), z2=zig(4)=8 (v=6, n=2, c=6, extra=00)
-        + '1' + '0000001 010'  # Z: ke=0, rv=+5 -> z=10 (v=8, n=3, c=7, extra=000? Wait: 8=2^3+0 -> extra=000!)
-    )
-    # Build Z and M Rice-T6 helper cleanly:
+    # and mode 3 (ortho) m=18 omitting k1 on block 2, each in an ordinary and in a wide string.
+    # The wide strings are at precision 0 with their first position off the globe at lat 100.
+    # Rice-T6 helpers (Section 8.4):
     def rice_single_bits(z: int, k: int) -> str:
         q = z >> k
         f = z & ((1 << k) - 1)
@@ -1214,40 +1499,39 @@ if __name__ == '__main__':
         u2, f2, e2 = parts(z2, k2)
         return u1 + u2 + f1 + f2 + e1 + e2
 
-    bits_zm = (
-        '1110 100 0000 101100'  # MultiLineString, p0, wide+hasZ+hasM
-        ' 0000 1'  # zPrec=0, zPred=1 (d2)
-        ' 0001 0'  # mPrec=1, mPred=0 (delta)
-        ' 1110'  # mode 4 (ema)
-        ' 1010'  # n=2 lines
-        # Line 1: closed=1, m=3: P0=(0,0,10,1.0), P1=(2,4,15,1.5), P2=(3,7,21,2.0), close=P0
-        # ema step 1: da=2,db=4 -> va=2,vb=4. step 2: want da=1,db=3 -> ra=-1,rb=-1!
-        # Z d2: step 1: dv=5 -> rv=5, ve=5. step 2: want dv=6 -> rv=+1!
-        # M delta: step 1: dv=5. step 2: dv=5.
-        ' 1 1011'
-        + sized(0) + sized(0) + sized(_zig(10)) + sized(_zig(10))
-        + '1'  # k=0
-        + rice_pair_bits(_zig(2), _zig(4), 0, 0)
-        + rice_pair_bits(_zig(-1), _zig(-1), 0, 0)
-        + '1' + rice_single_bits(_zig(5), 0) + rice_single_bits(_zig(1), 0)  # Z block
-        + '1' + rice_single_bits(_zig(5), 0) + rice_single_bits(_zig(5), 0)  # M block
-        # Line 2: open=0, m=1: jump=0 -> reuses last coded P2=(3,7), dZ=+2 -> 23, dM=-5 -> 1.5
-        + '0 1001 0' + sized(_zig(2)) + sized(_zig(-5))
-    )
-    assert decode(pack_bits(bits_zm)) == {
-        'type': 'MultiLineString',
-        'coordinates': [
-            [[0.0, 0.0, 10.0, 1.0], [4.0, 2.0, 15.0, 1.5], [7.0, 3.0, 21.0, 2.0], [0.0, 0.0, 10.0, 1.0]],
-            [[7.0, 3.0, 23.0, 1.5]],
-        ],
-    }
+    # 1) MultiLineString p0, hasZ (p0, pred=1 d2), hasM (p1, pred=0 delta), mode 4 (ema), ordinary and wide
+    for wide_bit, lat0, p0_bits in (('0', 0, first_pos(0, 0, 0)), ('1', 100, wide_p0)):
+        bits_zm = (
+            f'1110 100 0000 {wide_bit}011 00'  # MultiLineString, p0, (wide+)hasZ+hasM, no check
+            ' 0000 1'  # zPrec=0, zPred=1 (d2)
+            ' 0001 0'  # mPrec=1, mPred=0 (delta)
+            ' 1110'  # mode 4 (ema)
+            ' 1010'  # n=2 lines
+            # Line 1: closed=1, m=3: P0=(lat0,0,10,1.0), P1=(lat0+2,4,15,1.5), P2=(lat0+3,7,21,2.0), close=P0
+            # ema step 1: da=2,db=4 -> va=2,vb=4. step 2: want da=1,db=3 -> ra=-1,rb=-1!
+            # Z d2: step 1: dv=5 -> rv=5, ve=5. step 2: want dv=6 -> rv=+1!
+            # M delta: step 1: dv=5. step 2: dv=5.
+            ' 1 1011'
+            + p0_bits + sized(_zig(10)) + sized(_zig(10))
+            + '1'  # k=0
+            + rice_pair_bits(_zig(2), _zig(4), 0, 0)
+            + rice_pair_bits(_zig(-1), _zig(-1), 0, 0)
+            + '1' + rice_single_bits(_zig(5), 0) + rice_single_bits(_zig(1), 0)  # Z block
+            + '1' + rice_single_bits(_zig(5), 0) + rice_single_bits(_zig(5), 0)  # M block
+            # Line 2: open=0, m=1: jump=0 -> reuses last coded P2=(lat0+3,7), dZ=+2 -> 23, dM=-5 -> 1.5
+            + '0 1001 0' + sized(_zig(2)) + sized(_zig(-5))
+        )
+        y = float(lat0)
+        assert decode(pack_bits(bits_zm)) == {
+            'type': 'MultiLineString',
+            'coordinates': [
+                [[0.0, y, 10.0, 1.0], [4.0, y + 2, 15.0, 1.5], [7.0, y + 3, 21.0, 2.0], [0.0, y, 10.0, 1.0]],
+                [[7.0, y + 3, 23.0, 1.5]],
+            ],
+        }
 
     # 2) Mode 3 (ortho) closed Polygon p0 with m=18 coded points (so block 2 has ONLY the closing corner -> omits k1!)
-    # Simple rectangle traced with 18 coded points along its perimeter at equator (lat0=0 -> c2=4096):
-    # P0=(0,0), step 1: (0, +10), steps 2..15: (0,+1) along U? Better: step 1=(0,+10) [U=(0,10), V=(-10,0), nextV=1]
-    # Wait: let's make step 1=(0,+10) -> P1=(0,10); step 2=(+1,0) [along V, dM=+1, err=0 -> wasU=False, nextV=0] -> P2=(1,10)...
-    # Even simpler: alternating 90-deg zigzag of 16 steps + closing corner!
-    # P0=(0,0): uA=90 (10100101), uB=180 (101001011)
+    # An alternating 90-deg zigzag of 16 steps + closing corner, at the equator (lat0=0 -> c2=4096):
     # Block 1 (16 steps, idx=0..15): k1=0 (prev=0 -> '1'), k2=-1 (prev=0 -> '01')
     #   idx=0: (da=0, db=10) -> P1=(0,10), U=(0,10), V=(-10,0), swU=1,sU=0, swV=0,sV=0, nextV=1
     #   idx=1..15 (15 steps): alternate V (sw=0 -> da=dM, db=0) and U (sw=1 -> da=0, db=dM) with dM=+1, err=0!
@@ -1260,56 +1544,62 @@ if __name__ == '__main__':
     #   remA = 0 - 8 = -8, remB = 0 - 17 = -17
     #   pA=0, pB=256, c2s=256, wB=256, denom=65536, num=-17*256 -> pda=0, pdb=-17!
     #   So P17 = (8, 0), and closing vertex = P0 = (0, 0)!
-    ortho18_bits = (
-        '1110 010 0000 000000'  # Polygon, p0, options=0
-        ' 110'  # mode 3 (ortho)
-        ' 1'  # single ring
-        + eg3(18)  # m = 18 coded points
-        + '10100101' + '101001011'  # P0 = (lat=0, lng=0) at p0
-        + '1'  # Block 1: k1 = 0
-        + '01'  # Block 1: k2 = -1
-        + rice_pair_bits(_zig(0), _zig(10), 0, 0)  # idx=0: (0, 10)
-        + ''.join(rice_single_bits(_zig(1), 0) for _ in range(15))  # idx=1..15: dM=+1, z2 omitted
-        + '01'  # Block 2: k1 OMITTED! k2 = -1 -> closing corner reads 0 bits!
-    )
-    ortho18 = decode(pack_bits(ortho18_bits))
-    assert ortho18['type'] == 'Polygon'
-    ring18 = ortho18['coordinates'][0]
-    assert len(ring18) == 19
-    assert ring18[0] == [0.0, 0.0]
-    assert ring18[1] == [10.0, 0.0]
-    assert ring18[16] == [17.0, 8.0]
-    assert ring18[17] == [0.0, 8.0]
-    assert ring18[18] == [0.0, 0.0]
+    # The same ring in a wide string starts at lat0=100, beyond 90 degrees, where c2=4096 too
+    # (planar, Section 9.4), so the same steps give the same shape.
+    for wide_bit, lat0, p0_bits in (('0', 0, first_pos(0, 0, 0)), ('1', 100, wide_p0)):
+        ortho18_bits = (
+            f'1110 010 0000 {wide_bit}000 00'  # Polygon, p0, (wide,) no check
+            ' 110'  # mode 3 (ortho)
+            ' 1'  # single ring
+            + eg3(18)  # m = 18 coded points
+            + p0_bits  # P0 = (lat=lat0, lng=0) at p0
+            + '1'  # Block 1: k1 = 0
+            + '01'  # Block 1: k2 = -1
+            + rice_pair_bits(_zig(0), _zig(10), 0, 0)  # idx=0: (0, 10)
+            + ''.join(rice_single_bits(_zig(1), 0) for _ in range(15))  # idx=1..15: dM=+1, z2 omitted
+            + '01'  # Block 2: k1 OMITTED! k2 = -1 -> closing corner reads 0 bits!
+        )
+        ortho18 = decode(pack_bits(ortho18_bits))
+        assert ortho18['type'] == 'Polygon'
+        ring18 = ortho18['coordinates'][0]
+        y = float(lat0)
+        assert len(ring18) == 19
+        assert ring18[0] == [0.0, y]
+        assert ring18[1] == [10.0, y]
+        assert ring18[16] == [17.0, y + 8]
+        assert ring18[17] == [0.0, y + 8]
+        assert ring18[18] == [0.0, y]
 
     # 3) Mode 2 (slope-fold) and Mode 5 (slope-lin)
-    # p0 LineString open m=4: P0=(0,0), step1=(0, 10) [sw=-1, s=0, pM=10, g=0]
-    # step2: dM=10, err=0 -> P2=(0,20); step3: dM=-5, err=10 -> |dm|=10 > |dM|=5 flips sw to 0! P3=(10,15)
+    # p0 LineString open m=4: P0=(lat0,0), step1=(0, 10) [sw=-1, s=0, pM=10, g=0]
+    # step2: dM=10, err=0 -> P2=(lat0,20); step3: dM=-5, err=10 -> |dm|=10 > |dM|=5 flips sw to 0! P3=(lat0+10,15)
     # Mode 2 fold7(10) = 10 + 1 = 11; fold7(-5) = 4*8 + 7 = 39
-    sf_bits = (
-        '1110 001 0000 000000 10 0 ' + eg3(4)
-        + '10100101' + '101001011'
-        + '1 1'  # k1=0, k2=0
-        + rice_pair_bits(_zig(0), _zig(10), 0, 0)
-        + rice_pair_bits(11, _zig(0), 0, 0)
-        + rice_pair_bits(39, _zig(10), 0, 0)
-    )
-    assert decode(pack_bits(sf_bits)) == {
-        'type': 'LineString',
-        'coordinates': [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [15.0, 10.0]],
-    }
-    # Same line in Mode 5 (slope-lin): step2 dM=10 -> delta=0; step3 dM=-5 -> delta=-15
-    sl_bits = (
-        '1110 001 0000 000000 1111 0 ' + eg3(4)
-        + '10100101' + '101001011'
-        + '1 1'  # k1=0, k2=0
-        + rice_pair_bits(_zig(0), _zig(10), 0, 0)
-        + rice_pair_bits(_zig(0), _zig(0), 0, 0)
-        + rice_pair_bits(_zig(-15), _zig(10), 0, 0)
-    )
-    assert decode(pack_bits(sl_bits)) == {
-        'type': 'LineString',
-        'coordinates': [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [15.0, 10.0]],
-    }
+    # Mode 5 (slope-lin): step2 dM=10 -> delta=0; step3 dM=-5 -> delta=-15
+    for wide_bit, lat0, p0_bits in (('0', 0, first_pos(0, 0, 0)), ('1', 100, wide_p0)):
+        y = float(lat0)
+        sf_bits = (
+            f'1110 001 0000 {wide_bit}000 00 10 0 ' + eg3(4)
+            + p0_bits
+            + '1 1'  # k1=0, k2=0
+            + rice_pair_bits(_zig(0), _zig(10), 0, 0)
+            + rice_pair_bits(11, _zig(0), 0, 0)
+            + rice_pair_bits(39, _zig(10), 0, 0)
+        )
+        assert decode(pack_bits(sf_bits)) == {
+            'type': 'LineString',
+            'coordinates': [[0.0, y], [10.0, y], [20.0, y], [15.0, y + 10]],
+        }
+        sl_bits = (
+            f'1110 001 0000 {wide_bit}000 00 1111 0 ' + eg3(4)
+            + p0_bits
+            + '1 1'  # k1=0, k2=0
+            + rice_pair_bits(_zig(0), _zig(10), 0, 0)
+            + rice_pair_bits(_zig(0), _zig(0), 0, 0)
+            + rice_pair_bits(_zig(-15), _zig(10), 0, 0)
+        )
+        assert decode(pack_bits(sl_bits)) == {
+            'type': 'LineString',
+            'coordinates': [[0.0, y], [10.0, y], [20.0, y], [15.0, y + 10]],
+        }
 
     print('All self-tests passed!')

@@ -6,7 +6,7 @@ Every case in decode.json must decode to its geometry or line, double for
 double, and to its integers divided by 10^precision. Every case in
 invalid.json must be refused with its error code, and keep that code with
 more characters appended when the code doesn't depend on the length (below).
-encode.json is skipped:
+The `canonical` field of decode.json and the two encode files are skipped:
 this is a decoder, written from SPEC.md alone to show the spec is enough.
 """
 
@@ -66,16 +66,21 @@ def divided(case):
 
 
 # A refusal found inside the string doesn't depend on what follows it
-# (SPEC.md section 14), so appending characters keeps its code. TRUNCATED,
-# TRAILING_DATA and COUNT_TOO_LARGE depend on the length, and a checksum
-# moves with the end of the string, so those are left out.
-LENGTH_CODES = {'TRUNCATED', 'TRAILING_DATA', 'COUNT_TOO_LARGE'}
+# (SPEC.md section 14), so appending characters keeps its code. TRUNCATED
+# and TRAILING_DATA depend on the length (the bounds rule of section 15
+# refuses with TRUNCATED too), and a check, short or full, moves with the
+# end of the string, so those are left out. COUNT_TOO_LARGE stays in: it's
+# a count with more than 23 leading zeros, whatever follows it.
+LENGTH_CODES = {'TRUNCATED', 'TRAILING_DATA'}
 ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 TAILS = ('A', 'AAAAAAAAAAAA', '_', 'gAAAAAAAAAAAAAAAAAAA')
 
 
 def has_checksum(s):
-    return len(s) >= 3 and '4' <= s[0] <= '7' and s[2] in ALPHABET and (ALPHABET.index(s[2]) >> 2) & 1
+    """An extended header (first character 4 to 7) whose 2-bit check field,
+    bits 15 and 16 of the string, says short (01) or full (10): SPEC.md
+    section 3. The reserved value 11 is refused before any check is looked at."""
+    return len(s) >= 3 and '4' <= s[0] <= '7' and s[2] in ALPHABET and (ALPHABET.index(s[2]) >> 1) & 3 in (1, 2)
 
 
 def main():
