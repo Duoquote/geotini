@@ -21,6 +21,21 @@ public final class Decoder {
   /** The longest string a decoder takes: its bit positions must fit an int with room to spare. */
   static final int MAX_CHARS = 357_913_920;
 
+  /**
+   * How much a count sizes up front. The bounds rule lets a refused string
+   * pass a count at every level at once: 32 nested collections of 1.5
+   * million members each fit in a megabyte, and so does a path of 24 million
+   * points, before any of them is read. So a collection or a polygon sizes at
+   * most RESERVE_PARTS parts, a MultiLineString or MultiPolygon at most
+   * RESERVE_PARTS or one per 32 bits left, and a path at most RESERVE_POINTS
+   * positions or one per 2 bits left; the arrays grow with the elements that
+   * are really there. Real strings take more bits than that per part and per
+   * point, so they keep their exact size.
+   */
+  private static final int RESERVE_PARTS = 1 << 10;
+
+  private static final int RESERVE_POINTS = 1 << 16;
+
   private static final int KIND_LINE = 0;
   private static final int KIND_RING = 1;
   private static final int KIND_POINTS = 2;
@@ -56,6 +71,8 @@ public final class Decoder {
   private final int[] xk = new int[2];
   private final long[] ve = new long[2];
   private int stride;
+  /** Values in the path being decoded, the closing copy included. */
+  private int size;
   private int latIdx;
   private int lngIdx;
   /** The points in the last path, the closing copy included. */
@@ -479,18 +496,31 @@ public final class Decoder {
     long left = end - pos;
     if (split ? m - 1 > left : m - 1 > 4 * left) throw err(Code.COUNT_TOO_LARGE);
     int tot = closed ? m + 1 : m;
-    double[] flat = new double[tot * stride];
+    size = tot * stride;
+    double[] flat = new double[tot > RESERVE_POINTS && 2L * m > left ? RESERVE_POINTS * stride : size];
     position();
     putPoint(flat, 0);
     if (m > 1) {
       ve[0] = ve[1] = 0;
-      if (split) split(mode, flat, m, closed);
-      else if (wide) pairedWide(mode, flat, m);
-      else paired(mode, flat, m);
+      if (split) flat = split(mode, flat, m, closed);
+      else if (wide) flat = pairedWide(mode, flat, m);
+      else flat = paired(mode, flat, m);
     }
+    if (flat.length < size) flat = grow(flat, size);
     if (closed) System.arraycopy(flat, 0, flat, m * stride, stride);
     total = tot;
     return flat;
+  }
+
+  /**
+   * Room for need values in the path being decoded: four times as many as
+   * there are, but never more than the path's size. The blocks call it only
+   * when a path has more points than path() reserved. Four times, not two: a
+   * new array is zeroed, and a line of a million points then takes two
+   * arrays past the first instead of five.
+   */
+  private double[] grow(double[] flat, int need) {
+    return Arrays.copyOf(flat, (int) Math.min(Math.max(need, 4L * flat.length), size));
   }
 
   /** The Z and M values of a block (SPEC.md section 11), for cnt points from o on. */
@@ -518,7 +548,7 @@ public final class Decoder {
    * string (SPEC.md sections 8.2 and 9.1). The hot loop: the common pair is
    * read inline from one peek, with no call.
    */
-  private void paired(int mode, double[] flat, int m) {
+  private double[] paired(int mode, double[] flat, int m) {
     final long[] wd = words;
     final int s = stride;
     final int li = latIdx;
@@ -531,6 +561,7 @@ public final class Decoder {
     int n = m - 1;
     for (int i = 0; i < n; i += BLOCK) {
       int cnt = Math.min(BLOCK, n - i);
+      if ((i + 1 + cnt) * s > flat.length) flat = grow(flat, (i + 1 + cnt) * s);
       int k = param(k1, 5, KMAX_NARROW, -2);
       k1 = Math.max(k, 0);
       long mask = 0;
@@ -612,15 +643,17 @@ public final class Decoder {
     }
     lat = la;
     lng = ln;
+    return flat;
   }
 
   /** paired for wide strings: exact integers, 53-bit values, a range check per point. */
-  private void pairedWide(int mode, double[] flat, int m) {
+  private double[] pairedWide(int mode, double[] flat, int m) {
     long va = 0;
     long vb = 0;
     int n = m - 1;
     for (int i = 0; i < n; i += BLOCK) {
       int cnt = Math.min(BLOCK, n - i);
+      if ((i + 1 + cnt) * stride > flat.length) flat = grow(flat, (i + 1 + cnt) * stride);
       int k = param(k1, 6, KMAX_WIDE, -2);
       k1 = Math.max(k, 0);
       long mask = 0;
@@ -671,6 +704,7 @@ public final class Decoder {
       }
       if (nx > 0) extras(flat, i + 1, cnt);
     }
+    return flat;
   }
 
   // The U and V frame of mode 3 (SPEC.md section 9.4).
@@ -704,7 +738,7 @@ public final class Decoder {
   }
 
   /** The m - 1 points after the first in modes 2, 3 and 5 (SPEC.md sections 8.3, 9.3 and 9.4). */
-  private void split(int mode, double[] flat, int m, boolean closed) {
+  private double[] split(int mode, double[] flat, int m, boolean closed) {
     int n = m - 1;
     int la = (int) lat;
     int ln = (int) lng;
@@ -728,6 +762,7 @@ public final class Decoder {
     int db1 = 0;
     for (int i = 0; i < n; i += BLOCK) {
       int cnt = Math.min(BLOCK, n - i);
+      if ((i + 1 + cnt) * stride > flat.length) flat = grow(flat, (i + 1 + cnt) * stride);
       int bk1 = k1;
       int bk2 = k2;
       if (!(closingK2 && i == n - 1)) {
@@ -860,6 +895,7 @@ public final class Decoder {
     }
     lat = la;
     lng = ln;
+    return flat;
   }
 
   // ------------------------------------------------------------------ structure
@@ -875,8 +911,11 @@ public final class Decoder {
       n = bounded();
       if (n == 1) throw err(Code.NON_CANONICAL);
     }
-    Coords[] rings = new Coords[n];
-    for (int i = 0; i < n; i++) rings[i] = geoPath(mode, KIND_RING);
+    Coords[] rings = new Coords[Math.min(n, RESERVE_PARTS)];
+    for (int i = 0; i < n; i++) {
+      if (i == rings.length) rings = Arrays.copyOf(rings, more(i, n));
+      rings[i] = geoPath(mode, KIND_RING);
+    }
     return new Polygon(Geometry.<Coords>wrap(rings));
   }
 
@@ -891,10 +930,11 @@ public final class Decoder {
     if (t == 6) {
       if (depth >= MAX_DEPTH) throw err(Code.TOO_DEEP);
       int n = bounded();
-      Geometry[] members = new Geometry[n];
+      Geometry[] members = new Geometry[Math.min(n, RESERVE_PARTS)];
       for (int i = 0; i < n; i++) {
         int mt = (int) read(3);
         if (mt == 7) throw err(Code.UNSUPPORTED_VERSION);
+        if (i == members.length) members = Arrays.copyOf(members, more(i, n));
         members[i] = body(mt, depth + 1);
       }
       return new GeometryCollection(Geometry.<Geometry>wrap(members));
@@ -910,17 +950,33 @@ public final class Decoder {
         return new MultiPoint(geoPath(mode, KIND_POINTS));
       case 4: {
         int n = bounded();
-        Coords[] lines = new Coords[n];
-        for (int i = 0; i < n; i++) lines[i] = geoPath(mode, KIND_LINE);
+        Coords[] lines = new Coords[parts(n)];
+        for (int i = 0; i < n; i++) {
+          if (i == lines.length) lines = Arrays.copyOf(lines, more(i, n));
+          lines[i] = geoPath(mode, KIND_LINE);
+        }
         return new MultiLineString(Geometry.<Coords>wrap(lines));
       }
       default: {
         int n = bounded();
-        Polygon[] polys = new Polygon[n];
-        for (int i = 0; i < n; i++) polys[i] = polygon(mode);
+        Polygon[] polys = new Polygon[parts(n)];
+        for (int i = 0; i < n; i++) {
+          if (i == polys.length) polys = Arrays.copyOf(polys, more(i, n));
+          polys[i] = polygon(mode);
+        }
         return new MultiPolygon(Geometry.<Polygon>wrap(polys));
       }
     }
+  }
+
+  /** How many parts of a MultiLineString or MultiPolygon to size up front: all n when there's room for 32 bits each. */
+  private int parts(int n) {
+    return n > RESERVE_PARTS && 32L * n > end - pos ? RESERVE_PARTS : n;
+  }
+
+  /** The next length of a container array that is full at i of n parts: double, up to n. */
+  private static int more(int i, int n) {
+    return Math.min(2 * i, n);
   }
 
   /**

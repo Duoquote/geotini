@@ -147,4 +147,130 @@ class BombTest {
     });
     assertEquals(GeotiniException.Code.NON_CANONICAL, code(s, false));
   }
+
+  /** Bits of a string of a given length, every count the largest the bounds rule lets through. */
+  private static final class Forge {
+    final int total;
+    final StringBuilder bits = new StringBuilder();
+
+    Forge(int chars) {
+      total = 6 * chars;
+    }
+
+    static String eg3(long n) {
+      String b = Long.toBinaryString(n + 8);
+      StringBuilder z = new StringBuilder();
+      for (int i = 4; i < b.length(); i++) z.append('0');
+      return z.append(b).toString();
+    }
+
+    Forge put(String s) {
+      bits.append(s.replace(" ", ""));
+      return this;
+    }
+
+    long left(String c) {
+      return total - bits.length() - c.length();
+    }
+
+    /** The largest container count with per bits left per part; 4 is the bounds rule. */
+    Forge container(int per) {
+      long n = total / 4;
+      while (n > left(eg3(n)) / per) n = left(eg3(n)) / per;
+      return put(eg3(n));
+    }
+
+    Forge container() {
+      return container(4);
+    }
+
+    /** The largest point count with pct points per 100 bits left; 400 is the bounds rule. */
+    Forge points(int pct) {
+      long n = 4L * total;
+      while (n > pct * left(eg3(n)) / 100 + 1) n = pct * left(eg3(n)) / 100 + 1;
+      return put(eg3(n));
+    }
+
+    Forge path(boolean split) {
+      return points(split ? 100 : 400);
+    }
+
+    Forge collections() {
+      put("10100").container();
+      for (int i = 0; i < 31; i++) put("110").container();
+      return this;
+    }
+
+    String text() {
+      while (bits.length() < total) bits.append('1');
+      String a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+      char[] out = new char[total / 6];
+      for (int i = 0; i < out.length; i++) out[i] = a.charAt(Integer.parseInt(bits.substring(6 * i, 6 * i + 6), 2));
+      return new String(out);
+    }
+  }
+
+  /** Bytes this thread has allocated, or -1 where the JVM doesn't count them. */
+  private static long allocated() {
+    try {
+      Class<?> c = Class.forName("com.sun.management.ThreadMXBean");
+      Object bean = java.lang.management.ManagementFactory.getThreadMXBean();
+      if (!c.isInstance(bean)) return -1;
+      @SuppressWarnings("deprecation")
+      long id = Thread.currentThread().getId();
+      return (Long) c.getMethod("getThreadAllocatedBytes", long.class).invoke(bean, id);
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      return -1;
+    }
+  }
+
+  @Test
+  void countsWithNothingBehindThemAllocateLittle() {
+    // A string can pass the bounds rule at every level at once: 32 nested
+    // collections of 1.5 million members each fit in a megabyte, and so does
+    // a path of 24 million points. With arrays sized from the counts, a
+    // megabyte took 385 MB for one path and 589 MB for the collections with
+    // a MultiPolygon inside.
+    // After a path's count: a p5 first position of zero bits, then a block
+    // parameter in the long form the short one could write.
+    String fail = "0000000000000000000000000000000000000000000000000 00000000 00011";
+    GeotiniException.Code nc = GeotiniException.Code.NON_CANONICAL;
+    for (int chars : new int[] {10_000, 100_000, 1_000_000}) {
+      Object[][] cases = {
+        {"path", new Forge(chars).put("0010 00 0").path(false).put(fail), nc},
+        {"split path", new Forge(chars).put("0010 10 0").path(true).put(fail), nc},
+        {"wide path with Z", new Forge(chars).put("1110 001 0101 101000 0101 0 00 0").path(false)
+            .put("000000000000000000 00000000 000011"), nc},
+        {"MultiLineString", new Forge(chars).put("10010 00").container().put("0").path(false).put(fail), nc},
+        {"MultiPolygon", new Forge(chars).put("0110 00").container().put("0").container().path(false).put(fail), nc},
+        // Just under the most the decoder sizes exactly: one part per 32 bits
+        // left, one point per 2 bits left.
+        {"MultiPolygon at the exact-size limits", new Forge(chars).put("0110 00").container(33).put("0").container()
+            .points(49).put(fail), nc},
+        {"32 collections", new Forge(chars).collections().put("111"), GeotiniException.Code.UNSUPPORTED_VERSION},
+        {"32 collections, MultiPolygon", new Forge(chars).collections().put("101 00").container().put("0")
+            .container().path(false).put(fail), nc},
+      };
+      for (Object[] c : cases) {
+        String name = (String) c[0];
+        String s = ((Forge) c[1]).text();
+        for (boolean line : name.contains("path") ? new boolean[] {false, true} : new boolean[] {false}) {
+          long a = allocated();
+          long t = System.nanoTime();
+          GeotiniException.Code got = code(s, line);
+          long took = System.nanoTime() - t;
+          long b = allocated();
+          assertEquals(c[2], got, name + " (" + chars + ")");
+          // The decoder's copy of the string and the first part of a path
+          // and of each count: a few megabytes. At the exact-size limits, 16
+          // bytes a point for half a point a bit.
+          if (a >= 0 && b >= 0) {
+            long limit = 2L * chars + (4 << 20) + (name.contains("limits") ? 52L * chars : 0);
+            assertTrue(b - a < limit, name + " (" + chars + "): " + (b - a) + " bytes allocated");
+          }
+          assertTrue(took < 500_000_000L, name + " (" + chars + "): " + took / 1e6 + " ms");
+        }
+      }
+    }
+  }
 }
