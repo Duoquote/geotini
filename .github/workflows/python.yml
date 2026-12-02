@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
         include:
           - os: windows-latest
             python: '3.13'
@@ -42,14 +42,14 @@ jobs:
         env:
           GEOTINI_PURE: '1'
 
-  # setup-python has no 3.6 or 3.7 on the current Ubuntu runners, so these
-  # run in the official Docker images (3.6 is Debian bullseye, 3.7 bookworm).
+  # setup-python has no 3.6 to 3.9 on the current Ubuntu runners, so these
+  # run in the official Docker images (3.6 is Debian bullseye, 3.7 to 3.9 bookworm).
   old:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.6', '3.7']
+        python: ['3.6', '3.7', '3.8', '3.9']
     steps:
       - uses: actions/checkout@v7
       - name: python -m unittest on ${{ matrix.python }}
