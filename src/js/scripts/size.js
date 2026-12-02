@@ -15,7 +15,7 @@ const from = (file, names) => `export ${names} from './src/${file}.js'`;
 // CI catches real growth. Raise one on purpose, in the same commit.
 // Last raised for the format freeze. The decoders got the canonical-form
 // refusals, the long-form parameters -1 and -2, both checks and the option
-// to require one (decode from 11,131 to 11,897). The encoder got the
+// to require one (decode from 11,131 to 11,927). The encoder got the
 // canonical encoder, which costs all six modes and writes wide strings and
 // Z and M, in place of a three-mode one (encode from 13,453 to 16,086). The
 // reference codec got the same rules, inspect() and canonical().

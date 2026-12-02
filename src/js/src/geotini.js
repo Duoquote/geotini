@@ -882,13 +882,16 @@ function slowPosition(d, prec) {
     STARTED = 1; SLAT = unzigBig(readSized(d)); SLNG = unzigBig(readSized(d));
     if (Math.abs(SLAT) > 90 * POW[prec] || Math.abs(SLNG) > 180 * POW[prec]) BIG = 1; // no anchor code: wide was needed
   }
+  if (WIDE && BIG === 0 && (SLAT < -2147483648 || SLAT > 2147483647 || SLNG < -2147483648 || SLNG > 2147483647)) BIG = 1;
   for (let x = 0; x < NX; x++) extraStep(x, unzigBig(readSized(d)));
 }
+// Keep this function small. The test for "wide was needed" was in here, and
+// at 291 bytes of bytecode against 222 V8 stopped inlining it into slowPath:
+// strings with Z decoded 2 to 3% slower on Node and Deno. The test is now
+// where the position changes, in slowPosition and slowPath, and only made
+// until it's known, which at precision 8 or more is from the header on.
 function slowPoint(geo, f) {
-  if (WIDE) {
-    if (!(SLAT >= -LIMIT && SLAT <= LIMIT && SLNG >= -LIMIT && SLNG <= LIMIT)) throw err(R, SP);
-    if (SLAT < -2147483648 || SLAT > 2147483647 || SLNG < -2147483648 || SLNG > 2147483647) BIG = 1;
-  }
+  if (WIDE && !(SLAT >= -LIMIT && SLAT <= LIMIT && SLNG >= -LIMIT && SLNG <= LIMIT)) throw err(R, SP);
   const pt = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f];
   for (let x = 0; x < NX; x++) pt.push(XV[x] / XF[x]);
   return pt;
@@ -897,6 +900,7 @@ function slowPath(d, mode, m, closed, open, geo, f, prec) {
   const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), wide = WIDE, maxBits = wide ? 53 : 32, maxVal = P2[maxBits] - 1;
   const isSplit = mode === 2 || mode === 3 || mode === 5, n = m - 1, ve = [0, 0];
   slowPosition(d, prec); out[0] = slowPoint(geo, f);
+  const unsure = wide && BIG === 0; // wide, and nothing so far needed it
   let va = 0, vb = 0, sw = -1, s = 0, g = 0, pM = 0, maxL1 = 0, nextV = 1, da1 = 0, db1 = 0, swU = 0, sU = 0, swV = 0, sV = 0;
   const lat0 = SLAT, lng0 = SLNG, x0 = XV[0], x1 = XV[1], c2 = mode === 3 ? cos2Int(lat0, prec) : 0, c2s = c2 >> 4, closingK2 = mode === 3 && closed === 1 && m >= 4;
 
@@ -960,6 +964,7 @@ function slowPath(d, mode, m, closed, open, geo, f, prec) {
         // The steps of a split mode are 32-bit in a wide string too; only the sum is exact.
         if (wide) { SLAT += da; SLNG += db; } else { SLAT = (SLAT + da) | 0; SLNG = (SLNG + db) | 0; }
       }
+      if (unsure && (SLAT < -2147483648 || SLAT > 2147483647 || SLNG < -2147483648 || SLNG > 2147483647)) BIG = 1;
       out[1 + idx] = slowPoint(geo, f);
     }
     for (let x = 0; x < NX; x++) {
