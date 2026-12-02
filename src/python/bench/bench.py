@@ -2,13 +2,16 @@
 
     python bench/bench.py [--quick] [--only NAME]
 
-Run from src/python. If the `polyline` package (Google's encoded polyline,
-pure Python) is installed, it's timed on the same lines as a reference
-point. The data is synthetic and deterministic: GPS-like tracks for lines,
-rotated rectangles and L shapes for buildings.
+Run from src/python. It times the compiled module (geotini._native) when
+it's built, the pure one (geotini._pure) always, and the batch functions
+per geometry. If the `polyline` package (Google's encoded polyline, pure
+Python) is installed, it's timed on the same lines as a reference point.
+The data is synthetic and deterministic: GPS-like tracks for lines, rotated
+rectangles and L shapes for buildings.
 """
 
 import argparse
+import array
 import math
 import os
 import random
@@ -19,6 +22,12 @@ import timeit
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
 import geotini  # noqa: E402
+from geotini import _pure  # noqa: E402
+
+try:
+    from geotini import _native
+except ImportError:  # pragma: no cover
+    _native = None
 
 try:
     import polyline
@@ -105,48 +114,102 @@ def per_point(fn, items, points, quick):
     return statistics.median(times) / n / points * 1e9
 
 
+def ragged(geoms):
+    """One geometry type's coordinates and offsets, innermost first, as array.array."""
+    kind = geoms[0]['type']
+    coords = array.array('d')
+    levels = {'LineString': 1, 'MultiPoint': 1, 'Polygon': 2, 'MultiLineString': 2, 'MultiPolygon': 3}[kind]
+    offsets = [array.array('q', [0]) for _ in range(levels)]
+
+    def path(pts):
+        for p in pts:
+            coords.extend(p)
+        offsets[0].append(len(coords) // 2)
+
+    for g in geoms:
+        c = g['coordinates']
+        if levels == 1:
+            path(c)
+            continue
+        for part in (c if levels == 2 else [r for poly in c for r in poly]):
+            path(part)
+        if levels == 3:
+            for poly in c:
+                offsets[1].append(offsets[1][-1] + len(poly))
+        else:
+            offsets[1].append(len(offsets[0]) - 1)
+        if levels == 3:
+            offsets[2].append(len(offsets[1]) - 1)
+    return kind, coords, offsets
+
+
+def fmt(row):
+    return ' | '.join('' if v is None else '%.0f' % v if v >= 10 else '%.1f' % v for v in row)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--quick', action='store_true')
     ap.add_argument('--only')
     args = ap.parse_args()
+    q = args.quick
     lines, geoms = data()
-    print('Python %s, geotini %s (%s)' % (sys.version.split()[0], geotini.__version__, geotini.implementation))
+    print('Python %s, geotini %s, native %s' % (sys.version.split()[0], geotini.__version__,
+                                                'built' if _native else 'not built'))
+    impls = ([_native] if _native else []) + [_pure]
+    names = (['native'] if _native else []) + ['pure']
     print()
-    print('| ns per point | encode | decode | encode speed | decode speed | polyline encode | polyline decode |')
-    print('|---|--:|--:|--:|--:|--:|--:|')
+    print('| ns per point | %s | polyline encode | polyline decode |'
+          % ' | '.join('%s %s' % (n, op) for n in names for op in ('encode', 'decode')))
+    print('|---|%s--:|--:|' % ('--:|' * 2 * len(impls)))
     for name, items in lines.items():
         if args.only and args.only not in name:
             continue
         pts = sum(len(x) for x in items)
-        s_default = [geotini.encode_line(x) for x in items]
-        s_speed = [geotini.encode_line(x, favor='speed') for x in items]
-        row = [
-            per_point(geotini.encode_line, items, pts, args.quick),
-            per_point(geotini.decode_line, s_default, pts, args.quick),
-            per_point(lambda x: geotini.encode_line(x, favor='speed'), items, pts, args.quick),
-            per_point(geotini.decode_line, s_speed, pts, args.quick),
-        ]
+        strings = [geotini.encode_line(x) for x in items]
+        row = []
+        for m in impls:
+            row += [per_point(m.encode_line, items, pts, q), per_point(m.decode_line, strings, pts, q)]
         if polyline is not None:
             enc = [polyline.encode(x, 5) for x in items]
-            row += [per_point(lambda x: polyline.encode(x, 5), items, pts, args.quick),
-                    per_point(lambda x: polyline.decode(x, 5), enc, pts, args.quick)]
-        print('| %s | %s |' % (name, ' | '.join('%.0f' % v for v in row)))
+            row += [per_point(lambda x: polyline.encode(x, 5), items, pts, q),
+                    per_point(lambda x: polyline.decode(x, 5), enc, pts, q)]
+        print('| %s | %s |' % (name, fmt(row)))
     print()
-    print('| ns per point | encode | decode | encode speed | encode size |')
-    print('|---|--:|--:|--:|--:|')
+    print('| ns per point | %s |' % ' | '.join('%s %s' % (n, op) for n in names
+                                               for op in ('encode', 'decode', "encode 'speed'")))
+    print('|---|%s' % ('--:|' * 3 * len(impls)))
     for name, items in geoms.items():
         if args.only and args.only not in name:
             continue
         pts = sum(points_in(g) for g in items)
         strings = [geotini.encode(g) for g in items]
-        row = [
-            per_point(geotini.encode, items, pts, args.quick),
-            per_point(geotini.decode, strings, pts, args.quick),
-            per_point(lambda g: geotini.encode(g, favor='speed'), items, pts, args.quick),
-            per_point(lambda g: geotini.encode(g, favor='size'), items, pts, args.quick),
-        ]
-        print('| %s | %s |' % (name, ' | '.join('%.0f' % v for v in row)))
+        row = []
+        for m in impls:
+            row += [per_point(m.encode, items, pts, q), per_point(m.decode, strings, pts, q),
+                    per_point(lambda g: m.encode(g, favor='speed'), items, pts, q)]
+        print('| %s | %s |' % (name, fmt(row)))
+    if not _native:
+        return
+    # The batch functions take a whole column at once; times are per
+    # geometry, next to calling encode and decode once per geometry.
+    print()
+    print('| ns per geometry | encode_ragged | decode_ragged | native encode | native decode | pure encode | pure decode |')
+    print('|---|--:|--:|--:|--:|--:|--:|')
+    columns = dict((k, v) for k, v in geoms.items() if 'Collection' not in k and 'Z' not in k)
+    columns['LineString, 10 pts'] = [{'type': 'LineString', 'coordinates': [[b, a] for a, b in x]}
+                                     for x in lines['line 10 pts']]
+    for name, items in columns.items():
+        if args.only and args.only not in name:
+            continue
+        kind, coords, offsets = ragged(items)
+        strings = [geotini.encode(g) for g in items]
+        n = len(items)
+        row = [per_point(lambda _: _native.encode_ragged(kind, coords, offsets), [None], n, q),
+               per_point(lambda _: _native.decode_ragged(strings, kind, 2), [None], n, q),
+               per_point(_native.encode, items, n, q), per_point(_native.decode, strings, n, q),
+               per_point(_pure.encode, items, n, q), per_point(_pure.decode, strings, n, q)]
+        print('| %s | %s |' % (name, fmt(row)))
 
 
 if __name__ == '__main__':
