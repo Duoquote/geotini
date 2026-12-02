@@ -168,8 +168,19 @@ class Leaks(unittest.TestCase):
         # interned key, a class) costs no memory, so the two tests here
         # can't see it, but it's still a bug: a 32-bit Python would wrap
         # None's count after 2^31 calls. So count the references to every
-        # such object the module touches. From 3.12 on most of them are
-        # immortal and their count doesn't move; it's checked anyway.
+        # such object the module touches.
+        #
+        # Immortal objects (3.12 and newer) are left out where Python can
+        # say which they are (3.14 and newer). The C module's Py_INCREF is
+        # the inline one of its 3.3 stable ABI, which skips an immortal only
+        # if the count wraps to zero, as it does on 3.12 and 3.13. 3.14
+        # starts immortal counts at 3 << 30, so there every Py_INCREF of
+        # None sticks while every Py_DECREF is skipped: the count drifts up
+        # (7 per round here on 3.14.10, on None) with nothing leaked, and
+        # never comes near zero. 3.14 leaves that room on purpose, for
+        # modules built against an older stable ABI. On 3.12 and 3.13 the
+        # immortal counts don't move, so they stay in.
+        is_immortal = getattr(sys, '_is_immortal', None)
         import collections
         import numbers
         try:
@@ -184,6 +195,12 @@ class Leaks(unittest.TestCase):
                   collections.OrderedDict, float, int, list, tuple, dict, str, bytes, TypeError, ValueError,
                   OverflowError, IndexError, KeyError, AttributeError, SystemError, MemoryError] + \
             [sys.intern(n) for n in names] + list(range(-1, 20))
+
+        if is_immortal is not None:
+            shared = [x for x in shared if not is_immortal(x)]
+        # Mortal ones are always left to check: the error class and the
+        # ABCs the module imports, at least.
+        self.assertIn(geotini.GeotiniError, shared)
 
         def counts():
             gc.collect()
