@@ -15,6 +15,16 @@ const P2 = /* @__PURE__ */ Float64Array.from({ length: 64 }, (_, i) => 2 ** i);
 const KI = [0, 0, 0, 0, 0, 3, 6, 9, 13, 16, 19, 23, 26, 29, 33, 36];
 const COS2 = [4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048, 1658, 1270, 913, 601, 345, 156, 39, 16];
 const KMAX = 24, KWIDE = 52, BLOCK = 16, MAX_DEPTH = 32, MAXN = 134217719, LIMIT = 2 ** 50, H = 0.49999999999999994, KEEP = 1 << 20;
+// How much a count sizes up front. The bounds rule lets a refused string pass
+// a count at every level at once: 32 nested collections of 1.5 million
+// members fit in a megabyte, and Array(n) for each took 380 MB on Node before
+// the first member was read. So a collection or a polygon reserves at most RP
+// parts, a MultiLineString or MultiPolygon at most RP or one per 32 bits
+// left, and a path at most RPT points or one per 2 bits left; the arrays grow
+// if more are written. Real strings take more bits than that per part and
+// per point and keep their exact Array(n): growing cost 12% on a MultiPolygon
+// of 3,000 buildings and 20 to 35% on lines of 200,000 points on Node.
+const RP = 1024, RPT = 65536;
 
 export { GeotiniError };
 // The error codes of SPEC.md section 14. A refusal found at bit p, after a
@@ -848,7 +858,7 @@ function slowPoint(geo, f) {
   return pt;
 }
 function slowPath(d, mode, m, closed, geo, f, prec) {
-  const out = Array(m + closed), wide = WIDE, maxBits = wide ? 53 : 32, maxVal = P2[maxBits] - 1;
+  const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), wide = WIDE, maxBits = wide ? 53 : 32, maxVal = P2[maxBits] - 1;
   const isSplit = mode === 2 || mode === 3 || mode === 5, n = m - 1, ve = [0, 0];
   slowPosition(d, prec); out[0] = slowPoint(geo, f);
   let va = 0, vb = 0, sw = -1, s = 0, g = 0, pM = 0, maxL1 = 0, nextV = 1, da1 = 0, db1 = 0, swU = 0, sU = 0, swV = 0, sV = 0;
@@ -939,7 +949,7 @@ function decodePath(d, mode, kind, geo, f, prec) {
   if (m - 1 > (isSplit ? SEND - SP : 4 * (SEND - SP))) throw err(CT, SP);
   if (WIDE | NX) return slowPath(d, mode, m, closed, geo, f, prec);
   readPositionFast(d, prec);
-  const out = Array(m + closed), first = (out[0] = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f]);
+  const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), first = (out[0] = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f]);
   if (m > 1) {
     const a = geo ? SLNG : SLAT, b = geo ? SLAT : SLNG;
     if (mode < 2) { SP = bodyCoord(d, SP, SEND, out, 1, m, -mode, -geo, a, b, f, SK1); SK1 = RK1; }
@@ -956,7 +966,7 @@ function decodePolygon(d, mode, f, prec) {
   if (p > SEND) throw err(T);
   SP = p + 1;
   if (d.getInt32(p >> 3) << (p & 7) >= 0) { n = readCount(d); if (n * 4 > SEND - SP) throw err(CT, SP); if (n === 1) throw err(NC, SP); }
-  const rings = Array(n);
+  const rings = Array(n < RP ? n : RP);
   for (let i = 0; i < n; i++) rings[i] = decodePath(d, mode, 1, 1, f, prec);
   return rings;
 }
@@ -973,7 +983,7 @@ function decodeBody(d, type, depth, f, prec) {
   if (type === 6) {
     if (depth >= MAX_DEPTH) throw err('TOO_DEEP');
     const n = readCount(d); if (n * 4 > SEND - SP) throw err(CT, SP);
-    const geometries = Array(n);
+    const geometries = Array(n < RP ? n : RP);
     for (let i = 0; i < n; i++) {
       p = SP; if (p > SEND) throw err(T);
       const t = (d.getInt32(p >> 3) << (p & 7)) >>> 29; if (t === 7) throw verErr();
@@ -989,7 +999,7 @@ function decodeBody(d, type, depth, f, prec) {
   else if (type === 3) coordinates = decodePath(d, mode, 2, 1, f, prec);
   else {
     const n = readCount(d); if (n * 4 > SEND - SP) throw err(CT, SP);
-    coordinates = Array(n);
+    coordinates = Array(n <= RP || 32 * n <= SEND - SP ? n : RP);
     if (type === 4) for (let i = 0; i < n; i++) coordinates[i] = decodePath(d, mode, 0, 1, f, prec);
     else for (let i = 0; i < n; i++) coordinates[i] = decodePolygon(d, mode, f, prec);
   }
@@ -1082,7 +1092,7 @@ export function decodeLine(str) {
   // forged count of 134 million took 140 ms and the memory with it.
   if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', p, end); }
   else if (m - 1 > (mode === 2 || mode === 3 || mode === 5 ? end - p : 4 * (end - p))) throw err(CT, p, end);
-  const out = Array(m + closed);
+  const out = Array(m + closed <= RPT || 2 * m <= end - p ? m + closed : RPT);
   if (m > 0) {
     let lat = 0, lng = 0;
     if (prec === 5) {

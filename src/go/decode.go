@@ -17,6 +17,20 @@ const (
 // calls; a bigger one is left to the garbage collector.
 const keepBytes = 1 << 20
 
+// How much a count sizes up front. The bounds rule lets a refused string pass
+// a count at every level at once: 32 nested collections of 1.5 million
+// members each fit in a megabyte, and so does a path of 24 million points,
+// before any of them is read. So a collection or a polygon sizes at most
+// reserveParts parts, a MultiLineString or MultiPolygon at most reserveParts
+// or one per 32 bits left, and a path at most reservePoints positions or one
+// per 2 bits left; the slices grow with the elements that are really there.
+// Real strings take more bits than that per part and per point, so they keep
+// their exact size: growing cost 6% on lines of 200,000 points.
+const (
+	reserveParts  = 1 << 10
+	reservePoints = 1 << 16
+)
+
 type decoder struct {
 	r       reader
 	prec    int
@@ -33,6 +47,7 @@ type decoder struct {
 	xv      [2]int64
 	xk      [2]int
 	stride  int
+	size    int // values in the path being decoded, the closing copy included
 	latIdx  int
 	lngIdx  int
 	store   []byte
@@ -379,7 +394,8 @@ func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 		return dst[:0], 0, 0
 	}
 	split := mode == 2 || mode == 3 || mode == 5
-	if left := r.end - r.pos; split && m-1 > left || !split && m-1 > 4*left {
+	left := r.end - r.pos
+	if split && m-1 > left || !split && m-1 > 4*left {
 		return nil, 0, CodeCountTooLarge
 	}
 	total := m
@@ -387,14 +403,19 @@ func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 		total++
 	}
 	size := total * d.stride
+	d.size = size
+	first := size
+	if total > reservePoints && 2*m > left {
+		first = reservePoints * d.stride
+	}
 	var flat []float64
 	switch {
 	case dst == nil:
-		flat = d.carveFloats(size)
-	case cap(dst) >= size:
-		flat = dst[:size]
+		flat = d.carveFloats(first)
+	case cap(dst) >= first:
+		flat = dst[:first]
 	default:
-		flat = make([]float64, size)
+		flat = make([]float64, first)
 	}
 	if c := d.position(); c != 0 {
 		return nil, 0, c
@@ -403,20 +424,38 @@ func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 	if m > 1 {
 		switch {
 		case split:
-			c = d.split(mode, flat, m, closed)
+			flat, c = d.split(mode, flat, m, closed)
 		case d.wide:
-			c = d.pairedWide(mode, flat, m)
+			flat, c = d.pairedWide(mode, flat, m)
 		default:
-			c = d.paired(mode, flat, m)
+			flat, c = d.paired(mode, flat, m)
 		}
 		if c != 0 {
 			return nil, 0, c
 		}
 	}
+	if len(flat) < size {
+		flat = d.grow(flat, size)
+	}
 	if closed {
 		copy(flat[m*d.stride:], flat[:d.stride])
 	}
 	return flat, total, 0
+}
+
+// grow makes room for need values in the path being decoded: four times as
+// many as there are, but never more than the path's d.size. The blocks call
+// it only when a path has more points than path() reserved. Four times, not
+// two: make zeroes what it allocates, and a line of a million points then
+// takes two allocations past the first instead of five.
+func (d *decoder) grow(flat []float64, need int) []float64 {
+	n := min(max(need, 4*len(flat)), d.size)
+	if cap(flat) >= n {
+		return flat[:n]
+	}
+	g := make([]float64, n)
+	copy(g, flat)
+	return g
 }
 
 // extras reads the Z and M values of a block (SPEC.md section 11), for the
@@ -454,7 +493,7 @@ func (d *decoder) extras(flat []float64, o, cnt int, ve *[2]int64) Code {
 // paired decodes the m-1 points after the first in modes 0, 1 and 4 of an
 // ordinary string (SPEC.md sections 8.2 and 9.1). It's the hot loop: the
 // common pair is read inline from one 64-bit peek.
-func (d *decoder) paired(mode int, flat []float64, m int) Code {
+func (d *decoder) paired(mode int, flat []float64, m int) ([]float64, Code) {
 	r := &d.r
 	buf, end := r.buf, r.end
 	s, li, gi, f := d.stride, d.latIdx, d.lngIdx, d.f
@@ -464,18 +503,21 @@ func (d *decoder) paired(mode int, flat []float64, m int) Code {
 	n := m - 1
 	for i := 0; i < n; i += blockSize {
 		cnt := min(blockSize, n-i)
+		if need := (i + 1 + cnt) * s; need > len(flat) {
+			flat = d.grow(flat, need)
+		}
 		k, c := r.param(d.k1, 5, kMaxNarrow, -2)
 		if c != 0 {
-			return c
+			return nil, c
 		}
 		d.k1 = max(k, 0)
 		var mask uint64
 		if k == -1 {
 			if mask, c = r.read(cnt); c != 0 {
-				return c
+				return nil, c
 			}
 			if mask == 0 {
-				return CodeNonCanonical
+				return nil, CodeNonCanonical
 			}
 		}
 		at := (i + 1) * s
@@ -507,18 +549,18 @@ func (d *decoder) paired(mode int, flat []float64, m int) Code {
 				if !fast {
 					a, b, c := r.pairSlow(k, k, 32)
 					if c != 0 {
-						return c
+						return nil, c
 					}
 					z1, z2 = uint32(a), uint32(b)
 				}
 			} else if k == -1 && mask>>uint(cnt-1-j)&1 != 0 {
 				a, b, c := r.pair(0, 0, 32)
 				if c != 0 {
-					return c
+					return nil, c
 				}
 				if a == 0 {
 					if b >= 1<<32-1 {
-						return CodeOutOfRange
+						return nil, CodeOutOfRange
 					}
 					b++
 				}
@@ -547,50 +589,53 @@ func (d *decoder) paired(mode int, flat []float64, m int) Code {
 		}
 		if d.nx > 0 {
 			if c := d.extras(flat, i+1, cnt, &ve); c != 0 {
-				return c
+				return nil, c
 			}
 		}
 	}
 	d.lat, d.lng = int64(lat), int64(lng)
-	return 0
+	return flat, 0
 }
 
 // pairedWide is paired for wide strings: exact integers, 53-bit values and
 // a coordinate check after every point.
-func (d *decoder) pairedWide(mode int, flat []float64, m int) Code {
+func (d *decoder) pairedWide(mode int, flat []float64, m int) ([]float64, Code) {
 	r := &d.r
 	var va, vb int64
 	var ve [2]int64
 	n := m - 1
 	for i := 0; i < n; i += blockSize {
 		cnt := min(blockSize, n-i)
+		if need := (i + 1 + cnt) * d.stride; need > len(flat) {
+			flat = d.grow(flat, need)
+		}
 		k, c := r.param(d.k1, 6, kMaxWide, -2)
 		if c != 0 {
-			return c
+			return nil, c
 		}
 		d.k1 = max(k, 0)
 		var mask uint64
 		if k == -1 {
 			if mask, c = r.read(cnt); c != 0 {
-				return c
+				return nil, c
 			}
 			if mask == 0 {
-				return CodeNonCanonical
+				return nil, CodeNonCanonical
 			}
 		}
 		for j := 0; j < cnt; j++ {
 			var z1, z2 uint64
 			if k >= 0 {
 				if z1, z2, c = r.pair(k, k, 53); c != 0 {
-					return c
+					return nil, c
 				}
 			} else if k == -1 && mask>>uint(cnt-1-j)&1 != 0 {
 				if z1, z2, c = r.pair(0, 0, 53); c != 0 {
-					return c
+					return nil, c
 				}
 				if z1 == 0 {
 					if z2 >= 1<<53-1 {
-						return CodeOutOfRange
+						return nil, CodeOutOfRange
 					}
 					z2++
 				}
@@ -613,17 +658,17 @@ func (d *decoder) pairedWide(mode int, flat []float64, m int) Code {
 			d.lat += da
 			d.lng += db
 			if abs64(d.lat) > limit50 || abs64(d.lng) > limit50 {
-				return CodeOutOfRange
+				return nil, CodeOutOfRange
 			}
 			d.putPoint(flat, i+j+1)
 		}
 		if d.nx > 0 {
 			if c := d.extras(flat, i+1, cnt, &ve); c != 0 {
-				return c
+				return nil, c
 			}
 		}
 	}
-	return 0
+	return flat, 0
 }
 
 // orthoFrame is the U and V frame of mode 3 (SPEC.md section 9.4).
@@ -654,7 +699,7 @@ func (o *orthoFrame) set(ua, ub int32) {
 
 // split decodes the m-1 points after the first in modes 2, 3 and 5
 // (SPEC.md sections 8.3, 9.3 and 9.4).
-func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
+func (d *decoder) split(mode int, flat []float64, m int, closed bool) ([]float64, Code) {
 	r := &d.r
 	n := m - 1
 	lat, lng := int32(d.lat), int32(d.lng)
@@ -675,18 +720,21 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
 	var ve [2]int64
 	for i := 0; i < n; i += blockSize {
 		cnt := min(blockSize, n-i)
+		if need := (i + 1 + cnt) * d.stride; need > len(flat) {
+			flat = d.grow(flat, need)
+		}
 		k1, k2 := d.k1, d.k2
 		if !(closingK2 && i == n-1) {
 			var c Code
 			if k1, c = r.param(d.k1, 5, kMaxNarrow, 0); c != 0 {
-				return c
+				return nil, c
 			}
 			d.k1 = k1
 		}
 		if !(i == 0 && n == 1) {
 			var c Code
 			if k2, c = r.param(d.k2, 5, kMaxNarrow, -1); c != 0 {
-				return c
+				return nil, c
 			}
 			d.k2 = max(k2, 0)
 		}
@@ -697,7 +745,7 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
 			case idx == 0:
 				z1, z2, c := r.pair(k1, k1, 32)
 				if c != 0 {
-					return c
+					return nil, c
 				}
 				da, db = unzig32(uint32(z1)), unzig32(uint32(z2))
 				if mode == 3 {
@@ -721,7 +769,7 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
 				if k2 >= 0 {
 					z1, z2, c := r.pair(k2, k2, 32)
 					if c != 0 {
-						return c
+						return nil, c
 					}
 					ea, eb = unzig32(uint32(z1)), unzig32(uint32(z2))
 				}
@@ -754,7 +802,7 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
 					z1, z2, c = r.pair(k1, k2, 32)
 				}
 				if c != 0 {
-					return c
+					return nil, c
 				}
 				ev := unzig32(uint32(z2))
 				if mode == 3 {
@@ -833,12 +881,12 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
 		}
 		if d.nx > 0 {
 			if c := d.extras(flat, i+1, cnt, &ve); c != 0 {
-				return c
+				return nil, c
 			}
 		}
 	}
 	d.lat, d.lng = int64(lat), int64(lng)
-	return 0
+	return flat, 0
 }
 
 // ---------------------------------------------------------------- structure
@@ -906,13 +954,24 @@ func (d *decoder) polygon(mode int) ([][]Position, Code) {
 			return nil, CodeNonCanonical
 		}
 	}
-	rings := make([][]Position, n)
-	for i := range rings {
-		if rings[i], c = d.geoPath(mode, kindRing); c != 0 {
+	rings := make([][]Position, 0, min(n, reserveParts))
+	for i := 0; i < n; i++ {
+		ring, c := d.geoPath(mode, kindRing)
+		if c != 0 {
 			return nil, c
 		}
+		rings = append(rings, ring)
 	}
 	return rings, 0
+}
+
+// parts is how many parts of a MultiLineString or MultiPolygon to size up
+// front, with left bits left: all n when there's room for 32 bits each.
+func parts(n, left int) int {
+	if n > reserveParts && 32*n > left {
+		return reserveParts
+	}
+	return n
 }
 
 func (d *decoder) body(t, depth int) (Geometry, Code) {
@@ -940,8 +999,8 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 		if c != 0 {
 			return nil, c
 		}
-		members := make([]Geometry, n)
-		for i := range members {
+		members := make([]Geometry, 0, min(n, reserveParts))
+		for i := 0; i < n; i++ {
 			mt, c := r.read(3)
 			if c != 0 {
 				return nil, c
@@ -949,9 +1008,11 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 			if mt == 7 {
 				return nil, CodeUnsupportedVersion
 			}
-			if members[i], c = d.body(int(mt), depth+1); c != 0 {
+			g, c := d.body(int(mt), depth+1)
+			if c != 0 {
 				return nil, c
 			}
+			members = append(members, g)
 		}
 		return GeometryCollection{Geometries: members}, 0
 	}
@@ -977,11 +1038,13 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 		if c != 0 {
 			return nil, c
 		}
-		lines := make([][]Position, n)
-		for i := range lines {
-			if lines[i], c = d.geoPath(mode, kindLine); c != 0 {
+		lines := make([][]Position, 0, parts(n, r.end-r.pos))
+		for i := 0; i < n; i++ {
+			line, c := d.geoPath(mode, kindLine)
+			if c != 0 {
 				return nil, c
 			}
+			lines = append(lines, line)
 		}
 		return MultiLineString{Coordinates: lines}, 0
 	default:
@@ -989,11 +1052,13 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 		if c != 0 {
 			return nil, c
 		}
-		polys := make([][][]Position, n)
-		for i := range polys {
-			if polys[i], c = d.polygon(mode); c != 0 {
+		polys := make([][][]Position, 0, parts(n, r.end-r.pos))
+		for i := 0; i < n; i++ {
+			poly, c := d.polygon(mode)
+			if c != 0 {
 				return nil, c
 			}
+			polys = append(polys, poly)
 		}
 		return MultiPolygon{Coordinates: polys}, 0
 	}

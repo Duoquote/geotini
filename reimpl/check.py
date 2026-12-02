@@ -119,6 +119,66 @@ def main():
         sys.exit(1)
     print(f'PASS: {decoded} strings decoded exactly, {refused} invalid strings refused with the expected code, '
           f'{appended} with characters appended still refused with it')
+    allocation()
+
+
+def allocation(chars=100_000):
+    """Counts that pass the bounds rule at every level at once, with data
+    refused right after them: 32 nested collections of 15,000 members each,
+    a MultiPolygon, its rings and a path of 2.4 million points all fit in
+    100,000 characters, so a decoder that sized its output from each count
+    would take far more than the string; tracemalloc checks this one doesn't."""
+    import tracemalloc
+
+    def eg3(n):
+        b = format(n + 8, 'b')
+        return '0' * (len(b) - 4) + b
+
+    def forge(steps):
+        """Bits, and in place of 'n', 'm' and 's' the largest container count,
+        paired-mode point count and split-mode point count that pass."""
+        total, bits = 6 * chars, ''
+
+        def most(s, c):
+            left = total - len(bits) - len(c)
+            return {'n': left // 4, 'm': 4 * left + 1, 's': left + 1}[s]
+
+        for s in steps:
+            if s in ('n', 'm', 's'):
+                n = 4 * total
+                while n > most(s, eg3(n)):
+                    n = most(s, eg3(n))
+                bits += eg3(n)
+            else:
+                bits += s.replace(' ', '')
+        bits += '1' * (total - len(bits))
+        return ''.join(ALPHABET[int(bits[i:i + 6], 2)] for i in range(0, total, 6))
+
+    fail = '0' * 49 + '00000000 00011'  # p5 first position, then a long-form parameter
+    gcs = ['10100', 'n'] + ['110', 'n'] * 31
+    cases = [
+        ('path', ['0010 00 0', 'm', fail], 'NON_CANONICAL'),
+        ('split path', ['0010 10 0', 's', fail], 'NON_CANONICAL'),
+        ('wide path with Z', ['1110 001 0101 101000 0101 0 00 0', 'm', '0' * 18 + '00000000 000011'], 'NON_CANONICAL'),
+        ('MultiLineString', ['10010 00', 'n', '0', 'm', fail], 'NON_CANONICAL'),
+        ('MultiPolygon', ['0110 00', 'n', '0', 'n', 'm', fail], 'NON_CANONICAL'),
+        ('32 collections', gcs + ['111'], 'UNSUPPORTED_VERSION'),
+        ('32 collections, MultiPolygon', gcs + ['101 00', 'n', '0', 'n', 'm', fail], 'NON_CANONICAL'),
+    ]
+    for name, steps, code in cases:
+        s = forge(steps)
+        tracemalloc.start()
+        try:
+            decode(s)
+            got = 'accepted'
+        except GeotiniError as e:
+            got = e.code
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        if got != code or peak > 4 * chars + (1 << 20):
+            print(f'FAIL {name}: {got} (expected {code}), {peak} bytes at the peak', file=sys.stderr)
+            sys.exit(1)
+    print(f'PASS: {len(cases)} strings with counts at the bounds rule refused, in little memory')
 
 
 if __name__ == '__main__':

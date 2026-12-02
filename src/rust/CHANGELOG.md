@@ -15,4 +15,6 @@ The first release of the `geotini` crate: an encoder and decoder for the geotini
 
 Fixed before the release:
 
+- A string can pass the bounds rule (SPEC.md section 15) at every level at once and still be refused right after its counts: 32 nested GeometryCollections of 1.5 million members each fit in a megabyte. `decode` reserved a vector for each count before it read a member, 1.9 GB for that megabyte, and 19 MB for 10,000 characters. Now a container count reserves at most 1,024 parts and a path at most 65,536 positions, as before, and the vectors grow with what's decoded. The same megabyte peaks at 1.3 MB. libgeotini and the compiled Python module decode through this crate, so they get the fix too. `tests/bombs.rs` counts the bytes with a counting allocator.
+
 - `Decoder::decode_ragged_push` (and so `decode_ragged`) refused an empty geometry in a Z or M array with `DimensionMismatch`. An empty geometry's header says 2D whatever column it came from, and `encode_ragged` writes exactly such strings, so a Z column with an empty geometry in it didn't round-trip. Now a string with no positions goes into an array of any dimension. A string with positions still has to match, and a 2D string that's refused in a Z array still gets `DimensionMismatch`, as before.
