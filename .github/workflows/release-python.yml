@@ -1,0 +1,85 @@
+# Publishes src/python to PyPI when a python-v* tag is pushed: every
+# platform wheel, the pure wheel and the sdist, all built and tested by
+# python.yml in this same run. No token: PyPI trusts GitHub's OIDC token
+# for this workflow (trusted publishing). See RELEASING.md for the
+# one-time setup.
+name: release-python
+
+on:
+  push:
+    tags: ['python-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-python-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        name: pyproject.toml, native/Cargo.toml and __version__ must match the tag
+        working-directory: src/python
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          tag = os.environ['TAG'][len('python-v'):]
+          def field(path, pattern):
+              with open(path, encoding='utf-8') as fh:
+                  return re.search(pattern, fh.read(), re.M).group(1)
+          found = {
+              'pyproject.toml': field('pyproject.toml', r'^version = "([^"]+)"'),
+              'native/Cargo.toml': field('native/Cargo.toml', r'^version = "([^"]+)"'),
+              'geotini/__init__.py': field('geotini/__init__.py', r"^__version__ = '([^']+)'"),
+          }
+          bad = ['%s has %s' % (f, v) for f, v in found.items() if v != tag]
+          if bad:
+              raise SystemExit('tag %s does not match: %s' % (os.environ['TAG'], ', '.join(bad)))
+          print('version %s matches' % tag)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
+              fh.write('version=%s\n' % tag)
+          EOF
+
+  build:
+    needs: version
+    uses: ./.github/workflows/python.yml
+
+  pypi:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/geotini/${{ needs.version.outputs.version }}/
+    permissions:
+      contents: read
+      id-token: write # OIDC trusted publishing
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+      - name: Every file has the tag's version, and nothing is missing
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ls -l dist
+          test -z "$(ls dist | grep -v -- "-$VERSION[-.]")"
+          test -f "dist/geotini-$VERSION-py3-none-any.whl"
+          test -f "dist/geotini-$VERSION.tar.gz"
+          # 8 platforms, an abi3 and a cp314t wheel each.
+          test "$(ls dist/*-cp39-abi3-*.whl | wc -l)" = 8
+          test "$(ls dist/*-cp314-cp314t-*.whl | wc -l)" = 8
+      - name: Publish with OIDC trusted publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # A rerun after a partial upload skips the files PyPI already has.
+          skip-existing: true
