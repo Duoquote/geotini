@@ -44,18 +44,19 @@ endif()
 
 # File names, and the system libraries the static library needs. The lists
 # are what `cargo rustc -- --print native-static-libs` prints for each
-# platform; CI links the static tests with them on every runner.
+# platform; CI links the static tests with them on every runner. Newer Rust
+# standard libraries on Windows also need synchronization.lib (WaitOnAddress).
 if(WIN32 AND MSVC)
   set(GEOTINI_SHARED_FILE "geotini.dll")
   set(GEOTINI_IMPLIB_FILE "geotini.dll.lib")
   set(GEOTINI_STATIC_FILE "geotini.lib")
-  set(GEOTINI_SYSTEM_LIBS kernel32 ntdll userenv ws2_32 dbghelp)
+  set(GEOTINI_SYSTEM_LIBS kernel32 ntdll userenv ws2_32 dbghelp synchronization)
 elseif(WIN32)
   # MinGW, with a *-pc-windows-gnu Rust target.
   set(GEOTINI_SHARED_FILE "geotini.dll")
   set(GEOTINI_IMPLIB_FILE "libgeotini.dll.a")
   set(GEOTINI_STATIC_FILE "libgeotini.a")
-  set(GEOTINI_SYSTEM_LIBS kernel32 ntdll userenv ws2_32 dbghelp)
+  set(GEOTINI_SYSTEM_LIBS kernel32 ntdll userenv ws2_32 dbghelp synchronization)
 elseif(APPLE)
   set(GEOTINI_SHARED_FILE "libgeotini.dylib")
   set(GEOTINI_STATIC_FILE "libgeotini.a")

@@ -31,7 +31,7 @@ The static library needs a few system libraries, which the CMake target and `pkg
 
 - Linux: `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`
 - macOS: `-lSystem -lc -lm`
-- Windows: `kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib`, and the DLL C runtime (`/MD`)
+- Windows: `kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib`, and the DLL C runtime (`/MD`)
 
 ## Using it
 
