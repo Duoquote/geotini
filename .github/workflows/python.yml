@@ -5,7 +5,7 @@
 # One distribution, three kinds of files:
 # - platform wheels from maturin: the package plus geotini._native, abi3 for
 #   CPython 3.9 and newer (cp39-abi3), and cp314t for free-threaded 3.14
-# - a pure wheel (py3-none-any, Python 3.6 and newer) and the sdist, from
+# - a pure wheel (py3-none-any, Python 3.1 and newer) and the sdist, from
 #   build_pure.py, without Rust
 # Every wheel is installed and tested here, and release-python.yml publishes
 # the artifacts this workflow uploads.
@@ -13,9 +13,11 @@ name: python
 
 on:
   push:
-    paths: ['src/python/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/python.yml']
+    paths: ['src/python/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/python.yml',
+            '.github/actions/old-cpython/**']
   pull_request:
-    paths: ['src/python/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/python.yml']
+    paths: ['src/python/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/python.yml',
+            '.github/actions/old-cpython/**']
   workflow_dispatch:
   workflow_call:
 
@@ -53,19 +55,54 @@ jobs:
         env:
           GEOTINI_EXPECT: pure
 
-  # setup-python has no 3.6 to 3.9 on the current Ubuntu runners, so these
-  # run in the official Docker images (3.6 is Debian bullseye, 3.7 to 3.9 bookworm).
+  # The pure package on 3.1 to 3.9, which setup-python doesn't have on the
+  # current Ubuntu runners: the suite from the source tree, then the pure
+  # wheel and the sdist, each installed with the newest pip that version
+  # can get, and the suite again. 3.3 to 3.9 run in the official Docker
+  # images; 3.1 and 3.2 are built from source (.github/actions/old-cpython).
   old:
+    needs: pure
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.6', '3.7', '3.8', '3.9']
+        python: ['3.1', '3.2', '3.3', '3.4', '3.5', '3.6', '3.7', '3.8', '3.9']
+    env:
+      IMAGE: ${{ (matrix.python == '3.1' || matrix.python == '3.2') && format('geotini-python:{0}', matrix.python) || format('python:{0}-slim', matrix.python) }}
+      # unittest discovers tests from 3.2 on; tests/__main__.py runs them on 3.1.
+      UNITTEST: ${{ matrix.python == '3.1' && 'python -m tests' || 'python -m unittest' }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels-pure
+          path: src/python/dist
+      - if: matrix.python == '3.1' || matrix.python == '3.2'
+        uses: ./.github/actions/old-cpython
+        with:
+          python: ${{ matrix.python }}
       - name: python -m unittest on ${{ matrix.python }}
         working-directory: .
-        run: docker run --rm -v "$PWD:/repo" -w /repo/src/python -e GEOTINI_EXPECT=pure python:${{ matrix.python }}-slim python -m unittest -v
+        run: docker run --rm -v "$PWD:/repo" -w /repo/src/python -e GEOTINI_EXPECT=pure "$IMAGE" $UNITTEST -v
+      - name: The pure wheel, then the sdist, with the newest pip for ${{ matrix.python }}
+        working-directory: .
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -e GEOTINI_EXPECT=pure -e GEOTINI_VECTORS=/repo/vectors -e UNITTEST="$UNITTEST" "$IMAGE" sh -ec '
+            # The images for 3.1 and 3.2 come with the newest pip there is
+            # for them, and pip has no SNI on 3.1, so nothing comes from
+            # PyPI there. From 3.3 on, pip picks the newest pip that runs.
+            if python -c "import sys; sys.exit(sys.version_info < (3, 3))"; then
+              python -m pip install -q -U pip; index=
+            else
+              index=--no-index
+            fi
+            python -m pip --version
+            mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w
+            python -m pip install -q --no-index /repo/src/python/dist/geotini-*-py3-none-any.whl
+            $UNITTEST
+            python -m pip uninstall -q -y geotini
+            python -m pip install -q $index /repo/src/python/dist/geotini-*.tar.gz
+            $UNITTEST'
 
   # The bindings crate: formatting and clippy, like src/rust.
   native-lint:
@@ -100,14 +137,13 @@ jobs:
           test -f dist/geotini-*-py3-none-any.whl
           test -f dist/geotini-*.tar.gz
           test "$(ls dist | wc -l | tr -d " ")" = 2
-      - name: Installed pure wheel on 3.6 and 3.14, and a wheel built from the sdist without Rust
+      # The old job installs both on 3.1 to 3.9.
+      - name: Installed pure wheel on 3.14, and a wheel built from the sdist without Rust
         working-directory: .
         run: |
-          for v in 3.6 3.14; do
-            docker run --rm -v "$PWD:/repo:ro" -e GEOTINI_EXPECT=pure -e GEOTINI_VECTORS=/repo/vectors python:$v-slim sh -c '
-              pip install -q --no-index /repo/src/python/dist/geotini-*-py3-none-any.whl &&
-              mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w && python -m unittest'
-          done
+          docker run --rm -v "$PWD:/repo:ro" -e GEOTINI_EXPECT=pure -e GEOTINI_VECTORS=/repo/vectors python:3.14-slim sh -c '
+            pip install -q --no-index /repo/src/python/dist/geotini-*-py3-none-any.whl &&
+            mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w && python -m unittest'
           docker run --rm -v "$PWD:/repo:ro" -e GEOTINI_EXPECT=pure -e GEOTINI_VECTORS=/repo/vectors python:3.13-slim sh -c '
             ! command -v cargo &&
             pip install -q /repo/src/python/dist/geotini-*.tar.gz &&
@@ -206,11 +242,20 @@ jobs:
           path: src/python/dist
 
   # With every file side by side, as on PyPI, pip must pick the pure wheel
-  # on 3.6 to 3.8 and a compiled one from 3.9 on.
+  # on 3.1 to 3.8 and a compiled one from 3.9 on. The old Pythons use the pip
+  # their image comes with: 6.0.8 on 3.1, 7.1.2 on 3.2, 9.0.1 on 3.3, 19.0.3
+  # on 3.4, 20.2.3 on 3.5.
   pick:
     needs: [pure, wheels]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/old-cpython
+        with:
+          python: '3.1'
+      - uses: ./.github/actions/old-cpython
+        with:
+          python: '3.2'
       - uses: actions/download-artifact@v7
         with:
           pattern: wheels-*
@@ -222,8 +267,9 @@ jobs:
         run: |
           ls all
           cat > show.py <<'EOF'
-          import glob, os, sys, sysconfig, geotini
-          wheel = glob.glob(os.path.join(sysconfig.get_paths()['purelib'], 'geotini-*.dist-info', 'WHEEL'))[0]
+          import glob, os, sys, geotini
+          site = os.path.dirname(os.path.dirname(os.path.abspath(geotini.__file__)))
+          wheel = glob.glob(os.path.join(site, 'geotini-*.dist-info', 'WHEEL'))[0]
           tags = [line.split(': ')[1].strip() for line in open(wheel) if line.startswith('Tag: ')]
           print(sys.version.split()[0], geotini.implementation, ' '.join(tags))
           EOF
@@ -231,8 +277,8 @@ jobs:
           # it must get, $3 a piece of the wheel tag it must install.
           check() {
             case "$1" in
-              python:*) out=$(docker run --rm -v "$PWD:/w:ro" -w /w "$1" sh -c '
-                          pip install -q --no-index --find-links all geotini 2>/dev/null && python show.py') ;;
+              *python:*) out=$(docker run --rm -v "$PWD:/w:ro" -w /w "$1" sh -c '
+                          python -m pip install -q --no-index --find-links all geotini 2>/dev/null && python show.py') ;;
               *) uv venv --seed -q --python "$1" "venv-$1" &&
                  "venv-$1/bin/python" -m pip install -q --no-index --find-links all geotini &&
                  out=$("venv-$1/bin/python" show.py) ;;
@@ -240,6 +286,11 @@ jobs:
             echo "$1: $out"
             case "$out" in *" $2 "*"$3"*) ;; *) echo "expected $2 from a $3 wheel"; return 1 ;; esac
           }
+          check geotini-python:3.1 pure py3-none-any
+          check geotini-python:3.2 pure py3-none-any
+          check python:3.3-slim pure py3-none-any
+          check python:3.4-slim pure py3-none-any
+          check python:3.5-slim pure py3-none-any
           check python:3.6-slim pure py3-none-any
           check python:3.7-slim pure py3-none-any
           check python:3.8-slim pure py3-none-any

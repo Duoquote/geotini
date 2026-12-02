@@ -51,6 +51,32 @@ def diff(a, b, path=''):
     return '' if a == b else '%s: %r != %r' % (path, a, b)
 
 
+def raised(exc, fn, *args):
+    """The exception fn(*args) raises, which must be an exc.
+
+    For `with self.assertRaises(exc) as cm`, whose cm is None on Python 3.1.
+    """
+    try:
+        fn(*args)
+    except exc as e:
+        return e
+    raise AssertionError('%s not raised by %r' % (exc.__name__, args))
+
+
+def key_order(g, path=''):
+    """'' when every dict in a decoded geometry lists 'type' first, then
+    'coordinates' or 'geometries', so json.dumps gives the same text on
+    every run and every Python version."""
+    keys = list(g)
+    if keys not in (['type', 'coordinates'], ['type', 'geometries']):
+        return '%s: keys in the order %s' % (path, keys)
+    for i, m in enumerate(g.get('geometries', ())):
+        d = key_order(m, '%s.geometries[%d]' % (path, i))
+        if d:
+            return d
+    return ''
+
+
 def bits(text):
     """A string of 0s and 1s (spaces ignored) as base64url, zero-padded."""
     b = text.replace(' ', '')

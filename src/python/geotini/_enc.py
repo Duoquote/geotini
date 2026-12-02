@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover
 # cos2_int is the exact one of SPEC.md section 9.4: an integer floor, capped
 # at 256, never truncated to 32 bits. JavaScript's float division then `| 0`
 # below the cap gives the same u for every |lat0| an encoder accepts.
-from ._ref import crc32c, cos2_int
+from ._ref import crc32c, cos2_int, int_to_bytes
 
 ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 _URLSAFE = bytes.maketrans(b'+/', b'-_')
@@ -173,7 +173,7 @@ class _Enc(object):
         acc = (self.acc << n) | v
         if nb > 256:
             r = nb & 7
-            self.parts.append((acc >> r).to_bytes((nb - r) >> 3, 'big'))
+            self.parts.append(int_to_bytes(acc >> r, (nb - r) >> 3, 'big'))
             acc &= (1 << r) - 1
             nb = r
         self.acc = acc
@@ -182,11 +182,14 @@ class _Enc(object):
     def text(self):
         nb = self.nb
         pad = -nb & 7
-        data = b''.join(self.parts) + (self.acc << pad).to_bytes((nb + pad) >> 3, 'big')
+        data = b''.join(self.parts) + int_to_bytes(self.acc << pad, (nb + pad) >> 3, 'big')
         # binascii and bytes.translate directly: base64.urlsafe_b64encode is
-        # these two calls behind two Python-level wrappers.
+        # these two calls behind two Python-level wrappers. The slice drops
+        # the padding and the newline b2a_base64 ends with, so this needs no
+        # newline=False, which only Python 3.6 and newer take (and which
+        # times the same there).
         chars = (len(data) * 8 - pad + 5) // 6
-        return _b2a(data, newline=False)[:chars].translate(_URLSAFE).decode('ascii')
+        return _b2a(data)[:chars].translate(_URLSAFE).decode('ascii')
 
     def put_count(self, n):
         if n > MAXN:

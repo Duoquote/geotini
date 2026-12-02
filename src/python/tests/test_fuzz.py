@@ -23,10 +23,15 @@ def _outcome(fn, s):
         return 'refused', e.code
 
 
+_SEEDS = []
+
+
 class Fuzz(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.seeds = [c['string'] for c in load('encode.json')] + [c['string'] for c in load('decode.json')]
+    # Loaded once for the class, without setUpClass (Python 3.2 and newer).
+    def setUp(self):
+        if not _SEEDS:
+            _SEEDS.extend([c['string'] for c in load('encode.json')] + [c['string'] for c in load('decode.json')])
+        self.seeds = _SEEDS
 
     def check(self, s):
         for line in (False, True):

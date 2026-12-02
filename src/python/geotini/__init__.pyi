@@ -1,4 +1,4 @@
-# Type stubs for geotini. The package runs on Python 3.6 and newer, so the
+# Type stubs for geotini. The package runs on Python 3.1 and newer, so the
 # types live here rather than in the code.
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 

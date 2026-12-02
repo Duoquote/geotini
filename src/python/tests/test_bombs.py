@@ -12,15 +12,18 @@ import geotini
 
 from .helpers import bits
 
+# time.perf_counter is Python 3.3 and newer.
+_clock = getattr(time, 'perf_counter', time.time)
+
 MOST = '0' * 23 + '1' + '1' * 26  # count 134,217,719, the largest there is
 
 
 def _refused(s, line=False):
-    t = time.perf_counter()
+    t = _clock()
     try:
         geotini.decode_line(s) if line else geotini.decode(s)
     except geotini.GeotiniError as e:
-        return e.code, time.perf_counter() - t
+        return e.code, _clock() - t
     raise AssertionError('accepted %r' % s[:40])
 
 
@@ -72,9 +75,9 @@ class Bombs(unittest.TestCase):
             for favor in (None, 'size', 'speed'):
                 s = geotini.encode_line(pts, favor=favor)
                 self.assertLessEqual(n, 24 * len(s) + 1)
-                t = time.perf_counter()
+                t = _clock()
                 self.assertEqual(len(geotini.decode_line(s)), n)
-                self.assertLess(time.perf_counter() - t, 5.0)
+                self.assertLess(_clock() - t, 5.0)
 
     def test_deep_collections(self):
         # 32 nested collections decode; the 33rd is refused.

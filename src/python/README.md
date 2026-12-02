@@ -1,6 +1,6 @@
 # geotini for Python
 
-`geotini` encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. Points, lines, polygons with holes, the multi-geometries and collections all work, with optional Z and M values. It has no dependencies and runs on Python 3.6 and newer. The format is described in [SPEC.md](https://github.com/Duoquote/geotini/blob/main/SPEC.md).
+`geotini` encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. Points, lines, polygons with holes, the multi-geometries and collections all work, with optional Z and M values. It has no dependencies and runs on Python 3.1 and newer. The format is described in [SPEC.md](https://github.com/Duoquote/geotini/blob/main/SPEC.md).
 
 ```sh
 pip install geotini
@@ -42,7 +42,7 @@ geotini.decode_line('JXO9tgHjZgAJOtsCSe-KJgFAo4')
 
 `encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None)` returns the string. Coordinates are `[lng, lat]`, then `z` and `m`.
 
-`decode(s)` returns the geometry as a dict, with lists for coordinates. The precision travels in the string.
+`decode(s)` returns the geometry as a dict, with lists for coordinates. The precision travels in the string. Before Python 3.6 the dict is an `OrderedDict` ([Old Pythons](#old-pythons) says why).
 
 `encode_line(points, precision=5, ..., checksum=False, favor=None)` takes `[lat, lng]` points and writes a LineString.
 
@@ -86,7 +86,7 @@ PyPI has compiled wheels for:
 
 Each platform gets one abi3 wheel, which works on CPython 3.9 (the oldest version PyO3 supports) and every newer version, and one wheel for free-threaded CPython 3.14 (`3.14t`), which can't load abi3 wheels. The compiled module releases the GIL for long strings and big geometries, and on 3.14t it runs in parallel threads without turning the GIL back on.
 
-Everything else gets the pure wheel: Python 3.6 to 3.8, PyPy, other platforms, and free-threaded builds other than 3.14t. pip picks it on its own, because the compiled wheels' tags don't match there. The sdist builds the same pure package and needs no Rust, so `pip install --no-binary geotini geotini` also gives pure Python.
+Everything else gets the pure wheel: Python 3.1 to 3.8, PyPy, other platforms, and free-threaded builds other than 3.14t. pip picks it on its own, because the compiled wheels' tags don't match there. The sdist builds the same pure package and needs no Rust, so `pip install --no-binary geotini geotini` also gives pure Python.
 
 To build the compiled wheel yourself, you need Rust 1.85 or newer and [maturin](https://www.maturin.rs). From `src/python`:
 
@@ -96,9 +96,19 @@ maturin build --release --out dist     # a wheel for this platform and Python
 maturin develop --release              # or build it into the active virtualenv
 ```
 
-The pure wheel and the sdist come from `python build_pure.py` (it needs `pip install build`), which writes them to `dist/` the same way CI does.
+The pure wheel and the sdist come from `python build_pure.py` (it needs Python 3.11 or newer and `pip install build`), which writes them to `dist/` the same way CI does.
 
 `geotini._native` also has two batch functions, `encode_ragged` and `decode_ragged`, for the Shapely, GeoPandas and GeoArrow adapters I'm planning. They take and return a column of geometries as flat buffers, in the layout of Shapely's `to_ragged_array`. They're not public API yet and may change, but `help(geotini._native.encode_ragged)` describes them.
+
+## Old Pythons
+
+The pure package runs on every Python 3 from 3.1 on, and CI runs the whole test suite on each of them: 3.3 to 3.9 in the official Docker images, and 3.1 and 3.2 built from python.org's source, because 3.1 never had an image and current Docker can't pull the one for 3.2. Python 3.0 doesn't work. It has no `int.bit_length`, which the encoder and decoder call in their inner loops, and I don't think a release that 3.1 replaced seven months later is worth slowing those loops down for.
+
+The pure wheel installs with the newest pip each version can get: 6.0.8 on 3.1, 7.1.2 on 3.2, 10.0.1 on 3.3, 19.1.1 on 3.4, 20.3.4 on 3.5, 21.3.1 on 3.6, 24.0 on 3.7 and 25.0.1 on 3.8. The sdist installs on all of them too. Python 3.9 and newer build it with the newest setuptools. Older ones use setuptools 60 or older and the sdist's `setup.py`, because setuptools 61 to 76 refuse the `license` line in `pyproject.toml`, and setuptools 77 needs 3.9.
+
+One thing is different before 3.6: plain dicts don't keep their keys in the order they were added, so `decode` returns `collections.OrderedDict` there. It's still a dict and compares equal to the plain one, and `json.dumps` writes `"type"` first, the same as on newer versions.
+
+The code for old versions doesn't slow down new ones. Where a built-in is missing (`int.from_bytes` on 3.1, for example), the package picks a replacement once, at import, and nothing changed inside the encoder's or decoder's loops. I ran `bench/bench.py` against the code from before this support, alternating the two in fresh processes, on 3.8, 3.12, 3.13 and 3.14: averaged over every row, the difference was 0.1 to 1.3%, about as much as the old code differs from itself between runs (0.1 to 0.8%).
 
 ## Speed
 
