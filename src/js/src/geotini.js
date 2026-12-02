@@ -1116,6 +1116,19 @@ function checkEnded(d) {
   if (SEND - p > 5 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
 }
 
+// What decode, decodeLine and canonical take as options: nothing, or an
+// object. Returns whether a check is required. 'short' is accepted so that
+// one options object can go to encode and to decode; either kind of check
+// satisfies the requirement.
+function needCheck(options) {
+  if (options === null) return false;
+  if (typeof options !== 'object') throw new TypeError('options must be an object');
+  const v = options.checksum;
+  if (v == null || v === false) return false;
+  if (v !== true && v !== 'short') throw new RangeError("checksum must be true, false or 'short'");
+  return true;
+}
+
 export function decode(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
   const len = str.length;
@@ -1131,19 +1144,19 @@ export function decode(str, options) {
       return { type: 'Point', coordinates: [SLNG / f, SLAT / f] };
     }
   }
-  const type = decodeHeader(str, len, 0, options != null && !!options.checksum), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
+  const type = decodeHeader(str, len, 0, options !== undefined && needCheck(options)), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
   checkEnded(d);
   return g;
 }
 
 export function decodeLine(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
-  const len = str.length;
+  const len = str.length, need = options !== undefined && needCheck(options);
   if (len > MAX_LEN) throw err('LIMIT_EXCEEDED');
   const d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
   const h = d.getInt32(0);
   if (len < 2 || (h >>> 29) !== 1 || options !== undefined) {
-    decodeHeader(str, len, 1, options != null && !!options.checksum);
+    decodeHeader(str, len, 1, need);
     const dd = DD, mode = readMode(dd), before = LOW;
     const line = decodePath(dd, mode, 0, 0, POW[PREC], PREC);
     if (mode !== 0 && LOW !== before) throw err(NC, SP);
@@ -2499,19 +2512,27 @@ function canonEncode(g, prec, zp, mp, check, isLine) {
 
 // ---------------------------------------------------------------- public encoders (zero-alloc option parsing!)
 
+// OP_ZP and OP_MP are -1 when the option was left out, and precision then
+// stands in. The -1 is never what a caller passed: every value that's given
+// is checked where it's read. It once was the test for "left out" as well, so
+// zPrecision: -1 quietly meant the default (SPEC.md section 16.2 refuses it).
+// An option that's given must be one of its values: checksum: 'none' used to
+// turn the full check on, and favor: 'fast' was the default encoder.
 let OP_P = 5, OP_ZP = -1, OP_MP = -1, OP_CS = 0, OP_FV;
+const badPrecision = () => new RangeError('precision, zPrecision and mPrecision must be integers from 0 to 15');
 function parseOpts(options) {
   OP_P = 5; OP_ZP = -1; OP_MP = -1; OP_CS = 0; OP_FV = undefined;
   if (options != null) {
     if (typeof options !== 'object') OP_P = options;
     else {
-      if (options.precision != null) OP_P = options.precision;
-      if (options.zPrecision != null) OP_ZP = options.zPrecision;
-      if (options.mPrecision != null) OP_MP = options.mPrecision;
-      OP_CS = options.checksum === 'short' ? 1 : options.checksum ? 2 : 0; OP_FV = options.favor;
+      let v = options.precision; if (v != null) OP_P = v;
+      v = options.zPrecision; if (v != null) { if (typeof v !== 'number' || POW[v] === undefined) throw badPrecision(); OP_ZP = v; }
+      v = options.mPrecision; if (v != null) { if (typeof v !== 'number' || POW[v] === undefined) throw badPrecision(); OP_MP = v; }
+      v = options.checksum; if (v != null && v !== false) { if (v === true) OP_CS = 2; else if (v === 'short') OP_CS = 1; else throw new RangeError("checksum must be true, false or 'short'"); }
+      v = options.favor; if (v != null) { if (v !== 'size' && v !== 'speed') throw new RangeError("favor must be 'size' or 'speed'"); OP_FV = v; }
     }
   }
-  if (typeof OP_P !== 'number' || typeof OP_ZP !== 'number' || typeof OP_MP !== 'number' || POW[OP_P] === undefined || (OP_ZP !== -1 && POW[OP_ZP] === undefined) || (OP_MP !== -1 && POW[OP_MP] === undefined)) throw new RangeError('precision must be 0..15');
+  if (typeof OP_P !== 'number' || POW[OP_P] === undefined) throw badPrecision();
   if (OUT === null) setupEncoder();
 }
 
@@ -2568,9 +2589,9 @@ export function encodeLine(points, options) {
 // with its kind of check: what favor: 'size' writes for it. A string is
 // canonical when this returns the string itself, and two canonical strings
 // are equal exactly when their geometries are (SPEC.md section 16.5).
-export function canonical(str) {
+export function canonical(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
-  const type = decodeHeader(str, str.length, 0, 0), d = DD, prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
+  const type = decodeHeader(str, str.length, 0, options !== undefined && needCheck(options)), d = DD, prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
   const g = decodeBody(d, type, 0, POW[prec], prec);
   checkEnded(d);
   if (OUT === null) setupEncoder();

@@ -660,22 +660,32 @@ function decodeCore(str, expectLine, rec, needCheck) {
   return res;
 }
 
-export function decode(str, options) { return decodeCore(str, false, null, options != null && !!options.checksum); }
-export function decodeLine(str, options) { return decodeCore(str, true, null, options != null && !!options.checksum); }
+// The options of decode, decodeLine, inspect and canonical: nothing, or an
+// object. checksum says that the string must carry a check: true, or 'short'
+// so that one options object can go to encode and to decode. Either kind of
+// check satisfies it.
+function needsCheck(options) {
+  if (options == null) return false;
+  if (typeof options !== 'object') throw new TypeError('options must be an object');
+  return checkKind(options.checksum) !== 0;
+}
+
+export function decode(str, options) { return decodeCore(str, false, null, needsCheck(options)); }
+export function decodeLine(str, options) { return decodeCore(str, true, null, needsCheck(options)); }
 
 // The header fields of a string, its coding choices (the mode of each
 // geometry and every Rice parameter, in the order they're read, and the
 // predictor bit of each extra coordinate) and its geometry.
-export function inspect(str) {
+export function inspect(str, options) {
   const rec = {};
-  rec.geometry = decodeCore(str, false, rec);
+  rec.geometry = decodeCore(str, false, rec, needsCheck(options));
   return rec;
 }
 
 // The canonical string for what str decodes to, at str's own precisions and
 // with its kind of checksum. str is canonical when this returns str itself.
-export function canonical(str) {
-  const h = inspect(str);
+export function canonical(str, options) {
+  const h = inspect(str, options);
   return encode(h.geometry, { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum });
 }
 
@@ -886,22 +896,37 @@ function blockValues(res, n, i, cnt) {
   return { v1, v2 };
 }
 
+// The checksum option: true is the full check, 'short' the short one, and
+// false or nothing is no check. Anything else is refused: a value like
+// 'none' must not turn a check on.
+const checkKind = (v) => {
+  if (v == null || v === false) return 0;
+  if (v === true) return 2;
+  if (v === 'short') return 1;
+  throw new RangeError("checksum must be true, false or 'short'");
+};
+
 export function encode(geometry, options, trace) {
-  let prec = 5, zp = -1, mp = -1, check = 0, forcedMode = -1, replay = null, force = {};
+  // An option that's left out (undefined or null) takes its default. One
+  // that's given must be one of its values (SPEC.md section 16.2).
+  let prec = 5, zp = null, mp = null, check = 0, forcedMode = null, replay = null, force = {};
   if (options != null && typeof options !== 'object') prec = options;
   else if (options != null) {
     if (options.precision != null) prec = options.precision;
     if (options.zPrecision != null) zp = options.zPrecision;
     if (options.mPrecision != null) mp = options.mPrecision;
-    check = options.checksum === 'short' ? 1 : options.checksum ? 2 : 0;
+    check = checkKind(options.checksum);
+    if (options.favor != null && options.favor !== 'size') throw new RangeError("the reference encoder is the canonical one: favor can only be 'size'");
     if (options.mode != null) forcedMode = options.mode;
     if (options.choices != null) replay = { pred: options.choices.pred, modes: options.choices.modes, k: options.choices.k, mi: 0, at: 0 };
     if (options.force != null) force = options.force;
   }
-  if (!Number.isInteger(prec) || prec < 0 || prec > 15) throw new RangeError('precision must be 0..15');
-  if (zp < 0) zp = prec;
-  if (mp < 0) mp = prec;
-  if (!Number.isInteger(zp) || zp < 0 || zp > 15 || !Number.isInteger(mp) || mp < 0 || mp > 15) throw new RangeError('extra precision must be 0..15');
+  if (zp === null) zp = prec;
+  if (mp === null) mp = prec;
+  for (const p of [prec, zp, mp]) {
+    if (!Number.isInteger(p) || p < 0 || p > 15) throw new RangeError('precision, zPrecision and mPrecision must be integers from 0 to 15');
+  }
+  if (forcedMode !== null && !(Number.isInteger(forcedMode) && forcedMode >= 0 && forcedMode <= 5)) throw new RangeError('mode must be an integer from 0 to 5');
   if (geometry != null && geometry.type === 'Feature') geometry = geometry.geometry;
 
   const f = POW[prec], xf = [POW[zp], POW[mp]];
@@ -1089,7 +1114,7 @@ export function encode(geometry, options, trace) {
   const chooseMode = (paths) => {
     if (replay) return replay.modes[replay.mi++];
     if (!paths.some((p) => p.m > 1)) return 0;
-    if (forcedMode >= 0) return forcedMode;
+    if (forcedMode !== null) return forcedMode;
     let best = Infinity, bestM = 0;
     for (let m = 0; m <= 5; m++) {
       const c = modeCost(paths, m);

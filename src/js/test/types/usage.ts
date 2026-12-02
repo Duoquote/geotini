@@ -30,6 +30,8 @@ decode(short, need).type;
 decodeLine(encodeLine([[1, 2]], { checksum: true }), { checksum: true });
 const key: string = canonical(s);
 key.length;
+decode(short, { checksum: 'short' }).type;
+canonical(s, { checksum: true }).length;
 // @ts-expect-error checksum is a boolean or 'short'
 encode(poly, { checksum: 'long' });
 // @ts-expect-error BAD_MODE is not a code any more
@@ -41,6 +43,10 @@ encode(g, { favor: 'small' });
 
 ref.encode(g, { precision: 5, mode: 3 }, (label: string, bits: string) => label + bits);
 ref.decode(s, { checksum: true }).type;
+ref.encode(g, { favor: 'size' });
+// @ts-expect-error the reference encoder has no favor: 'speed'
+ref.encode(g, { favor: 'speed' });
+ref.inspect(s, { checksum: true }).precision + ref.canonical(s, { checksum: 'short' }).length;
 const seen = ref.inspect(s);
 ref.encode(seen.geometry, { precision: seen.precision, checksum: seen.checksum, choices: seen.choices, force: { wide: false } });
 const modes: number[] = seen.choices.modes;

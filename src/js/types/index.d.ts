@@ -80,13 +80,19 @@ export interface Feature {
   [key: string]: unknown;
 }
 
-/** Options for `encode` and `encodeLine`. A number on its own is the precision. */
+/**
+ * Options for `encode` and `encodeLine`. A number on its own is the
+ * precision. An option that's left out, `undefined` or `null` takes its
+ * default. One that's given must be one of its values, or the call throws a
+ * RangeError: `zPrecision: -1`, `checksum: 'none'` and `favor: 'fast'` are
+ * refused, not read as a default.
+ */
 export interface EncodeOptions {
   /** Decimal places kept for longitude and latitude, an integer from 0 to 15. Default 5 (about 1 m). Above 7 the string uses wide integers. */
   precision?: number;
-  /** Decimal places for the third value of each position. Default: `precision`. */
+  /** Decimal places for the third value of each position, an integer from 0 to 15. Default: `precision`. */
   zPrecision?: number;
-  /** Decimal places for the fourth value. Default: `precision`. */
+  /** Decimal places for the fourth value, an integer from 0 to 15. Default: `precision`. */
   mPrecision?: number;
   /**
    * Add a check of the string, so that decoding refuses a damaged copy with
@@ -120,16 +126,22 @@ export interface EncodeOptions {
   favor?: 'size' | 'speed';
 }
 
-/** Options for `decode` and `decodeLine`. */
+/**
+ * Options for `decode` and `decodeLine`: an object, or nothing. An option
+ * that's given must be one of its values, or the call throws a RangeError.
+ * Options of `encode` in the same object are ignored, so one object can go
+ * to both.
+ */
 export interface DecodeOptions {
   /**
    * Require a check. A string that carries none, short or full, is then
    * refused with code `CHECKSUM`. Set it when every string you decode was
    * written with `checksum`: the header says whether a check follows, so
    * damage to the first characters can otherwise turn a checked string into
-   * a valid one without a check. Default false.
+   * a valid one without a check. `'short'` means the same as `true`: either
+   * kind of check satisfies the requirement. Default false.
    */
-  checksum?: boolean;
+  checksum?: boolean | 'short';
 }
 
 /**
@@ -139,8 +151,10 @@ export interface DecodeOptions {
  * zero at its precision, like Google's polyline algorithm.
  *
  * Throws a TypeError for input that isn't a geometry, and a RangeError for
- * a precision outside 0 to 15, a value that isn't finite, a rounded
- * coordinate past 2^50, or collections nested deeper than 32.
+ * an option that isn't one of its values (a precision that isn't an integer
+ * from 0 to 15, an unknown `checksum` or `favor`), a coordinate that isn't
+ * finite, a rounded coordinate past 2^50, or collections nested deeper than
+ * 32.
  *
  * ```js
  * encode({ type: 'LineString', coordinates: [[-120.2, 38.5], [-120.95, 40.7], [-126.453, 43.252]] });
@@ -195,9 +209,10 @@ export function decodeLine(str: string, options?: DecodeOptions): Position[];
  * canonical(str) === str;         // whether str is canonical already
  * ```
  *
- * Throws what `decode` throws for a string that isn't valid.
+ * Throws what `decode` throws for a string that isn't valid, and takes its
+ * options: with `checksum: true` a string without a check is refused.
  */
-export function canonical(str: string): string;
+export function canonical(str: string, options?: DecodeOptions): string;
 
 /**
  * Why a string was refused. The codes are stable, the same in every

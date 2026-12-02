@@ -40,6 +40,8 @@ export interface Choices {
  * with any of them the string isn't canonical any more.
  */
 export interface ReferenceEncodeOptions extends Omit<EncodeOptions, 'favor'> {
+  /** Only `'size'`, which is what this encoder always is. `'speed'` throws a RangeError. */
+  favor?: 'size';
   /** The predictor mode for every geometry that has a step: 0 delta, 1 d2, 2 slope-fold, 3 ortho, 4 ema, 5 slope-lin. Throws a RangeError when the mode can't write the geometry. */
   mode?: 0 | 1 | 2 | 3 | 4 | 5;
   /** The coding choices to write with, as `inspect` returns them. They must fit the geometry. */
@@ -81,10 +83,10 @@ export function decode(str: string, options?: DecodeOptions): Geometry;
 export function encodeLine(points: readonly (readonly number[])[], options?: number | ReferenceEncodeOptions): string;
 /** Decodes a LineString string to `[lat, lng]` points. */
 export function decodeLine(str: string, options?: DecodeOptions): Position[];
-/** Decodes a string and returns its header fields and coding choices with its geometry. */
-export function inspect(str: string): Inspection;
-/** The canonical string for the geometry a string decodes to, at its precisions and with its kind of check. */
-export function canonical(str: string): string;
+/** Decodes a string and returns its header fields and coding choices with its geometry. Takes `decode`'s options. */
+export function inspect(str: string, options?: DecodeOptions): Inspection;
+/** The canonical string for the geometry a string decodes to, at its precisions and with its kind of check. Takes `decode`'s options. */
+export function canonical(str: string, options?: DecodeOptions): string;
 
 /** The 64 characters, in value order. */
 export const ALPHABET: string;
