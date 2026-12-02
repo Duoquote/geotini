@@ -9,9 +9,15 @@
 #
 # Each folder has python.exe and the pip the installer ships, if any: none
 # on 3.3, 7.1.2 on 3.4 (after ensurepip), 9.0.1 on 3.5, 18.1 on 3.6,
-# 20.1.1 on 3.7. get-pip-3.3.py and get-pip-3.4.py in the same folder
-# install the newest pip for 3.3 (10.0.1) and 3.4 (19.1.1); 3.5 to 3.7 get
-# theirs with pip install -U pip.
+# 20.1.1 on 3.7. The newest pips for 3.3 (10.0.1) and 3.4 (19.1.1) are in
+# the same folder as wheels, pinned by sha256, to install offline:
+#
+#   PYTHONPATH=<oldpy>/<wheel> <oldpy>/3.4/python.exe -m pip install --no-index <oldpy>/<wheel>
+#
+# get-pip.py for 3.4 segfaulted once on a runner, and it downloads from
+# PyPI through 3.4's own ssl module; offline, nothing does. It's python -m
+# pip because pip 10 won't modify itself on Windows when run any other way.
+# 3.5 to 3.7 get theirs with pip install -U pip.
 name: Old CPython for Windows
 description: CPython 3.3 to 3.7 for Windows in <runner.temp>/oldpy
 inputs:
@@ -42,10 +48,10 @@ runs:
              sha = $(if ($x64) {'aeb904815ae240982d033be12f8629d0a00113b7c450bbbdd2e9adfb7e7f2acd'} else {'97acff32288180e3c561c5608d6788cd1789678018d115003715e9406469a9bb'}) },
           @{ v = '3.7'; url = "https://api.nuget.org/v3-flatcontainer/$(if ($x64) {'python'} else {'pythonx86'})/3.7.9/$(if ($x64) {'python'} else {'pythonx86'}).3.7.9.nupkg"
              sha = $(if ($x64) {'029e1ea5beeb142cd0f2da4e75c45f49bd7e0c7b48eb5bb6c6947f2d1b665c5e'} else {'e47905fa5ca92e9556a76d8415b52950b2c1c0b1e2a2ab4db18913c2fad4386f'}) },
-          @{ v = 'get-pip-3.3'; url = 'https://bootstrap.pypa.io/pip/3.3/get-pip.py'
-             sha = '9698fcacf9011da4f0a3cabebe679dbb1509d19b3493e8c8c9c26dd74faf5cd0' },
-          @{ v = 'get-pip-3.4'; url = 'https://bootstrap.pypa.io/pip/3.4/get-pip.py'
-             sha = 'dbd5dae3d1e7f6df844d630cdf65e0f0d98e483c9997daea17c7c9d86f7b38ad' },
+          @{ v = 'pip-10.0.1-py2.py3-none-any'; url = 'https://files.pythonhosted.org/packages/0f/74/ecd13431bcc456ed390b44c8a6e917c1820365cbebcb6a8974d1cd045ab4/pip-10.0.1-py2.py3-none-any.whl'
+             sha = '717cdffb2833be8409433a93746744b59505f42146e8d37de6c62b430e25d6d7' },
+          @{ v = 'pip-19.1.1-py2.py3-none-any'; url = 'https://files.pythonhosted.org/packages/5c/e0/be401c003291b56efc55aeba6a80ab790d3d4cece2778288d65323009420/pip-19.1.1-py2.py3-none-any.whl'
+             sha = '993134f0475471b91452ca029d4390dc8f298ac63a712814f101cd1b6db46676' },
           # 3.3 and 3.4 are built with Visual Studio 2010 and need
           # msvcr100.dll, which their installers put in System32 and an
           # administrative install doesn't. GitHub's Windows images don't
@@ -67,8 +73,8 @@ runs:
             # (not for a fresh install of this runtime).
             $p = Start-Process $file -ArgumentList '/q /norestart' -Wait -PassThru
             if ($p.ExitCode -notin 0, 1638, 3010) { throw "$file exited with $($p.ExitCode)" }
-          } elseif ($f.v -like 'get-pip-*') {
-            Copy-Item $file (Join-Path $root "$($f.v).py")
+          } elseif ($f.v -like 'pip-*') {
+            Copy-Item $file (Join-Path $root "$($f.v).whl")
           } elseif ($file.EndsWith('.msi')) {
             $p = Start-Process msiexec.exe -ArgumentList "/a `"$file`" /qn TARGETDIR=`"$dest`"" -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "msiexec $file exited with $($p.ExitCode)" }

@@ -381,11 +381,12 @@ jobs:
             work="$RUNNER_TEMP/work-$1" && rm -rf "$work" && mkdir -p "$work" && cp -r tests "$work/"
             (cd "$work" && "$2" "$RUNNER_TEMP/show.py" && "$2" -m unittest)
           }
-          # 3.3 and 3.4: the newest pip there is (10.0.1, 19.1.1) takes the
-          # cp33 and cp34 wheels.
+          # 3.3 and 3.4: the newest pip there is (10.0.1, 19.1.1), installed
+          # offline from the action's wheels, takes the cp33 and cp34 wheels.
           for v in 3.3 3.4; do
             py="$old/$v/python.exe"
-            "$py" "$old/get-pip-$v.py" -q
+            whl="$old/pip-$([ $v = 3.3 ] && echo 10.0.1 || echo 19.1.1)-py2.py3-none-any.whl"
+            PYTHONPATH="$whl" "$py" -m pip install -q --no-index "$whl"
             "$py" -m pip install -q --no-index --find-links dist geotini
             run_tests "$v" "$py"
           done
@@ -539,8 +540,10 @@ jobs:
           check "$old/3.6/python.exe" '3.6 (installer pip)' pure py3-none-any
           check "$old/3.7/python.exe" '3.7 (installer pip)' native "cp33-abi3-$w"
           # The newest pips.
-          "$old/3.3/python.exe" "$old/get-pip-3.3.py" -q
-          "$old/3.4/python.exe" "$old/get-pip-3.4.py" -q
+          for v in 3.3 3.4; do
+            whl="$old/pip-$([ $v = 3.3 ] && echo 10.0.1 || echo 19.1.1)-py2.py3-none-any.whl"
+            PYTHONPATH="$whl" "$old/$v/python.exe" -m pip install -q --no-index "$whl"
+          done
           for v in 3.5 3.6 3.7; do "$old/$v/python.exe" -m pip install -q -U pip; done
           check "$old/3.3/python.exe" '3.3 (newest pip)' native "cp33-cp33m-$w"
           check "$old/3.4/python.exe" '3.4 (newest pip)' native "cp34-cp34m-$w"
