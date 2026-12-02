@@ -15,10 +15,19 @@ That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJS
 | Language | Package | Install |
 |---|---|---|
 | JavaScript and TypeScript | [`@duoquote/geotini`](src/js) | `npm i @duoquote/geotini` or `deno add jsr:@duoquote/geotini` |
+| Python | [`geotini`](src/python) | `pip install geotini` |
+| Rust | [`geotini`](src/rust) | `cargo add geotini` |
+| Go | [`github.com/duoquote/geotini/src/go`](src/go) | `go get github.com/duoquote/geotini/src/go` |
 
-The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps. Its README has the API.
+The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps.
 
-Other languages are planned. Each one lives in its own folder under `src/` and has to pass the same conformance vectors (below) before it's listed here.
+The Python package is pure Python for now and runs on 3.6 and newer. It takes GeoJSON dicts or anything with `__geo_interface__`, so Shapely geometries work as they are. A compiled version built on the Rust crate is next.
+
+The Rust crate has no required dependencies, never panics on bad input, and has optional `serde`, `geojson` and `geo-types` support. The Go module uses only the standard library.
+
+None of them is published yet. Each folder has its own README with the API.
+
+More languages can follow. Each one lives in its own folder under `src/` and has to pass the same conformance vectors (below) before it's listed here.
 
 ## How small
 

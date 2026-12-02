@@ -3,3 +3,5 @@ coverage/
 *.tgz
 __pycache__/
 *.pyc
+.claude/
+target/
