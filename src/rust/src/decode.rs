@@ -923,8 +923,15 @@ impl<'a> Dec<'a> {
 
     // ------------------------------------------------------------ ragged output
 
-    pub(crate) fn ragged_rings(&mut self, mode: u32, coords: &mut Vec<f64>, rings: &mut Vec<i64>) -> Result<(), Error> {
-        let dims = 2 + self.nx;
+    /// A Polygon body into `coords`, with the end of each ring in `rings`
+    /// counted in positions of `dims` values, the array's dimension.
+    pub(crate) fn ragged_rings(
+        &mut self,
+        mode: u32,
+        dims: usize,
+        coords: &mut Vec<f64>,
+        rings: &mut Vec<i64>,
+    ) -> Result<(), Error> {
         let n = if self.bit() {
             1
         } else {
@@ -941,13 +948,11 @@ impl<'a> Dec<'a> {
         Ok(())
     }
 
-    /// A Point body into `coords`: NaN values for the empty point when
-    /// `nan_empty`, nothing otherwise.
-    pub(crate) fn ragged_point(&mut self, coords: &mut Vec<f64>, nan_empty: bool) -> Result<(), Error> {
+    /// A Point body into `coords`: `nan_empty` NaN values for the empty
+    /// point (the array's dimension, or 0 for nothing).
+    pub(crate) fn ragged_point(&mut self, coords: &mut Vec<f64>, nan_empty: usize) -> Result<(), Error> {
         if !self.bit() {
-            if nan_empty {
-                coords.extend(core::iter::repeat(f64::NAN).take(2 + self.nx));
-            }
+            coords.extend(core::iter::repeat(f64::NAN).take(nan_empty));
             return Ok(());
         }
         self.position()?;

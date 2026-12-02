@@ -332,9 +332,11 @@ impl Decoder {
 
     /// Decodes a geometry and appends it to `out`, whose type and dimension
     /// it must have. A Point goes into a MultiPoint array, a LineString into
-    /// a MultiLineString one and a Polygon into a MultiPolygon one; other
-    /// mismatches are refused with [`Error::WrongType`] or
-    /// [`Error::DimensionMismatch`]. On error, `out` is left as it was.
+    /// a MultiLineString one and a Polygon into a MultiPolygon one. A
+    /// geometry with no positions goes into an array of any dimension: its
+    /// header says 2D whatever column it was encoded from. Other mismatches
+    /// are refused with [`Error::WrongType`] or [`Error::DimensionMismatch`].
+    /// On error, `out` is left as it was.
     pub fn decode_ragged_push(&mut self, s: &str, out: &mut RaggedArray) -> Result<(), Error> {
         let mut lens = [0usize; 3];
         for (l, o) in lens.iter_mut().zip(&out.offsets) {
@@ -371,9 +373,25 @@ impl Decoder {
         if !ok {
             return Err(Error::WrongType);
         }
+        // An empty geometry's header says 2D whatever column it was encoded
+        // from, so a string of another dimension still fits if it holds no
+        // positions. Anything else, a position or a refusal, is a dimension
+        // mismatch, as it was when the header alone decided. A decoded value
+        // is never NaN, so only an empty Point's filler can be.
         if d.dim() != out.dim {
-            return Err(Error::DimensionMismatch);
+            let before = out.coords.len();
+            let r = Self::ragged_body(&mut d, ty, out);
+            return match r {
+                Ok(()) if out.coords[before..].iter().all(|v| v.is_nan()) => Ok(()),
+                _ => Err(Error::DimensionMismatch),
+            };
         }
+        Self::ragged_body(&mut d, ty, out)
+    }
+
+    /// The body of a string of type `ty` into `out`, then the end check.
+    fn ragged_body(d: &mut decode::Dec<'_>, ty: GeometryType, out: &mut RaggedArray) -> Result<(), Error> {
+        use GeometryType as T;
         let dims = out.dim.size();
         let RaggedArray { coords, offsets, .. } = out;
         let pos = |c: &Vec<f64>| (c.len() / dims) as i64;
@@ -382,9 +400,9 @@ impl Decoder {
             o[level].push(v);
         };
         match (out.geometry_type, ty) {
-            (T::Point, _) => d.ragged_point(coords, true)?,
+            (T::Point, _) => d.ragged_point(coords, dims)?,
             (T::MultiPoint, T::Point) => {
-                d.ragged_point(coords, false)?;
+                d.ragged_point(coords, 0)?;
                 offsets[0].push(pos(coords));
             }
             (T::LineString, _) | (T::MultiPoint, _) => {
@@ -414,7 +432,7 @@ impl Decoder {
             }
             (T::Polygon, _) | (T::MultiPolygon, T::Polygon) => {
                 let mode = d.mode()?;
-                d.ragged_rings(mode, coords, &mut offsets[0])?;
+                d.ragged_rings(mode, dims, coords, &mut offsets[0])?;
                 push_len(offsets, 1);
                 if out.geometry_type == T::MultiPolygon {
                     push_len(offsets, 2);
@@ -424,7 +442,7 @@ impl Decoder {
                 let mode = d.mode()?;
                 let n = d.container_count()?;
                 for _ in 0..n {
-                    d.ragged_rings(mode, coords, &mut offsets[0])?;
+                    d.ragged_rings(mode, dims, coords, &mut offsets[0])?;
                     push_len(offsets, 1);
                 }
                 push_len(offsets, 2);

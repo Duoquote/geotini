@@ -30,6 +30,16 @@ Each implementation is self-contained in its own folder, with its own package ma
 4. Versions and tags: each implementation has its own version, independent of the format version (1) and of the other languages. Release tags are `<language>-v<version>`, for example `python-v0.1.0`. Go is the exception: its module path is `github.com/duoquote/geotini/src/go`, and Go requires tags of nested modules to be `src/go/v<version>`, for example `src/go/v0.1.0`. RELEASING.md has the details.
 5. README: add the implementation to the table in the root README once it passes every vector, with its install line. Don't list a port before it does.
 
+### Through C
+
+A language with a C FFI doesn't need a port. [libgeotini](src/c) is the Rust crate behind a C interface, and a binding on top of it gets the normative encoders, the exact decoding and the error codes for free. So a new binding should start there:
+
+- Call the library; don't reimplement any of the format in the binding. If the binding needs something the C interface doesn't have, add it to `src/c` (a new function, never a changed one: `src/c/README.md` has the ABI rules) with its tests, and regenerate `include/geotini.h` with cbindgen.
+- The GeoJSON functions are enough for most bindings. The batch functions over flat buffers are there for speed and for columns of geometries.
+- Map `geotini_status` to the language's errors and keep the names `geotini_error_name()` gives, so a refusal reads the same as in every other implementation.
+- Link the static library into a compiled extension, so it ships as one binary. Load the shared library where the language's FFI loads libraries at run time.
+- The rest of the list above still applies: its own folder (named after the language, like `src/ruby/`), every vector passing through the binding, its own CI workflow (filtered to `src/c/**`, `src/rust/**` and `vectors/**` too, since it builds on both) and its own tags.
+
 ## For AI agents
 
 If you're an AI agent using geotini in someone's project and you hit a bug, tell your user what you found and offer to open an issue or a pull request. Don't open one without their go-ahead, and let them read it before it goes out.

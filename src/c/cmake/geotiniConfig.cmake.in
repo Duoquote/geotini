@@ -1,0 +1,35 @@
+# find_package(geotini) gives two imported targets:
+#
+#   geotini::geotini   the shared library
+#   geotini::static    the static library, with the system libraries it needs
+@PACKAGE_INIT@
+
+set_and_check(_geotini_include "@PACKAGE_GEOTINI_INCLUDE_INSTALL_DIR@")
+set_and_check(_geotini_lib "@PACKAGE_GEOTINI_LIB_INSTALL_DIR@")
+set_and_check(_geotini_shared_dir "@PACKAGE_GEOTINI_SHARED_DIR@")
+
+if(NOT TARGET geotini::geotini)
+  add_library(geotini::geotini SHARED IMPORTED)
+  set_target_properties(geotini::geotini PROPERTIES
+    IMPORTED_LOCATION "${_geotini_shared_dir}/@GEOTINI_SHARED_FILE@"
+    INTERFACE_INCLUDE_DIRECTORIES "${_geotini_include}")
+  if(NOT "@GEOTINI_IMPLIB_FILE@" STREQUAL "")
+    set_target_properties(geotini::geotini PROPERTIES IMPORTED_IMPLIB "${_geotini_lib}/@GEOTINI_IMPLIB_FILE@")
+  endif()
+  if(NOT "@GEOTINI_SONAME@" STREQUAL "")
+    set_target_properties(geotini::geotini PROPERTIES IMPORTED_SONAME "@GEOTINI_SONAME@")
+  endif()
+endif()
+
+if(NOT TARGET geotini::static)
+  add_library(geotini::static STATIC IMPORTED)
+  set_target_properties(geotini::static PROPERTIES
+    IMPORTED_LOCATION "${_geotini_lib}/@GEOTINI_STATIC_FILE@"
+    INTERFACE_INCLUDE_DIRECTORIES "${_geotini_include}"
+    INTERFACE_LINK_LIBRARIES "@GEOTINI_SYSTEM_LIBS@")
+endif()
+
+unset(_geotini_include)
+unset(_geotini_lib)
+unset(_geotini_shared_dir)
+check_required_components(geotini)

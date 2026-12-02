@@ -1,0 +1,11 @@
+prefix=@GEOTINI_PC_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: geotini
+Description: Compact base64url text encoding for GeoJSON geometries
+URL: https://github.com/duoquote/geotini
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lgeotini
+Libs.private: @GEOTINI_PC_LIBS_PRIVATE@
+Cflags: -I${includedir}
