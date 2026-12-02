@@ -75,9 +75,17 @@ jobs:
           test -z "$(ls dist | grep -v -- "-$VERSION[-.]")"
           test -f "dist/geotini-$VERSION-py3-none-any.whl"
           test -f "dist/geotini-$VERSION.tar.gz"
-          # 8 platforms, an abi3 and a cp314t wheel each.
+          # PyO3: 8 platforms, an abi3 and a cp314t wheel each.
           test "$(ls dist/*-cp39-abi3-*.whl | wc -l)" = 8
           test "$(ls dist/*-cp314-cp314t-*.whl | wc -l)" = 8
+          # The C extension: 8 platforms (Windows x86 instead of arm64), a
+          # cp33-abi3 wheel each, and the cp33 and cp34 copies for Windows
+          # x64 and x86.
+          test "$(ls dist/*-cp33-abi3-*.whl | wc -l)" = 8
+          test "$(ls dist/*-cp33-cp33m-win*.whl | wc -l)" = 2
+          test "$(ls dist/*-cp34-cp34m-win*.whl | wc -l)" = 2
+          # And nothing else: those, the pure wheel and the sdist.
+          test "$(ls dist | wc -l)" = 30
       - name: Publish with OIDC trusted publishing
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

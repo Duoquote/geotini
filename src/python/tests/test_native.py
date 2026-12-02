@@ -364,6 +364,8 @@ class Equivalence(unittest.TestCase):
             self.assert_same('decode_line', s)
 
     def test_signatures(self):
+        # Built from this version of the package, whichever module it is.
+        self.assertEqual(_native.__version__, geotini.__version__)
         self.assertEqual(_native.encode({'type': 'Point', 'coordinates': [1, 2]}, precision=6),
                          _pure.encode({'type': 'Point', 'coordinates': [1, 2]}, precision=6))
         self.assertEqual(_native.decode(s='DZqSC6hPP'), _pure.decode(s='DZqSC6hPP'))
@@ -480,6 +482,29 @@ class NativeFuzz(unittest.TestCase):
         chars = ALPHABET + '+/= \n.\x00\x7f\x80éő𐏿\U0001F600'
         for _ in range(5000):
             self.check(''.join(r.choice(chars) for _ in range(r.randrange(0, 40))))
+
+    def test_batch(self):
+        # Columns of good, damaged and random strings: a GeotiniError or a
+        # ValueError that says which string, nothing else.
+        r = random.Random(0xf26)
+        seeds = [c['string'] for c in load('encode.json') if c['kind'] != 'line']
+        for _ in range(3000):
+            strings = []
+            for _ in range(r.randrange(1, 6)):
+                s = r.choice(seeds)
+                k = r.random()
+                strings.append(s if k < 0.5 else r.choice(damaged(r, s) or [s]) if k < 0.9
+                               else ''.join(r.choice(ALPHABET) for _ in range(r.randrange(0, 30))))
+            for args in ((), (r.choice(('Point', 'LineString', 'Polygon', 'MultiPolygon')),), (None, 3)):
+                try:
+                    _native.decode_ragged(strings, *args)
+                except geotini.GeotiniError as e:
+                    self.assertIn(e.code, geotini._error.CODES)
+                    self.assertTrue(0 <= e.index < len(strings), (strings, args, e.index))
+                except ValueError as e:
+                    self.assertTrue(0 <= getattr(e, 'index', -1) < len(strings), (strings, args, e))
+                except BaseException as e:  # noqa: BLE001 - this is what the test looks for
+                    self.fail('%r %r raised %r' % (strings, args, e))
 
     def test_long(self):
         r = random.Random(0xf25)

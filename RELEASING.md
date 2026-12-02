@@ -79,7 +79,7 @@ Releases go out from GitHub Actions to PyPI, from `src/python/`, with PyPI's tru
    git push origin python-v0.1.0
    ```
 
-The workflow checks that the three versions match the tag, runs `python.yml` (which builds and tests every wheel, the pure wheel and the sdist), checks that all 16 platform wheels, the pure wheel and the sdist are there, and uploads them. A rerun skips files PyPI already has.
+The workflow checks that the three versions match the tag, runs `python.yml` (which builds and tests every wheel, the pure wheel and the sdist), checks that all 28 platform wheels (16 from PyO3, 12 from the C extension), the pure wheel and the sdist are there, and uploads them. A rerun skips files PyPI already has.
 
 ### One-time setup
 
@@ -87,16 +87,18 @@ On pypi.org, add a pending trusted publisher for the project `geotini` (Account 
 
 ### Checking a release locally
 
-From `src/python/`, with Rust and `pip install maturin build`:
+From `src/python/`, with Rust, a C compiler and `pip install maturin build`:
 
 ```sh
 python -m unittest
-maturin develop --release && python -m unittest   # the same suite against the compiled module
+maturin develop --release && python -m unittest   # the same suite against the PyO3 module
+python build_cext.py --inplace && python -m unittest   # and against the C one
 maturin build --release --out dist
+python build_cext.py
 python build_pure.py
 ```
 
-`dist/` then has a wheel for this platform, the pure wheel and the sdist. Nothing in this list publishes anything.
+`dist/` then has the PyO3 and the C extension wheel for this platform (on Windows also the C one's cp33 and cp34 copies), the pure wheel and the sdist. `build_cext.py --inplace` leaves `geotini/_native` behind, so delete it before going back to pure Python. Nothing in this list publishes anything.
 
 ## Java
 

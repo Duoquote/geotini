@@ -1,0 +1,218 @@
+"""The compiled module doesn't leak: many calls through every entry point,
+successes and errors alike, and the memory in use must stay flat.
+
+Two measures. tracemalloc counts what Python allocates, so a reference
+never dropped (a float, a list, an exception) shows up there; it needs
+Python 3.4. The process's resident memory catches what the C or Rust side
+allocates and doesn't free; it's read where that's cheap: /proc on Linux,
+GetProcessMemoryInfo on Windows. Skipped without the compiled module.
+"""
+
+import array
+import gc
+import os
+import sys
+import unittest
+
+import geotini
+
+try:
+    from geotini import _native
+except ImportError:  # pragma: no cover - the pure-only runs
+    _native = None
+
+try:
+    import tracemalloc
+except ImportError:  # Python 3.3 and older
+    tracemalloc = None
+
+
+def rss():
+    """Resident memory in bytes, or None where it isn't cheap to read."""
+    if sys.platform.startswith('linux'):
+        try:
+            with open('/proc/self/statm') as fh:
+                return int(fh.read().split()[1]) * os.sysconf('SC_PAGE_SIZE')
+        except (OSError, ValueError, IndexError):
+            return None
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD)] + [
+                    (n, ctypes.c_size_t) for n in ('PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
+                                                   'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage',
+                                                   'QuotaNonPagedPoolUsage', 'PagefileUsage', 'PeakPagefileUsage')]
+            c = Counters()
+            c.cb = ctypes.sizeof(c)
+            k32 = ctypes.WinDLL('kernel32')
+            proc = k32.GetCurrentProcess
+            proc.restype = wintypes.HANDLE
+            get = getattr(k32, 'K32GetProcessMemoryInfo')
+            get.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+            if get(proc(), ctypes.byref(c), c.cb):
+                return c.PagefileUsage  # private bytes: what the process allocated
+        except (ImportError, AttributeError, OSError, ValueError):
+            return None
+    return None
+
+
+LINE = [[52.5 + i * 1e-4, 13.4 + (i % 7) * 1e-4] for i in range(700)]
+GEOMS = [
+    {'type': 'Point', 'coordinates': [13.4, 52.5]},
+    {'type': 'Point', 'coordinates': []},
+    {'type': 'LineString', 'coordinates': [[b, a] for a, b in LINE]},
+    {'type': 'Polygon', 'coordinates': [[[0, 0], [1, 0], [1, 1], [0, 0]], [[0.2, 0.2], [0.4, 0.2], [0.2, 0.4], [0.2, 0.2]]]},
+    {'type': 'MultiPolygon', 'coordinates': [[[[0, 0], [1, 0], [1, 1], [0, 0]]], []]},
+    {'type': 'MultiLineString', 'coordinates': [[[1, 2, 3], [4, 5, 6]], []]},
+    {'type': 'GeometryCollection', 'geometries': [
+        {'type': 'Point', 'coordinates': [1, 2]},
+        {'type': 'GeometryCollection', 'geometries': [{'type': 'LineString', 'coordinates': [[1, 2], [3, 4]]}]}]},
+]
+BAD = [
+    None, {}, {'type': 'Point', 'coordinates': [1, 'x']}, {'type': 'LineString', 'coordinates': [[1, 2], [1, 2, 3]]},
+    {'type': 'Point', 'coordinates': [float('nan'), 0]}, {'type': 'Point', 'coordinates': [2 ** 60, 0]},
+    {'type': 'GeometryCollection', 'geometries': [{'type': 'Point', 'coordinates': [1, 2]}, None]},
+    {'type': 'LineString', 'coordinates': [(1, 2), {'a': 1}]},
+]
+
+
+class Seq(object):
+    def __init__(self, *v):
+        self.v = v
+
+    def __len__(self):
+        return len(self.v)
+
+    def __getitem__(self, i):
+        return self.v[i]
+
+
+def one_round(strings, line_string):
+    for g in GEOMS:
+        s = _native.encode(g, precision=6, checksum=True)
+        _native.decode(s)
+    for g in BAD:
+        try:
+            _native.encode(g)
+        except (TypeError, ValueError):
+            pass
+    _native.encode({'type': 'LineString', 'coordinates': [Seq(13.4, 52.5), Seq(13.5, 52.6)]})
+    try:
+        _native.encode({'type': 'LineString', 'coordinates': [Seq(13.4, 52.5), [1, 2, 3]]})
+    except TypeError:
+        pass
+    _native.encode_line(LINE)
+    _native.decode_line(line_string)
+    for s in strings:
+        try:
+            _native.decode(s)
+        except geotini.GeotiniError:
+            pass
+        try:
+            _native.decode_line(s)
+        except geotini.GeotiniError:
+            pass
+    try:
+        _native.encode(GEOMS[0], precision=99)
+    except ValueError:
+        pass
+    try:
+        _native.decode(b'x')
+    except TypeError:
+        pass
+    coords = array.array('d', [0, 0, 1, 1, 2, 2, 3, 3])
+    out = _native.encode_ragged('LineString', coords, [array.array('q', [0, 2, 4])])
+    _native.decode_ragged(out)
+    try:
+        _native.decode_ragged(out + ['DZqSC6hP'])
+    except geotini.GeotiniError:
+        pass
+    try:
+        _native.encode_ragged('LineString', coords, [array.array('q', [0, 9])])
+    except ValueError:
+        pass
+
+
+@unittest.skipIf(_native is None, 'geotini._native is not built')
+class Leaks(unittest.TestCase):
+    def setUp(self):
+        s = _native.encode(GEOMS[3])
+        self.strings = ['DZqSC6hP', s, s[:-1] + 'A', '', 'A' * 50, 'DZqéSC6hPP', _native.encode(GEOMS[6])[:-2]]
+        self.line_string = _native.encode_line(LINE)
+        for _ in range(50):
+            one_round(self.strings, self.line_string)
+        gc.collect()
+
+    @unittest.skipIf(tracemalloc is None, 'tracemalloc is Python 3.4 and newer')
+    def test_python_objects(self):
+        tracemalloc.start()
+        try:
+            for _ in range(20):
+                one_round(self.strings, self.line_string)
+            gc.collect()
+            before = tracemalloc.get_traced_memory()[0]
+            for _ in range(400):
+                one_round(self.strings, self.line_string)
+            gc.collect()
+            grown = tracemalloc.get_traced_memory()[0] - before
+        finally:
+            tracemalloc.stop()
+        # One leaked float per call would be over 300 KB here.
+        self.assertLess(grown, 64 * 1024, 'Python memory grew by %d bytes' % grown)
+
+    def test_shared_objects(self):
+        # A reference kept to an object that lives forever anyway (None, an
+        # interned key, a class) costs no memory, so the two tests here
+        # can't see it, but it's still a bug: a 32-bit Python would wrap
+        # None's count after 2^31 calls. So count the references to every
+        # such object the module touches. From 3.12 on most of them are
+        # immortal and their count doesn't move; it's checked anyway.
+        import collections
+        import numbers
+        try:
+            from collections.abc import Mapping
+        except ImportError:  # pragma: no cover
+            Mapping = None
+        names = ['Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon',
+                 'GeometryCollection', 'Feature', 'type', 'coordinates', 'geometries', 'geometry',
+                 '__geo_interface__', 'get', 'index', 'tobytes', 'precision', 'z_precision', 'm_precision',
+                 'checksum', 'favor', 's', 'points', 'geometry_type', 'coords', 'offsets', 'dim', 'strings']
+        shared = [None, True, False, Ellipsis, NotImplemented, geotini.GeotiniError, numbers.Real, Mapping,
+                  collections.OrderedDict, float, int, list, tuple, dict, str, bytes, TypeError, ValueError,
+                  OverflowError, IndexError, KeyError, AttributeError, SystemError, MemoryError] + \
+            [sys.intern(n) for n in names] + list(range(-1, 20))
+
+        def counts():
+            gc.collect()
+            return [sys.getrefcount(x) for x in shared]
+
+        for _ in range(5):
+            one_round(self.strings, self.line_string)
+        before = counts()
+        for _ in range(100):
+            one_round(self.strings, self.line_string)
+        after = counts()
+        grown = [(repr(x), a - b) for x, a, b in zip(shared, after, before) if a - b > 20]
+        self.assertEqual(grown, [], 'references kept over 100 rounds')
+
+    def test_process_memory(self):
+        before = rss()
+        if before is None:
+            self.skipTest('no cheap way to read this process\'s memory here')
+        for _ in range(300):
+            one_round(self.strings, self.line_string)
+        gc.collect()
+        before = rss()
+        for _ in range(1500):
+            one_round(self.strings, self.line_string)
+        gc.collect()
+        grown = rss() - before
+        # Leaking one decoded line's buffer per round would be over 15 MB.
+        self.assertLess(grown, 4 * 1024 * 1024, 'process memory grew by %d bytes' % grown)
+
+
+if __name__ == '__main__':
+    unittest.main()

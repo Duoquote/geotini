@@ -1,0 +1,73 @@
+# CPython 3.3 to 3.7 for Windows, x64 or x86, in <runner.temp>/oldpy/<version>,
+# for python.yml's C extension tests and its pick-windows job. setup-python
+# and uv don't have these versions. 3.3 and 3.4 come from python.org's MSI
+# installers, unpacked with an administrative install (msiexec /a), which
+# writes the files without installing anything; 3.5 to 3.7 from the
+# python and pythonx86 packages on nuget.org, which python.org publishes.
+#
+# Each folder has python.exe and the pip the installer ships, if any: none
+# on 3.3, 7.1.2 on 3.4 (after ensurepip), 9.0.1 on 3.5, 18.1 on 3.6,
+# 20.1.1 on 3.7. get-pip-3.3.py and get-pip-3.4.py in the same folder
+# install the newest pip for 3.3 (10.0.1) and 3.4 (19.1.1); 3.5 to 3.7 get
+# theirs with pip install -U pip.
+name: Old CPython for Windows
+description: CPython 3.3 to 3.7 for Windows in <runner.temp>/oldpy
+inputs:
+  arch:
+    description: "'x64' or 'x86'"
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        $root = Join-Path $env:RUNNER_TEMP 'oldpy'
+        $dl = Join-Path $env:RUNNER_TEMP 'oldpy-downloads'
+        New-Item -ItemType Directory -Force $root, $dl | Out-Null
+        $x64 = $env:ARCH -eq 'x64'
+        $files = @(
+          @{ v = '3.3'; url = "https://www.python.org/ftp/python/3.3.5/python-3.3.5$(if ($x64) {'.amd64'}).msi"
+             sha = $(if ($x64) {'4be9dfe84fd5e0bc183fc24680a95a77a86aef21e9989d834084ee6dcc5b2cab'} else {'e233762dfe98a9cdc13c50980c668698a497e8875a575b6bbdb22f5414212297'}) },
+          @{ v = '3.4'; url = "https://www.python.org/ftp/python/3.4.4/python-3.4.4$(if ($x64) {'.amd64'}).msi"
+             sha = $(if ($x64) {'ace645d104bddd4f4ffbf453bedddaf2496e3609af3fa47173680d2f321d3709'} else {'46c8f9f63cf02987e8bf23934b2f471e1868b24748c5bb551efcf4863b43ca6c'}) },
+          @{ v = '3.5'; url = "https://api.nuget.org/v3-flatcontainer/$(if ($x64) {'python'} else {'pythonx86'})/3.5.4/$(if ($x64) {'python'} else {'pythonx86'}).3.5.4.nupkg"
+             sha = $(if ($x64) {'903ff711bc258f5eb7a1983f76e89861b106da218aec254d4e0eaf69679e71be'} else {'dfea6de43d0b79e8b0367274be75cecfcefd565beb65185304123e877cd020fc'}) },
+          @{ v = '3.6'; url = "https://api.nuget.org/v3-flatcontainer/$(if ($x64) {'python'} else {'pythonx86'})/3.6.8/$(if ($x64) {'python'} else {'pythonx86'}).3.6.8.nupkg"
+             sha = $(if ($x64) {'aeb904815ae240982d033be12f8629d0a00113b7c450bbbdd2e9adfb7e7f2acd'} else {'97acff32288180e3c561c5608d6788cd1789678018d115003715e9406469a9bb'}) },
+          @{ v = '3.7'; url = "https://api.nuget.org/v3-flatcontainer/$(if ($x64) {'python'} else {'pythonx86'})/3.7.9/$(if ($x64) {'python'} else {'pythonx86'}).3.7.9.nupkg"
+             sha = $(if ($x64) {'029e1ea5beeb142cd0f2da4e75c45f49bd7e0c7b48eb5bb6c6947f2d1b665c5e'} else {'e47905fa5ca92e9556a76d8415b52950b2c1c0b1e2a2ab4db18913c2fad4386f'}) },
+          @{ v = 'get-pip-3.3'; url = 'https://bootstrap.pypa.io/pip/3.3/get-pip.py'
+             sha = '9698fcacf9011da4f0a3cabebe679dbb1509d19b3493e8c8c9c26dd74faf5cd0' },
+          @{ v = 'get-pip-3.4'; url = 'https://bootstrap.pypa.io/pip/3.4/get-pip.py'
+             sha = 'dbd5dae3d1e7f6df844d630cdf65e0f0d98e483c9997daea17c7c9d86f7b38ad' }
+        )
+        foreach ($f in $files) {
+          # A .nupkg is a zip file; Expand-Archive wants the extension.
+          $ext = [IO.Path]::GetExtension($f.url) -replace '^\.nupkg$', '.zip'
+          $file = Join-Path $dl ($f.v + $ext)
+          Invoke-WebRequest -Uri $f.url -OutFile $file
+          $got = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
+          if ($got -ne $f.sha) { throw "$($f.url): sha256 $got, expected $($f.sha)" }
+          $dest = Join-Path $root $f.v
+          if ($f.v -like 'get-pip-*') {
+            Copy-Item $file (Join-Path $root "$($f.v).py")
+          } elseif ($file.EndsWith('.msi')) {
+            $p = Start-Process msiexec.exe -ArgumentList "/a `"$file`" /qn TARGETDIR=`"$dest`"" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "msiexec $file exited with $($p.ExitCode)" }
+          } else {
+            $unz = Join-Path $dl $f.v
+            Expand-Archive -Path $file -DestinationPath $unz
+            Move-Item (Join-Path $unz 'tools') $dest
+          }
+        }
+        # 3.4's installer runs ensurepip itself; the unpacked files don't.
+        & (Join-Path $root '3.4\python.exe') -m ensurepip
+        if ($LASTEXITCODE) { throw 'ensurepip failed on 3.4' }
+        foreach ($v in '3.3', '3.4', '3.5', '3.6', '3.7') {
+          & (Join-Path $root "$v\python.exe") -c "import sys, struct; print(sys.version.split()[0], struct.calcsize('P') * 8)"
+          if ($LASTEXITCODE) { throw "Python $v does not run" }
+        }

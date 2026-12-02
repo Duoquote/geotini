@@ -6,7 +6,7 @@
 pip install geotini
 ```
 
-On CPython 3.9 and newer, on the common platforms, pip installs a compiled version built from the Rust crate in this repository. Everywhere else it installs the pure Python one. Both give the same results and the same errors. The compiled one decodes about 10 times faster and encodes about 30 times faster. [Compiled and pure](#compiled-and-pure) has the details.
+On the common platforms pip installs a compiled version built from the Rust crate in this repository: on CPython 3.9 and newer, and on older versions down to 3.5 on Linux and 3.3 on Windows, as long as pip itself isn't too old. Everywhere else it installs the pure Python one. Both give the same results and the same errors. The compiled one decodes about 10 times faster and encodes about 30 times faster. [Compiled and pure](#compiled-and-pure) has the details, and [Old Pythons](#old-pythons) says which version gets what.
 
 This is a port of the JavaScript package, `@duoquote/geotini`. For the same input and options it writes the same string, byte for byte, so a link made in the browser and one made on the server match.
 
@@ -67,7 +67,7 @@ A decoder never produces more than 24 points per character, and it checks every 
 
 ## Compiled and pure
 
-There are two implementations in the package. `geotini._native` is compiled from the Rust crate in `src/rust` with PyO3, and `geotini/_pure.py` is plain Python. `import geotini` uses the compiled one when it's there, and the pure one otherwise:
+There are two implementations in the package. `geotini._native` is compiled from the Rust crate in `src/rust`, and `geotini/_pure.py` is plain Python. `import geotini` uses the compiled one when it's there, and the pure one otherwise:
 
 ```python
 import geotini
@@ -78,17 +78,25 @@ They're meant to be interchangeable. Same strings, same dicts and lists back (fl
 
 Setting `GEOTINI_PURE=1` before the import makes it use pure Python, which is handy for comparing the two or ruling out the compiled code when something looks wrong.
 
-PyPI has compiled wheels for:
+The compiled module comes in two builds with the same name, and a wheel has one of them, never both:
 
-- Linux x86_64 and aarch64, both glibc (manylinux) and musl (musllinux)
-- macOS x86_64 and arm64
-- Windows x64 and arm64
+- On CPython 3.9 and newer it's the Rust crate bound to Python with PyO3, in `native/`.
+- On 3.3 to 3.8, and on 32-bit Windows, it's a C extension, `cext/_native.c`, that calls [libgeotini](https://github.com/Duoquote/geotini/tree/main/src/c), the C interface to the same crate, linked in statically.
 
-Each platform gets one abi3 wheel, which works on CPython 3.9 (the oldest version PyO3 supports) and every newer version, and one wheel for free-threaded CPython 3.14 (`3.14t`), which can't load abi3 wheels. The compiled module releases the GIL for long strings and big geometries, and on 3.14t it runs in parallel threads without turning the GIL back on.
+The same tests check both against the pure module. The C one is written against CPython's stable ABI as of 3.3, so one build per platform covers 3.3 and every newer version.
 
-Everything else gets the pure wheel: Python 3.1 to 3.8, PyPy, other platforms, and free-threaded builds other than 3.14t. pip picks it on its own, because the compiled wheels' tags don't match there. The sdist builds the same pure package and needs no Rust, so `pip install --no-binary geotini geotini` also gives pure Python.
+PyPI has these compiled wheels:
 
-To build the compiled wheel yourself, you need Rust 1.85 or newer and [maturin](https://www.maturin.rs). From `src/python`:
+- PyO3: a `cp39-abi3` wheel for CPython 3.9 and newer, and a `cp314t` one for free-threaded 3.14, which can't load abi3 wheels. For Linux x86_64 and aarch64, both glibc (manylinux) and musl (musllinux), macOS x86_64 and arm64, and Windows x64 and arm64.
+- C: a `cp33-abi3` wheel for CPython 3.3 and newer, for the same Linux and macOS platforms and Windows x64 and x86. On Windows the same module also comes as `cp33-cp33m` and `cp34-cp34m` wheels, because pip before 20.0 never takes an abi3 wheel there, and 3.3 and 3.4 can't run pip 20.
+
+pip ranks `cp39-abi3` above `cp33-abi3`, so on 3.9 and newer the PyO3 wheel wins wherever there's one. On 32-bit Windows there isn't one, so the C module runs there on 3.9 and newer too. Both compiled modules release the GIL for long strings and big geometries, and the PyO3 one runs in parallel threads on 3.14t without turning the GIL back on.
+
+I kept PyO3 for 3.9 and newer instead of using the C extension everywhere. I timed the two against each other on CPython 3.12, alternating them in fresh processes over 7 rounds, and on single geometries they're close but not equal: PyO3 encodes lines and small polygons 13 to 22% faster, the C module is 14 to 18% faster on a MultiPolygon of 100 buildings, and decoding lines is a tie. A GeometryCollection is the real gap. libgeotini has no flat layout for one, so the C module sends it through libgeotini's GeoJSON text functions, and there it encodes 7.7 times and decodes 2.8 times slower than PyO3. An abi3 module also can't load on 3.14t, so the C one would need a second build there anyway.
+
+Everything else gets the pure wheel: Python 3.1 and 3.2, the pips that don't know the compiled wheels' tags ([Old Pythons](#old-pythons) has the list), PyPy, other platforms, and free-threaded builds other than 3.14t. pip picks it on its own, because the compiled wheels' tags don't match there. The sdist builds the same pure package and needs no Rust, so `pip install --no-binary geotini geotini` also gives pure Python.
+
+To build a compiled wheel yourself you need Rust 1.85 or newer. For the PyO3 one you also need [maturin](https://www.maturin.rs). From `src/python`:
 
 ```sh
 pip install maturin
@@ -96,9 +104,18 @@ maturin build --release --out dist     # a wheel for this platform and Python
 maturin develop --release              # or build it into the active virtualenv
 ```
 
+For the C one you need a C compiler (MSVC on Windows), Python 3.11 or newer to run the build, and `pip install build`:
+
+```sh
+python build_cext.py                   # a cp33-abi3 wheel for this platform, in dist/
+python build_cext.py --inplace         # or the module into geotini/, to run the tests from here
+```
+
+`build_cext.py` copies the package, `cext/` and the sources of libgeotini and the crate into a temporary setuptools project with the same metadata, and builds that: cargo first, for libgeotini's static library, then `_native.c` against it. On Windows it links the C runtime statically, so the module doesn't need a `vcruntime140.dll`, which 3.3 and 3.4 don't ship. CI builds the Linux wheels in the manylinux2014 and musllinux_1_2 images with cibuildwheel (`cext/cibuildwheel.toml`).
+
 The pure wheel and the sdist come from `python build_pure.py` (it needs Python 3.11 or newer and `pip install build`), which writes them to `dist/` the same way CI does.
 
-`geotini._native` also has two batch functions, `encode_ragged` and `decode_ragged`, for the Shapely, GeoPandas and GeoArrow adapters I'm planning. They take and return a column of geometries as flat buffers, in the layout of Shapely's `to_ragged_array`. They're not public API yet and may change, but `help(geotini._native.encode_ragged)` describes them.
+Both compiled modules also have two batch functions, `encode_ragged` and `decode_ragged`, for the Shapely, GeoPandas and GeoArrow adapters I'm planning. They take and return a column of geometries as flat buffers, in the layout of Shapely's `to_ragged_array`. They're not public API yet and may change, but `help(geotini._native.encode_ragged)` describes them.
 
 ## Old Pythons
 
@@ -106,7 +123,29 @@ The pure package runs on every Python 3 from 3.1 on, and CI runs the whole test 
 
 The pure wheel installs with the newest pip each version can get: 6.0.8 on 3.1, 7.1.2 on 3.2, 10.0.1 on 3.3, 19.1.1 on 3.4, 20.3.4 on 3.5, 21.3.1 on 3.6, 24.0 on 3.7 and 25.0.1 on 3.8. The sdist installs on all of them too. Python 3.9 and newer build it with the newest setuptools. Older ones use setuptools 60 or older and the sdist's `setup.py`, because setuptools 61 to 76 refuse the `license` line in `pyproject.toml`, and setuptools 77 needs 3.9.
 
-One thing is different before 3.6: plain dicts don't keep their keys in the order they were added, so `decode` returns `collections.OrderedDict` there. It's still a dict and compares equal to the plain one, and `json.dumps` writes `"type"` first, the same as on newer versions.
+One thing is different before 3.6: plain dicts don't keep their keys in the order they were added, so `decode` returns `collections.OrderedDict` there. It's still a dict and compares equal to the plain one, and `json.dumps` writes `"type"` first, the same as on newer versions. The compiled module does the same.
+
+The compiled module goes back to 3.3, through the C extension, but pip has to know the wheel's tags, and on old versions that's what decides. This is what pip installs, by Python version:
+
+| Python | Linux | Windows | macOS |
+|---|---|---|---|
+| 3.1, 3.2 | pure | pure | pure |
+| 3.3, 3.4 | pure | C (`cp33`/`cp34` wheel), pip 8 or newer | C, pip 9 or newer (not tested) |
+| 3.5, 3.6 | C, pip 19.3 or newer | C, pip 20.0 or newer | C, pip 9 or newer (not tested) |
+| 3.7, 3.8 | C, pip 19.3 or newer | C, pip 20.0 or newer | C (tested on 3.8 only) |
+| 3.9 and newer | PyO3 | PyO3; C on 32-bit Windows | PyO3 |
+
+With an older pip than the table says, pip installs the pure wheel instead, so `python -m pip install -U pip` is the fix. The reasons, platform by platform:
+
+- Linux: Rust's standard library needs glibc 2.17, so the wheels are manylinux2014, a tag pip knows from 19.3 on. The newest pip for 3.4 is 19.1.1, so 3.3 and 3.4 get pure Python, even though the module itself loads and passes the tests there (CI unpacks it by hand to check). On musl the wheel is musllinux_1_2, which needs pip 21.2 and musl 1.2: Python 3.6 and newer, and Alpine 3.13 and newer.
+- Windows: pip before 20.0 never takes an abi3 wheel there, because it looked for abi3 in the extension file suffixes and Windows only has `.pyd`. So 3.3 and 3.4, whose newest pips are 10.0.1 and 19.1.1, get the same module in `cp33-cp33m` and `cp34-cp34m` wheels, which pip takes from 8.0 on. The last Windows installers for 3.5 and 3.6 (3.5.4 and 3.6.8) come with pip 9.0.1 and 18.1, so those need the upgrade; 3.7.9's comes with 20.1.1. It's the same on 32-bit Windows.
+- macOS: the wheels are `macosx_10_12_x86_64` and `macosx_11_0_arm64`, the oldest macOS Rust builds for. pip 9 and newer take an abi3 wheel built for an older Python. CI only has 3.8 and newer for macOS, so the older rows there are what pip's tags say, not something I've run.
+- Python 3.2 started the stable ABI, but on Linux and macOS it can't load the module: its Unicode functions are exported as `PyUnicodeUCS2_*` or `PyUnicodeUCS4_*`, so the import fails with "undefined symbol". No pip installs a compiled wheel on 3.2 anyway.
+
+On old versions the compiled module makes a bigger difference, because pure Python is slower there too. With the C module, one run of `bench/bench.py` on Windows x64 (so take the numbers as rough) gave these speedups over the pure module:
+
+- 3.8: encoding 28 to 96 times faster, decoding 12 to 31 times. A GeometryCollection gains less, 6.4 and 4.9 times, because it goes through the GeoJSON path described above.
+- 3.4: encoding 41 to 154 times faster, decoding 14 to 22 times, but only 6 times for a 5-point polygon or a collection. Before 3.6 every dict that `decode` returns is an `OrderedDict`, and on 3.4 `OrderedDict` is still written in Python, so building them takes most of the time for small geometries.
 
 The code for old versions doesn't slow down new ones. Where a built-in is missing (`int.from_bytes` on 3.1, for example), the package picks a replacement once, at import, and nothing changed inside the encoder's or decoder's loops. I ran `bench/bench.py` against the code from before this support, alternating the two in fresh processes, on 3.8, 3.12, 3.13 and 3.14: averaged over every row, the difference was 0.1 to 1.3%, about as much as the old code differs from itself between runs (0.1 to 0.8%).
 
@@ -142,6 +181,6 @@ From `src/python`:
 python -m unittest
 ```
 
-The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, and check that forged counts are refused before anything is allocated. With the compiled module built (`maturin develop`), they run against both implementations and compare them, and fuzz the compiled decoder too. CI runs them on every wheel it builds.
+The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, and check that forged counts are refused before anything is allocated. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
 
 MIT license.

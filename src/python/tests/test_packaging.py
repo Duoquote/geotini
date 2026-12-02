@@ -50,6 +50,21 @@ class Packaging(unittest.TestCase):
         for minor in range(1, 15):
             self.assertIn('"Programming Language :: Python :: 3.%d"' % minor, pure)
 
+    def test_cext_pyproject(self):
+        # build_cext.py's project: the same metadata, setuptools, and
+        # Requires-Python from the oldest version the module loads on.
+        native = _read('pyproject.toml')
+        cext = _load('build_cext.py')['cext_pyproject'](native)
+        self.assertEqual(_field(cext, 'requires-python'), '>=3.3')
+        self.assertEqual(_field(cext, 'build-backend'), 'setuptools.build_meta')
+        self.assertIn('requires = ["setuptools>=77"]', cext)
+        self.assertNotIn('[tool.maturin]', cext)
+        for name in ('name', 'version', 'description', 'readme', 'license'):
+            self.assertEqual(_field(cext, name), _field(native, name), name)
+        setup = _read('cext', 'setup.py')
+        self.assertIn("LIMITED_API = 0x03030000", setup)
+        self.assertIn("ABI_TAG = 'cp33'", setup)
+
     def test_setup_py(self):
         try:
             import tomllib
@@ -68,12 +83,16 @@ class Packaging(unittest.TestCase):
         compile(mod['setup_py'](pure), 'setup.py', 'exec')
 
 
-def _build_pure():
-    """build_pure.py's globals. exec, not importlib.util, which old Pythons don't have."""
-    path = os.path.join(ROOT, 'build_pure.py')
-    mod = {'__name__': 'build_pure', '__file__': path}
-    exec(compile(_read('build_pure.py'), path, 'exec'), mod)
+def _load(name):
+    """A build script's globals. exec, not importlib.util, which old Pythons don't have."""
+    path = os.path.join(ROOT, name)
+    mod = {'__name__': name[:-3], '__file__': path}
+    exec(compile(_read(name), path, 'exec'), mod)
     return mod
+
+
+def _build_pure():
+    return _load('build_pure.py')
 
 
 if __name__ == '__main__':
