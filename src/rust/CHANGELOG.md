@@ -12,3 +12,7 @@ The first release of the `geotini` crate: an encoder and decoder for the geotini
 - A columnar API over flat buffers: `RaggedRef` and `RaggedArray` in the layout of GeoArrow and Shapely's `to_ragged_array`, with `encode_ragged`, `decode_ragged`, `Encoder::encode_ragged_into`, `Encoder::encode_lines_into` and `Decoder::decode_ragged_push`.
 - Optional features: `serde` (a `Geometry` as a GeoJSON geometry object), `geo-types` and `geojson` (conversions both ways).
 - No `unsafe` code, and no panics on any string: the tests run every conformance vector, compare with the JavaScript package on random input, and fuzz the decoder, the encoder and the batch API.
+
+Fixed before the release:
+
+- `Decoder::decode_ragged_push` (and so `decode_ragged`) refused an empty geometry in a Z or M array with `DimensionMismatch`. An empty geometry's header says 2D whatever column it came from, and `encode_ragged` writes exactly such strings, so a Z column with an empty geometry in it didn't round-trip. Now a string with no positions goes into an array of any dimension. A string with positions still has to match, and a 2D string that's refused in a Z array still gets `DimensionMismatch`, as before.
