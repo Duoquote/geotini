@@ -29,7 +29,7 @@ The hot loops (paired modes 0, 1 and 4, a block at a time):
 
 import binascii
 
-from ._ref import cos2_int, crc32c, div_slope
+from ._ref import bytes_to_int, cos2_int, crc32c, div_slope
 from ._ref import decode as _ref_decode
 
 _ALPHABET_BYTES = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
@@ -115,7 +115,7 @@ class _D(object):
     def fill(self, p):
         q = p >> 3
         chunk = self.data[q:q + _CHUNK]
-        self.B = int.from_bytes(chunk, 'big')
+        self.B = bytes_to_int(chunk, 'big')
         self.S = ((q + len(chunk)) << 3) - 64
         self.base = q << 3
 
@@ -1089,7 +1089,7 @@ def _start(s, line):
     d = _D()
     d.data = data
     if len(data) <= _CHUNK:
-        d.B = B = int.from_bytes(data, 'big')
+        d.B = B = bytes_to_int(data, 'big')
         d.S = S = (len(data) << 3) - 64
         d.base = 0
     else:
@@ -1133,7 +1133,7 @@ def _start(s, line):
             if n < 9:
                 return None
             at = (n - 6) * 6
-            tail = (int.from_bytes(data[at >> 3:(at >> 3) + 6], 'big') >> (12 - (at & 7))) & 0xFFFFFFFFF
+            tail = (bytes_to_int(data[at >> 3:(at >> 3) + 6], 'big') >> (12 - (at & 7))) & 0xFFFFFFFFF
             if tail & 15 or (tail >> 4) != crc32c(raw[:-6]):
                 return None
             end -= 36
@@ -1210,7 +1210,7 @@ def _point(s):
     if raw.translate(None, _ALPHABET_BYTES):
         _bail()
     data = binascii.a2b_base64(raw.translate(_TO_STD) + _PADS[n & 3])
-    B = int.from_bytes(data, 'big')
+    B = bytes_to_int(data, 'big')
     S = (len(data) << 3) - 64
     w = B >> S
     end = 6 * n
