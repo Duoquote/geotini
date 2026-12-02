@@ -38,6 +38,8 @@ CREATE EXTENSION geotini_postgis;   -- optional, needs PostGIS
 
 The extension is marked trusted, so a user with CREATE on the database can install it without being a superuser. Everything goes into the schema `geotini`.
 
+Later versions will ship upgrade scripts (`geotini--0.1.0--0.2.0.sql` and so on), so after installing the new files, `ALTER EXTENSION geotini UPDATE` moves a database to it. 0.1.0 is the first version, so there are none yet. Run the same for `geotini_postgis`.
+
 To build a package instead of installing, `cargo pgrx package --pg-config $(which pg_config)` (from `src/postgres/pgrx`) writes the files under `target/release/geotini-pg18/`, in the same paths they take on the server: `usr/lib/postgresql/18/lib/geotini.so`, and `geotini.control` and `geotini--0.1.0.sql` in `usr/share/postgresql/18/extension/`. pgrx generates that SQL file from the Rust code, so it isn't in the repository. `pgrx/postgis/install.sh` adds `geotini_postgis`, and `DESTDIR` works there as in `make`.
 
 There's also a Dockerfile for an image with PostgreSQL, PostGIS and both extensions already created in the default database:
