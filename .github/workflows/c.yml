@@ -1,0 +1,145 @@
+# CI for libgeotini in src/c, the C interface built over the Rust crate in
+# src/rust. It runs when the library, the crate, the shared vectors or the
+# spec change; other languages have their own workflows.
+#
+# - rust: formatting, clippy and the Rust-side tests, on stable and 1.81.
+# - header: include/geotini.h is what cbindgen makes from src/lib.rs, and
+#   compiles as C99, C23 and C++11 with warnings as errors.
+# - test: builds the shared and static libraries with cargo through CMake,
+#   then the C tests with the platform's C compiler (gcc on Linux, clang on
+#   macOS, MSVC on Windows), on x86_64 and arm64. Installs the result,
+#   builds a program against it with find_package (and pkg-config on
+#   Linux), and uploads the installed libraries.
+#
+# There's no release workflow yet; src/c/README.md says what one would do.
+name: c
+
+on:
+  push:
+    paths: ['src/c/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/c.yml']
+  pull_request:
+    paths: ['src/c/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/c.yml']
+  workflow_dispatch:
+  # A future release-c.yml can run these first.
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/c
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --release --locked
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.81'
+          components: clippy
+      - run: cargo +1.81 clippy --all-targets --locked -- -D warnings
+      - run: cargo +1.81 test --release --locked
+
+  header:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cbindgen --version 0.29.4 --locked
+      - name: include/geotini.h is what cbindgen makes
+        working-directory: src/c
+        run: |
+          cbindgen --config cbindgen.toml --output include/geotini.h
+          git diff --exit-code -- include/geotini.h || {
+            echo "::error file=src/c/include/geotini.h::The header is out of date: run cbindgen in src/c (see README.md) and commit it."
+            exit 1
+          }
+      - name: The header compiles as C99, C23 and C++11
+        working-directory: src/c
+        run: |
+          gcc -std=c99 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c include/geotini.h
+          gcc-14 -std=c23 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c include/geotini.h
+          g++ -std=c++11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/geotini.h
+          clang -std=c99 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c include/geotini.h
+
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64-gcc, runner: ubuntu-24.04, cc: gcc }
+          - { name: linux-arm64-gcc, runner: ubuntu-24.04-arm, cc: gcc }
+          - { name: macos-x86_64-clang, runner: macos-15-intel, cc: clang }
+          - { name: macos-arm64-clang, runner: macos-latest, cc: clang }
+          - { name: windows-x64-msvc, runner: windows-latest, arch: x64 }
+          - { name: windows-arm64-msvc, runner: windows-11-arm, arch: ARM64 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      PREFIX: ${{ github.workspace }}/dist/libgeotini-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Configure
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S src/c -B build -A "${{ matrix.arch }}"
+          else
+            CC=${{ matrix.cc }} cmake -S src/c -B build -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: Build libgeotini and the C tests
+        run: cmake --build build --config Release --parallel
+      - name: C tests, against the shared and the static library
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: A longer fuzz run
+        run: |
+          exe=build/tests/test_fuzz_static
+          [ -x "$exe" ] || exe=build/tests/Release/test_fuzz_static.exe
+          "$exe" vectors 2000000 "$GITHUB_RUN_ID"
+      - name: Only geotini_ symbols are exported
+        if: runner.os == 'Linux'
+        run: |
+          others=$(nm -D --defined-only build/cargo/release/libgeotini.so | awk '$2 ~ /[TDBR]/ {print $3}' | grep -v '^geotini_' || true)
+          if [ -n "$others" ]; then echo "exported without the geotini_ prefix:"; echo "$others"; exit 1; fi
+          nm -D --defined-only build/cargo/release/libgeotini.so | grep -c ' T geotini_'
+      - name: Install
+        run: cmake --install build --config Release --prefix "$PREFIX"
+      - name: Build against the install with find_package
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S src/c/tests/consumer -B build-consumer -A "${{ matrix.arch }}" -DCMAKE_PREFIX_PATH="$PREFIX"
+          else
+            CC=${{ matrix.cc }} cmake -S src/c/tests/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PREFIX"
+          fi
+          cmake --build build-consumer --config Release
+          for exe in consumer_shared consumer_static; do
+            if [ -x "build-consumer/$exe" ]; then "build-consumer/$exe"; else "build-consumer/Release/$exe.exe"; fi
+          done
+      - name: Build against the install with pkg-config
+        if: runner.os == 'Linux'
+        run: |
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          pkg-config --modversion geotini
+          libdir=$(pkg-config --variable=libdir geotini)
+          ${{ matrix.cc }} -std=c99 src/c/tests/consumer/main.c $(pkg-config --cflags --libs geotini) -Wl,-rpath,"$libdir" -o consumer-pc
+          ./consumer-pc
+          ${{ matrix.cc }} -std=c99 src/c/tests/consumer/main.c $(pkg-config --cflags geotini) "$libdir/libgeotini.a" $(pkg-config --libs-only-l --static geotini | sed 's/-lgeotini//') -o consumer-pc-static
+          ./consumer-pc-static
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libgeotini-${{ matrix.name }}
+          path: dist/libgeotini-${{ matrix.name }}
+          if-no-files-found: error
