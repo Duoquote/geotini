@@ -22,6 +22,26 @@ const points = (g) => {
   return w(g.coordinates);
 };
 
+// A refusal found inside the string doesn't depend on what follows it, so
+// the string with anything appended must get the same code (SPEC.md section
+// 14). This needs no second decoder. Codes that depend on the length are
+// left out: TRUNCATED, TRAILING_DATA and COUNT_TOO_LARGE (the bounds rule
+// counts the bits left), and so are checksummed strings, whose checksum
+// moves with the end.
+const LENGTH_CODES = new Set(['TRUNCATED', 'TRAILING_DATA', 'COUNT_TOO_LARGE']);
+const hasChecksum = (s) => s.length >= 3 && s[0] >= '4' && s[0] <= '7' && (A.indexOf(s[2]) >> 2) & 1;
+function appendKeeps(s, r) {
+  if (hasChecksum(s)) return;
+  for (const [name, fn] of [['Fast.decode', Fast.decode], ['Fast.decodeLine', Fast.decodeLine], ['Ref.decode', Ref.decode], ['Ref.decodeLine', Ref.decodeLine]]) {
+    const { code } = run(fn, s);
+    if (!code || LENGTH_CODES.has(code)) continue;
+    for (const tail of ['A', 'AAAAAAAAAAAA', '_', A[Math.floor(r() * 64)] + A[Math.floor(r() * 64)] + 'A'.repeat(Math.floor(r() * 20))]) {
+      const got = run(fn, s + tail).code;
+      ok(got === code, `${name} ${JSON.stringify(s)} is ${code}, but with ${tail} appended ${got ?? 'accepted'}`);
+    }
+  }
+}
+
 function agree(s) {
   for (const [f, r] of [[Fast.decode, Ref.decode], [Fast.decodeLine, Ref.decodeLine]]) {
     const a = run(f, s), b = run(r, s);
@@ -99,6 +119,52 @@ test('random order, with valid decodes in between: the same values and codes as 
       seeds.push(Ref.encode({ type: 'LineString', coordinates: pts }, { precision, mode }));
     }
   }
+  // Strings from the reference encoder, cut where a Rice-T6 value starts,
+  // with the value's k parameters read from the encoder's trace (a field of
+  // k bits, absent when k is 0). Only strings whose trace covers every bit:
+  // the extra coordinates of a block aren't traced.
+  const bitsOf = (s) => { const b = []; for (const c of s) for (let v = A.indexOf(c), i = 5; i >= 0; i--) b.push((v >> i) & 1); return b; };
+  const textOf = (b) => { let s = ''; for (let i = 0; i < b.length; i += 6) s += A[parseInt(b.slice(i, i + 6).join('').padEnd(6, '0'), 2)]; return s; };
+  const riceSeeds = [];
+  for (const { geometry, options } of corpus()) {
+    if (typeof options !== 'number') continue;
+    for (const mode of [undefined, 0, 2, 3, 5]) {
+      const trace = [];
+      let s;
+      try { s = Ref.encode(geometry, { precision: options, mode }, (label, bits) => trace.push([label, bits])); } catch { continue; }
+      const bits = bitsOf(s), traced = trace.map((t) => t[1]).join('');
+      if (s.length > 400 || bits.length - traced.length >= 6 || bits.slice(0, traced.length).join('') !== traced) continue;
+      const starts = [], maxBits = trace.some(([l, b]) => l === 'options' && b[0] === '1') ? 53 : 32;
+      for (let i = 0, at = 0; i < trace.length; at += trace[i][1].length, i++) {
+        const l = trace[i][0], single = l.endsWith(': c');
+        if (!single && !l.endsWith(': c1')) continue;
+        const name = l.slice(0, l.lastIndexOf(':')), k = (f) => trace.slice(i, i + 6).find((t) => t[0] === `${name}: ${f}`)?.[1].length ?? 0;
+        starts.push(single ? [at, k('f'), -1] : [at, k('f1'), k('f2')]);
+      }
+      if (starts.length) riceSeeds.push({ bits, starts, maxBits });
+    }
+  }
+  ok(riceSeeds.length > 100, `${riceSeeds.length} traced seeds`);
+  // A class is too large at its (maxBits + 4 - k)th zero. The fast decoder
+  // reads both classes of a pair before checking either, and reads a run of
+  // zeros 24 bits at a time, so the refusal can be found after the end of
+  // the string although the rule broke before it: then the code must still
+  // be OUT_OF_RANGE, not TRUNCATED. These end the string inside such a value.
+  const riceTail = () => {
+    const { bits, starts, maxBits } = pick(riceSeeds), [at, kx, ky] = pick(starts), out = bits.slice(0, at);
+    const limX = maxBits + 4 - kx, limY = maxBits + 4 - ky, below = (n) => Math.floor(r() * n);
+    const put = (n, bit) => { for (let i = 0; i < n; i++) out.push(bit < 0 ? below(2) : bit); };
+    const v = below(ky < 0 ? 2 : 4);
+    if (v === 0) put(limX - 2 + below(4), 0); // x's class runs to the end
+    else if (v === 1) { put(limX - 1 + below(4), 0); put(1, 1); put(ky < 0 ? below(maxBits) : limY - 2 + below(6), 0); } // x's class too large
+    else {
+      put(limX - 1, 0); put(1, 1); put(limY + below(3), 0); put(1, 1); put(kx + ky, -1); // x's largest class, y's too large
+      if (v === 2) put(limX - 6 + below(3), 1); // x's extra part, cut so its quotient is too large too
+      else put(below(limX), -1);
+    }
+    while (out.length % 6) out.push(below(2));
+    return textOf(out);
+  };
   // Valid strings to decode in between: long and short, geometries and lines.
   const track = lines().find((l) => l.points.length > 1000) ?? lines()[0];
   const fillers = [
@@ -115,6 +181,8 @@ test('random order, with valid decodes in between: the same values and codes as 
     () => { const s = pick(seeds), p = Math.floor(r() * s.length); return s.slice(0, p) + A[A.indexOf(s[p]) ^ (1 << Math.floor(r() * 6))] + s.slice(p + 1); },
     () => { const s = pick(seeds); return s.slice(0, Math.max(1, Math.floor(r() * s.length))); },
     () => pick(seeds),
+    () => { const s = pick(seeds), p = Math.floor(r() * s.length), n = 1 + Math.floor(r() * 12); return s.slice(0, p) + 'A'.repeat(n) + s.slice(p + n); },
+    riceTail,
   ];
   const same = (got, want, what) => {
     ok(got.code === want.code, `${what}: ${got.code ?? 'accepted'} / reference ${want.code ?? 'accepted'}`);
@@ -133,6 +201,87 @@ test('random order, with valid decodes in between: the same values and codes as 
       same(run(k ? Fast.decodeLine : Fast.decode, s), want[k], `${k ? 'decodeLine' : 'decode'} ${JSON.stringify(s)}`);
     }
     if (want[0].code) refused++;
+    if (i % 4 === 0) appendKeeps(s, r);
   }
   ok(refused > total / 4 && refused < total, `${refused} of ${total} refused`);
+});
+
+// Strings built field by field: a valid header (short or extended, wide or
+// not, with or without Z and M), a mode, a count, a first position inside
+// the globe, then Rice parameters anywhere in their range, including ones no
+// encoder picks (k = 52 in a wide string), and runs of zeros, ones and
+// random bits around each class limit. Each is cut at every length. Random
+// strings rarely end in 30 or more zero bits right after a Rice parameter,
+// which is where a decoder that reads ahead finds a refusal past the end.
+test('strings built field by field and cut at every length: the same codes as the reference, and the same code with more appended', () => {
+  const r = rng(0xf1e1d), below = (n) => Math.floor(r() * n);
+  const builds = Math.max(1500, Math.round(envCount() / 25));
+  let strings = 0, outOfRange = 0;
+  for (let i = 0; i < builds; i++) {
+    const b = [];
+    const put = (v, n) => { for (let j = n - 1; j >= 0; j--) b.push(Math.floor(v / 2 ** j) % 2); };
+    const unary = (c) => { put(0, c); b.push(1); };
+    const count = (n) => { const v = n + 8, len = v.toString(2).length; put(0, len - 4); put(v, len); };
+    const param = (k, prev, width) => { const d = k >= prev ? 2 * (k - prev) : 2 * (prev - k) - 1; if (d < 8) unary(d); else { put(0, 8); put(k, width); } };
+    const ext = r() < 0.6, type = r() < 0.8 ? 1 : 3;
+    let prec, wide = 0, z = 0, m = 0;
+    if (!ext) {
+      prec = 5 + below(3);
+      if (prec === 7) put(type === 1 ? 0b10110 : 0b110001, type === 1 ? 5 : 6);
+      else if (type === 1) put(0b0010 | (prec - 5), 4);
+      else put(0b10000 | (prec - 5), 5);
+    } else {
+      prec = below(16); wide = prec > 7 || r() < 0.4 ? 1 : 0; z = r() < 0.3 ? 1 : 0; m = z && r() < 0.5 ? 1 : 0;
+      if (!wide && !z && prec >= 5 && prec <= 7) wide = 1;
+      put(0b1110, 4); put(type, 3); put(prec, 4); put(wide, 1); put(0, 1); put(z, 1); put(m, 1); put(0, 2);
+      for (let d = 0; d < z + m; d++) { put(below(16), 4); put(below(2), 1); }
+    }
+    const mode = wide ? [0, 1, 4][below(3)] : below(6);
+    put([0, 1, 2, 6, 14, 15][mode], [2, 2, 2, 3, 4, 4][mode]);
+    const closed = type === 1 && mode === 3 && r() < 0.5 ? 1 : 0;
+    if (type === 1) put(closed, 1);
+    const n = 2 + below(40);
+    count(n);
+    if (wide) for (let d = 0; d < 2; d++) { const len = below(20); put(len, 6); if (len) put(2 ** (len - 1) + below(2 ** (len - 1)), len); }
+    else { const a = Ref.ANCHOR[prec]; put(below(a.TA), a.bA); put(below(a.TB), a.bB); }
+    for (let d = 0; d < z + m; d++) put(0, 6);
+    const maxBits = wide ? 53 : 32, kMax = wide ? 52 : 24, pick = () => (r() < 0.5 ? kMax - below(4) : below(kMax + 1));
+    const from = Math.ceil(b.length / 6);
+    let kx, ky;
+    if (mode === 2 || mode === 3 || mode === 5) {
+      kx = r() < 0.3 ? 0 : pick(); ky = below(26) - 1;
+      param(kx, Ref.KI[prec], 5); if (n > 2) param(ky, 0, 5);
+      if (ky < 0) ky = kx;
+    } else { kx = r() < 0.2 ? below(3) - 2 : pick(); param(kx, Ref.KI[prec], wide ? 6 : 5); ky = kx; }
+    kx = Math.max(0, kx); ky = Math.max(0, ky);
+    const rand = (n) => { for (let j = 0; j < n; j++) b.push(below(2)); };
+    const ones = (n) => { for (let j = 0; j < n; j++) b.push(1); };
+    if (r() < 0.5) {
+      // A pair: x's class at its limit, y's over it, the fields and x's extra
+      // part, all ones or random; in a split mode, after a valid first pair.
+      const limX = maxBits + 4 - kx, limY = maxBits + 4 - ky;
+      if (r() < 0.5) { b.push(1, 1); rand(2 * kx); }
+      unary(limX - 1); unary(limY + below(3)); rand(kx + ky);
+      if (r() < 0.5) ones(limX - 5); else rand(limX - 5);
+    }
+    for (let seg = below(3); seg-- > 0;) {
+      const lim = maxBits + 4 - (r() < 0.5 ? kx : ky), v = below(4);
+      if (v === 0) unary(lim - 3 + below(6));
+      else if (v === 1) unary(below(8));
+      else if (v === 2) ones(below(20));
+      else for (let j = below(30); j-- > 0;) b.push(below(2));
+    }
+    put(0, 30 + below(40));
+    while (b.length % 6) b.push(0);
+    let s = '';
+    for (let j = 0; j < b.length; j += 6) s += A[parseInt(b.slice(j, j + 6).join(''), 2)];
+    for (let len = from; len <= s.length; len++) {
+      const t = s.slice(0, len);
+      agree(t);
+      appendKeeps(t, r);
+      strings++;
+      if (run(Ref.decode, t).code === 'OUT_OF_RANGE') outOfRange++;
+    }
+  }
+  ok(outOfRange > strings / 20, `only ${outOfRange} of ${strings} strings reach OUT_OF_RANGE`);
 });
