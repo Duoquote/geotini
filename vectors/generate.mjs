@@ -82,6 +82,20 @@ function integer(x, p) {
   for (const c of [q, q - 1, q + 1]) if (c / f === x) return c + 0;
   throw new Error(`no integer for ${x} at ${p}`);
 }
+
+// The precisions a string carries in its header (SPEC.md section 3), read
+// from the string itself and never from the options that wrote it: an
+// encoder that ignored an option would otherwise get integers that don't
+// match its string. zPrecision and mPrecision are null without Z or M.
+function headerOf(str) {
+  const bits = [...str].map((c) => Ref.ALPHABET.indexOf(c).toString(2).padStart(6, '0')).join('');
+  const read = (at, n) => parseInt(bits.slice(at, at + n), 2);
+  if (bits[0] === '0') return { precision: 5 + read(3, 1), zPrecision: null, mPrecision: null };
+  if (bits[1] === '0') return { precision: read(2, 2) === 3 ? 7 : 5 + read(4, 1), zPrecision: null, mPrecision: null };
+  if (bits[2] === '0') return { precision: 7, zPrecision: null, mPrecision: null };
+  const options = read(11, 6), hasZ = options & 8, hasM = options & 4;
+  return { precision: read(7, 4), zPrecision: hasZ ? read(17, 4) : null, mPrecision: hasM ? read(22, 4) : null };
+}
 const ints = (pos, o) => pos.map((v, i) => integer(v, i < 2 ? o.precision : i === 2 ? o.zPrecision : o.mPrecision));
 function integersOf(g, o) {
   if (g.type === 'GeometryCollection') return { type: g.type, geometries: g.geometries.map((x) => integersOf(x, o)) };
@@ -101,18 +115,20 @@ function dimsOf(g) {
 const encodeCases = [], decodeCases = [], invalidCases = [];
 const seen = new Set();
 
-function addDecode(str, o, kind) {
+function addDecode(str, kind) {
   const key = kind + ' ' + str;
   if (seen.has(key)) return;
   seen.add(key);
-  const p = { precision: o.precision ?? 5, zPrecision: o.zPrecision ?? o.precision ?? 5, mPrecision: o.mPrecision ?? o.precision ?? 5 };
+  const p = headerOf(str);
   const g = kind === 'line' ? Ref.decodeLine(str) : Ref.decode(str);
   const d = diff(kind === 'line' ? Fast.decodeLine(str) : Fast.decode(str), g);
   if (d) throw new Error(`the codecs disagree on ${str}: ${d}`);
   const dims = dimsOf(kind === 'line' ? { coordinates: g } : g);
+  const header = 2 + (p.zPrecision !== null) + (p.mPrecision !== null);
+  if (dims !== header && !(dims === 2 && header > 2)) throw new Error(`${str}: ${dims} values per position, the header says ${header}`);
   const c = { kind, string: str, precision: p.precision };
-  if (dims > 2) c.zPrecision = p.zPrecision;
-  if (dims > 3) c.mPrecision = p.mPrecision;
+  if (header > 2) c.zPrecision = p.zPrecision;
+  if (header > 3) c.mPrecision = p.mPrecision;
   if (kind === 'line') Object.assign(c, { line: g, integers: g.map((pt) => ints(pt, p)) });
   else Object.assign(c, { geometry: g, integers: integersOf(g, p) });
   decodeCases.push(c);
@@ -122,8 +138,8 @@ function addEncode(kind, input, o, alsoLine = false) {
   const string = tryEnc(kind === 'line' ? Fast.encodeLine : Fast.encode, input, o);
   if (string === null) return null;
   encodeCases.push({ kind, input, options: opts(o), string });
-  addDecode(string, o, kind);
-  if (alsoLine) addDecode(string, o, 'line');
+  addDecode(string, kind);
+  if (alsoLine) addDecode(string, 'line');
   return string;
 }
 
@@ -176,30 +192,73 @@ for (const m of [2, 3, 4, 5, 6, 16, 17, 18, 19, 33, 34, 35]) {
     if (closed) pts.push(pts[0].slice());
     for (let mode = 0; mode <= 5; mode++) {
       const s = Ref.encode({ type: 'LineString', coordinates: pts }, { precision: 6, mode });
-      addDecode(s, { precision: 6 }, 'geometry');
-      addDecode(s, { precision: 6 }, 'line');
+      addDecode(s, 'geometry');
+      addDecode(s, 'line');
     }
   }
 }
 const flat = { type: 'LineString', coordinates: Array.from({ length: 64 }, (_, i) => [10 + (i === 20 || i === 45 ? 0.00001 : 0), 50]) };
-for (const mode of [0, 1, 4]) addDecode(Ref.encode(flat, { precision: 5, mode }), { precision: 5 }, 'geometry');
-for (let mode = 0; mode <= 5; mode++) addDecode(Ref.encode(zm[1][0], { precision: 6, zPrecision: 1, mode }), { precision: 6, zPrecision: 1 }, 'geometry');
+for (const mode of [0, 1, 4]) addDecode(Ref.encode(flat, { precision: 5, mode }), 'geometry');
+for (let mode = 0; mode <= 5; mode++) addDecode(Ref.encode(zm[1][0], { precision: 6, zPrecision: 1, mode }), 'geometry');
 corpus().forEach(({ geometry, options }, i) => {
   if (i % 7) return;
   const o = typeof options === 'number' ? { precision: options } : options;
   const s = tryEnc(Ref.encode, geometry, o);
-  if (s) addDecode(s, o, 'geometry');
+  if (s) addDecode(s, 'geometry');
 });
+
+// Regression cases, added after the sets above so that the invalid
+// strings below, cut and mutated from the cases before this point, stay
+// the same.
+const sampled = encodeCases.length;
+
+// encodeLine with Z and M at their own precisions, which it must honour
+// exactly like encode. It used to take both from precision.
+const lineZ = [[50, 14, 300], [50.001, 14.001, 301], [50.002, 14.0015, 299.75]];
+const lineZM = Array.from({ length: 70 }, (_, i) => [52.5 + i * 0.00005, 13.4 + i * 0.0001, 34.5 + (i % 9) * 0.25, 1700000000 + i * 5]);
+for (const [x, favor] of [[0, undefined], [2, undefined], [2, 'size'], [3, 'speed'], [9, undefined], [15, undefined]]) {
+  addEncode('line', lineZ, { precision: 5, zPrecision: x, favor, checksum: x === 3 });
+}
+for (const [z, m] of [[1, 0], [2, 3], [0, 0], [6, 1]]) addEncode('line', lineZM, { precision: 6, zPrecision: z, mPrecision: m });
+addEncode('line', lineZM.slice(0, 5), { precision: 7, zPrecision: 2, mPrecision: 0, favor: 'size' });
+addEncode('line', lineZM.slice(0, 3).map((p) => p.slice(0, 3)), { precision: 12, zPrecision: 3 });
+
+// Ortho at precision 0 with a ring's first latitude from 754,974,720 up,
+// where |lat0| * 256 / 90 passes 2^31 (SPEC.md section 9.4). An encoder or
+// decoder that truncates it to 32 bits gets a cos² scale of 0 instead of 16.
+for (const [L, sign] of [[754974719, 1], [754974720, 1], [754974721, -1], [1e9, 1], [1509949440, -1], [1.5e9, 1], [2147470000, -1]]) {
+  const y = sign * L, d = sign * 7000;
+  const g = { type: 'MultiPolygon', coordinates: [
+    [[[10, 10], [13, 10], [13, 13], [10, 13], [10, 10]]],
+    [[[0, y], [7000, y], [7000, y + d], [0, y + d], [0, y]]],
+    [[[0, y], [3000, y], [3000, y + d / 7], [1000, y + d / 7], [1000, y + (3 * d) / 7], [0, y + (3 * d) / 7], [0, y]]],
+  ] };
+  for (const favor of FAVORS) addEncode('geometry', g, { precision: 0, favor });
+  addDecode(Ref.encode(g, { precision: 0, mode: 3 }), 'geometry');
+}
+addDecode('6gBr5X1UsQXP7LQXeYAAAATAGtAAWsG1h63avAABZAB3D9B8--g', 'geometry');
 
 // ---------------------------------------------------------------- invalid
 
 const codeOf = (fn, s) => { try { fn(s); return null; } catch (e) { return e.code; } };
+// The default codec keeps decoder state in module variables. A code must not
+// depend on what the previous call read, so each one is taken three times:
+// as it comes, after a long valid string and after a one-character one.
+const longValid = Fast.encode({ type: 'LineString', coordinates: Array.from({ length: 3000 }, (_, i) => [i * 0.001, i * 0.002]) });
+const stateless = (fn, s) => {
+  const a = codeOf(fn, s);
+  Fast.decode(longValid);
+  const b = codeOf(fn, s);
+  Fast.decode('A');
+  if (codeOf(fn, s) !== a || b !== a) throw new Error(`the default codec's code for ${JSON.stringify(s)} depends on the previous call`);
+  return a;
+};
 let wrongType = 0;
 function addInvalid(str, why) {
   for (const [kind, f, r] of [['geometry', Fast.decode, Ref.decode], ['line', Fast.decodeLine, Ref.decodeLine]]) {
     const key = 'x' + kind + ' ' + str;
     if (seen.has(key)) continue;
-    const a = codeOf(f, str), b = codeOf(r, str);
+    const a = stateless(f, str), b = codeOf(r, str);
     if (a !== b) throw new Error(`the codecs refuse ${JSON.stringify(str)} differently: ${a} / ${b}`);
     if (b === null) continue; // valid after all, as a geometry or a line
     // Every string that isn't a LineString is WRONG_TYPE for decodeLine; keep a sample.
@@ -241,7 +300,7 @@ for (const [s, why] of built) addInvalid(s, why);
 // Every cut of some valid strings, and random, mutated and extended ones.
 const r = rng(0x6e07);
 const A = Ref.ALPHABET;
-const valid = encodeCases.map((c) => c.string).filter((s) => s.length < 300);
+const valid = encodeCases.slice(0, sampled).map((c) => c.string).filter((s) => s.length < 300);
 for (let i = 0; i < valid.length; i += 40) for (let cut = 0; cut < valid[i].length; cut += Math.max(1, Math.floor(valid[i].length / 12))) addInvalid(valid[i].slice(0, cut));
 for (let i = 0; i < 600; i++) {
   const s = valid[Math.floor(r() * valid.length)], pos = Math.floor(r() * s.length), op = i % 4;
@@ -254,6 +313,36 @@ for (let i = 0; i < 300; i++) {
   let s = '';
   for (let j = 0, len = 1 + Math.floor(r() * 40); j < len; j++) s += A[Math.floor(r() * 64)];
   addInvalid(s);
+}
+
+// Regression cases, after the sampled ones above so those stay the same.
+// decodeLine's loops once took the end of the string from the last call to
+// decode, so these got TRUNCATED or another code depending on what was
+// decoded before. Found by a Go port and by test/fuzz.test.js.
+for (const s of [
+  'LeGIYzfctW8plg2n', 'KJFuthpsuMgB', 'In4Eh8bMtidj2YhU44CreHNCJ4o', 'L-ICqLPO_RCAFj2E', 'LzJaL6Qv-XVACgAAgACfi0V9tJoTGmUkZMxI62plJ',
+  'KK0xUvufFMQBIQZaAEAIWYG0YNuIOajOKobBaBhnAeJIACKDA', 'KMV8rMvxCZ4BwAeGZuYQCwPGcsGTzJhGQJYWj2WG16kxAAEsST7LFI8Sxa30sY11LGu_SxzvMse37LIM8w',
+  'O2wJiRTU4xDCMWDDK', 'L1G_SlJwDlAE8kR-GdA', 'OegERyQ1NjMjDHsf2fzkigxeax0ZIha', 'O4lqmIaANvSRizUt', 'L6BvzXK-8NI', 'OER1Z7bGuc3wA',
+  'KEh2iacvFtsAg', 'Oodj_u_tRRlY', 'KFdMVLTnxTmZqdocepdNN2zZusJpwlkzg',
+  'MExYqNc2FzR2A13abuFM_CitCpy70ao_AAMAAwABFubRwiyKsWjnco5QKc_Ekb1o1zKOUGjXIkUaFGmbR7oyTvvAAMAAwAAmXFJG_SX9E',
+]) addInvalid(s, 'decodeLine once took this code from the previous call');
+// A wide position outside [-2^50, 2^50] is refused after its Z and M are
+// read (SPEC.md sections 7 and 10), so one cut inside them is TRUNCATED.
+// A Python port checked the range first.
+{
+  const big = '110100 1' + '0'.repeat(49) + '10'; // a sized number: zig(2^50 + 1), 52 bits
+  const zero = '000000', one = '000001 1'; // sized numbers 0 and -1; | marks where the extra coordinates start
+  const wide = [
+    ['wide Point with Z', '1110 000 0101 101000 0001 0 1 ' + big + zero + '|' + one],
+    ['wide Point with Z and M', '1110 000 0101 101100 0001 0 0010 0 1 ' + zero + big + '|' + one + one],
+    ['wide LineString with Z', '1110 001 0101 101000 0000 0 00 0 1001 ' + big + zero + '|' + one],
+    ['wide MultiLineString with Z, second line jumping out', '1110 100 0101 101000 0000 0 00 1010 0 1001 ' + zero + zero + one + ' 0 1001 1 110011 1' + '0'.repeat(49) + '10 ' + '0'.repeat(52) + '|' + one],
+  ];
+  addInvalid('4BQDpAAAAAAAAQGo', 'wide Point outside 2^50, cut inside its Z');
+  for (const [why, bits] of wide) {
+    const full = bitsToB64(bits), from = Math.ceil(bits.split('|')[0].replace(/ /g, '').length / 6);
+    for (let cut = from; cut <= full.length; cut++) addInvalid(full.slice(0, cut), cut === full.length ? why + ', outside 2^50' : why + ', outside 2^50 and cut');
+  }
 }
 
 // ---------------------------------------------------------------- write
