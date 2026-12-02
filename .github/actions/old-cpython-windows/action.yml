@@ -4,6 +4,8 @@
 # installers, unpacked with an administrative install (msiexec /a), which
 # writes the files without installing anything; 3.5 to 3.7 from the
 # python and pythonx86 packages on nuget.org, which python.org publishes.
+# 3.3 and 3.4 also need the Visual C++ 2010 runtime, installed here from
+# Microsoft's redistributable.
 #
 # Each folder has python.exe and the pip the installer ships, if any: none
 # on 3.3, 7.1.2 on 3.4 (after ensurepip), 9.0.1 on 3.5, 18.1 on 3.6,
@@ -43,7 +45,14 @@ runs:
           @{ v = 'get-pip-3.3'; url = 'https://bootstrap.pypa.io/pip/3.3/get-pip.py'
              sha = '9698fcacf9011da4f0a3cabebe679dbb1509d19b3493e8c8c9c26dd74faf5cd0' },
           @{ v = 'get-pip-3.4'; url = 'https://bootstrap.pypa.io/pip/3.4/get-pip.py'
-             sha = 'dbd5dae3d1e7f6df844d630cdf65e0f0d98e483c9997daea17c7c9d86f7b38ad' }
+             sha = 'dbd5dae3d1e7f6df844d630cdf65e0f0d98e483c9997daea17c7c9d86f7b38ad' },
+          # 3.3 and 3.4 are built with Visual Studio 2010 and need
+          # msvcr100.dll, which their installers put in System32 and an
+          # administrative install doesn't. GitHub's Windows images don't
+          # have it either, so python.exe exits at once with no output. This
+          # is Microsoft's Visual C++ 2010 SP1 runtime (10.0.40219.325).
+          @{ v = 'vcredist2010'; url = "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_$(if ($x64) {'x64'} else {'x86'}).exe"
+             sha = $(if ($x64) {'f3b7a76d84d23f91957aa18456a14b4e90609e4ce8194c5653384ed38dada6f3'} else {'99dce3c841cc6028560830f7866c9ce2928c98cf3256892ef8e6cf755147b0d8'}) }
         )
         foreach ($f in $files) {
           # A .nupkg is a zip file; Expand-Archive wants the extension.
@@ -53,7 +62,12 @@ runs:
           $got = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
           if ($got -ne $f.sha) { throw "$($f.url): sha256 $got, expected $($f.sha)" }
           $dest = Join-Path $root $f.v
-          if ($f.v -like 'get-pip-*') {
+          if ($f.v -eq 'vcredist2010') {
+            # 0 installed, 1638 a newer one is there, 3010 needs a reboot
+            # (not for a fresh install of this runtime).
+            $p = Start-Process $file -ArgumentList '/q /norestart' -Wait -PassThru
+            if ($p.ExitCode -notin 0, 1638, 3010) { throw "$file exited with $($p.ExitCode)" }
+          } elseif ($f.v -like 'get-pip-*') {
             Copy-Item $file (Join-Path $root "$($f.v).py")
           } elseif ($file.EndsWith('.msi')) {
             $p = Start-Process msiexec.exe -ArgumentList "/a `"$file`" /qn TARGETDIR=`"$dest`"" -Wait -PassThru
@@ -64,10 +78,13 @@ runs:
             Move-Item (Join-Path $unz 'tools') $dest
           }
         }
-        # 3.4's installer runs ensurepip itself; the unpacked files don't.
-        & (Join-Path $root '3.4\python.exe') -m ensurepip
-        if ($LASTEXITCODE) { throw 'ensurepip failed on 3.4' }
+        # Each one starts. A missing DLL shows only as the exit code
+        # (-1073741515, 0xC0000135, is STATUS_DLL_NOT_FOUND).
         foreach ($v in '3.3', '3.4', '3.5', '3.6', '3.7') {
           & (Join-Path $root "$v\python.exe") -c "import sys, struct; print(sys.version.split()[0], struct.calcsize('P') * 8)"
-          if ($LASTEXITCODE) { throw "Python $v does not run" }
+          if ($LASTEXITCODE) { throw "Python $v does not run: exit code $LASTEXITCODE" }
         }
+        # 3.4's installer runs ensurepip itself; the unpacked files don't.
+        # It installs the pip 7.1.2 wheel bundled with 3.4, offline.
+        & (Join-Path $root '3.4\python.exe') -m ensurepip
+        if ($LASTEXITCODE) { throw "ensurepip failed on 3.4: exit code $LASTEXITCODE" }
