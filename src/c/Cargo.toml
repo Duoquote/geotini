@@ -1,0 +1,35 @@
+# libgeotini: a C interface to the Rust crate in src/rust. It builds a
+# shared library (libgeotini.so, libgeotini.dylib, geotini.dll with its
+# geotini.dll.lib import library) and a static one (libgeotini.a,
+# geotini.lib). include/geotini.h is generated from src/ by cbindgen and
+# committed; see README.md.
+[package]
+name = "geotini-ffi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+license = "MIT"
+publish = false
+description = "libgeotini: the geotini codec behind a stable C ABI."
+
+[lib]
+name = "geotini"
+crate-type = ["cdylib", "staticlib"]
+# Unit tests run through the Rust API of this crate; the C tests in tests/
+# go through the built libraries.
+test = true
+doctest = false
+
+[dependencies]
+# Renamed so the library itself can be called geotini.
+codec = { package = "geotini", path = "../rust", features = ["serde"] }
+# GeoJSON text in and out. float_roundtrip parses every number to the
+# nearest double, as the conformance vectors require.
+serde_json = { version = "1.0.100", features = ["float_roundtrip"] }
+
+[profile.release]
+# Every entry point catches panics and returns GEOTINI_INTERNAL_ERROR, which
+# needs unwinding. Never build this library with panic = "abort".
+panic = "unwind"
+lto = "fat"
+codegen-units = 1
