@@ -48,7 +48,7 @@ I measured it on 125 sets of geometries that weren't used while designing the fo
 | Google polylines, one per part, no structure | 0.200 | 0.497 | 0.743 |
 | TWKB, base64url text | 0.214 | 0.524 | 0.824 |
 | TWKB, binary bytes | 0.159 | 0.463 | 0.692 |
-| geotini | 0.153 | 0.428 | 0.679 |
+| geotini | 0.153 | 0.428 | 0.678 |
 
 So geotini is about 6.5 times smaller than GeoJSON as plain text, and a bit smaller than TWKB even when TWKB stays binary. Compression closes most of the gap, though. If the data goes over HTTP with brotli anyway, geotini saves about a third against GeoJSON, not 85%. Where it really pays off is where nothing compresses the text: a URL, a query parameter, a QR code, a database column.
 
@@ -56,7 +56,9 @@ Single lines, against Google's encoded polyline on 24,182 lines (GPS tracks, rou
 
 ## When to use it
 
-Use it when a geometry has to live in text: share links that open a map at a drawn area, state in a URL, QR codes, a column in a table, a log line, a cache key. The same input and options give the same string in every implementation, so two programs that encode the same polygon produce the same link.
+Use it when a geometry has to live in text: share links that open a map at a drawn area, state in a URL, QR codes, a column in a table, a log line, a cache key.
+
+For a cache key, or anywhere else two strings get compared, use the canonical string. The format defines one canonical encoder, and every implementation has it, so two programs that encode the same polygon with it produce the same link. Each implementation also has a `canonical` function that turns any valid string into that one. The default encoders are faster and their strings decode to the same numbers, but they're free to differ between languages and releases.
 
 Don't use it when the other side expects Google's encoded polyline. Routing engines, the Google Maps APIs, OSRM, Valhalla and most map tools read Google polylines and nothing else; for those, use [polytini](https://github.com/Duoquote/polytini), which I wrote for exactly that. geotini is its own format, and nothing outside this project reads it yet.
 
@@ -68,7 +70,7 @@ polytini encodes and decodes Google's polyline format: one line, no structure, a
 
 ## The format
 
-[SPEC.md](SPEC.md) describes the format completely, with worked examples bit by bit, and it's still a draft until the JavaScript package reaches 1.0. [vectors/](vectors) has the conformance suite every implementation must pass: about 5,000 cases of strings to encode, strings to decode and invalid strings with their error codes. [reimpl/](reimpl) is a decoder in Python that was written from the spec alone, and passes them.
+[SPEC.md](SPEC.md) describes the format completely, with worked examples bit by bit: how to decode a string, the one canonical encoder, and which strings a decoder must refuse. It's a release candidate. No further change is planned, and it's frozen for good when the JavaScript package reaches 1.0. [vectors/](vectors) has the conformance suite every implementation must pass: about 8,900 cases of strings to decode, invalid strings with their error codes, and inputs with the canonical string for each. [reimpl/](reimpl) is a decoder in Python that was written from the spec alone, and passes them.
 
 ## License
 

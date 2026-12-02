@@ -4,9 +4,15 @@
 //   decode(string)                         ->  geometry
 //   encodeLine(points, options = 5)        ->  string    [[lat, lng], ...] as LineString
 //   decodeLine(string)                     ->  [[lat, lng], ...]
+//   inspect(string)                        ->  { type, precision, ..., choices, geometry }
+//   canonical(string)                      ->  the canonical string for the same geometry and options
 //
-// options: precision (0..15) or { precision, zPrecision, mPrecision, checksum, mode }
+// options: precision (0..15) or { precision, zPrecision, mPrecision, checksum, mode, choices }
 // trace(label, bits): optional callback used by scripts/example.js to print worked examples.
+//
+// The encoder is the canonical encoder of SPEC.md section 16.4: it prices every
+// mode and every Rice parameter in whole bits and keeps the cheapest, so the
+// same geometry and options give the same string in every implementation.
 /* @ts-self-types="../types/reference.d.ts" */
 import { GeotiniError } from './error.js';
 
@@ -20,7 +26,9 @@ const MAX_DEPTH = 32;
 const MAX_ZEROS = 23;
 const MAX_COUNT = 134217719;
 const LIMIT = 2 ** 50;
+const I32_MIN = -(2 ** 31), I32_MAX = 2 ** 31 - 1;
 const POW = Array.from({ length: 16 }, (_, p) => 10 ** p);
+const MODE_NAMES = ['delta', 'd2', 'slope-fold', 'ortho', 'ema', 'slope-lin'];
 
 export { GeotiniError };
 
@@ -35,11 +43,17 @@ const bitLength = (x) => {
   for (; x >= 1; x = Math.floor(x / 2)) n++;
   return n;
 };
+const fitsI32 = (x) => x >= I32_MIN && x <= I32_MAX;
 const zig32 = (v) => ((v << 1) ^ (v >> 31)) >>> 0;
 const unzig32 = (z) => (z >>> 1) ^ -(z & 1);
 const zigBig = (v) => (v < 0 ? -2 * v - 1 : 2 * v);
 const unzigBig = (z) => (z % 2 ? -(z + 1) / 2 : z / 2);
-const fold7 = (u) => (u < 0 ? (-u - 1) * 8 + 7 : u + Math.floor(u / 7));
+// Every int32 has a fold: below -2^29 it's the fold of u + 2^32, which
+// unfold7 wraps back to u.
+const fold7 = (u) => {
+  if (u < -536870912) u += 4294967296;
+  return u < 0 ? (-u - 1) * 8 + 7 : u + Math.floor(u / 7);
+};
 const unfold7 = (z) => (z % 8 === 7 ? i32(~(z >>> 3)) : i32(z - (z >>> 3)));
 const div32 = (a, b) => (b === 0 ? 0 : i32(Math.trunc(i32(a) / i32(b))));
 
@@ -58,23 +72,31 @@ export function divSlope(a, b) {
   return div32(i32(a << 12), b);
 }
 
+// 4096 cos²(latitude) for a path that starts at the integer latitude lat0, or
+// 4096 when lat0 isn't a latitude (beyond 90 degrees): the coordinates are
+// then taken as planar. a / (d / 256) is floor(256 a / d) exactly: d / 256
+// is exact in a double, and the quotient is never within an ulp of the next
+// integer (256 a < 2^53 below precision 7, and d / 256 is an integer from 7).
 export function cos2Int(lat0, prec) {
-  const a = Math.abs(lat0);
-  const u = Math.min(256, Math.floor((a * 256) / (90 * POW[prec])));
+  const a = Math.abs(lat0), d = 90 * POW[prec];
+  if (a > d) return 4096;
+  const u = Math.floor(a / (d / 256));
   const idx = u >> 4;
   if (idx >= 16) return 16;
   const rem = u & 15;
   return (COS2_17[idx] * (16 - rem) + COS2_17[idx + 1] * rem + 8) >> 4;
 }
 
+// Where the short codes of the first position start, in whole degrees of
+// latitude and longitude, for precisions 0 to 7 (SPEC.md section 7).
+const SHORT_FROM = [[-10, -10], [29, -5], [-65, -125], [-15, -10], [23, -10], [-65, -140], [-15, -30], [19, -10]];
+
 // Truncated binary anchor parameters for precisions 0..7
 export const ANCHOR = POW.slice(0, 8).map((f, p) => {
   const NA = 180 * f + 1, NB = 360 * f + 1;
   const bA = bitLength(NA) - 1, bB = bitLength(NB) - 1;
   const TA = 2 ** (bA + 1) - NA, TB = 2 ** (bB + 1) - NB;
-  const offA = p === 5 ? 65 * f : p === 6 ? 15 * f : 90 * f;
-  const offB = p === 5 ? 140 * f : p === 6 ? 30 * f : 180 * f;
-  return { NA, NB, bA, bB, TA, TB, offA, offB, maxA: 90 * f, maxB: 180 * f };
+  return { NA, NB, bA, bB, TA, TB, offA: -SHORT_FROM[p][0] * f, offB: -SHORT_FROM[p][1] * f, maxA: 90 * f, maxB: 180 * f };
 });
 
 // CRC-32C (Castagnoli) over ASCII bytes of str
@@ -143,6 +165,8 @@ function orthoStep1(st, da, db) {
   st.nextV = 1;
 }
 
+// curLat and curLng can be past 32 bits in a wide string: i32 wraps the
+// exact difference.
 function orthoClosingPred(st, curLat, curLng, m) {
   if (m === 4) return [i32(-st.da1), i32(-st.db1)];
   const sw = st.nextV ? st.swV : st.swU;
@@ -213,9 +237,11 @@ class Reader {
     }
     return (2 ** zeros + this.read(zeros) - 1) * 8 + this.read(3);
   }
+  // A container count: every part takes at least `each` bits, so a count
+  // that needs more than are left is a string cut short.
   bounded(each) {
     const n = this.count();
-    if (n * each > this.left) invalid('count exceeds remaining input', 'COUNT_TOO_LARGE');
+    if (n * each > this.left) invalid('count exceeds remaining input', 'TRUNCATED');
     return n;
   }
   sized() {
@@ -225,17 +251,21 @@ class Reader {
     if (n > 0 && z < 2 ** (n - 1)) invalid('sized number not canonical', 'NON_CANONICAL');
     return z;
   }
+  // The long form's codes max + 1 and max + 2 are the parameters -1 and -2.
   param(prev, width, max, minTarget) {
     let zeros = 0;
     while (zeros < 8 && this.bit() === 0) zeros++;
     let k;
     if (zeros < 8) {
       k = prev + unzigBig(zeros);
+      if (k < minTarget || k > max) invalid('Rice parameter out of range', 'OUT_OF_RANGE');
     } else {
-      k = this.read(width);
+      const t = this.read(width);
+      if (t > max + 2) invalid('Rice parameter out of range', 'OUT_OF_RANGE');
+      k = t > max ? max - t : t;
       if (zigBig(k - prev) < 8) invalid('Rice parameter not in shortest form', 'NON_CANONICAL');
+      if (k < minTarget) invalid('Rice parameter out of range', 'OUT_OF_RANGE');
     }
-    if (k < minTarget || k > max) invalid('Rice parameter out of range', 'OUT_OF_RANGE');
     return k;
   }
   // Rice-T6 quotient given class c and k, enforcing z < 2^maxBits
@@ -267,15 +297,12 @@ class Reader {
     const q = this.quotient(c, k, maxBits);
     return q * 2 ** k + f;
   }
-  mode(wide) {
+  mode() {
     const b0 = this.bit(), b1 = this.bit();
-    let m;
-    if (b0 === 0) m = b1; // 00 -> 0 (delta), 01 -> 1 (d2)
-    else if (b1 === 0) m = 2; // 10 -> 2 (slope-fold)
-    else if (this.bit() === 0) m = 3; // 110 -> 3 (ortho)
-    else m = 4 + this.bit(); // 1110 -> 4 (ema), 1111 -> 5 (slope-lin)
-    if (wide && (m === 2 || m === 3 || m === 5)) invalid('split mode not allowed in wide string', 'BAD_MODE');
-    return m;
+    if (b0 === 0) return b1; // 00 -> 0 (delta), 01 -> 1 (d2)
+    if (b1 === 0) return 2; // 10 -> 2 (slope-fold)
+    if (this.bit() === 0) return 3; // 110 -> 3 (ortho)
+    return 4 + this.bit(); // 1110 -> 4 (ema), 1111 -> 5 (slope-lin)
   }
   finish() {
     if (this.left > 5) invalid('trailing data', 'TRAILING_DATA');
@@ -298,13 +325,19 @@ function readTruncCoord(r, N, b, T, off, maxVal) {
   return val;
 }
 
-function decodeCore(str, expectLine) {
+// rec, when given, collects the header fields and the coding choices: the
+// mode of each geometry (modes) and every Rice parameter (k), each in the
+// order they're read, and the predictor bit of each extra coordinate (pred).
+// With needCheck, a string that carries no check is refused like one whose
+// check fails: damage to the first characters can turn a checked string into
+// an unchecked one, and only the reader knows a check was meant to be there.
+function decodeCore(str, expectLine, rec, needCheck) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
   let r = new Reader(str);
 
   // Header
   let type, prec;
-  const o = { wide: 0, open: 0, z: 0, m: 0, checksum: 0 };
+  const o = { wide: 0, open: 0, z: 0, m: 0, check: 0 };
   if (r.bit() === 0) {
     // 0 t2(2) p6(1)
     const t2 = r.read(2), p6 = r.bit();
@@ -328,44 +361,56 @@ function decodeCore(str, expectLine) {
     prec = 7;
   } else {
     if (r.bit() === 1) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
-    // 1110: extended header
+    // 1110: the extended header. All 13 bits are read before any is judged,
+    // and the check, when there is one, is verified first: a damaged header
+    // is then a CHECKSUM refusal, whatever its other bits say.
     type = r.read(3);
-    if (type === 7) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
     prec = r.read(4);
     o.wide = r.bit();
     o.open = r.bit();
     o.z = r.bit();
     o.m = r.bit();
-    o.checksum = r.bit();
-    if (r.bit() === 1) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
-    const anyOpt = o.wide || o.open || o.z || o.m || o.checksum;
-    if (!anyOpt && prec >= 5 && prec <= 7) invalid('header not in shortest form', 'NON_CANONICAL');
-    if (o.m && !o.z) invalid('fourth coordinate without third', 'BAD_HEADER');
+    o.check = r.read(2);
+    if (o.check === 3) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
+    if (needCheck && !o.check) invalid('a check was required and the string has none', 'CHECKSUM');
+    if (o.check) {
+      const tailLen = o.check === 2 ? 6 : 2;
+      if (str.length < 3 + tailLen) invalid('truncated checksum', 'TRUNCATED');
+      const bodyStr = str.slice(0, -tailLen), crc = crc32c(bodyStr);
+      const tail = new Reader(str.slice(-tailLen));
+      if (o.check === 2 ? tail.read(32) !== crc || tail.read(4) !== 0 : tail.read(12) !== crc >>> 20) invalid('checksum mismatch', 'CHECKSUM');
+      r = new Reader(bodyStr, r.pos);
+    }
+    if (type === 7) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
+    if (o.m && !o.z) invalid('a fourth coordinate without a third is reserved for a later version', 'UNSUPPORTED_VERSION');
     if (prec > 7 && !o.wide) invalid('precision above 7 requires wide option', 'BAD_HEADER');
+    const anyOpt = o.wide || o.open || o.z || o.m || o.check;
+    if (!anyOpt && prec >= 5 && prec <= 7) invalid('header not in shortest form', 'NON_CANONICAL');
+    if (o.open && (type === 0 || type === 1 || type === 3 || type === 4)) invalid('openRings on a type without rings', 'NON_CANONICAL');
   }
 
+  if (needCheck && !o.check) invalid('a check was required and the string has none', 'CHECKSUM');
   if (expectLine && type !== 1) invalid('expected a LineString', 'WRONG_TYPE');
 
-  if (o.checksum) {
-    if (str.length < 9) invalid('truncated checksum', 'TRUNCATED');
-    const bodyStr = str.slice(0, -6);
-    const tail = new Reader(str.slice(-6));
-    if (tail.read(32) !== crc32c(bodyStr) || tail.read(4) !== 0) invalid('checksum mismatch', 'CHECKSUM');
-    r = new Reader(bodyStr, r.pos);
-  }
-
-  const extraF = [], extraPred = [];
-  if (o.z) { extraF.push(POW[r.read(4)]); extraPred.push(r.bit()); }
-  if (o.m) { extraF.push(POW[r.read(4)]); extraPred.push(r.bit()); }
+  const extraP = [], extraF = [], extraPred = [];
+  if (o.z) { extraP.push(r.read(4)); extraPred.push(r.bit()); }
+  if (o.m) { extraP.push(r.read(4)); extraPred.push(r.bit()); }
+  for (const p of extraP) extraF.push(POW[p]);
 
   const f = POW[prec];
   const kMax = o.wide ? 52 : 24;
   const maxBits = o.wide ? 53 : 32;
   const maxVal = 2 ** maxBits - 1;
-  const st = { started: false, lat: 0, lng: 0, k1: KI[prec], k2: 0, extra: extraF.map(() => 0), ke: extraF.map(() => 0) };
+  // steps counts the block-coded points of the string so far. needWide and
+  // openRing say whether the wide and openRings options were needed.
+  const st = { started: false, lat: 0, lng: 0, k1: KI[prec], k2: 0, extra: extraF.map(() => 0), ke: extraF.map(() => 0), steps: 0, needWide: prec > 7, openRing: false };
+  const choice = (v, list) => { if (rec) rec.choices[list || 'k'].push(v); };
 
   const makePoint = (geoOrder) => {
-    if (o.wide && (Math.abs(st.lat) > LIMIT || Math.abs(st.lng) > LIMIT)) invalid('coordinate exceeds 2^50', 'OUT_OF_RANGE');
+    if (o.wide) {
+      if (Math.abs(st.lat) > LIMIT || Math.abs(st.lng) > LIMIT) invalid('coordinate exceeds 2^50', 'OUT_OF_RANGE');
+      if (!fitsI32(st.lat) || !fitsI32(st.lng)) st.needWide = true;
+    }
     const pt = geoOrder ? [st.lng / f, st.lat / f] : [st.lat / f, st.lng / f];
     for (let d = 0; d < extraF.length; d++) pt.push(st.extra[d] / extraF[d]);
     return pt;
@@ -382,6 +427,7 @@ function decodeCore(str, expectLine) {
       if (o.wide) {
         st.lat = unzigBig(r.sized());
         st.lng = unzigBig(r.sized());
+        if (Math.abs(st.lat) > 90 * f || Math.abs(st.lng) > 180 * f) st.needWide = true;
       } else {
         const anc = ANCHOR[prec];
         st.lat = readTruncCoord(r, anc.NA, anc.bA, anc.TA, anc.offA, anc.maxA);
@@ -401,29 +447,29 @@ function decodeCore(str, expectLine) {
   };
 
   const path = (mode, kind, geoOrder) => {
-    const closed = kind === 2 ? 0 : kind === 1 && !o.open ? 1 : r.bit();
+    const hasBit = kind === 0 || (kind === 1 && o.open);
+    const closed = kind === 2 ? 0 : hasBit ? r.bit() : 1;
+    if (kind === 1 && !closed) st.openRing = true;
     const m = r.count();
     if (closed && m === 0) invalid('closed path with zero points', 'EMPTY_CLOSED_PATH');
     const isSplit = mode === 2 || mode === 3 || mode === 5;
-    if (m > 0) {
-      if (isSplit) {
-        if (m - 1 > r.left) invalid('point count exceeds remaining bits', 'COUNT_TOO_LARGE');
-      } else {
-        if (m - 1 > 4 * r.left) invalid('point count exceeds remaining bits', 'COUNT_TOO_LARGE');
-      }
-    }
+    // The bounds rule: more points than the bits left can hold is a string cut short.
+    if (m > 0 && m - 1 > (isSplit ? r.left : 4 * r.left)) invalid('point count exceeds remaining bits', 'TRUNCATED');
     if (m === 0) return [];
     const out = [position(geoOrder)];
+    const lat0 = st.lat, lng0 = st.lng, extra0 = st.extra.slice();
     const n = m - 1;
     let va = 0, vb = 0;
     const slope = isSplit && mode !== 3 ? slopeInit() : null;
     const ortho = mode === 3 ? orthoInit(st.lat, st.lng, prec) : null;
     const ve = extraF.map(() => 0);
+    st.steps += n;
 
     for (let i = 0; i < n; i += BLOCK) {
       const cnt = Math.min(BLOCK, n - i);
       if (!isSplit) {
         const k = r.param(st.k1, o.wide ? 6 : 5, kMax, -2);
+        choice(k);
         st.k1 = k < 0 ? 0 : k;
         let mask = 0;
         if (k === -1) {
@@ -466,7 +512,9 @@ function decodeCore(str, expectLine) {
           out.push(makePoint(geoOrder));
         }
       } else {
-        // Split mode: 2 (slope-fold), 3 (ortho), 5 (slope-lin)
+        // Split mode: 2 (slope-fold), 3 (ortho), 5 (slope-lin). The steps are
+        // 32-bit in ordinary and wide strings alike; a wide string only adds
+        // them to the position exactly.
         const closingK2 = mode === 3 && closed === 1 && m >= 4;
         let hasK1 = false, hasK2 = false;
         for (let j = 0; j < cnt; j++) {
@@ -476,8 +524,8 @@ function decodeCore(str, expectLine) {
           else { hasK1 = true; hasK2 = true; }
         }
         let k1 = st.k1, k2 = st.k2;
-        if (hasK1) { k1 = r.param(st.k1, 5, 24, 0); st.k1 = k1; }
-        if (hasK2) { k2 = r.param(st.k2, 5, 24, -1); st.k2 = k2 < 0 ? 0 : k2; }
+        if (hasK1) { k1 = r.param(st.k1, 5, 24, 0); choice(k1); st.k1 = k1; }
+        if (hasK2) { k2 = r.param(st.k2, 5, 24, -1); choice(k2); st.k2 = k2 < 0 ? 0 : k2; }
         for (let j = 0; j < cnt; j++) {
           const idx = i + j;
           let da, db;
@@ -518,14 +566,15 @@ function decodeCore(str, expectLine) {
               slopeUpdate(slope, dM, dm, err);
             }
           }
-          st.lat = i32(st.lat + da);
-          st.lng = i32(st.lng + db);
+          st.lat = o.wide ? st.lat + da : i32(st.lat + da);
+          st.lng = o.wide ? st.lng + db : i32(st.lng + db);
           out.push(makePoint(geoOrder));
         }
       }
       // Extra coordinates for this block
       for (let d = 0; d < extraF.length; d++) {
         const ke = r.param(st.ke[d], 6, 52, -1);
+        choice(ke);
         st.ke[d] = ke < 0 ? 0 : ke;
         for (let j = 0; j < cnt; j++) {
           const z = ke < 0 ? 0 : r.single(ke, 53);
@@ -537,6 +586,8 @@ function decodeCore(str, expectLine) {
         }
       }
     }
+    // A path that could have been written closed must be.
+    if (hasBit && !closed && m >= 2 && st.lat === lat0 && st.lng === lng0 && st.extra.every((v, d) => v === extra0[d])) invalid('open path whose last point repeats the first', 'NON_CANONICAL');
     if (closed) out.push(out[0].slice());
     return out;
   };
@@ -568,30 +619,65 @@ function decodeCore(str, expectLine) {
       }
       return { type: 'GeometryCollection', geometries };
     }
-    const md = r.mode(o.wide);
-    if (t === 1) return { type: 'LineString', coordinates: path(md, 0, true) };
-    if (t === 2) return { type: 'Polygon', coordinates: polygon(md) };
-    if (t === 3) return { type: 'MultiPoint', coordinates: path(md, 2, true) };
-    const n = r.bounded(4);
-    const coordinates = [];
-    if (t === 4) { for (let i = 0; i < n; i++) coordinates.push(path(md, 0, true)); return { type: 'MultiLineString', coordinates }; }
-    for (let i = 0; i < n; i++) coordinates.push(polygon(md));
-    return { type: 'MultiPolygon', coordinates };
+    const md = r.mode();
+    choice(md, 'modes');
+    const before = st.steps;
+    let coordinates;
+    if (t === 1) coordinates = path(md, 0, true);
+    else if (t === 2) coordinates = polygon(md);
+    else if (t === 3) coordinates = path(md, 2, true);
+    else {
+      const n = r.bounded(4);
+      coordinates = [];
+      for (let i = 0; i < n; i++) coordinates.push(t === 4 ? path(md, 0, true) : polygon(md));
+    }
+    // A mode that predicted nothing must be 0.
+    if (md !== 0 && st.steps === before) invalid('mode on a geometry with no block-coded point', 'NON_CANONICAL');
+    return { type: TYPES[t], coordinates };
   };
 
+  if (rec) rec.choices = { pred: extraPred.slice(), modes: [], k: [] };
   let res;
   if (expectLine) {
-    const md = r.mode(o.wide);
+    const md = r.mode();
+    choice(md, 'modes');
     res = path(md, 0, false);
+    if (md !== 0 && st.steps === 0) invalid('mode on a geometry with no block-coded point', 'NON_CANONICAL');
   } else {
     res = body(type, 0);
   }
+  // Options that this string didn't need are another spelling of it.
+  if (o.wide && !st.needWide) invalid('wide without a coordinate that needs it', 'NON_CANONICAL');
+  if (o.open && !st.openRing) invalid('openRings without an open ring', 'NON_CANONICAL');
+  if (o.z && !st.started) invalid('Z or M without a position', 'NON_CANONICAL');
+  if (st.steps === 0 && extraPred.some((p) => p === 1)) invalid('extra predictor without a block-coded point', 'NON_CANONICAL');
   r.finish();
+  if (rec) {
+    Object.assign(rec, { type: TYPES[type], precision: prec, checksum: o.check === 2 ? true : o.check === 1 ? 'short' : false, wide: !!o.wide, openRings: !!o.open });
+    if (o.z) rec.zPrecision = extraP[0];
+    if (o.m) rec.mPrecision = extraP[1];
+  }
   return res;
 }
 
-export function decode(str) { return decodeCore(str, false); }
-export function decodeLine(str) { return decodeCore(str, true); }
+export function decode(str, options) { return decodeCore(str, false, null, options != null && !!options.checksum); }
+export function decodeLine(str, options) { return decodeCore(str, true, null, options != null && !!options.checksum); }
+
+// The header fields of a string, its coding choices (the mode of each
+// geometry and every Rice parameter, in the order they're read, and the
+// predictor bit of each extra coordinate) and its geometry.
+export function inspect(str) {
+  const rec = {};
+  rec.geometry = decodeCore(str, false, rec);
+  return rec;
+}
+
+// The canonical string for what str decodes to, at str's own precisions and
+// with its kind of checksum. str is canonical when this returns str itself.
+export function canonical(str) {
+  const h = inspect(str);
+  return encode(h.geometry, { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum });
+}
 
 // ---------------------------------------------------------------- encoding
 
@@ -607,13 +693,13 @@ class Writer {
       this.bits.push(b);
       if (this.trace) s += b;
     }
-    if (this.trace && label) this.trace(label, s);
+    if (this.trace) this.trace(label || '', s);
   }
   unary(c, label) {
     let s = '';
     for (let i = 0; i < c; i++) { this.bits.push(0); if (this.trace) s += '0'; }
     this.bits.push(1);
-    if (this.trace) { s += '1'; if (label) this.trace(label, s); }
+    if (this.trace) this.trace(label || '', s + '1');
   }
   count(n, label) {
     if (n > MAX_COUNT) throw new RangeError('Count exceeds maximum');
@@ -625,13 +711,14 @@ class Writer {
     this.put(6, n, label ? label + ' length' : null);
     if (n) this.put(n, z, label ? label + ' bits' : null);
   }
-  param(k, prev, width, label) {
+  // The long form writes -1 as max + 1 and -2 as max + 2.
+  param(k, prev, width, max, label) {
     const dz = zigBig(k - prev);
     if (dz < 8) {
       this.unary(dz, label);
     } else {
       this.put(8, 0, label ? label + ' (far)' : null);
-      this.put(width, k, label ? label + ' value' : null);
+      this.put(width, k < 0 ? max - k : k, label ? label + ' value' : null);
     }
   }
   pair(z1, z2, k1, k2, label) {
@@ -673,6 +760,7 @@ class Writer {
   }
 }
 
+// The bits of a Rice-T6 value z with parameter k, and of a parameter k after prev.
 const valCost = (z, k) => {
   const q = Math.floor(z / 2 ** k);
   if (q < 6) return q + 1 + k;
@@ -683,22 +771,19 @@ const paramCost = (k, prev, far) => {
   const dz = zigBig(k - prev);
   return dz < 8 ? dz + 1 : far;
 };
+const MODE_BITS = [2, 2, 2, 3, 4, 4];
 
-function bestKExact(vals, prev, kMax, far, isPaired, allowZeroMinor) {
+// The canonical parameter of a block: the cheapest of every parameter the
+// block can use, and the smallest of those on a tie. `kind` is 'paired'
+// (vals holds every z1, then every z2), 'k1', or 'zeroable' for a k2 or an
+// extra coordinate, which can be -1 when every value is 0.
+function bestK(vals, prev, kMax, far, kind) {
   const n = vals.length;
   const allZero = vals.every((v) => v === 0);
   let best = Infinity, bk = 0;
-  if (allZero) {
-    if (allowZeroMinor && prev <= 3) {
-      const c = paramCost(-1, prev, far);
-      if (c < best) { best = c; bk = -1; }
-    }
-    if (isPaired && prev <= 2) {
-      const c = paramCost(-2, prev, far);
-      if (c < best) { best = c; bk = -2; }
-    }
-  }
-  if (isPaired && !allZero && prev <= 3) {
+  if (kind === 'paired' && allZero) { best = paramCost(-2, prev, far); bk = -2; }
+  if (kind === 'paired' && !allZero) {
+    // Sparse: a mask bit per point, then the points that aren't (0, 0).
     const cnt = n >> 1;
     let c = paramCost(-1, prev, far) + cnt;
     for (let i = 0; i < cnt; i++) {
@@ -706,8 +791,9 @@ function bestKExact(vals, prev, kMax, far, isPaired, allowZeroMinor) {
       if (a === 0 && b === 0) continue;
       c += valCost(a, 0) + valCost(a === 0 ? b - 1 : b, 0);
     }
-    if (c < best) { best = c; bk = -1; }
+    best = c; bk = -1;
   }
+  if (kind === 'zeroable' && allZero) { best = paramCost(-1, prev, far); bk = -1; }
   for (let k = 0; k <= kMax; k++) {
     let c = paramCost(k, prev, far);
     for (let i = 0; i < n && c < best; i++) c += valCost(vals[i], k);
@@ -716,8 +802,11 @@ function bestKExact(vals, prev, kMax, far, isPaired, allowZeroMinor) {
   return [bk, best];
 }
 
-function residualsRef(pts, m, closed, prec, mode, wide) {
-  const n = m - 1, z1 = [], z2 = [];
+// The values a mode writes for the m - 1 steps of a path, or null when the
+// mode can't write them: a value of 2^53 or more in a wide string, or, for a
+// split mode in a wide string, a step outside 32 bits.
+function residuals(pts, m, closed, prec, mode, wide) {
+  const z1 = [], z2 = [];
   if (mode === 0 || mode === 1 || mode === 4) {
     let va = 0, vb = 0;
     for (let i = 1; i < m; i++) {
@@ -736,10 +825,16 @@ function residualsRef(pts, m, closed, prec, mode, wide) {
     }
     return { z1, z2, split: false };
   }
+  const steps = [];
+  for (let i = 1; i < m; i++) {
+    const da = pts[i][0] - pts[i - 1][0], db = pts[i][1] - pts[i - 1][1];
+    if (wide && !(fitsI32(da) && fitsI32(db))) return null;
+    steps.push([i32(da), i32(db)]);
+  }
   if (mode === 2 || mode === 5) {
     const st = slopeInit();
     for (let i = 1; i < m; i++) {
-      const da = i32(pts[i][0] - pts[i - 1][0]), db = i32(pts[i][1] - pts[i - 1][1]);
+      const [da, db] = steps[i - 1];
       if (i === 1) {
         z1.push(zig32(da)); z2.push(zig32(db));
         slopeStep1(st, da, db);
@@ -747,13 +842,8 @@ function residualsRef(pts, m, closed, prec, mode, wide) {
       }
       const dM = st.sw ? db : da, dm = st.sw ? da : db;
       const err = i32(dm - ((Math.imul(dM, st.s) + 2048) >> 12));
-      if (mode === 5) {
-        z1.push(zig32(i32(dM - st.pM)));
-      } else {
-        const u = i32((dM ^ st.g) - st.g);
-        if (u < -536870912) return null;
-        z1.push(fold7(u));
-      }
+      if (mode === 5) z1.push(zig32(i32(dM - st.pM)));
+      else z1.push(fold7(i32((dM ^ st.g) - st.g)));
       z2.push(zig32(err));
       slopeUpdate(st, dM, dm, err);
     }
@@ -763,7 +853,7 @@ function residualsRef(pts, m, closed, prec, mode, wide) {
   const st = orthoInit(pts[0][0], pts[0][1], prec);
   const closingK2 = closed === 1 && m >= 4;
   for (let i = 1; i < m; i++) {
-    const da = i32(pts[i][0] - pts[i - 1][0]), db = i32(pts[i][1] - pts[i - 1][1]);
+    const [da, db] = steps[i - 1];
     if (i === 1) {
       z1.push(zig32(da)); z2.push(zig32(db));
       orthoStep1(st, da, db);
@@ -783,15 +873,30 @@ function residualsRef(pts, m, closed, prec, mode, wide) {
   return { z1, z2, split: true, closingK2 };
 }
 
+// The values of the block of cnt steps from step i that each parameter codes.
+function blockValues(res, n, i, cnt) {
+  if (!res.split) return { both: [...res.z1.slice(i, i + cnt), ...res.z2.slice(i, i + cnt)] };
+  const v1 = [], v2 = [];
+  for (let j = 0; j < cnt; j++) {
+    const idx = i + j;
+    if (idx === 0) v1.push(res.z1[0], res.z2[0]);
+    else if (res.closingK2 && idx === n - 1) v2.push(res.z1[idx], res.z2[idx]);
+    else { v1.push(res.z1[idx]); v2.push(res.z2[idx]); }
+  }
+  return { v1, v2 };
+}
+
 export function encode(geometry, options, trace) {
-  let prec = 5, zp = -1, mp = -1, checksum = false, forcedMode = -1;
+  let prec = 5, zp = -1, mp = -1, check = 0, forcedMode = -1, replay = null, force = {};
   if (options != null && typeof options !== 'object') prec = options;
   else if (options != null) {
     if (options.precision != null) prec = options.precision;
     if (options.zPrecision != null) zp = options.zPrecision;
     if (options.mPrecision != null) mp = options.mPrecision;
-    checksum = !!options.checksum;
+    check = options.checksum === 'short' ? 1 : options.checksum ? 2 : 0;
     if (options.mode != null) forcedMode = options.mode;
+    if (options.choices != null) replay = { pred: options.choices.pred, modes: options.choices.modes, k: options.choices.k, mi: 0, at: 0 };
+    if (options.force != null) force = options.force;
   }
   if (!Number.isInteger(prec) || prec < 0 || prec > 15) throw new RangeError('precision must be 0..15');
   if (zp < 0) zp = prec;
@@ -800,7 +905,7 @@ export function encode(geometry, options, trace) {
   if (geometry != null && geometry.type === 'Feature') geometry = geometry.geometry;
 
   const f = POW[prec], xf = [POW[zp], POW[mp]];
-  let dims = 0, big = 0, first = null, openRings = 0;
+  let dims = 0, big = false, first = null, openRings = 0;
 
   const quant = (x, scale) => {
     const v = x * scale;
@@ -815,14 +920,14 @@ export function encode(geometry, options, trace) {
     dims = c.length;
     const q = [quant(c[1], f), quant(c[0], f)];
     for (let d = 2; d < dims; d++) q.push(quant(c[d], xf[d - 2]));
-    big = Math.max(big, Math.abs(q[0]), Math.abs(q[1]));
+    if (!fitsI32(q[0]) || !fitsI32(q[1])) big = true;
     if (!first) first = q;
     return q;
   };
   const prepPath = (coords, kind) => {
     if (!Array.isArray(coords)) throw new TypeError('Expected array of positions');
     const pts = coords.map(prepPos), n = pts.length;
-    const closed = kind !== 2 && n > 1 && pts[0].every((v, i) => v === pts[n - 1][i]) ? 1 : 0;
+    const closed = kind !== 2 && n > 1 && !force.open && pts[0].every((v, i) => v === pts[n - 1][i]) ? 1 : 0;
     if (kind === 1 && !closed) openRings = 1;
     return { kind, pts, closed, m: n - closed };
   };
@@ -844,11 +949,15 @@ export function encode(geometry, options, trace) {
   };
 
   const tree = prep(geometry, 0);
+  if (force.openRings) openRings = 1;
   const nx = dims > 2 ? dims - 2 : 0;
-  const wide = prec > 7 || big > 2147483647 || (first != null && (Math.abs(first[0]) > 90 * f || Math.abs(first[1]) > 180 * f));
+  // Wide when the string can't be ordinary: the precision, an integer
+  // outside 32 bits, or a first position that has no anchor code.
+  const wide = prec > 7 || big || (first != null && (Math.abs(first[0]) > 90 * f || Math.abs(first[1]) > 180 * f)) || !!force.wide;
   const kMax = wide ? 52 : 24, width = wide ? 6 : 5, far = 8 + width;
 
-  // Choose extra-coordinate predictors (0=delta, 1=d2) over all paths in the geometry
+  // The predictor of each extra coordinate, over every path of the string:
+  // second differences when their bit lengths add up to less.
   const allPaths = [];
   const collectPaths = (node) => {
     if (node.paths) allPaths.push(...node.paths);
@@ -858,31 +967,22 @@ export function encode(geometry, options, trace) {
   collectPaths(tree);
   const extraPred = [];
   for (let d = 0; d < nx; d++) {
-    let c0 = 0, c1 = 0;
+    let c0 = 0, c1 = 0, fits = true;
     for (const p of allPaths) {
       let pv = 0;
       for (let i = 1; i < p.m; i++) {
-        const dv = p.pts[i][2 + d] - p.pts[i - 1][2 + d];
+        const dv = p.pts[i][2 + d] - p.pts[i - 1][2 + d], z = zigBig(dv - pv);
         c0 += bitLength(zigBig(dv));
-        c1 += bitLength(zigBig(dv - pv));
+        c1 += bitLength(z);
+        if (z >= 2 ** 53) fits = false;
         pv = dv;
       }
     }
-    // Check wide safe range for d2
-    let safeD2 = true;
-    for (const p of allPaths) {
-      let pv = 0;
-      for (let i = 1; i < p.m; i++) {
-        const dv = p.pts[i][2 + d] - p.pts[i - 1][2 + d];
-        if (zigBig(dv - pv) >= 2 ** 53) safeD2 = false;
-        pv = dv;
-      }
-    }
-    extraPred.push(safeD2 && c1 < c0 ? 1 : 0);
+    extraPred.push(replay ? replay.pred[d] : fits && c1 < c0 ? 1 : 0);
   }
 
   const w = new Writer(trace);
-  const optsBits = (wide ? 32 : 0) | (openRings ? 16 : 0) | (nx > 0 ? 8 : 0) | (nx > 1 ? 4 : 0) | (checksum ? 2 : 0);
+  const optsBits = (wide ? 32 : 0) | (openRings ? 16 : 0) | (nx > 0 ? 8 : 0) | (nx > 1 ? 4 : 0) | check;
   if (!optsBits && (prec === 5 || prec === 6)) {
     const p6 = prec - 5;
     const t = tree.type;
@@ -951,55 +1051,49 @@ export function encode(geometry, options, trace) {
     }
   };
 
-  const plan = (p, mode, ck1, ck2) => {
-    if (p.m <= 1) return { res: null, blocks: [], bits: 0, k1: ck1, k2: ck2 };
-    const res = residualsRef(p.pts, p.m, p.closed, prec, mode, wide);
-    if (!res) return null;
-    const n = p.m - 1, blocks = [];
-    let bits = 0;
-    for (let i = 0; i < n; i += BLOCK) {
-      const cnt = Math.min(BLOCK, n - i);
-      if (!res.split) {
-        const both = [];
-        for (let j = 0; j < cnt; j++) both.push(res.z1[i + j]);
-        for (let j = 0; j < cnt; j++) both.push(res.z2[i + j]);
-        const [k, c] = bestKExact(both, ck1, kMax, far, true, false);
-        ck1 = k < 0 ? 0 : k; bits += c;
-        blocks.push({ i, cnt, rk1: k, rk2: k });
-      } else {
-        const v1 = [], v2 = [];
-        for (let j = 0; j < cnt; j++) {
-          const idx = i + j;
-          if (idx === 0) v1.push(res.z1[0], res.z2[0]);
-          else if (res.closingK2 && idx === n - 1) v2.push(res.z1[idx], res.z2[idx]);
-          else { v1.push(res.z1[idx]); v2.push(res.z2[idx]); }
-        }
-        let rk1 = null, rk2 = null;
-        if (v1.length) { const [k, c] = bestKExact(v1, ck1, 24, 13, false, false); rk1 = k; ck1 = k; bits += c; }
-        if (v2.length) { const [k, c] = bestKExact(v2, ck2, 24, 13, false, true); rk2 = k; ck2 = k < 0 ? 0 : k; bits += c; }
-        blocks.push({ i, cnt, rk1, rk2 });
+  // The parameters of one block, chosen after the carried ck1 and ck2, with
+  // their bits. A parameter the block doesn't read is null.
+  const chooseBlock = (res, n, i, cnt, ck1, ck2) => {
+    const v = blockValues(res, n, i, cnt);
+    if (!res.split) {
+      const [k, c] = bestK(v.both, ck1, kMax, far, 'paired');
+      return { rk1: k, rk2: k, bits: c };
+    }
+    let rk1 = null, rk2 = null, bits = 0;
+    if (v.v1.length) { const [k, c] = bestK(v.v1, ck1, 24, 13, 'k1'); rk1 = k; bits += c; }
+    if (v.v2.length) { const [k, c] = bestK(v.v2, ck2, 24, 13, 'zeroable'); rk2 = k; bits += c; }
+    return { rk1, rk2, bits };
+  };
+  const carry = (rk, ck) => (rk === null ? ck : rk < 0 ? 0 : rk);
+
+  // What a mode costs for the paths of one geometry, from the parameters
+  // carried so far, or null when it can't write them.
+  const modeCost = (paths, mode) => {
+    let c = MODE_BITS[mode], ck1 = k1, ck2 = k2;
+    for (const p of paths) {
+      if (p.m <= 1) continue;
+      const res = residuals(p.pts, p.m, p.closed, prec, mode, wide);
+      if (!res) return null;
+      const n = p.m - 1;
+      for (let i = 0; i < n; i += BLOCK) {
+        const blk = chooseBlock(res, n, i, Math.min(BLOCK, n - i), ck1, ck2);
+        c += blk.bits;
+        ck1 = carry(blk.rk1, ck1);
+        if (res.split) ck2 = carry(blk.rk2, ck2);
       }
     }
-    return { res, blocks, bits, k1: ck1, k2: ck2 };
+    return c;
   };
 
+  // A geometry with no block-coded point has nothing to predict: mode 0.
   const chooseMode = (paths) => {
-    if (forcedMode >= 0) {
-      if (wide && (forcedMode === 2 || forcedMode === 3 || forcedMode === 5)) throw new RangeError('Split mode not allowed in wide string');
-      return forcedMode;
-    }
+    if (replay) return replay.modes[replay.mi++];
     if (!paths.some((p) => p.m > 1)) return 0;
-    const cands = wide ? [0, 1, 4] : [0, 1, 2, 3, 4, 5];
-    const mbits = [2, 2, 2, 3, 4, 4];
+    if (forcedMode >= 0) return forcedMode;
     let best = Infinity, bestM = 0;
-    for (const m of cands) {
-      let c = mbits[m], ck1 = k1, ck2 = k2, ok = true;
-      for (const p of paths) {
-        const pl = plan(p, m, ck1, ck2);
-        if (!pl) { ok = false; break; }
-        c += pl.bits; ck1 = pl.k1; ck2 = pl.k2;
-      }
-      if (ok && c < best) { best = c; bestM = m; }
+    for (let m = 0; m <= 5; m++) {
+      const c = modeCost(paths, m);
+      if (c !== null && c < best) { best = c; bestM = m; }
     }
     return bestM;
   };
@@ -1009,56 +1103,63 @@ export function encode(geometry, options, trace) {
     w.count(p.m, `${label} count=${p.m}`);
     if (p.m === 0) return;
     putPos(p.pts[0], `${label} P0`);
-    const pl = plan(p, mode, k1, k2);
     const ve = [0, 0];
     if (p.m > 1) {
-      const res = pl.res, n = p.m - 1;
-      for (const blk of pl.blocks) {
+      const res = residuals(p.pts, p.m, p.closed, prec, mode, wide), n = p.m - 1;
+      if (!res) throw new RangeError(`mode ${mode} can't write this path`);
+      for (let i = 0; i < n; i += BLOCK) {
+        const cnt = Math.min(BLOCK, n - i);
+        let { rk1, rk2 } = chooseBlock(res, n, i, cnt, k1, k2);
+        if (replay) {
+          if (!res.split) rk1 = rk2 = replay.k[replay.at++];
+          else { if (rk1 !== null) rk1 = replay.k[replay.at++]; if (rk2 !== null) rk2 = replay.k[replay.at++]; }
+        }
         if (!res.split) {
-          w.param(blk.rk1, k1, width, `k ${k1} -> ${blk.rk1}`);
-          k1 = blk.rk1 < 0 ? 0 : blk.rk1;
-          if (blk.rk1 === -1) {
+          w.param(rk1, k1, width, kMax, `k ${k1} -> ${rk1}`);
+          k1 = rk1 < 0 ? 0 : rk1;
+          if (rk1 === -1) {
             let mask = 0;
-            for (let j = 0; j < blk.cnt; j++) mask = (mask << 1) | (res.z1[blk.i + j] !== 0 || res.z2[blk.i + j] !== 0 ? 1 : 0);
-            w.put(blk.cnt, mask, 'sparse mask');
-            for (let j = 0; j < blk.cnt; j++) {
-              const idx = blk.i + j, a = res.z1[idx], b = res.z2[idx];
+            for (let j = 0; j < cnt; j++) mask = mask * 2 + (res.z1[i + j] !== 0 || res.z2[i + j] !== 0 ? 1 : 0);
+            w.put(cnt, mask, 'sparse mask');
+            for (let j = 0; j < cnt; j++) {
+              const idx = i + j, a = res.z1[idx], b = res.z2[idx];
               if (a === 0 && b === 0) continue;
               w.pair(a, a === 0 ? b - 1 : b, 0, 0, `pt ${idx + 1}`);
             }
-          } else if (blk.rk1 >= 0) {
-            for (let j = 0; j < blk.cnt; j++) {
-              const idx = blk.i + j;
-              w.pair(res.z1[idx], res.z2[idx], blk.rk1, blk.rk1, `pt ${idx + 1}`);
+          } else if (rk1 >= 0) {
+            for (let j = 0; j < cnt; j++) {
+              const idx = i + j;
+              w.pair(res.z1[idx], res.z2[idx], rk1, rk1, `pt ${idx + 1}`);
             }
           }
         } else {
-          if (blk.rk1 !== null) { w.param(blk.rk1, k1, 5, `k1 ${k1} -> ${blk.rk1}`); k1 = blk.rk1; }
-          if (blk.rk2 !== null) { w.param(blk.rk2, k2, 5, `k2 ${k2} -> ${blk.rk2}`); k2 = blk.rk2 < 0 ? 0 : blk.rk2; }
-          for (let j = 0; j < blk.cnt; j++) {
-            const idx = blk.i + j;
-            if (idx === 0) w.pair(res.z1[0], res.z2[0], blk.rk1, blk.rk1, 'pt 1');
+          if (rk1 !== null) { w.param(rk1, k1, 5, 24, `k1 ${k1} -> ${rk1}`); k1 = rk1; }
+          if (rk2 !== null) { w.param(rk2, k2, 5, 24, `k2 ${k2} -> ${rk2}`); k2 = rk2 < 0 ? 0 : rk2; }
+          for (let j = 0; j < cnt; j++) {
+            const idx = i + j;
+            if (idx === 0) w.pair(res.z1[0], res.z2[0], rk1, rk1, 'pt 1');
             else if (res.closingK2 && idx === n - 1) {
-              if (blk.rk2 >= 0) w.pair(res.z1[idx], res.z2[idx], blk.rk2, blk.rk2, `pt ${idx + 1} (close)`);
+              if (rk2 >= 0) w.pair(res.z1[idx], res.z2[idx], rk2, rk2, `pt ${idx + 1} (close)`);
             } else {
-              if (blk.rk2 < 0) w.single(res.z1[idx], blk.rk1, `pt ${idx + 1} (z2=0)`);
-              else w.pair(res.z1[idx], res.z2[idx], blk.rk1, blk.rk2, `pt ${idx + 1}`);
+              if (rk2 < 0) w.single(res.z1[idx], rk1, `pt ${idx + 1} (z2=0)`);
+              else w.pair(res.z1[idx], res.z2[idx], rk1, rk2, `pt ${idx + 1}`);
             }
           }
         }
         // Extra coords for this block
         for (let d = 0; d < nx; d++) {
           const ex = [];
-          for (let j = 0; j < blk.cnt; j++) {
-            const idx = 1 + blk.i + j;
+          for (let j = 0; j < cnt; j++) {
+            const idx = 1 + i + j;
             const dv = p.pts[idx][2 + d] - p.pts[idx - 1][2 + d];
             const rv = extraPred[d] ? dv - ve[d] : dv;
             ve[d] = dv;
             ex.push(zigBig(rv));
             xv[d] = p.pts[idx][2 + d];
           }
-          const [ek] = bestKExact(ex, xk[d], 52, 14, false, true);
-          w.param(ek, xk[d], 6, `ke[${d}] ${xk[d]} -> ${ek}`);
+          let [ek] = bestK(ex, xk[d], 52, 14, 'zeroable');
+          if (replay) ek = replay.k[replay.at++];
+          w.param(ek, xk[d], 6, 52, `ke[${d}] ${xk[d]} -> ${ek}`);
           xk[d] = ek < 0 ? 0 : ek;
           if (ek >= 0) for (const v of ex) w.single(v, ek);
         }
@@ -1084,8 +1185,7 @@ export function encode(geometry, options, trace) {
     }
     const paths = node.paths || node.polygons.flat();
     const md = chooseMode(paths);
-    const modeNames = ['delta', 'd2', 'slope-fold', 'ortho', 'ema', 'slope-lin'];
-    w.mode(md, `mode ${md} (${modeNames[md]})`);
+    w.mode(md, `mode ${md} (${MODE_NAMES[md]})`);
     if (node.paths) {
       if (node.type === 4) w.count(node.paths.length, `lines=${node.paths.length}`);
       node.paths.forEach((p, i) => putPath(p, md, `line ${i + 1}`));
@@ -1101,9 +1201,10 @@ export function encode(geometry, options, trace) {
 
   putNode(tree);
   let out = w.toString();
-  if (checksum) {
+  if (check) {
     const c = crc32c(out);
-    out += ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63] + ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
+    out += ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63];
+    if (check === 2) out += ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
   }
   return out;
 }

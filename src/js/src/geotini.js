@@ -15,6 +15,15 @@ const P2 = /* @__PURE__ */ Float64Array.from({ length: 64 }, (_, i) => 2 ** i);
 const KI = [0, 0, 0, 0, 0, 3, 6, 9, 13, 16, 19, 23, 26, 29, 33, 36];
 const COS2 = [4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048, 1658, 1270, 913, 601, 345, 156, 39, 16];
 const KMAX = 24, KWIDE = 52, BLOCK = 16, MAX_DEPTH = 32, MAXN = 134217719, LIMIT = 2 ** 50, H = 0.49999999999999994, KEEP = 1 << 20;
+// The parameter a 5-bit long-form code stands for: 25 and 26 are -1 and -2,
+// and 99 is outside every range, so the range check after it refuses 27 to
+// 31. A table and not a branch on purpose: the decode loops seldom read a
+// long form, but with the branch written out in them routes decoded 3 to 4%
+// slower on Node and Deno. The loops came out compiled differently.
+const LK = /* @__PURE__ */ Int8Array.from({ length: 32 }, (_, i) => (i <= KMAX ? i : i <= KMAX + 2 ? KMAX - i : 99));
+// The longest string this decoder takes: bit positions are 32-bit integers.
+// A longer one is refused with LIMIT_EXCEEDED (SPEC.md section 14).
+const MAX_LEN = 2 ** 28;
 // How much a count sizes up front. The bounds rule lets a refused string pass
 // a count at every level at once: 32 nested collections of 1.5 million
 // members fit in a megabyte, and Array(n) for each took 380 MB on Node before
@@ -41,17 +50,20 @@ export { GeotiniError };
 // A Rice-T6 pair reads both classes before it checks the first, so a refusal
 // for y's class (a run of 36 zeros) or for x's quotient takes the position
 // of x's or y's too-large class when that one comes first in the string.
-const T = 'TRUNCATED', R = 'OUT_OF_RANGE', NC = 'NON_CANONICAL', CT = 'COUNT_TOO_LARGE', BH = 'BAD_HEADER', TD = 'TRAILING_DATA';
+const T = 'TRUNCATED', R = 'OUT_OF_RANGE', NC = 'NON_CANONICAL', CT = 'COUNT_TOO_LARGE', BH = 'BAD_HEADER', TD = 'TRAILING_DATA', CS = 'CHECKSUM';
 const err = (c, p, e) => new GeotiniError(p === undefined ? c : p > (e === undefined ? SEND : e) ? T : c);
 const verErr = () => err('UNSUPPORTED_VERSION');
 
 // ---------------------------------------------------------------- lookup tables
 
+// The short codes of a first position start at SHORT_A degrees of latitude
+// and SHORT_B of longitude, for precisions 0 to 7 (SPEC.md section 7).
+const SHORT_A = [-10, 29, -65, -15, 23, -65, -15, 19], SHORT_B = [-10, -5, -125, -10, -10, -140, -30, -10];
 const AN_N = new Float64Array(16), AN_B = new Int32Array(16), AN_T = new Float64Array(16), AN_O = new Float64Array(16), AN_M = new Float64Array(16);
 for (let p = 0; p < 8; p++) {
   const f = POW[p], nA = 180 * f + 1, bA = 31 - Math.clz32(nA), nB = 360 * f + 1, bB = nB < 4294967296 ? 31 - Math.clz32(nB) : 32;
-  AN_N[p] = nA; AN_B[p] = bA; AN_T[p] = P2[bA + 1] - nA; AN_O[p] = (p === 5 ? 65 : p === 6 ? 15 : 90) * f; AN_M[p] = 90 * f;
-  AN_N[8 + p] = nB; AN_B[8 + p] = bB; AN_T[8 + p] = P2[bB + 1] - nB; AN_O[8 + p] = (p === 5 ? 140 : p === 6 ? 30 : 180) * f; AN_M[8 + p] = 180 * f;
+  AN_N[p] = nA; AN_B[p] = bA; AN_T[p] = P2[bA + 1] - nA; AN_O[p] = -SHORT_A[p] * f; AN_M[p] = 90 * f;
+  AN_N[8 + p] = nB; AN_B[8 + p] = bB; AN_T[8 + p] = P2[bB + 1] - nB; AN_O[8 + p] = -SHORT_B[p] * f; AN_M[8 + p] = 180 * f;
 }
 const INV = /* @__PURE__ */ Int32Array.from({ length: 512 }, (_, d) => (d ? ((16777216 + (d >> 1)) / d) | 0 : 0));
 const TJ = /* @__PURE__ */ (() => {
@@ -168,6 +180,16 @@ const CUT = /* @__PURE__ */ (() => {
 // ---------------------------------------------------------------- shared decode helpers
 
 let DD = DV, SP = 0, SEND = 0, SLAT = 0, SLNG = 0, SK1 = 0, SK2 = 0, WIDE = 0, OPEN = 0, STARTED = 0, PREC = 5, NX = 0;
+// What the canonical-form checks need. It's kept off the ordinary path on
+// purpose: counting steps per path and resetting four more variables per
+// string made small geometries decode 2 to 5% slower on all three runtimes.
+// OPTS is the six option bits of an extended header, 0 for a short one, so
+// the end checks cost one test when there's nothing to check. STEPS, the
+// block-coded points so far, BIG, that a wide string needed to be wide, and
+// OPENED, that a ring was open, are only kept for strings with options.
+// LOW counts paths without a step and polygons without a ring, and is never
+// reset: a geometry is without a step when LOW grew by all it holds.
+let STEPS = 0, BIG = 0, OPENED = 0, OPTS = 0, LOW = 0;
 const XF = [1, 1], XP = [0, 0], XV = [0, 0], XK = [0, 0];
 let RA = 0, RB = 0, RK1 = 0, RK2 = 0;
 
@@ -198,9 +220,13 @@ function readMode(d) {
 function readParam(d, p, prev, width, kMax, minT) {
   const w = d.getInt32(p >> 3) << (p & 7), z = Math.clz32(w);
   let k;
-  if (z < 8) { SP = p + z + 1; k = prev + ((z >>> 1) ^ -(z & 1)); }
-  else { k = (w << 8) >>> (32 - width); const df = k - prev; if ((df < 0 ? -2 * df - 1 : 2 * df) < 8) throw err(NC, p + 8 + width); SP = p + 8 + width; }
-  if (k < minT || k > kMax) throw err(R, SP);
+  if (z < 8) { SP = p + z + 1; k = prev + ((z >>> 1) ^ -(z & 1)); if (k > kMax) throw err(R, SP); }
+  else {
+    k = (w << 8) >>> (32 - width); SP = p + 8 + width;
+    if (k > kMax) { if (k > kMax + 2) throw err(R, SP); k = kMax - k; }
+    const df = k - prev; if ((df < 0 ? -2 * df - 1 : 2 * df) < 8) throw err(NC, SP);
+  }
+  if (k < minT) throw err(R, SP);
   return k;
 }
 function divSlope(a, b) {
@@ -209,11 +235,15 @@ function divSlope(a, b) {
   if (ad < 512) { const q = Math.imul(a, INV[ad]) >> 12; return b < 0 ? -q | 0 : q; }
   return ((a << 12) / b) | 0;
 }
-// u = min(256, floor(|lat0| * 256 / (90 * 10^p))), SPEC.md section 9.4.
-// Cap before truncating: at precision 0 the quotient passes 2^31 from
-// |lat0| = 754,974,720, and `| 0` would wrap it to a small or negative u.
+// SPEC.md section 9.4: 4096 when lat0 isn't a latitude, and otherwise from
+// u = floor(|lat0| * 256 / (90 * 10^p)). a / (d / 256) is that floor exactly:
+// d / 256 is exact in a double, and the quotient is never within an ulp of
+// the next integer (256 a < 2^53 below precision 7; d / 256 is an integer
+// from 7 on, and a < 2^53).
 function cos2Int(lat0, prec) {
-  const a = lat0 < 0 ? -lat0 : lat0, x = (a * 256) / (90 * POW[prec]), u = x < 256 ? x | 0 : 256, i = u >> 4;
+  const a = lat0 < 0 ? -lat0 : lat0, d = 90 * POW[prec];
+  if (a > d) return 4096;
+  const u = Math.floor(a / (d / 256)), i = u >> 4;
   return i >= 16 ? 16 : (COS2[i] * (16 - (u & 15)) + COS2[i + 1] * (u & 15) + 8) >> 4;
 }
 function readTruncAnchor(d, p, prec) {
@@ -270,7 +300,7 @@ function bodyCoord(d, p, end, out, o, m, lin, geo, a, b, f, k) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k = (k + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
+    else { x = LK[(w << 8) >>> 27]; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
     if (k < -2 || k > KMAX) throw err(R, p, end);
 
     if (k === -2) {
@@ -357,7 +387,7 @@ function bodyEma(d, p, end, out, o, m, geo, a, b, f, k) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k = (k + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
+    else { x = LK[(w << 8) >>> 27]; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
     if (k < -2 || k > KMAX) throw err(R, p, end);
 
     if (k < 0) {
@@ -454,14 +484,14 @@ function bodySlope(d, p, end, out, o, m, lin, geo, a, b, f, k1, k2) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
+    else { x = LK[(w << 8) >>> 27]; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
     if (k1 >>> 0 > KMAX) throw err(R, p, end);
 
     let bk2 = k2;
     if (!(o === 1 && m === 2)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
+      else { x = LK[(w << 8) >>> 27]; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
       if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
       k2 = bk2 < 0 ? 0 : bk2;
     }
@@ -563,12 +593,12 @@ function bodyOrtho4(d, p, end, out, geo, a, b, f, prec, k1, k2) {
   const tj = TJ, inv = INV, c2 = cos2Int(geo ? b : a, prec);
   let w = d.getInt32(p >> 3) << (p & 7), x = Math.clz32(w), y = 0, n = 0, e = 0, z1 = 0, z2 = 0;
   if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-  else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
+  else { x = LK[(w << 8) >>> 27]; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
   if (k1 >>> 0 > KMAX) throw err(R, p, end);
   w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
   let bk2 = k2;
   if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-  else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
+  else { x = LK[(w << 8) >>> 27]; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
   if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
   k2 = bk2 < 0 ? 0 : bk2;
 
@@ -667,14 +697,14 @@ function bodyOrtho(d, p, end, out, o, m, closed, geo, a, b, f, prec, k1, k2) {
     if (!(closingK2 && o === m - 1)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
+      else { x = LK[(w << 8) >>> 27]; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
       if (k1 >>> 0 > KMAX) throw err(R, p, end);
     }
     let bk2 = k2;
     if (!(o === 1 && m === 2)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
+      else { x = LK[(w << 8) >>> 27]; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
       if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
       k2 = bk2 < 0 ? 0 : bk2;
     }
@@ -848,21 +878,31 @@ function slowPosition(d, prec) {
       const a = take(d, L), b = take(d, L); if (a < P2[L - 1] && b < P2[L - 1]) throw err(NC, SP);
       SLAT += unzigBig(a); SLNG += unzigBig(b);
     }
-  } else { STARTED = 1; SLAT = unzigBig(readSized(d)); SLNG = unzigBig(readSized(d)); }
+  } else {
+    STARTED = 1; SLAT = unzigBig(readSized(d)); SLNG = unzigBig(readSized(d));
+    if (Math.abs(SLAT) > 90 * POW[prec] || Math.abs(SLNG) > 180 * POW[prec]) BIG = 1; // no anchor code: wide was needed
+  }
+  if (WIDE && BIG === 0 && (SLAT < -2147483648 || SLAT > 2147483647 || SLNG < -2147483648 || SLNG > 2147483647)) BIG = 1;
   for (let x = 0; x < NX; x++) extraStep(x, unzigBig(readSized(d)));
 }
+// Keep this function small. The test for "wide was needed" was in here, and
+// at 291 bytes of bytecode against 222 V8 stopped inlining it into slowPath:
+// strings with Z decoded 2 to 3% slower on Node and Deno. The test is now
+// where the position changes, in slowPosition and slowPath, and only made
+// until it's known, which at precision 8 or more is from the header on.
 function slowPoint(geo, f) {
   if (WIDE && !(SLAT >= -LIMIT && SLAT <= LIMIT && SLNG >= -LIMIT && SLNG <= LIMIT)) throw err(R, SP);
   const pt = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f];
   for (let x = 0; x < NX; x++) pt.push(XV[x] / XF[x]);
   return pt;
 }
-function slowPath(d, mode, m, closed, geo, f, prec) {
+function slowPath(d, mode, m, closed, open, geo, f, prec) {
   const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), wide = WIDE, maxBits = wide ? 53 : 32, maxVal = P2[maxBits] - 1;
   const isSplit = mode === 2 || mode === 3 || mode === 5, n = m - 1, ve = [0, 0];
   slowPosition(d, prec); out[0] = slowPoint(geo, f);
+  const unsure = wide && BIG === 0; // wide, and nothing so far needed it
   let va = 0, vb = 0, sw = -1, s = 0, g = 0, pM = 0, maxL1 = 0, nextV = 1, da1 = 0, db1 = 0, swU = 0, sU = 0, swV = 0, sV = 0;
-  const lat0 = SLAT, lng0 = SLNG, c2 = mode === 3 ? cos2Int(lat0, prec) : 0, c2s = c2 >> 4, closingK2 = mode === 3 && closed === 1 && m >= 4;
+  const lat0 = SLAT, lng0 = SLNG, x0 = XV[0], x1 = XV[1], c2 = mode === 3 ? cos2Int(lat0, prec) : 0, c2s = c2 >> 4, closingK2 = mode === 3 && closed === 1 && m >= 4;
 
   for (let i = 0; i < n; i += BLOCK) {
     if (SP > SEND) throw err(T);
@@ -921,8 +961,10 @@ function slowPath(d, mode, m, closed, geo, f, prec) {
           else if (ev && dM) { let ds = divSlope(ev, dM); if (Math.abs(dM) < 4) ds >>= 1; s = (s + ds) | 0; }
           if (pM) g = pM >> 31;
         }
-        SLAT = (SLAT + da) | 0; SLNG = (SLNG + db) | 0;
+        // The steps of a split mode are 32-bit in a wide string too; only the sum is exact.
+        if (wide) { SLAT += da; SLNG += db; } else { SLAT = (SLAT + da) | 0; SLNG = (SLNG + db) | 0; }
       }
+      if (unsure && (SLAT < -2147483648 || SLAT > 2147483647 || SLNG < -2147483648 || SLNG > 2147483647)) BIG = 1;
       out[1 + idx] = slowPoint(geo, f);
     }
     for (let x = 0; x < NX; x++) {
@@ -933,22 +975,26 @@ function slowPath(d, mode, m, closed, geo, f, prec) {
       }
     }
   }
+  if (open && m > 1 && SLAT === lat0 && SLNG === lng0 && (NX < 1 || XV[0] === x0) && (NX < 2 || XV[1] === x1)) throw err(NC, SP);
   if (closed) out[m] = out[0].slice();
   return out;
 }
 
 // ---------------------------------------------------------------- structure decode
 
+// open: the path has a closed bit and it's 0. Such a path can't end on its
+// first point: closed is how that's written (SPEC.md section 6).
 function decodePath(d, mode, kind, geo, f, prec) {
-  let p = SP, closed = kind === 2 ? 0 : 1;
+  let p = SP, closed = kind === 2 ? 0 : 1, open = 0, lat0 = 0, lng0 = 0;
   if (p > SEND) throw err(T);
-  if (kind === 0 || (kind === 1 && OPEN)) { closed = (d.getInt32(p >> 3) << (p & 7)) >>> 31; SP = p + 1; }
+  if (kind === 0 || (kind === 1 && OPEN)) { closed = (d.getInt32(p >> 3) << (p & 7)) >>> 31; SP = p + 1; open = closed ^ 1; if (kind === 1 && open) OPENED = 1; }
   const m = readCount(d);
-  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', SP); return []; }
+  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', SP); LOW++; return []; }
   const isSplit = mode === 2 || mode === 3 || mode === 5;
-  if (m - 1 > (isSplit ? SEND - SP : 4 * (SEND - SP))) throw err(CT, SP);
-  if (WIDE | NX) return slowPath(d, mode, m, closed, geo, f, prec);
+  if (m - 1 > (isSplit ? SEND - SP : 4 * (SEND - SP))) throw err(T);
+  if (WIDE | NX) { STEPS += m - 1; if (m === 1) LOW++; return slowPath(d, mode, m, closed, open, geo, f, prec); }
   readPositionFast(d, prec);
+  if (open) { lat0 = SLAT; lng0 = SLNG; }
   const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), first = (out[0] = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f]);
   if (m > 1) {
     const a = geo ? SLNG : SLAT, b = geo ? SLAT : SLNG;
@@ -957,7 +1003,8 @@ function decodePath(d, mode, kind, geo, f, prec) {
     else if (mode === 3) { SP = m === 4 && closed === 1 ? bodyOrtho4(d, SP, SEND, out, -geo, a, b, f, prec, SK1, SK2) : bodyOrtho(d, SP, SEND, out, 1, m, closed, -geo, a, b, f, prec, SK1, SK2); SK1 = RK1; SK2 = RK2; }
     else { SP = bodySlope(d, SP, SEND, out, 1, m, mode === 5 ? -1 : 0, -geo, a, b, f, SK1, SK2); SK1 = RK1; SK2 = RK2; }
     if (geo) { SLNG = RA; SLAT = RB; } else { SLAT = RA; SLNG = RB; }
-  }
+    if (open && SLAT === lat0 && SLNG === lng0) throw err(NC, SP);
+  } else LOW++;
   if (closed) out[m] = [first[0], first[1]];
   return out;
 }
@@ -965,7 +1012,7 @@ function decodePolygon(d, mode, f, prec) {
   const p = SP; let n = 1;
   if (p > SEND) throw err(T);
   SP = p + 1;
-  if (d.getInt32(p >> 3) << (p & 7) >= 0) { n = readCount(d); if (n * 4 > SEND - SP) throw err(CT, SP); if (n === 1) throw err(NC, SP); }
+  if (d.getInt32(p >> 3) << (p & 7) >= 0) { n = readCount(d); if (n * 4 > SEND - SP) throw err(T); if (n === 1) throw err(NC, SP); if (n === 0) LOW++; }
   const rings = Array(n < RP ? n : RP);
   for (let i = 0; i < n; i++) rings[i] = decodePath(d, mode, 1, 1, f, prec);
   return rings;
@@ -982,7 +1029,7 @@ function decodeBody(d, type, depth, f, prec) {
   }
   if (type === 6) {
     if (depth >= MAX_DEPTH) throw err('TOO_DEEP');
-    const n = readCount(d); if (n * 4 > SEND - SP) throw err(CT, SP);
+    const n = readCount(d); if (n * 4 > SEND - SP) throw err(T);
     const geometries = Array(n < RP ? n : RP);
     for (let i = 0; i < n; i++) {
       p = SP; if (p > SEND) throw err(T);
@@ -991,26 +1038,39 @@ function decodeBody(d, type, depth, f, prec) {
     }
     return { type: 'GeometryCollection', geometries };
   }
-  const mode = readMode(d);
-  if (WIDE && (mode === 2 || mode === 3 || mode === 5)) throw err('BAD_MODE', SP);
-  let coordinates;
+  const mode = readMode(d), before = LOW;
+  let coordinates, n = 1;
   if (type === 1) coordinates = decodePath(d, mode, 0, 1, f, prec);
   else if (type === 2) coordinates = decodePolygon(d, mode, f, prec);
   else if (type === 3) coordinates = decodePath(d, mode, 2, 1, f, prec);
   else {
-    const n = readCount(d); if (n * 4 > SEND - SP) throw err(CT, SP);
+    n = readCount(d); if (n * 4 > SEND - SP) throw err(T);
     coordinates = Array(n <= RP || 32 * n <= SEND - SP ? n : RP);
     if (type === 4) for (let i = 0; i < n; i++) coordinates[i] = decodePath(d, mode, 0, 1, f, prec);
     else for (let i = 0; i < n; i++) coordinates[i] = decodePolygon(d, mode, f, prec);
   }
+  // A mode that predicted nothing must be 0 (SPEC.md section 4): the
+  // geometry holds nothing, or everything it holds is without a step.
+  if (mode !== 0 && (LOW !== before || n === 0) && LOW - before === held(type, coordinates, n)) throw err(NC, SP);
   return { type: TYPES[type], coordinates };
+}
+// How many paths a geometry holds, a polygon without a ring counting as one.
+function held(type, c, n) {
+  if (type === 2) return c.length || 1;
+  if (type !== 5) return type === 4 ? n : 1;
+  let u = 0;
+  for (let i = 0; i < c.length; i++) u += c[i].length || 1;
+  return u;
 }
 
 const T2_MAP = [0, 1, 2, 5], S2_MAP = [3, 4, 6], S3_MAP = [0, 3, 4, 5, 6];
-function decodeHeader(str, len, line) {
+// need: the caller requires a check, and a string without one is refused
+// like one whose check fails.
+function decodeHeader(str, len, line, need) {
   if (len === 0) throw err(T);
+  if (len > MAX_LEN) throw err('LIMIT_EXCEEDED');
   let d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
-  const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = 0;
+  const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = OPTS = 0;
   let type = 0, prec = 5, p = 4;
   if (h >= 0) { type = T2_MAP[(h >>> 29) & 3]; prec = 5 + ((h >>> 28) & 1); }
   else if ((h & 0x40000000) === 0) {
@@ -1021,38 +1081,46 @@ function decodeHeader(str, len, line) {
     type = S3_MAP[s3]; prec = 7; p = 6;
   } else {
     if (h & 0x10000000) throw verErr();
-    type = (h >>> 25) & 7; if (type === 7) throw verErr();
+    // The extended header: all 17 bits before any is judged, and the check
+    // before the rest, so a damaged header is CHECKSUM whatever it says.
     if (len < 3) throw err(T);
-    prec = (h >>> 21) & 15; const o = (h >>> 15) & 63; p = 17;
-    if (o & 1) throw verErr();
-    if (o === 0 && prec >= 5 && prec <= 7) throw err(NC);
-    if ((o & 12) === 4) throw err(BH);
+    type = (h >>> 25) & 7; prec = (h >>> 21) & 15; const o = (h >>> 15) & 63, check = o & 3; p = 17;
+    OPTS = o; STEPS = BIG = OPENED = 0;
+    if (check === 3) throw verErr();
+    if (check) {
+      const tail = check === 2 ? 6 : 2;
+      if (len < 3 + tail) throw err(T);
+      const at = (len - tail) * 6, crc = crc32c(str, len - tail);
+      if (check === 2 ? bitsBig(d, at, 32) !== crc || bits32(d, at + 32, 4) : bits32(d, at, 12) !== crc >>> 20) throw err(CS);
+      len -= tail; d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
+    } else if (need) throw err(CS);
+    if (type === 7 || (o & 12) === 4) throw verErr();
     WIDE = o >> 5; OPEN = (o >> 4) & 1;
-    if (prec > 7 && !WIDE) throw err(BH);
-    if (line && type !== 1) throw err('WRONG_TYPE');
-    if (o & 2) {
-      if (len < 9) throw err(T);
-      const at = (len - 6) * 6;
-      if (bitsBig(d, at, 32) !== crc32c(str, len - 6) || bits32(d, at + 32, 4)) throw err('CHECKSUM');
-      len -= 6; d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
-    }
+    if (prec > 7) { if (!WIDE) throw err(BH); BIG = 1; }
+    if (o === 0 && prec >= 5 && prec <= 7) throw err(NC);
+    if (OPEN && (type < 2 || type === 3 || type === 4)) throw err(NC);
     if (o & 8) { XF[0] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[0] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[0] = XK[0] = 0; NX = 1; p += 5; }
     if (o & 4) { XF[1] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[1] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[1] = XK[1] = 0; NX = 2; p += 5; }
   }
+  if (need && (OPTS & 3) === 0) throw err(CS);
+  if (line && type !== 1) throw err('WRONG_TYPE');
   DD = d; PREC = prec; SP = p; SEND = len * 6; SK1 = KI[prec]; SK2 = 0;
   return type;
 }
+// The end of the body: an option the string didn't need is another spelling
+// of it (SPEC.md section 13), then at most 5 zero bits.
 function checkEnded(d) {
   const p = SP;
   if (p > SEND) throw err(T);
+  if (OPTS !== 0 && ((WIDE && !BIG) || (OPEN && !OPENED) || (NX && (!STARTED || (STEPS === 0 && (XP[0] || (NX > 1 && XP[1]))))))) throw err(NC);
   if (SEND - p > 5 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
 }
 
-export function decode(str) {
+export function decode(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
   const len = str.length;
   if (len === 0) throw err(T);
-  if (len <= 11) {
+  if (len <= 11 && options === undefined) {
     const c0 = str.charCodeAt(0);
     if (c0 >= 65 && c0 <= 72) {
       const d = shortBytes(str, len, DV), h = d.getInt32(0), prec = 5 + ((h >>> 28) & 1), end = len * 6;
@@ -1063,21 +1131,22 @@ export function decode(str) {
       return { type: 'Point', coordinates: [SLNG / f, SLAT / f] };
     }
   }
-  const type = decodeHeader(str, len), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
+  const type = decodeHeader(str, len, 0, options != null && !!options.checksum), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
   checkEnded(d);
   return g;
 }
 
-export function decodeLine(str) {
+export function decodeLine(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
   const len = str.length;
+  if (len > MAX_LEN) throw err('LIMIT_EXCEEDED');
   const d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
   const h = d.getInt32(0);
-  if (len < 2 || (h >>> 29) !== 1) {
-    if (decodeHeader(str, len, 1) !== 1) throw err('WRONG_TYPE');
-    const dd = DD, mode = readMode(dd);
-    if (WIDE && (mode === 2 || mode === 3 || mode === 5)) throw err('BAD_MODE', SP);
+  if (len < 2 || (h >>> 29) !== 1 || options !== undefined) {
+    decodeHeader(str, len, 1, options != null && !!options.checksum);
+    const dd = DD, mode = readMode(dd), before = LOW;
     const line = decodePath(dd, mode, 0, 0, POW[PREC], PREC);
+    if (mode !== 0 && LOW !== before) throw err(NC, SP);
     checkEnded(dd);
     return line;
   }
@@ -1091,7 +1160,7 @@ export function decodeLine(str) {
   // The bounds rule before the allocation: on JavaScriptCore, Array(n) for a
   // forged count of 134 million took 140 ms and the memory with it.
   if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', p, end); }
-  else if (m - 1 > (mode === 2 || mode === 3 || mode === 5 ? end - p : 4 * (end - p))) throw err(CT, p, end);
+  else if (m - 1 > (mode === 2 || mode === 3 || mode === 5 ? end - p : 4 * (end - p))) throw err(T);
   const out = Array(m + closed <= RPT || 2 * m <= end - p ? m + closed : RPT);
   if (m > 0) {
     let lat = 0, lng = 0;
@@ -1117,7 +1186,7 @@ export function decodeLine(str) {
         const tj = TJ, lin = -mode, p0 = p;
         let kw = d.getInt32(p >> 3) << (p & 7), k = KI[prec], e = Math.clz32(kw), n = 0, z1 = 0, z2 = 0, va = 0, vb = 0, a = lat, b = lng;
         if (e < 8) { p += e + 1; k = (k + ((e >>> 1) ^ -(e & 1))) | 0; }
-        else { e = (kw << 8) >>> 27; n = e - k; k = (n < 0 ? -2 * n - 1 : 2 * n) < 8 ? -9 : e; p += 13; }
+        else { e = (kw << 8) >>> 27; n = e - k; k = e > KMAX || (n < 0 ? -2 * n - 1 : 2 * n) < 8 ? -9 : e; p += 13; }
         if (k >>> 0 <= KMAX) {
           const kk = k + k, mk = (1 << k) - 1, one = kk < 15;
           let x = 0, y = 0;
@@ -1144,6 +1213,7 @@ export function decodeLine(str) {
             va = ((va & lin) + ((z1 >>> 1) ^ -(z1 & 1))) | 0; vb = ((vb & lin) + ((z2 >>> 1) ^ -(z2 & 1))) | 0;
             a = (a + va) | 0; b = (b + vb) | 0; out[o] = [a / f, b / f];
           }
+          RA = a; RB = b;
         }
         if (o < m) { o = 1; p = p0; }
       }
@@ -1153,9 +1223,11 @@ export function decodeLine(str) {
         else if (mode === 3) p = m === 4 && closed === 1 ? bodyOrtho4(d, p, end, out, 0, lat, lng, f, prec, KI[prec], 0) : bodyOrtho(d, p, end, out, 1, m, closed, 0, lat, lng, f, prec, KI[prec], 0);
         else p = bodySlope(d, p, end, out, 1, m, mode === 5 ? -1 : 0, 0, lat, lng, f, KI[prec], 0);
       }
-    }
+      // An open line can't end on its first point: closed is how that's written.
+      if (closed === 0 && RA === lat && RB === lng) throw err(NC, p, end);
+    } else if (mode !== 0) throw err(NC, p, end); // a mode that predicted nothing must be 0
     if (closed) out[m] = [lat / f, lng / f];
-  }
+  } else if (mode !== 0) throw err(NC, p, end);
   if (p > end) throw err(T);
   if (end - p > 5 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
   return out;
@@ -1173,7 +1245,7 @@ function putBig(n, v) {
 }
 function putUnary(c) { for (; c > 23; c -= 24) put(24, 0); put(c + 1, 1); }
 function putCount(n) { if (n > MAXN) throw new RangeError('Too many points'); const bits = 66 - 2 * Math.clz32((n >>> 3) + 1); if (bits < 25) put(bits, n + 8); else putBig(bits, n + 8); }
-function putParam(k, pk, width) { const dz = k < pk ? 2 * (pk - k) - 1 : 2 * (k - pk); if (dz < 8) put(dz + 1, 1); else put(8 + width, k); }
+function putParam(k, pk, width) { const dz = k < pk ? 2 * (pk - k) - 1 : 2 * (k - pk); if (dz < 8) put(dz + 1, 1); else put(8 + width, k < 0 ? (width === 6 ? KWIDE : KMAX) - k : k); }
 const MODE_LEN = [2, 2, 2, 3, 4, 4], MODE_VAL = [0, 1, 2, 6, 14, 15];
 
 const C12 = /* @__PURE__ */ (() => {
@@ -1224,9 +1296,11 @@ function toText() {
   if (OUT.length > KEEP) outBuffer(4096);
   return s;
 }
-function addSum(s) {
+// kind 1: the 12 high bits of the CRC in 2 characters. 2: all 32 in 6.
+function addSum(s, kind) {
   const c = crc32c(s, s.length);
-  return s + ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63] + ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
+  s += ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63];
+  return kind === 1 ? s : s + ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
 }
 function putHeader(type, prec, o, zp, zpred, mp, mpred) {
   WO = WACC = WN = 0;
@@ -1270,9 +1344,12 @@ const Z = /* @__PURE__ */ new Int32Array(192), ST = /* @__PURE__ */ new Int32Arr
 const QC6 = /* @__PURE__ */ Uint8Array.from({ length: 256 }, (_, q) => (q < 6 ? q : 2 * (31 - Math.clz32(q - 2)) + 4));
 const INV_N = /* @__PURE__ */ Int32Array.from({ length: 33 }, (_, n) => (n ? Math.ceil(65536 / n) : 0));
 const SEVENTH = 1 / 7;
+// The fast encoders take a coordinate whose integer is within 32 bits:
+// |x * 10^p| below this rounds to at most 2^31 - 1.
+const I32H = 2147483647.5;
 let QA = /* @__PURE__ */ new Int32Array(1024), QB = /* @__PURE__ */ new Int32Array(1024), QN = 0;
 let PS = /* @__PURE__ */ new Int32Array(64), PM = /* @__PURE__ */ new Int32Array(64), PC = /* @__PURE__ */ new Int32Array(64), PN = 0;
-let OVER = false, EOPEN = 0, ESTART = 0, ELAT = 0, ELNG = 0, EK1 = 0, EK2 = 0, PI = 0, FAIL = false, KBITS = 0, READY = 0, OR_N1 = 0, OR_N2 = 0, OR_K1 = 0, OR_K2 = 0, OR_STEPS = 0;
+let EOPEN = 0, ESTART = 0, ELAT = 0, ELNG = 0, EK1 = 0, EK2 = 0, PI = 0, KBITS = 0, READY = 0, OR_N1 = 0, OR_N2 = 0, OR_K1 = 0, OR_K2 = 0, OR_STEPS = 0;
 
 function pairedValues(i, cnt, isFirst, withEma) {
   const qa = QA, qb = QB, z = Z, st = ST;
@@ -1328,8 +1405,9 @@ function slopeValues(i, cnt, isFirst) {
     }
     const dM = sw ? db : da, dm = sw ? da : db, ev = (dm - ((Math.imul(dM, s) + 2048) >> 12)) | 0, ez = (ev << 1) ^ (ev >> 31);
     z[128 + j] = ez; lm += 32 - Math.clz32(ez);
-    const u = ((dM ^ g) - g) | 0; if (u < -536870912) OVER = true;
-    const fz = u < 0 ? (~u) * 8 + 7 : u + ((u * SEVENTH) | 0);
+    // Below -2^29 the fold is that of u + 2^32, which the decoder wraps back.
+    const u = ((dM ^ g) - g) | 0, w = u >>> 0;
+    const fz = u < -536870912 ? w + Math.floor(w / 7) : u < 0 ? (~u) * 8 + 7 : u + ((u * SEVENTH) | 0);
     z[96 + j] = fz; l2 += 32 - Math.clz32(fz);
     const lz = (((dM - pM) | 0) << 1) ^ (((dM - pM) | 0) >> 31);
     z[112 + j] = lz; l5 += 32 - Math.clz32(lz);
@@ -1356,21 +1434,15 @@ function quickBits(off, n, len, isPaired, allowZero) {
 function chooseK(off, n, pk, len, isPaired, allowZeroMinor, mf) {
   const z = Z, qc = QC6, end = off + n;
   if (len === 0) {
-    const cK0 = (pk === 0 ? 1 : pk <= 4 ? 2 * pk : 13) + n;
-    if (isPaired && pk <= 2 && 2 * (pk + 2) < cK0) { KBITS = 2 * (pk + 2); return -2; }
-    if (allowZeroMinor && pk <= 3 && 2 * (pk + 1) < cK0) { KBITS = 2 * (pk + 1); return -1; }
+    const cK0 = (pk === 0 ? 1 : pk <= 4 ? 2 * pk : 13) + n, c2 = pk <= 2 ? 2 * (pk + 2) : 13, c1 = pk <= 3 ? 2 * (pk + 1) : 13;
+    if (isPaired && c2 < cK0) { KBITS = c2; return -2; }
+    if (allowZeroMinor && c1 < cK0) { KBITS = c1; return -1; }
     KBITS = cK0; return 0;
   }
   let best = 1e9, bk = 0, q = 0, ca = 0, cb = 0, all = 0, total = 0, v = 0;
   let k0 = (((len + (n >> 1)) * INV_N[n]) >> 16) - 1;
   k0 = k0 < 0 ? 0 : k0 > KMAX - 1 ? KMAX - 1 : k0;
-  if (mf === 2) {
-    for (let k = 0; k <= KMAX; k++) {
-      q = k < pk ? 2 * (pk - k) - 1 : 2 * (k - pk); let c = (q < 8 ? q + 1 : 13) + n * (k + 1);
-      for (let i = off; i < end && c < best; i++) { q = z[i] >>> k; c = (c + (q < 256 ? qc[q] : 2 * (31 - Math.clz32(q - 2)) + 4)) | 0; }
-      if (c < best) { best = c; bk = k; }
-    }
-  } else if (mf === 1) {
+  if (mf === 1) {
     for (let i = off; i < end; i++) {
       v = z[i]; q = v >>> k0; ca = (ca + (q < 256 ? qc[q] : 2 * (31 - Math.clz32(q - 2)) + 4)) | 0;
       q >>>= 1; cb = (cb + (q < 256 ? qc[q] : 2 * (31 - Math.clz32(q - 2)) + 4)) | 0;
@@ -1399,7 +1471,7 @@ function chooseK(off, n, pk, len, isPaired, allowZeroMinor, mf) {
       }
     }
   }
-  if (isPaired && pk <= 2 && (mf === 2 || len <= (n >> 2))) {
+  if (isPaired && pk <= 2 && len <= (n >> 2)) {
     const cnt = n >> 1; let cSp = 2 * (pk + 1) + cnt;
     for (let i = 0; i < cnt && cSp < best; i++) {
       const a = z[off + i] >>> 0, b = z[off + cnt + i] >>> 0;
@@ -1407,7 +1479,7 @@ function chooseK(off, n, pk, len, isPaired, allowZeroMinor, mf) {
       const b2 = a === 0 ? b - 1 : b;
       cSp += 2 + (a < 256 ? qc[a] : 2 * (31 - Math.clz32(a - 2)) + 4) + (b2 < 256 ? qc[b2] : 2 * (31 - Math.clz32(b2 - 2)) + 4);
     }
-    if (cSp + (mf === 2 ? 0 : 3) < best) { best = cSp; bk = -1; }
+    if (cSp + 3 < best) { best = cSp; bk = -1; }
   }
   KBITS = best; return bk;
 }
@@ -1608,16 +1680,16 @@ const SLOPE_MIN = 0.08, ORTHO_MIN = 0.05, EMA_MIN = 0.015, SAMPLE_MIN = 64, SAMP
 let WIN = /* @__PURE__ */ new Int32Array(3 * 64);
 
 function pickModeGeo(first, last, prec, favor) {
-  const exact = favor === 'size', speed = favor === 'speed', mf = exact ? 2 : speed ? 1 : 0;
+  const speed = favor === 'speed', mf = speed ? 1 : 0;
   let total = 0, hasClosed4 = false, nw = 0, pts = 0;
-  OVER = false; READY = 0;
+  READY = 0;
   for (let t = first; t < last; t++) {
     if (PM[t] > 1) total += PM[t] - 1;
-    if (PC[t] && PM[t] >= 4 && (exact || (PM[t] <= 64 && orthoHope(PS[t], PM[t], prec)))) hasClosed4 = true;
+    if (PC[t] && PM[t] >= 4 && PM[t] <= 64 && orthoHope(PS[t], PM[t], prec)) hasClosed4 = true;
   }
   if (total === 0) return 0;
 
-  const sample = exact ? total : Math.max(SAMPLE_MIN, Math.min(SAMPLE_MAX, total >> 2));
+  const sample = Math.max(SAMPLE_MIN, Math.min(SAMPLE_MAX, total >> 2));
   const need = 3 * (sample < total ? (sample >> 4) : last - first);
   if (need > WIN.length) WIN = new Int32Array(need + (need >> 1));
   const win = WIN;
@@ -1634,8 +1706,8 @@ function pickModeGeo(first, last, prec, favor) {
     }
   }
 
-  const one = last - first === 1 && PM[first] - 1 <= BLOCK, withEma = !speed && (exact || total >= 48);
-  let c0 = 2, c1 = 2, c4 = 4, l0 = 0, l1 = 0, k0 = EK1, k1 = EK1, k4 = EK1;
+  const one = last - first === 1 && PM[first] - 1 <= BLOCK, withEma = !speed && total >= 48;
+  let c0 = 2, c1 = 2, c4 = 4, l0 = 0, l1 = 0;
   for (let w = 0; w < nw; w += 3) {
     const start = win[w], end = win[w + 1], inside = win[w + 2];
     ST[0] = ST[1] = ST[2] = ST[3] = 0;
@@ -1643,12 +1715,8 @@ function pickModeGeo(first, last, prec, favor) {
     for (let i = start; i < end; i += BLOCK) {
       const cnt = end - i < BLOCK ? end - i : BLOCK;
       pairedValues(i, cnt, !inside && i === start, withEma);
-      if (one && !exact) { l0 = LS[0]; l1 = LS[1]; }
-      else if (exact) {
-        k0 = chooseK(0, cnt << 1, k0, LS[0], true, false, 2); c0 += KBITS; if (k0 < 0) k0 = 0;
-        k1 = chooseK(32, cnt << 1, k1, LS[1], true, false, 2); c1 += KBITS; if (k1 < 0) k1 = 0;
-        k4 = chooseK(64, cnt << 1, k4, LS[4], true, false, 2); c4 += KBITS; if (k4 < 0) k4 = 0;
-      } else {
+      if (one) { l0 = LS[0]; l1 = LS[1]; }
+      else {
         c0 += quickBits(0, cnt << 1, LS[0], true, false) + 1;
         c1 += quickBits(32, cnt << 1, LS[1], true, false) + 1;
         if (withEma) c4 += quickBits(64, cnt << 1, LS[4], true, false) + 1;
@@ -1656,7 +1724,7 @@ function pickModeGeo(first, last, prec, favor) {
     }
   }
   let coord = 0, best = 0;
-  if (one && !exact) {
+  if (one) {
     READY = 1; coord = l1 < l0 ? 1 : 0;
     if ((coord ? l0 - l1 : l1 - l0) > CLEAR * ((coord ? l1 : l0) + 3 * pts)) {
       if (speed || (!hasClosed4 && pts + 1 < SLOPE_FROM)) return coord;
@@ -1665,31 +1733,27 @@ function pickModeGeo(first, last, prec, favor) {
       c0 = 2 + quickBits(0, pts << 1, l0, true, false) + 1; c1 = 2 + quickBits(32, pts << 1, l1, true, false) + 1;
       coord = c1 < c0 ? 1 : 0; best = coord ? c1 : c0;
     }
-  } else { best = c0; coord = 0; if (c1 < best) { best = c1; coord = 1; } if (withEma && c4 < best * (exact ? 1 : 1 - EMA_MIN)) { best = c4; coord = 4; } }
+  } else { best = c0; coord = 0; if (c1 < best) { best = c1; coord = 1; } if (withEma && c4 < best * (1 - EMA_MIN)) { best = c4; coord = 4; } }
   if (speed) return coord;
 
   let bestSplit = 1e9, splitMode = -1;
   if (hasClosed4) {
-    const budget = exact ? 1e9 : 32;
+    const budget = 32;
     let co = 0, ok1 = EK1, ok2 = EK2, checked = 0;
     for (let t = first; t < last && checked < budget; t++) {
       if (PM[t] <= 1) continue;
-      co += orthoPath(PS[t], PM[t], PC[t], prec, ok1, ok2, mf, false, !exact, budget - checked);
+      co += orthoPath(PS[t], PM[t], PC[t], prec, ok1, ok2, mf, false, true, budget - checked);
       ok1 = RK1; ok2 = RK2; checked += OR_STEPS;
-      if (!exact && checked >= 16 && co * pts > best * checked) break;
+      if (checked >= 16 && co * pts > best * checked) break;
     }
     if (checked > 0) { const sc = 3 + co * (pts / checked); if (sc < bestSplit) { bestSplit = sc; splitMode = 3; } }
   }
 
-  if (exact || pts + 1 >= SLOPE_FROM) {
-    let hope = true;
-    if (!exact) {
-      HM = HL = HR = 0;
-      for (let w = 0; w < nw; w += 3) slopeHope(win[w], win[w + 1], win[w + 2]);
-      hope = (HL < HM ? HL : HM) + HR + 3 * pts < best * (1 - (one ? HOPE1 : HOPE));
-    }
-    if (hope) {
-      let c2 = 2, c5 = 4, sk2 = EK1, sk5 = EK1, sm2 = EK2, sm5 = EK2;
+  if (pts + 1 >= SLOPE_FROM) {
+    HM = HL = HR = 0;
+    for (let w = 0; w < nw; w += 3) slopeHope(win[w], win[w + 1], win[w + 2]);
+    if ((HL < HM ? HL : HM) + HR + 3 * pts < best * (1 - (one ? HOPE1 : HOPE))) {
+      let c2 = 2, c5 = 4;
       for (let w = 0; w < nw; w += 3) {
         const start = win[w], end = win[w + 1], inside = win[w + 2];
         ST[4] = -1; ST[5] = ST[6] = ST[7] = 0;
@@ -1700,28 +1764,21 @@ function pickModeGeo(first, last, prec, favor) {
           if (firstBlk) {
             const z0a = Z[96], z0b = Z[128], l0ab = 64 - Math.clz32(z0a) - Math.clz32(z0b);
             Z[144] = z0a; Z[145] = z0b; for (let j = 1; j < cnt; j++) Z[145 + j] = Z[96 + j];
-            if (exact) { sk2 = chooseK(144, cnt + 1, sk2, LS[2] + l0ab, false, false, 2); c2 += KBITS; } else c2 += quickBits(144, cnt + 1, LS[2] + l0ab, false, false) + 1;
+            c2 += quickBits(144, cnt + 1, LS[2] + l0ab, false, false) + 1;
             for (let j = 1; j < cnt; j++) Z[145 + j] = Z[112 + j];
-            if (exact) { sk5 = chooseK(144, cnt + 1, sk5, LS[5] + l0ab, false, false, 2); c5 += KBITS; } else c5 += quickBits(144, cnt + 1, LS[5] + l0ab, false, false) + 1;
-            if (cnt > 1) {
-              if (exact) { sm2 = chooseK(129, cnt - 1, sm2, LS[3], false, true, 2); c2 += KBITS; if (sm2 < 0) sm2 = 0; sm5 = chooseK(129, cnt - 1, sm5, LS[3], false, true, 2); c5 += KBITS; if (sm5 < 0) sm5 = 0; }
-              else { const cm = quickBits(129, cnt - 1, LS[3], false, true) + 1; c2 += cm; c5 += cm; }
-            }
-          } else if (exact) {
-            sk2 = chooseK(96, cnt, sk2, LS[2], false, false, 2); c2 += KBITS; sk5 = chooseK(112, cnt, sk5, LS[5], false, false, 2); c5 += KBITS;
-            sm2 = chooseK(128, cnt, sm2, LS[3], false, true, 2); c2 += KBITS; if (sm2 < 0) sm2 = 0; sm5 = chooseK(128, cnt, sm5, LS[3], false, true, 2); c5 += KBITS; if (sm5 < 0) sm5 = 0;
+            c5 += quickBits(144, cnt + 1, LS[5] + l0ab, false, false) + 1;
+            if (cnt > 1) { const cm = quickBits(129, cnt - 1, LS[3], false, true) + 1; c2 += cm; c5 += cm; }
           } else {
             const cm = quickBits(128, cnt, LS[3], false, true) + 2;
             c2 += quickBits(96, cnt, LS[2], false, false) + cm; c5 += quickBits(112, cnt, LS[5], false, false) + cm;
           }
         }
       }
-      if (OVER) c2 = Infinity;
       if (c2 < bestSplit) { bestSplit = c2; splitMode = 2; }
       if (c5 < bestSplit) { bestSplit = c5; splitMode = 5; }
     }
   }
-  const thresh = exact ? 0 : (splitMode === 3 ? ORTHO_MIN : SLOPE_MIN);
+  const thresh = splitMode === 3 ? ORTHO_MIN : SLOPE_MIN;
   return splitMode >= 0 && bestSplit < best * (1 - thresh) ? splitMode : coord;
 }
 
@@ -1741,7 +1798,7 @@ function addPath(points, kind, la, lo, two, f) {
   try {
     for (let i = 0; i < n; i++) {
       pt = points[i]; x = pt[la]; y = pt[lo];
-      if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !((x *= f) * x + (y *= f) * y < 4.6e18)) return false;
+      if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return false;
       qa[at + i] = (x < 0 ? x - H : x + H) | 0; qb[at + i] = (y < 0 ? y - H : y + H) | 0;
     }
   } catch { return false; }
@@ -1779,13 +1836,12 @@ function putPathBlocks(at, m, closed, mode, prec, mf) {
     EK1 = k1; return;
   }
   const isLin = mode === 5, z1Off = isLin ? 112 : 96, stIdx = isLin ? 5 : 2;
-  ST[4] = -1; ST[5] = ST[6] = ST[7] = 0; OVER = false; READY = 0;
+  ST[4] = -1; ST[5] = ST[6] = ST[7] = 0; READY = 0;
   let k1 = EK1, k2 = EK2;
   for (let i = at + 1; i < end; i += BLOCK) {
     const cnt = end - i < BLOCK ? end - i : BLOCK, firstBlk = i === at + 1;
     if (WO + 400 > OUT.length) room(400);
     slopeValues(i, cnt, firstBlk);
-    if (!isLin && OVER) FAIL = true;
     if (firstBlk) {
       const z0a = z[96], z0b = z[128], l0ab = 64 - Math.clz32(z0a) - Math.clz32(z0b);
       z[144] = z0a; z[145] = z0b; for (let j = 1; j < cnt; j++) z[145 + j] = z[z1Off + j];
@@ -1824,7 +1880,7 @@ function putRingsGeo(n, mode, prec, mf) {
   for (let i = 0; i < n; i++) putPathGeo(PI++, 1, mode, prec, mf);
 }
 function emitGeo(g, prec, favor) {
-  const c = g.coordinates, mf = favor === 'size' ? 2 : favor === 'speed' ? 1 : 0; room(32);
+  const c = g.coordinates, mf = favor === 'speed' ? 1 : 0; room(32);
   switch (g.type) {
     case 'Point': if (c.length === 0) put(1, 0); else { const at = PS[PI++]; put(1, 1); putPositionFast(QA[at], QB[at], prec); ELAT = QA[at]; ELNG = QB[at]; } return;
     case 'GeometryCollection': { const l = g.geometries; putCount(l.length); for (let i = 0; i < l.length; i++) { room(8); put(3, TYPES.indexOf(l[i].type)); emitGeo(l[i], prec, favor); } return; }
@@ -1840,12 +1896,12 @@ function shortEncode(points, ring, la, lo, two, prec, favor) {
   let pt, x = 0, y = 0, lat = 0, lng = 0, m = n, cnt = 0, mode = 0, l0 = 0, l1 = 0, hm = 0, hl = 0, hr = 0, slope = false;
   try {
     pt = points[0]; x = pt[la]; y = pt[lo];
-    if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+    if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
     lat = (x < 0 ? x - H : x + H) | 0; lng = (y < 0 ? y - H : y + H) | 0;
     if (!(lat >= -90 * f && lat <= 90 * f && lng >= -180 * f && lng <= 180 * f)) return null;
     if (n > 1) {
       pt = points[n - 1]; x = pt[la]; y = pt[lo];
-      if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+      if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
       if (((x < 0 ? x - H : x + H) | 0) === lat && ((y < 0 ? y - H : y + H) | 0) === lng) m = n - 1;
     }
     if (ring && m === n) return null;
@@ -1855,7 +1911,7 @@ function shortEncode(points, ring, la, lo, two, prec, favor) {
     qa[0] = lat; qb[0] = lng;
     for (let i = 1, j = 0; i < m; i++, j++) {
       pt = points[i]; x = pt[la]; y = pt[lo];
-      if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+      if (typeof x !== 'number' || typeof y !== 'number' || (two && pt.length !== 2) || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
       a = (x < 0 ? x - H : x + H) | 0; b = (y < 0 ? y - H : y + H) | 0;
       qa[i] = a; qb[i] = b; da = (a - pa) | 0; db = (b - pb) | 0; pa = a; pb = b;
       a = (da << 1) ^ (da >> 31); b = (db << 1) ^ (db >> 31);
@@ -1892,12 +1948,12 @@ function shortEncode(points, ring, la, lo, two, prec, favor) {
       if (co < bestSplit) { bestSplit = co; sm = 3; orthoReady = true; }
     }
     if (slope && !(sm === 3 && bestSplit < best * 0.94) && (hl < hm ? hl : hm) + hr + 3 * cnt < best * (1 - HOPE1)) {
-      ST[4] = -1; ST[5] = ST[6] = ST[7] = 0; OVER = false;
+      ST[4] = -1; ST[5] = ST[6] = ST[7] = 0;
       slopeValues(1, cnt, true);
       const z0a = z[96], z0b = z[128], l0ab = 64 - Math.clz32(z0a) - Math.clz32(z0b);
       z[144] = z0a; z[145] = z0b; for (let j = 1; j < cnt; j++) z[145 + j] = z[96 + j];
       const cm = quickBits(129, cnt - 1, LS[3], false, true) + 1; skm = QB_K;
-      const c2 = OVER ? Infinity : 2 + quickBits(144, cnt + 1, LS[2] + l0ab, false, false) + 1 + cm; sk2 = QB_K;
+      const c2 = 2 + quickBits(144, cnt + 1, LS[2] + l0ab, false, false) + 1 + cm; sk2 = QB_K;
       for (let j = 1; j < cnt; j++) z[145 + j] = z[112 + j];
       const c5 = 4 + quickBits(144, cnt + 1, LS[5] + l0ab, false, false) + 1 + cm; sk5 = QB_K;
       orthoReady = false;
@@ -1939,16 +1995,16 @@ function shortEncode(points, ring, la, lo, two, prec, favor) {
 }
 
 // Fused 1-pass streaming line encoder for lines > 161 points (ZERO QA/QB allocation/pass!)
-function streamEncodeLine(points, prec, favor) {
+function streamEncodeLine(points, la, lo, prec, favor) {
   const n = points.length, f = POW[prec], speed = favor === 'speed', mf = speed ? 1 : 0;
   let pt, x = 0, y = 0, lat0 = 0, lng0 = 0, m = n;
   try {
-    pt = points[0]; x = pt[0]; y = pt[1];
-    if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+    pt = points[0]; x = pt[la]; y = pt[lo];
+    if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
     lat0 = (x < 0 ? x - H : x + H) | 0; lng0 = (y < 0 ? y - H : y + H) | 0;
     if (!(lat0 >= -90 * f && lat0 <= 90 * f && lng0 >= -180 * f && lng0 <= 180 * f)) return null;
-    pt = points[n - 1]; x = pt[0]; y = pt[1];
-    if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+    pt = points[n - 1]; x = pt[la]; y = pt[lo];
+    if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
     if (((x < 0 ? x - H : x + H) | 0) === lat0 && ((y < 0 ? y - H : y + H) | 0) === lng0) m = n - 1;
   } catch { return null; }
   if (m <= 64) return null;
@@ -1964,8 +2020,8 @@ function streamEncodeLine(points, prec, favor) {
       const from = inside ? at - 2 : 0;
       const qStart = q;
       for (let i = from; i < stop; i++) {
-        pt = points[i]; x = pt[0]; y = pt[1];
-        if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+        pt = points[i]; x = pt[la]; y = pt[lo];
+        if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
         qa[q] = (x < 0 ? x - H : x + H) | 0; qb[q++] = (y < 0 ? y - H : y + H) | 0;
       }
       const wStart = qStart + (inside ? 2 : 1);
@@ -1986,7 +2042,7 @@ function streamEncodeLine(points, prec, favor) {
     HM = HL = HR = 0;
     for (let w = 0; w < nw; w += 3) slopeHope(win[w], win[w + 1], win[w + 2]);
     if ((HL < HM ? HL : HM) + HR + 3 * pts < best * (1 - HOPE)) {
-      let c2 = 2, c5 = 4; OVER = false;
+      let c2 = 2, c5 = 4;
       for (let w = 0; w < nw; w += 3) {
         const start = win[w], inside = win[w + 2];
         ST[4] = -1; ST[5] = ST[6] = ST[7] = 0;
@@ -2005,7 +2061,6 @@ function streamEncodeLine(points, prec, favor) {
           c5 += quickBits(112, BLOCK, LS[5], false, false) + cm;
         }
       }
-      if (OVER) c2 = Infinity;
       const sm = c5 < c2 ? 5 : 2, sb = c5 < c2 ? c5 : c2;
       if (sb < best * (1 - SLOPE_MIN)) mode = sm;
     }
@@ -2028,8 +2083,8 @@ function streamEncodeLine(points, prec, favor) {
         let len = 0;
         if (isEma) {
           for (let j = 0, idx = i; j < cnt; j++, idx++) {
-            pt = points[idx]; x = pt[0]; y = pt[1];
-            if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+            pt = points[idx]; x = pt[la]; y = pt[lo];
+            if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
             const a = (x < 0 ? x - H : x + H) | 0, b = (y < 0 ? y - H : y + H) | 0;
             const da = (a - pa) | 0, db = (b - pb) | 0; pa = a; pb = b;
             let ra = (da - va) | 0, rb = (db - vb) | 0;
@@ -2039,8 +2094,8 @@ function streamEncodeLine(points, prec, favor) {
           }
         } else {
           for (let j = 0, idx = i; j < cnt; j++, idx++) {
-            pt = points[idx]; x = pt[0]; y = pt[1];
-            if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+            pt = points[idx]; x = pt[la]; y = pt[lo];
+            if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
             const a = (x < 0 ? x - H : x + H) | 0, b = (y < 0 ? y - H : y + H) | 0;
             const da = (a - pa) | 0, db = (b - pb) | 0; pa = a; pb = b;
             let ra = (da - (va & lin)) | 0, rb = (db - (vb & lin)) | 0; va = da; vb = db;
@@ -2059,8 +2114,8 @@ function streamEncodeLine(points, prec, favor) {
         if (WO + 400 > OUT.length) room(400);
         let l1 = 0, l2 = 0, z0a = 0, z0b = 0;
         for (let j = 0, idx = i; j < cnt; j++, idx++) {
-          pt = points[idx]; x = pt[0]; y = pt[1];
-          if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !((x *= f) * x + (y *= f) * y < 4.6e18)) return null;
+          pt = points[idx]; x = pt[la]; y = pt[lo];
+          if (typeof x !== 'number' || typeof y !== 'number' || pt.length !== 2 || !(Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H)) return null;
           const a = (x < 0 ? x - H : x + H) | 0, b = (y < 0 ? y - H : y + H) | 0;
           const da = (a - pa) | 0, db = (b - pb) | 0; pa = a; pb = b;
           if (idx === 1) {
@@ -2110,228 +2165,409 @@ function streamEncodeLine(points, prec, favor) {
   return toText();
 }
 
-function fastEncodeGeo(g, prec, checksum, favor, isLine) {
-  const f = POW[prec], mf = favor === 'size' ? 2 : favor === 'speed' ? 1 : 0;
-  for (;;) {
-    QN = PN = PI = EOPEN = ESTART = READY = 0; FAIL = false;
-    if (!(isLine ? addPath(g, 0, 0, 1, true, f) : collectGeo(g, 0, f))) return null;
-    if (QN > 0 && !(QA[0] >= -90 * f && QA[0] <= 90 * f && QB[0] >= -180 * f && QB[0] <= 180 * f)) return null;
-    putHeader(isLine ? 1 : TYPES.indexOf(g.type), prec, (EOPEN << 4) | (checksum ? 2 : 0), 0, 0, 0, 0);
-    EK1 = KI[prec]; EK2 = 0;
-    if (isLine) { const md = PM[0] > 1 ? pickModeGeo(0, 1, prec, favor) : 0; put(MODE_LEN[md], MODE_VAL[md]); putPathGeo(0, 0, md, prec, mf); }
-    else emitGeo(g, prec, favor);
-    if (!FAIL) break;
-    favor = 'speed';
-  }
+// The default and favor: 'speed' encoders for a string that's ordinary and
+// 2D. Null when it isn't: the canonical encoder below writes it. check is 0,
+// 1 (2 characters) or 2 (6).
+function fastEncodeGeo(g, prec, check, favor, isLine, la, lo) {
+  const f = POW[prec], mf = favor === 'speed' ? 1 : 0;
+  QN = PN = PI = EOPEN = ESTART = READY = 0;
+  if (!(isLine ? addPath(g, 0, la, lo, true, f) : collectGeo(g, 0, f))) return null;
+  if (QN > 0 && !(QA[0] >= -90 * f && QA[0] <= 90 * f && QB[0] >= -180 * f && QB[0] <= 180 * f)) return null;
+  putHeader(isLine ? 1 : TYPES.indexOf(g.type), prec, (EOPEN << 4) | check, 0, 0, 0, 0);
+  EK1 = KI[prec]; EK2 = 0;
+  if (isLine) { const md = PM[0] > 1 ? pickModeGeo(0, 1, prec, favor) : 0; put(MODE_LEN[md], MODE_VAL[md]); putPathGeo(0, 0, md, prec, mf); }
+  else emitGeo(g, prec, favor);
   const s = toText(); if (QA.length > (KEEP >> 2)) { QA = new Int32Array(1024); QB = new Int32Array(1024); }
-  return checksum ? addSum(s) : s;
+  return check ? addSum(s, check) : s;
 }
 
-// ---------------------------------------------------------------- slow encoder (wide, Z/M, errors)
+// ---------------------------------------------------------------- canonical encoder (SPEC.md section 16.4)
+//
+// The encoder the format defines, and what favor: 'size' means. It also
+// writes every string the fast paths above don't: wide ones and ones with Z
+// or M. For each geometry it costs every mode exactly, block by block with
+// the carried parameters, and for each block every parameter; a tie goes to
+// the lowest. Integers only, so every implementation writes the same string.
 
 const bitLenBig = (x) => (x <= 0 ? 0 : x < 4294967296 ? 32 - Math.clz32(x) : 64 - Math.clz32(x / 4294967296));
 const zigBig = (v) => (v < 0 ? -2 * v - 1 : 2 * v);
-const costBig = (z, k) => { const q = Math.floor(z / P2[k]); return q < 6 ? q + 1 + k : 2 * (bitLenBig(q - 2) - 1) + 5 + k; };
-function bestKBig(vals, pk, kMax, far, isPaired, allowZeroMinor) {
-  const n = vals.length; let allZero = true;
-  for (let i = 0; i < n; i++) if (vals[i] !== 0) { allZero = false; break; }
-  let best = Infinity, bk = 0;
-  if (allZero) {
-    if (allowZeroMinor && pk <= 3) { best = 2 * (pk + 1); bk = -1; }
-    if (isPaired && pk <= 2) { const c = 2 * (pk + 2); if (c < best) { best = c; bk = -2; } }
+const costBig = (z, k) => { const q = k < 32 && z < 4294967296 ? z >>> k : Math.floor(z / P2[k]); return q < 6 ? q + 1 + k : 2 * (bitLenBig(q - 2) - 1) + 5 + k; };
+// The parameter of a block of n values after pk, and its bits in KBITS.
+// kind 0: a paired block (every z1, then every z2), which can be -2 (all
+// zero) or -1 (sparse). kind 1: k1. kind 2: k2 or an extra coordinate, which
+// can be -1 (all zero).
+//
+// The choice is the cheapest of every parameter, and the lowest of those that
+// cost the same. Not every one is costed, though. A value of bit length L
+// takes at least k + 1 bits at k, and at least 2L - k - 1, so with s the sum
+// of the bit lengths a block of n values takes more than n(k + 1) and more
+// than 2s - n(k + 1). Once one parameter near s / n is costed, those two
+// bounds rule out most of the others. This made favor: 'size' 2.3 times
+// faster on building polygons and 3.6 times on country outlines, for the
+// same strings.
+function bestKBig(v, n, pk, kMax, far, kind) {
+  let best = Infinity, bk = 0, c = 0, dz = 0, s = 0;
+  for (let i = 0; i < n; i++) s += bitLenBig(v[i]);
+  if (s === 0) { if (kind !== 1) { bk = kind ? -1 : -2; dz = 2 * (pk - bk) - 1; best = dz < 8 ? dz + 1 : far; } }
+  else if (kind === 0) {
+    const cnt = n >> 1; dz = 2 * pk + 1; c = (dz < 8 ? dz + 1 : far) + cnt;
+    for (let i = 0; i < cnt; i++) { const a = v[i], b = v[cnt + i]; if (a !== 0 || b !== 0) c += costBig(a, 0) + costBig(a === 0 ? b - 1 : b, 0); }
+    best = c; bk = -1;
   }
-  if (isPaired && !allZero && pk <= 2) {
-    const cnt = n >> 1; let c = 2 * (pk + 1) + cnt;
-    for (let i = 0; i < cnt; i++) { const a = vals[i], b = vals[cnt + i]; if (a || b) c += costBig(a, 0) + costBig(a === 0 ? b - 1 : b, 0); }
-    if (c < best) { best = c; bk = -1; }
-  }
+  let kg = (s / n) | 0; if (kg > kMax) kg = kMax;
+  dz = kg < pk ? 2 * (pk - kg) - 1 : 2 * (kg - pk); let cg = dz < 8 ? dz + 1 : far;
+  for (let i = 0; i < n; i++) cg += costBig(v[i], kg);
+  // kg or a parameter below it takes this over: nothing from here on is
+  // accepted unless it costs less than best.
+  if (cg < best) best = cg + 1;
   for (let k = 0; k <= kMax; k++) {
-    const dz = k < pk ? 2 * (pk - k) - 1 : 2 * (k - pk); let c = dz < 8 ? dz + 1 : far;
-    for (let i = 0; i < n && c < best; i++) c += costBig(vals[i], k);
+    const low = n * (k + 1);
+    if (low + 1 >= best) break;
+    if (2 * s - low + 1 >= best) continue;
+    if (k === kg) c = cg;
+    else {
+      dz = k < pk ? 2 * (pk - k) - 1 : 2 * (k - pk); c = dz < 8 ? dz + 1 : far;
+      for (let i = 0; i < n && c < best; i++) c += costBig(v[i], k);
+    }
     if (c < best) { best = c; bk = k; }
   }
   KBITS = best; return bk;
 }
 function putSized(z) { const n = bitLenBig(z); put(6, n); if (n) putBig(n, z); }
-function putValsBig(vals, ks) {
-  room(vals.length * 24 + 32);
-  const qs = vals.map((z, i) => Math.floor(z / P2[ks[i]])), ns = qs.map((q) => (q >= 6 ? bitLenBig(q - 2) - 1 : 0));
-  for (let i = 0; i < qs.length; i++) putUnary(qs[i] < 6 ? qs[i] : ns[i] + 4);
-  for (let i = 0; i < qs.length; i++) if (ks[i]) putBig(ks[i], vals[i] - qs[i] * P2[ks[i]]);
-  for (let i = 0; i < qs.length; i++) if (ns[i]) putBig(ns[i], qs[i] - 2 - P2[ns[i]]);
+// Rice-T6 (SPEC.md section 8): one value, or a pair with its two codes, two
+// remainders and two tails in that order.
+function putRice(z1, z2, k1, k2, pair) {
+  room(48);
+  const q1 = k1 < 32 && z1 < 4294967296 ? z1 >>> k1 : Math.floor(z1 / P2[k1]), n1 = q1 >= 6 ? bitLenBig(q1 - 2) - 1 : 0;
+  let q2 = 0, n2 = 0;
+  putUnary(q1 < 6 ? q1 : n1 + 4);
+  if (pair) { q2 = k2 < 32 && z2 < 4294967296 ? z2 >>> k2 : Math.floor(z2 / P2[k2]); n2 = q2 >= 6 ? bitLenBig(q2 - 2) - 1 : 0; putUnary(q2 < 6 ? q2 : n2 + 4); }
+  if (k1) putBig(k1, z1 - q1 * P2[k1]);
+  if (pair && k2) putBig(k2, z2 - q2 * P2[k2]);
+  if (n1) putBig(n1, q1 - 2 - P2[n1]);
+  if (n2) putBig(n2, q2 - 2 - P2[n2]);
 }
 
-function slowEncode(g, prec, zp, mp, checksum) {
-  const f = POW[prec], xf = [POW[zp], POW[mp]];
-  let dims = 0, big = 0, first = null, open = 0;
+// Every position of the geometry as integers, in the order they're written,
+// and the values of one path under one mode.
+let CA = /* @__PURE__ */ new Float64Array(256), CB = /* @__PURE__ */ new Float64Array(256), CE0 = /* @__PURE__ */ new Float64Array(256), CE1 = /* @__PURE__ */ new Float64Array(256);
+let R1 = /* @__PURE__ */ new Float64Array(256), R2 = /* @__PURE__ */ new Float64Array(256);
+const BV = /* @__PURE__ */ new Float64Array(34), BW = /* @__PURE__ */ new Float64Array(34);
+function growC() { const g = (a) => { const b = new Float64Array(a.length * 2); b.set(a); return b; }; CA = g(CA); CB = g(CB); CE0 = g(CE0); CE1 = g(CE1); }
+
+function canonEncode(g, prec, zp, mp, check, isLine) {
+  const f = POW[prec], f0 = POW[zp], f1 = POW[mp], paths = [], la = isLine ? 0 : 1, lo = 1 - la;
+  let dims = 0, big = 0, open = 0, cn = 0, longest = 0;
   const quant = (x, sc) => {
     const v = x * sc; if (typeof x !== 'number' || !Number.isFinite(v)) throw new RangeError('Invalid coordinate');
     const r = v < 0 ? -Math.round(-v) : Math.round(v); if (!(r >= -LIMIT && r <= LIMIT)) throw new RangeError('Coordinate too large');
     return r + 0;
   };
-  const prepPos = (c) => {
+  const pos = (c) => {
     if (c == null || !(c.length >= 2 && c.length <= 4)) throw new TypeError('Invalid position');
     if (dims && dims !== c.length) throw new TypeError('Dimension mismatch');
-    dims = c.length; const q = [quant(c[1], f), quant(c[0], f)];
-    for (let x = 2; x < dims; x++) q.push(quant(c[x], xf[x - 2]));
-    big = Math.max(big, Math.abs(q[0]), Math.abs(q[1])); if (!first) first = q; return q;
+    dims = c.length; if (cn === CA.length) growC();
+    const a = quant(c[la], f), b = quant(c[lo], f); CA[cn] = a; CB[cn] = b;
+    if (a < -2147483648 || a > 2147483647 || b < -2147483648 || b > 2147483647) big = 1;
+    if (dims > 2) { CE0[cn] = quant(c[2], f0); if (dims > 3) CE1[cn] = quant(c[3], f1); }
+    return cn++;
   };
   const list = (v) => { if (!Array.isArray(v)) throw new TypeError('Expected array'); return v; };
-  const prepPath = (coords, kind) => {
-    const pts = list(coords).map(prepPos), n = pts.length;
-    const closed = kind !== 2 && n > 1 && pts[0].every((v, i) => v === pts[n - 1][i]) ? 1 : 0;
+  // kind 0: a line, 1: a ring, 2: the points of a MultiPoint. A line or ring
+  // whose last position repeats its first is closed, and the repeat isn't written.
+  const path = (coords, kind) => {
+    const at = cn, n = coords.length; for (let i = 0; i < n; i++) pos(coords[i]);
+    const e = cn - 1, closed = kind !== 2 && n > 1 && CA[at] === CA[e] && CB[at] === CB[e] && (dims < 3 || CE0[at] === CE0[e]) && (dims < 4 || CE1[at] === CE1[e]) ? 1 : 0;
     if (kind === 1 && !closed) open = 1;
-    return { kind, pts, closed, m: n - closed };
+    if (n > longest) longest = n;
+    paths.push({ kind, at, closed, m: n - closed });
   };
   const prep = (node, depth) => {
     const type = TYPES.indexOf(node == null ? node : node.type);
     if (type < 0) throw new TypeError('Invalid geometry');
     if (type === 6) { if (depth >= MAX_DEPTH) throw new RangeError('Depth exceeded'); return { type, members: list(node.geometries).map((m) => prep(m, depth + 1)) }; }
     const c = list(node.coordinates);
-    if (type === 0) return { type, point: c.length ? prepPos(c) : null };
-    if (type === 1 || type === 3) return { type, paths: [prepPath(c, type === 1 ? 0 : 2)] };
-    if (type === 4) return { type, paths: c.map((l) => prepPath(l, 0)) };
-    const rings = (p) => list(p).map((r) => prepPath(r, 1));
-    return type === 2 ? { type, polygons: [rings(c)] } : { type, polygons: c.map(rings) };
-  };
-  const tree = prep(g, 0), nx = dims > 2 ? dims - 2 : 0;
-  const wide = prec > 7 || big > 2147483647 || (first != null && (Math.abs(first[0]) > 90 * f || Math.abs(first[1]) > 180 * f));
-  const kmax = wide ? KWIDE : KMAX, width = wide ? 6 : 5, far = 8 + width, allP = [], xpred = [0, 0];
-  const collectP = (n) => { if (n.paths) allP.push(...n.paths); else if (n.polygons) n.polygons.forEach((r) => allP.push(...r)); else if (n.members) n.members.forEach(collectP); };
-  collectP(tree);
-  for (let d = 0; d < nx; d++) {
-    let c0 = 0, c1 = 0, safe = true;
-    for (const p of allP) { let pv = 0; for (let i = 1; i < p.m; i++) { const dv = p.pts[i][2 + d] - p.pts[i - 1][2 + d], d2 = dv - pv; pv = dv; c0 += bitLenBig(zigBig(dv)); if (zigBig(d2) >= P2[53]) safe = false; c1 += bitLenBig(zigBig(d2)); } }
-    xpred[d] = safe && c1 < c0 ? 1 : 0;
-  }
-  putHeader(tree.type, prec, (wide ? 32 : 0) | (open << 4) | (nx > 0 ? 8 : 0) | (nx > 1 ? 4 : 0) | (checksum ? 2 : 0), zp, xpred[0], mp, xpred[1]);
-  let started = false, lat = 0, lng = 0, k1 = KI[prec]; const xv = [0, 0], xk = [0, 0];
-  const putPos = (q) => {
-    room(64);
-    if (!started) { started = true; if (wide) { putSized(zigBig(q[0])); putSized(zigBig(q[1])); } else putTruncAnchor(q[0], q[1], prec); }
+    if (type === 0) return { type, at: c.length ? pos(c) : -1 };
+    const from = paths.length; let polys = null;
+    if (type === 1 || type === 3) path(c, type === 1 ? 0 : 2);
+    else if (type === 4) for (let i = 0; i < c.length; i++) path(list(c[i]), 0);
     else {
-      const a = wide ? zigBig(q[0] - lat) : (((q[0] - lat) << 1) ^ ((q[0] - lat) >> 31)) >>> 0;
-      const b = wide ? zigBig(q[1] - lng) : (((q[1] - lng) << 1) ^ ((q[1] - lng) >> 31)) >>> 0;
-      const L = Math.max(bitLenBig(a), bitLenBig(b));
-      if (L === 0) put(1, 0); else { put(1, 1); put(width, L - 1); putBig(L, a); putBig(L, b); }
+      polys = [];
+      for (const rings of type === 2 ? [c] : c) { list(rings); for (let i = 0; i < rings.length; i++) path(list(rings[i]), 1); polys.push(rings.length); }
     }
-    lat = q[0]; lng = q[1];
-    for (let x = 0; x < nx; x++) { putSized(zigBig(q[2 + x] - xv[x])); xv[x] = q[2 + x]; }
+    return { type, from, to: paths.length, polys };
   };
-  const plan = (p, mode, pk) => {
-    const blocks = [], pts = p.pts; let bits = 0, va = 0, vb = 0;
-    for (let i = 1; i < p.m; i += BLOCK) {
-      const cnt = Math.min(BLOCK, p.m - i), z1 = [], z2 = [];
-      for (let j = 0; j < cnt; j++) {
-        const idx = i + j; let da = pts[idx][0] - pts[idx - 1][0], db = pts[idx][1] - pts[idx - 1][1];
-        if (!wide) { da |= 0; db |= 0; }
-        const ra = mode ? (wide ? da - va : (da - va) | 0) : da, rb = mode ? (wide ? db - vb : (db - vb) | 0) : db;
-        if (mode === 1) { va = da; vb = db; } else if (mode === 4) { va = idx === 1 ? da : (wide ? Math.floor((va + da) / 2) : (va + da) >> 1); vb = idx === 1 ? db : (wide ? Math.floor((vb + db) / 2) : (vb + db) >> 1); }
-        const za = wide ? zigBig(ra) : ((ra << 1) ^ (ra >> 31)) >>> 0, zb = wide ? zigBig(rb) : ((rb << 1) ^ (rb >> 31)) >>> 0;
-        if (wide && (za >= P2[53] || zb >= P2[53])) return null;
-        z1.push(za); z2.push(zb);
+  let tree;
+  if (isLine) { if (g == null || !(g.length >= 0)) throw new TypeError('Expected array of points'); path(g, 0); tree = { type: 1, from: 0, to: 1, polys: null }; }
+  else tree = prep(g, 0);
+
+  // Wide when the string can't be ordinary: the precision, an integer
+  // outside 32 bits, or a first position with no anchor code.
+  const nx = dims > 2 ? dims - 2 : 0, wide = prec > 7 || big || (cn > 0 && (Math.abs(CA[0]) > 90 * f || Math.abs(CB[0]) > 180 * f)) ? 1 : 0;
+  const kMax = wide ? KWIDE : KMAX, width = wide ? 6 : 5, far = 8 + width, xpred = [0, 0];
+  if (R1.length < longest) { R1 = new Float64Array(longest + (longest >> 1)); R2 = new Float64Array(R1.length); }
+  // An extra coordinate takes second differences when their bit lengths add up to less.
+  for (let d = 0; d < nx; d++) {
+    const E = d ? CE1 : CE0; let c0 = 0, c1 = 0, fits = 1;
+    for (const p of paths) {
+      let pv = 0;
+      for (let i = p.at + 1, e = p.at + p.m; i < e; i++) { const dv = E[i] - E[i - 1], z = zigBig(dv - pv); c0 += bitLenBig(zigBig(dv)); c1 += bitLenBig(z); if (z >= P2[53]) fits = 0; pv = dv; }
+    }
+    xpred[d] = fits && c1 < c0 ? 1 : 0;
+  }
+
+  // The values `mode` writes for the steps of path p, into R1 and R2. False
+  // when it can't: a value of 2^53 or more in a wide string, or, for a split
+  // mode in a wide string, a step outside 32 bits.
+  const resid = (p, mode) => {
+    const at = p.at, m = p.m, r1 = R1, r2 = R2, a = CA, b = CB;
+    if (mode < 2 || mode === 4) {
+      let va = 0, vb = 0;
+      for (let i = 1; i < m; i++) {
+        let da = a[at + i] - a[at + i - 1], db = b[at + i] - b[at + i - 1], ra = 0, rb = 0;
+        if (wide) {
+          ra = mode ? da - va : da; rb = mode ? db - vb : db;
+          if (mode === 1) { va = da; vb = db; } else if (mode === 4) { va = i === 1 ? da : Math.floor((va + da) / 2); vb = i === 1 ? db : Math.floor((vb + db) / 2); }
+          ra = zigBig(ra); rb = zigBig(rb); if (ra >= P2[53] || rb >= P2[53]) return false;
+        } else {
+          da |= 0; db |= 0; ra = mode ? (da - va) | 0 : da; rb = mode ? (db - vb) | 0 : db;
+          if (mode === 1) { va = da; vb = db; } else if (mode === 4) { va = i === 1 ? da : (va + da) >> 1; vb = i === 1 ? db : (vb + db) >> 1; }
+          ra = ((ra << 1) ^ (ra >> 31)) >>> 0; rb = ((rb << 1) ^ (rb >> 31)) >>> 0;
+        }
+        r1[i - 1] = ra; r2[i - 1] = rb;
       }
-      const rk = bestKBig([...z1, ...z2], pk, kmax, far, true, false); pk = rk < 0 ? 0 : rk; bits += KBITS; blocks.push({ z1, z2, k: rk, cnt });
+      return true;
     }
-    return { blocks, bits, k: pk };
+    const lat0 = a[at], lng0 = b[at], c2 = mode === 3 ? cos2Int(lat0, prec) : 0, c2s = c2 >> 4, closing = mode === 3 && p.closed === 1 && m >= 4;
+    let sw = -1, s = 0, sg = 0, pM = 0, swU = 0, sU = 0, swV = 0, sV = 0, maxL1 = 0, nextV = 1, da1 = 0, db1 = 0;
+    for (let i = 1; i < m; i++) {
+      let da = a[at + i] - a[at + i - 1], db = b[at + i] - b[at + i - 1];
+      if (wide && (da < -2147483648 || da > 2147483647 || db < -2147483648 || db > 2147483647)) return false;
+      da |= 0; db |= 0;
+      if (i === 1) {
+        r1[0] = ((da << 1) ^ (da >> 31)) >>> 0; r2[0] = ((db << 1) ^ (db >> 31)) >>> 0;
+        if (mode === 3) { da1 = da; db1 = db; setOrthoFrame(da, db, c2); swU = OF_SWU; sU = OF_SU; swV = OF_SWV; sV = OF_SV; maxL1 = Math.abs(da) + Math.abs(db); }
+        else { sw = Math.abs(db) >= Math.abs(da) ? -1 : 0; const dM = sw ? db : da; s = divSlope(sw ? da : db, dM); pM = dM; sg = dM ? dM >> 31 : 0; }
+      } else if (mode !== 3) {
+        const dM = sw ? db : da, dm = sw ? da : db, ev = (dm - ((Math.imul(dM, s) + 2048) >> 12)) | 0;
+        if (mode === 5) { const u = (dM - pM) | 0; r1[i - 1] = ((u << 1) ^ (u >> 31)) >>> 0; }
+        else { const u = ((dM ^ sg) - sg) | 0, w = u >>> 0; r1[i - 1] = u < -536870912 ? w + Math.floor(w / 7) : u < 0 ? (-u - 1) * 8 + 7 : u + Math.floor(u / 7); }
+        r2[i - 1] = ((ev << 1) ^ (ev >> 31)) >>> 0; pM = dM;
+        if (Math.abs(dm) > Math.abs(dM)) { sw = ~sw; s = divSlope(dM, dm); pM = dm; }
+        else if (ev && dM) { let ds = divSlope(ev, dM); if (Math.abs(dM) < 4) ds >>= 1; s = (s + ds) | 0; }
+        if (pM) sg = pM >> 31;
+      } else if (closing && i === m - 1) {
+        // The closing corner: what's left to the first point along the next edge direction.
+        let pa = -da1 | 0, pb = -db1 | 0;
+        if (m !== 4) {
+          const cw = nextV ? swV : swU, cs = nextV ? sV : sU, pA = cw ? cs >> 4 : 256, pB = cw ? 256 : cs >> 4;
+          const wB = (c2s * pB + 128) >> 8, denom = pA * pA + wB * pB, num = ((lat0 - a[at + i - 1]) | 0) * pA + ((lng0 - b[at + i - 1]) | 0) * wB;
+          pa = Math.trunc((num * pA) / denom) | 0; pb = Math.trunc((num * pB) / denom) | 0;
+        }
+        const ea = (da - pa) | 0, eb = (db - pb) | 0;
+        r1[i - 1] = ((ea << 1) ^ (ea >> 31)) >>> 0; r2[i - 1] = ((eb << 1) ^ (eb >> 31)) >>> 0;
+      } else {
+        const cw = nextV ? swV : swU, cs = nextV ? sV : sU, dM = cw ? db : da, ev = ((cw ? da : db) - ((Math.imul(dM, cs) + 2048) >> 12)) | 0;
+        r1[i - 1] = ((dM << 1) ^ (dM >> 31)) >>> 0; r2[i - 1] = ((ev << 1) ^ (ev >> 31)) >>> 0;
+        const ow = nextV ? swU : swV, os = nextV ? sU : sV, oerr = ((ow ? da : db) - ((Math.imul(ow ? db : da, os) + 2048) >> 12)) | 0;
+        const stayed = Math.abs(ev) <= Math.abs(oerr), wasU = nextV ? !stayed : stayed; nextV = wasU ? 1 : 0;
+        if (Math.abs(da) < 262144 && Math.abs(db) < 262144 && Math.abs(da) + Math.abs(db) > maxL1) {
+          maxL1 = Math.abs(da) + Math.abs(db);
+          if (wasU) setOrthoFrame(da, db, c2); else setOrthoFrame(db, -(((da << 12) / c2) | 0) | 0, c2);
+          swU = OF_SWU; sU = OF_SU; swV = OF_SWV; sV = OF_SV;
+        }
+      }
+    }
+    return true;
   };
-  const pickModeSlow = (paths) => {
-    let best = Infinity, bestM = 0;
-    for (const m of [0, 1, 4]) { let c = MODE_LEN[m], pk = k1, ok = true; for (const p of paths) { const pl = plan(p, m, pk); if (!pl) { ok = false; break; } c += pl.bits; pk = pl.k; } if (ok && c < best) { best = c; bestM = m; } }
-    return bestM;
+
+  // The parameters of the block of cnt steps from step i of a path of n
+  // steps, after ck1 and ck2: bk1 and bk2 (-9 when the block doesn't read
+  // one), and their bits with the values they code.
+  let bk1 = 0, bk2 = 0;
+  const block = (split, closing, n, i, cnt, ck1, ck2) => {
+    if (!split) {
+      for (let j = 0; j < cnt; j++) { BV[j] = R1[i + j]; BV[cnt + j] = R2[i + j]; }
+      bk1 = bk2 = bestKBig(BV, 2 * cnt, ck1, kMax, far, 0); return KBITS;
+    }
+    let n1 = 0, n2 = 0, bits = 0;
+    for (let j = i; j < i + cnt; j++) {
+      if (j === 0) { BV[n1++] = R1[0]; BV[n1++] = R2[0]; }
+      else if (closing && j === n - 1) { BW[n2++] = R1[j]; BW[n2++] = R2[j]; }
+      else { BV[n1++] = R1[j]; BW[n2++] = R2[j]; }
+    }
+    bk1 = bk2 = -9;
+    if (n1) { bk1 = bestKBig(BV, n1, ck1, KMAX, 13, 1); bits = KBITS; }
+    if (n2) { bk2 = bestKBig(BW, n2, ck2, KMAX, 13, 2); bits += KBITS; }
+    return bits;
   };
-  const emitPath = (p, mode) => {
+
+  let started = 0, lat = 0, lng = 0, k1 = KI[prec], k2 = 0;
+  const xv = [0, 0], xk = [0, 0];
+  // The mode of the geometry whose paths are from..to: the cheapest, and
+  // the lowest of those. 0 when it has no step to predict.
+  const pickMode = (from, to) => {
+    let best = Infinity, bm = 0, steps = 0;
+    for (let t = from; t < to; t++) if (paths[t].m > 1) steps = 1;
+    for (let md = 0; steps && md < 6; md++) {
+      const split = md === 2 || md === 3 || md === 5; let c = MODE_LEN[md], ck1 = k1, ck2 = k2;
+      for (let t = from; t < to && c < Infinity; t++) {
+        const p = paths[t], n = p.m - 1; if (n < 1) continue;
+        if (!resid(p, md)) { c = Infinity; break; }
+        const closing = md === 3 && p.closed === 1 && p.m >= 4;
+        for (let i = 0; i < n; i += BLOCK) {
+          c += block(split, closing, n, i, n - i < BLOCK ? n - i : BLOCK, ck1, ck2);
+          if (bk1 !== -9) ck1 = bk1 < 0 ? 0 : bk1;
+          if (split && bk2 !== -9) ck2 = bk2 < 0 ? 0 : bk2;
+        }
+      }
+      if (c < best) { best = c; bm = md; }
+    }
+    return bm;
+  };
+  const putPos = (i) => {
+    room(64);
+    const a = CA[i], b = CB[i];
+    if (!started) { started = 1; if (wide) { putSized(zigBig(a)); putSized(zigBig(b)); } else putTruncAnchor(a, b, prec); }
+    else {
+      const za = wide ? zigBig(a - lat) : (((a - lat) << 1) ^ ((a - lat) >> 31)) >>> 0, zb = wide ? zigBig(b - lng) : (((b - lng) << 1) ^ ((b - lng) >> 31)) >>> 0;
+      const L = Math.max(bitLenBig(za), bitLenBig(zb));
+      if (L === 0) put(1, 0); else { put(1, 1); put(width, L - 1); putBig(L, za); putBig(L, zb); }
+    }
+    lat = a; lng = b;
+    if (nx) { putSized(zigBig(CE0[i] - xv[0])); xv[0] = CE0[i]; if (nx > 1) { putSized(zigBig(CE1[i] - xv[1])); xv[1] = CE1[i]; } }
+  };
+  const putPath = (p, mode) => {
     room(32); if (p.kind === 0 || (p.kind === 1 && open)) put(1, p.closed);
     putCount(p.m); if (p.m === 0) return;
-    putPos(p.pts[0]); const pl = plan(p, mode, k1), ve = [0, 0];
-    pl.blocks.forEach((blk, t) => {
-      room(64); putParam(blk.k, k1, width); k1 = blk.k < 0 ? 0 : blk.k;
-      if (blk.k === -1) {
-        let mask = 0; for (let j = 0; j < blk.cnt; j++) mask = (mask << 1) | (blk.z1[j] || blk.z2[j] ? 1 : 0);
-        put(blk.cnt, mask);
-        for (let j = 0; j < blk.cnt; j++) { const a = blk.z1[j], b = blk.z2[j]; if (a || b) putValsBig([a, a === 0 ? b - 1 : b], [0, 0]); }
-      } else if (blk.k >= 0) for (let j = 0; j < blk.cnt; j++) putValsBig([blk.z1[j], blk.z2[j]], [blk.k, blk.k]);
-      for (let x = 0; x < nx; x++) {
-        const ex = [];
-        for (let j = 1 + t * BLOCK; j < p.m && j < 1 + (t + 1) * BLOCK; j++) { const dv = p.pts[j][2 + x] - p.pts[j - 1][2 + x], rv = xpred[x] ? dv - ve[x] : dv; ve[x] = dv; ex.push(zigBig(rv)); xv[x] = p.pts[j][2 + x]; }
-        const ek = bestKBig(ex, xk[x], KWIDE, 14, false, true); room(32); putParam(ek, xk[x], 6); xk[x] = ek < 0 ? 0 : ek;
-        if (ek >= 0) for (const v of ex) putValsBig([v], [ek]);
+    putPos(p.at);
+    const n = p.m - 1, split = mode === 2 || mode === 3 || mode === 5, closing = mode === 3 && p.closed === 1 && p.m >= 4, ve = [0, 0];
+    if (n > 0) resid(p, mode);
+    for (let i = 0; i < n; i += BLOCK) {
+      const cnt = n - i < BLOCK ? n - i : BLOCK; block(split, closing, n, i, cnt, k1, k2);
+      const a = bk1, b = bk2; room(16);
+      if (!split) {
+        putParam(a, k1, width); k1 = a < 0 ? 0 : a;
+        if (a === -1) {
+          let mask = 0; for (let j = i; j < i + cnt; j++) mask = (mask << 1) | (R1[j] !== 0 || R2[j] !== 0 ? 1 : 0);
+          put(cnt, mask);
+          for (let j = i; j < i + cnt; j++) { const u = R1[j], v = R2[j]; if (u !== 0 || v !== 0) putRice(u, u === 0 ? v - 1 : v, 0, 0, 1); }
+        } else if (a >= 0) for (let j = i; j < i + cnt; j++) putRice(R1[j], R2[j], a, a, 1);
+      } else {
+        if (a !== -9) { putParam(a, k1, 5); k1 = a; }
+        if (b !== -9) { putParam(b, k2, 5); k2 = b < 0 ? 0 : b; }
+        for (let j = i; j < i + cnt; j++) {
+          if (j === 0) putRice(R1[0], R2[0], a, a, 1);
+          else if (closing && j === n - 1) { if (b >= 0) putRice(R1[j], R2[j], b, b, 1); }
+          else if (b < 0) putRice(R1[j], 0, a, 0, 0);
+          else putRice(R1[j], R2[j], a, b, 1);
+        }
       }
-    });
-    lat = p.pts[p.m - 1][0]; lng = p.pts[p.m - 1][1];
+      for (let d = 0; d < nx; d++) {
+        const E = d ? CE1 : CE0;
+        for (let j = 0, x = p.at + 1 + i; j < cnt; j++, x++) { const dv = E[x] - E[x - 1]; BV[j] = zigBig(xpred[d] ? dv - ve[d] : dv); ve[d] = dv; }
+        const ek = bestKBig(BV, cnt, xk[d], KWIDE, 14, 2); room(16); putParam(ek, xk[d], 6); xk[d] = ek < 0 ? 0 : ek;
+        if (ek >= 0) for (let j = 0; j < cnt; j++) putRice(BV[j], 0, ek, 0, 0);
+      }
+    }
+    const e = p.at + n; lat = CA[e]; lng = CB[e]; xv[0] = CE0[e]; xv[1] = CE1[e];
   };
-  const emitBody = (node) => {
+  const putNode = (node) => {
     room(32);
-    if (node.type === 0) { put(1, node.point ? 1 : 0); if (node.point) putPos(node.point); }
-    else if (node.type === 6) { putCount(node.members.length); for (const m of node.members) { room(16); put(3, m.type); emitBody(m); } }
-    else if (node.paths) { const m = pickModeSlow(node.paths); put(MODE_LEN[m], MODE_VAL[m]); if (node.type === 4) putCount(node.paths.length); for (const p of node.paths) emitPath(p, m); }
-    else { const m = pickModeSlow(node.polygons.flat()); put(MODE_LEN[m], MODE_VAL[m]); if (node.type === 5) putCount(node.polygons.length); for (const rings of node.polygons) { room(16); if (rings.length === 1) put(1, 1); else { put(1, 0); putCount(rings.length); } for (const r of rings) emitPath(r, m); } }
+    if (node.type === 0) { put(1, node.at < 0 ? 0 : 1); if (node.at >= 0) putPos(node.at); return; }
+    if (node.type === 6) { putCount(node.members.length); for (const mb of node.members) { room(16); put(3, mb.type); putNode(mb); } return; }
+    const md = pickMode(node.from, node.to); let t = node.from;
+    put(MODE_LEN[md], MODE_VAL[md]);
+    if (node.polys === null) { if (node.type === 4) putCount(node.to - t); for (; t < node.to; t++) putPath(paths[t], md); return; }
+    if (node.type === 5) putCount(node.polys.length);
+    for (const rings of node.polys) {
+      room(16); if (rings === 1) put(1, 1); else { put(1, 0); putCount(rings); }
+      for (let r = 0; r < rings; r++) putPath(paths[t++], md);
+    }
   };
-  emitBody(tree);
-  const s = toText(); return checksum ? addSum(s) : s;
+  putHeader(tree.type, prec, (wide << 5) | (open << 4) | (nx > 0 ? 8 : 0) | (nx > 1 ? 4 : 0) | check, zp, xpred[0], mp, xpred[1]);
+  putNode(tree);
+  const s = toText();
+  if (CA.length > (KEEP >> 2)) { CA = new Float64Array(256); CB = new Float64Array(256); CE0 = new Float64Array(256); CE1 = new Float64Array(256); R1 = new Float64Array(256); R2 = new Float64Array(256); }
+  return check ? addSum(s, check) : s;
 }
 
 // ---------------------------------------------------------------- public encoders (zero-alloc option parsing!)
 
-let OP_P = 5, OP_ZP = -1, OP_MP = -1, OP_CS = false, OP_FV;
+let OP_P = 5, OP_ZP = -1, OP_MP = -1, OP_CS = 0, OP_FV;
 function parseOpts(options) {
-  OP_P = 5; OP_ZP = -1; OP_MP = -1; OP_CS = false; OP_FV = undefined;
+  OP_P = 5; OP_ZP = -1; OP_MP = -1; OP_CS = 0; OP_FV = undefined;
   if (options != null) {
     if (typeof options !== 'object') OP_P = options;
     else {
       if (options.precision != null) OP_P = options.precision;
       if (options.zPrecision != null) OP_ZP = options.zPrecision;
       if (options.mPrecision != null) OP_MP = options.mPrecision;
-      OP_CS = !!options.checksum; OP_FV = options.favor;
+      OP_CS = options.checksum === 'short' ? 1 : options.checksum ? 2 : 0; OP_FV = options.favor;
     }
   }
   if (typeof OP_P !== 'number' || typeof OP_ZP !== 'number' || typeof OP_MP !== 'number' || POW[OP_P] === undefined || (OP_ZP !== -1 && POW[OP_ZP] === undefined) || (OP_MP !== -1 && POW[OP_MP] === undefined)) throw new RangeError('precision must be 0..15');
   if (OUT === null) setupEncoder();
 }
 
+// The fast encoders for a line, whichever function it came through:
+// encodeLine(points) and encode({ type: 'LineString' }) write the same string
+// at every setting. la and lo are where a point keeps its latitude and
+// longitude. Null when the line needs the canonical encoder: wide, Z or M.
+function lineFast(points, la, lo, prec, check, favor) {
+  if (points.length === 0) { putHeader(1, prec, check, 0, 0, 0, 0); put(7, 8); const s = toText(); return check ? addSum(s, check) : s; }
+  if (prec >= 5 && !check) {
+    if (points.length <= 18) { const s = shortEncode(points, false, la, lo, true, prec, favor); if (s !== null) return s; }
+    else if (points.length > 64) { const s = streamEncodeLine(points, la, lo, prec, favor); if (s !== null) return s; }
+  }
+  return fastEncodeGeo(points, prec, check, favor, true, la, lo);
+}
+
 export function encode(geometry, options) {
   parseOpts(options);
-  const prec = OP_P, checksum = OP_CS, favor = OP_FV;
+  const prec = OP_P, check = OP_CS, favor = OP_FV;
   if (geometry != null && geometry.type === 'Feature') geometry = geometry.geometry;
-  if (prec < 8) {
-    if (prec >= 5 && !checksum && favor !== 'size' && geometry != null) {
-      const t = geometry.type, c = geometry.coordinates;
-      if (t === 'Point' && Array.isArray(c)) {
-        if (c.length === 0) { putHeader(0, prec, 0, 0, 0, 0, 0); put(1, 0); return toText(); }
-        if (c.length === 2) {
-          const f = POW[prec]; let x = c[1], y = c[0];
-          if (typeof x === 'number' && typeof y === 'number' && (x *= f) * x + (y *= f) * y < 4.6e18) {
-            const lat = (x < 0 ? x - H : x + H) | 0, lng = (y < 0 ? y - H : y + H) | 0;
-            if (lat >= -90 * f && lat <= 90 * f && lng >= -180 * f && lng <= 180 * f) { putHeader(0, prec, 0, 0, 0, 0, 0); put(1, 1); putTruncAnchor(lat, lng, prec); return toText(); }
+  if (prec < 8 && favor !== 'size' && geometry != null) {
+    const t = geometry.type, c = geometry.coordinates;
+    if (t === 'LineString') {
+      if (Array.isArray(c)) { const s = lineFast(c, 1, 0, prec, check, favor); if (s !== null) return s; }
+    } else {
+      if (prec >= 5 && !check) {
+        if (t === 'Point' && Array.isArray(c)) {
+          if (c.length === 0) { putHeader(0, prec, 0, 0, 0, 0, 0); put(1, 0); return toText(); }
+          if (c.length === 2) {
+            const f = POW[prec]; let x = c[1], y = c[0];
+            if (typeof x === 'number' && typeof y === 'number' && Math.abs(x *= f) < I32H && Math.abs(y *= f) < I32H) {
+              const lat = (x < 0 ? x - H : x + H) | 0, lng = (y < 0 ? y - H : y + H) | 0;
+              if (lat >= -90 * f && lat <= 90 * f && lng >= -180 * f && lng <= 180 * f) { putHeader(0, prec, 0, 0, 0, 0, 0); put(1, 1); putTruncAnchor(lat, lng, prec); return toText(); }
+            }
           }
+        } else if (t === 'Polygon' && Array.isArray(c) && c.length === 1 && Array.isArray(c[0]) && c[0].length > 1 && c[0].length <= 18) {
+          const s = shortEncode(c[0], true, 1, 0, true, prec, favor); if (s !== null) return s;
         }
-      } else if (t === 'LineString' && Array.isArray(c) && c.length > 0 && c.length <= 17) {
-        const s = shortEncode(c, false, 1, 0, true, prec, favor); if (s !== null) return s;
-      } else if (t === 'Polygon' && Array.isArray(c) && c.length === 1 && Array.isArray(c[0]) && c[0].length > 1 && c[0].length <= 18) {
-        const s = shortEncode(c[0], true, 1, 0, true, prec, favor); if (s !== null) return s;
       }
+      const s = fastEncodeGeo(geometry, prec, check, favor, false, 0, 1); if (s !== null) return s;
     }
-    const s = fastEncodeGeo(geometry, prec, checksum, favor, false); if (s !== null) return s;
   }
-  return slowEncode(geometry, prec, OP_ZP < 0 ? prec : OP_ZP, OP_MP < 0 ? prec : OP_MP, checksum);
+  return canonEncode(geometry, prec, OP_ZP < 0 ? prec : OP_ZP, OP_MP < 0 ? prec : OP_MP, check, false);
 }
 
 export function encodeLine(points, options) {
   parseOpts(options);
-  const prec = OP_P, checksum = OP_CS, favor = OP_FV;
-  if (prec < 8 && Array.isArray(points)) {
-    if (points.length === 0) { putHeader(1, prec, checksum ? 2 : 0, 0, 0, 0, 0); put(7, 8); const s = toText(); return checksum ? addSum(s) : s; }
-    if (prec >= 5 && !checksum && favor !== 'size') {
-      if (points.length <= 18) { const s = shortEncode(points, false, 0, 1, true, prec, favor); if (s !== null) return s; }
-      else if (points.length > 64) { const s = streamEncodeLine(points, prec, favor); if (s !== null) return s; }
-    }
-    const s = fastEncodeGeo(points, prec, checksum, favor, true); if (s !== null) return s;
-  }
-  if (points == null || !(points.length >= 0)) throw new TypeError('Expected array of points');
-  const coordinates = [];
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i]; if (p == null || !(p.length >= 2)) throw new TypeError('Invalid point');
-    coordinates.push(p.length === 2 ? [p[1], p[0]] : [p[1], p[0], ...p.slice(2)]);
-  }
-  return slowEncode({ type: 'LineString', coordinates }, prec, OP_ZP < 0 ? prec : OP_ZP, OP_MP < 0 ? prec : OP_MP, checksum);
+  const prec = OP_P, check = OP_CS;
+  if (prec < 8 && OP_FV !== 'size' && Array.isArray(points)) { const s = lineFast(points, 0, 1, prec, check, OP_FV); if (s !== null) return s; }
+  return canonEncode(points, prec, OP_ZP < 0 ? prec : OP_ZP, OP_MP < 0 ? prec : OP_MP, check, true);
+}
+
+// The canonical string for what str decodes to, at str's own precisions and
+// with its kind of check: what favor: 'size' writes for it. A string is
+// canonical when this returns the string itself, and two canonical strings
+// are equal exactly when their geometries are (SPEC.md section 16.5).
+export function canonical(str) {
+  if (typeof str !== 'string') throw new TypeError('Expected a string');
+  const type = decodeHeader(str, str.length, 0, 0), d = DD, prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
+  const g = decodeBody(d, type, 0, POW[prec], prec);
+  checkEnded(d);
+  if (OUT === null) setupEncoder();
+  return canonEncode(g, prec, zp, mp, check, false);
 }

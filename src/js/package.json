@@ -100,8 +100,7 @@
     "test:deno": "deno run -A test/run.js",
     "size": "node scripts/size.js",
     "check:deps": "node scripts/check-deps.js",
-    "test:types": "tsc -p test/types",
-    "identity": "node scripts/identity.js"
+    "test:types": "tsc -p test/types"
   },
   "devDependencies": {
     "@deck.gl/core": "^9.4.2",

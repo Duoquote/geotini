@@ -4,8 +4,9 @@
 //
 // `code` is one of the stable codes in SPEC.md section 14: TRUNCATED,
 // BAD_CHARACTER, UNSUPPORTED_VERSION, BAD_HEADER, NON_CANONICAL, CHECKSUM,
-// BAD_MODE, COUNT_TOO_LARGE, OUT_OF_RANGE, EMPTY_CLOSED_PATH, TOO_DEEP and
-// TRAILING_DATA, plus WRONG_TYPE from decodeLine.
+// COUNT_TOO_LARGE, OUT_OF_RANGE, EMPTY_CLOSED_PATH, TOO_DEEP and
+// TRAILING_DATA, plus WRONG_TYPE from decodeLine and LIMIT_EXCEEDED for a
+// string longer than the decoder takes.
 export class GeotiniError extends Error {
   constructor(code, message) {
     super(message || 'Invalid geotini string: ' + code);
