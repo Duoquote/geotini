@@ -99,7 +99,7 @@ jobs:
           ls dist
           test -f dist/geotini-*-py3-none-any.whl
           test -f dist/geotini-*.tar.gz
-          test "$(ls dist | wc -l)" = 2
+          test "$(ls dist | wc -l | tr -d " ")" = 2
       - name: Installed pure wheel on 3.6 and 3.14, and a wheel built from the sdist without Rust
         working-directory: .
         run: |
@@ -169,7 +169,7 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           args: --release --locked --out dist -i python3.14t
-      - run: ls dist && test "$(ls dist | wc -l)" = 2
+      - run: ls dist && test "$(ls dist | wc -l | tr -d " ")" = 2
       - uses: astral-sh/setup-uv@v7
         if: matrix.manylinux != 'musllinux_1_2'
       - name: pip install and test on 3.9, 3.13, 3.14 and 3.14t
@@ -178,9 +178,13 @@ jobs:
           GEOTINI_EXPECT: native
           GEOTINI_VECTORS: ${{ github.workspace }}/vectors
         run: |
-          for v in 3.9 3.13 3.14 3.14t; do
+          # On Windows arm64 uv would pick an emulated x64 Python, which can not
+          # load a win_arm64 wheel, so ask for arm64 builds. Those start at 3.11.
+          versions="3.9 3.13 3.14 3.14t"
+          if [ "${{ matrix.arch }}" = arm64 ]; then export UV_PYTHON_ARCH=aarch64; versions="3.11 3.13 3.14 3.14t"; fi
+          for v in $versions; do
             venv="$RUNNER_TEMP/venv-$v"
-            uv venv --seed -q --python "$v" "$venv"
+            uv venv --seed -q --managed-python --python "$v" "$venv"
             py="$venv/bin/python"; [ -x "$py" ] || py="$venv/Scripts/python.exe"
             "$py" -m pip install -q --no-index --find-links dist geotini
             work="$RUNNER_TEMP/work-$v"
