@@ -1,0 +1,996 @@
+package io.github.duoquote.geotini;
+
+import static io.github.duoquote.geotini.Tables.*;
+
+import io.github.duoquote.geotini.GeotiniException.Code;
+import java.util.Arrays;
+
+/**
+ * A reusable decoder. It keeps its bit buffer between calls, which saves an
+ * allocation per string when decoding many of them.
+ *
+ * <p>A {@code Decoder} is not thread-safe: use one per thread, or the static
+ * methods of {@link Geotini}, which make a new one per call. The geometries
+ * and arrays it returns are new on every call and never shared with it.
+ *
+ * <p>Every refusal is a {@link GeotiniException} with the code SPEC.md section
+ * 14 gives for the string, whatever was decoded before. Nothing else is ever
+ * thrown for any string, and the output is at most 24 points per character.
+ */
+public final class Decoder {
+  /** The longest string a decoder takes: its bit positions must fit an int with room to spare. */
+  static final int MAX_CHARS = 357_913_920;
+
+  private static final int KIND_LINE = 0;
+  private static final int KIND_RING = 1;
+  private static final int KIND_POINTS = 2;
+
+  /**
+   * The string's bits, 64 to a word, most significant first, with at least
+   * two zero words after the data. Every bit at or after {@code end} is zero,
+   * so a peek never reads garbage and a run of zeros never finds a one bit
+   * past the end.
+   */
+  private long[] words = new long[32];
+
+  private int pos;
+  private int end;
+
+  private int prec;
+  private double f;
+  private boolean wide;
+  private boolean open;
+  private int nx;
+  private final double[] xf = new double[2];
+  private final boolean[] xpred = new boolean[2];
+  private boolean started;
+  private long lat;
+  private long lng;
+  private int k1;
+  private int k2;
+  private final long[] xv = new long[2];
+  private final int[] xk = new int[2];
+  private final long[] ve = new long[2];
+  private int stride;
+  private int latIdx;
+  private int lngIdx;
+  /** The points in the last path, the closing copy included. */
+  private int total;
+
+  /** Creates a decoder. */
+  public Decoder() {}
+
+  private static GeotiniException err(Code c) {
+    return new GeotiniException(c);
+  }
+
+  // ------------------------------------------------------------------ bits
+
+  /** The 64 bits at pos. */
+  private long peek() {
+    int p = pos;
+    int i = p >>> 6;
+    int sh = p & 63;
+    return (words[i] << sh) | ((words[i + 1] >>> 1) >>> (63 - sh));
+  }
+
+  /** Reads n bits, n from 0 to 63. */
+  private long read(int n) {
+    if (pos + n > end) throw err(Code.TRUNCATED);
+    long v = (peek() >>> 1) >>> (63 - n);
+    pos += n;
+    return v;
+  }
+
+  private int bit() {
+    if (pos >= end) throw err(Code.TRUNCATED);
+    int v = (int) (peek() >>> 63);
+    pos++;
+    return v;
+  }
+
+  /** Zero bits up to a one bit; reaching limit zeros refuses with OUT_OF_RANGE. */
+  private int unary(int limit) {
+    int z = Long.numberOfLeadingZeros(peek());
+    if (z >= limit) {
+      if (pos + limit > end) throw err(Code.TRUNCATED);
+      throw err(Code.OUT_OF_RANGE);
+    }
+    if (pos + z + 1 > end) throw err(Code.TRUNCATED);
+    pos += z + 1;
+    return z;
+  }
+
+  /** An Exp-Golomb count of order 3 (SPEC.md section 5). */
+  private int count() {
+    long w = peek();
+    int z = Long.numberOfLeadingZeros(w);
+    if (z >= 24) {
+      if (pos + 24 > end) throw err(Code.TRUNCATED);
+      throw err(Code.COUNT_TOO_LARGE);
+    }
+    int n = 2 * z + 4;
+    if (pos + n > end) throw err(Code.TRUNCATED);
+    pos += n;
+    return (int) (w >>> (64 - n)) - 8;
+  }
+
+  /** A container count, with the bounds rule (SPEC.md section 15). */
+  private int bounded() {
+    int n = count();
+    if (n * 4 > end - pos) throw err(Code.COUNT_TOO_LARGE);
+    return n;
+  }
+
+  /** A Rice parameter (SPEC.md section 8.1). */
+  private int param(int prev, int width, int kMax, int minT) {
+    long w = peek();
+    int z = Long.numberOfLeadingZeros(w);
+    int k;
+    if (z < 8) {
+      if (pos + z + 1 > end) throw err(Code.TRUNCATED);
+      pos += z + 1;
+      k = prev + ((z >>> 1) ^ -(z & 1));
+    } else {
+      if (pos + 8 + width > end) throw err(Code.TRUNCATED);
+      pos += 8 + width;
+      k = (int) ((w << 8) >>> (64 - width));
+      int d = k - prev;
+      if (d < 0 ? -2 * d - 1 < 8 : 2 * d < 8) throw err(Code.NON_CANONICAL);
+    }
+    if (k < minT || k > kMax) throw err(Code.OUT_OF_RANGE);
+    return k;
+  }
+
+  /** A predictor mode (SPEC.md section 9). */
+  private int mode() {
+    long w = peek();
+    int m;
+    int n;
+    if (w >= 0) {
+      m = (int) (w >>> 62) & 1;
+      n = 2;
+    } else if (((w >>> 62) & 1) == 0) {
+      m = 2;
+      n = 2;
+    } else if (((w >>> 61) & 1) == 0) {
+      m = 3;
+      n = 3;
+    } else {
+      m = 4 + ((int) (w >>> 60) & 1);
+      n = 4;
+    }
+    if (pos + n > end) throw err(Code.TRUNCATED);
+    pos += n;
+    return m;
+  }
+
+  /** A sized number: a 6-bit length and that many bits (SPEC.md section 10). */
+  private long sized() {
+    int n = (int) read(6);
+    if (n > 53) throw err(Code.OUT_OF_RANGE);
+    long z = read(n);
+    if (n > 0 && z < 1L << (n - 1)) throw err(Code.NON_CANONICAL);
+    return z;
+  }
+
+  /** Finishes a Rice-T6 value of class c (SPEC.md section 8.4). */
+  private long quotient(int c, int k, int maxBits) {
+    long q = c;
+    if (c >= 6) {
+      int n = c - 4;
+      if (n + k >= maxBits) throw err(Code.OUT_OF_RANGE);
+      long e = read(n);
+      q = (1L << n) + e + 2;
+    }
+    if (q >= 1L << (maxBits - k)) throw err(Code.OUT_OF_RANGE);
+    return q;
+  }
+
+  // A pair comes back in these two fields, so reading one allocates nothing.
+  private long pz1;
+  private long pz2;
+
+  /**
+   * Reads a Rice-T6 pair into pz1 and pz2. The common case, both classes
+   * below 6 and everything within the next 64 bits, takes one peek.
+   */
+  private void pair(int ka, int kb, int maxBits) {
+    if (ka <= maxBits - 3 && kb <= maxBits - 3) {
+      long w = peek();
+      int c1 = Long.numberOfLeadingZeros(w);
+      if (c1 < 6) {
+        w <<= c1 + 1;
+        int c2 = Long.numberOfLeadingZeros(w);
+        if (c2 < 6) {
+          int n = c1 + c2 + 2 + ka + kb;
+          if (n <= 64 && pos + n <= end) {
+            w <<= c2 + 1;
+            pz1 = ((long) c1 << ka) | ((w >>> 1) >>> (63 - ka));
+            w <<= ka;
+            pz2 = ((long) c2 << kb) | ((w >>> 1) >>> (63 - kb));
+            pos += n;
+            return;
+          }
+        }
+      }
+    }
+    pairSlow(ka, kb, maxBits);
+  }
+
+  /** Reads a pair one field at a time, in the order of SPEC.md section 8.4. */
+  private void pairSlow(int ka, int kb, int maxBits) {
+    int c1 = unary(maxBits + 4 - ka);
+    int c2 = unary(maxBits + 4 - kb);
+    long f1 = read(ka);
+    long f2 = read(kb);
+    long q1 = quotient(c1, ka, maxBits);
+    long q2 = quotient(c2, kb, maxBits);
+    pz1 = (q1 << ka) | f1;
+    pz2 = (q2 << kb) | f2;
+  }
+
+  /** One Rice-T6 value with parameter k. */
+  private long single(int k, int maxBits) {
+    int c = unary(maxBits + 4 - k);
+    long fl = read(k);
+    long q = quotient(c, k, maxBits);
+    return (q << k) | fl;
+  }
+
+  /** The end of the string (SPEC.md section 13). */
+  private void finish() {
+    int left = end - pos;
+    if (left > 5) throw err(Code.TRAILING_DATA);
+    if (left > 0 && (peek() >>> (64 - left)) != 0) throw err(Code.TRAILING_DATA);
+  }
+
+  // ------------------------------------------------------------------ header
+
+  /**
+   * Checks every character of s and turns it into bits. Four characters at a
+   * time make 24 bits, which go into the words without a branch per bit.
+   */
+  private void load(String s) {
+    int n = s.length();
+    if (n == 0) throw err(Code.TRUNCATED);
+    if (n > MAX_CHARS) throw err(Code.INPUT_TOO_LONG);
+    int need = (int) ((n * 6L + 63) >>> 6) + 2;
+    if (words.length < need) words = new long[need + (need >> 2)];
+    long[] wd = words;
+    byte[] t = B64;
+    int bad = 0;
+    long acc = 0;
+    int nb = 0;
+    int wi = 0;
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+      int a = s.charAt(i), b = s.charAt(i + 1), c = s.charAt(i + 2), d = s.charAt(i + 3);
+      // (127 - ch) >> 31 is -1 for a character past ASCII, which makes u negative.
+      int u = (t[a & 127] | ((127 - a) >> 31)) << 18 | (t[b & 127] | ((127 - b) >> 31)) << 12
+          | (t[c & 127] | ((127 - c) >> 31)) << 6 | (t[d & 127] | ((127 - d) >> 31));
+      bad |= u;
+      if (nb < 40) {
+        acc = (acc << 24) | (u & 0xFFFFFFL);
+        nb += 24;
+      } else {
+        int r = nb - 40;
+        wd[wi++] = (acc << (24 - r)) | ((u & 0xFFFFFFL) >>> r);
+        acc = u & ((1L << r) - 1);
+        nb = r;
+      }
+    }
+    for (; i < n; i++) {
+      int a = s.charAt(i);
+      int v = t[a & 127] | ((127 - a) >> 31);
+      bad |= v;
+      if (nb < 58) {
+        acc = (acc << 6) | (v & 63);
+        nb += 6;
+      } else {
+        int r = nb - 58;
+        wd[wi++] = (acc << (6 - r)) | ((v & 63L) >>> r);
+        acc = v & ((1L << r) - 1);
+        nb = r;
+      }
+    }
+    if (bad < 0) throw err(Code.BAD_CHARACTER);
+    if (nb > 0) wd[wi++] = acc << (64 - nb);
+    Arrays.fill(wd, wi, need, 0L);
+    pos = 0;
+    end = n * 6;
+  }
+
+  /** Sets every bit from bit p on to zero. */
+  private void clearFrom(int p) {
+    int i = p >>> 6;
+    int sh = p & 63;
+    words[i] &= sh == 0 ? 0L : -1L << (64 - sh);
+    Arrays.fill(words, i + 1, words.length, 0L);
+  }
+
+  /** Reads the header and the checksum (SPEC.md sections 3 and 12). Returns the type. */
+  private int header(String s, boolean line) {
+    load(s);
+    wide = false;
+    open = false;
+    nx = 0;
+    started = false;
+    lat = 0;
+    lng = 0;
+    xv[0] = xv[1] = 0;
+    xk[0] = xk[1] = 0;
+    int typ;
+    int p;
+    boolean cs = false;
+    boolean hasZ = false;
+    boolean hasM = false;
+    if (bit() == 0) {
+      int v = (int) read(3);
+      typ = new int[] {0, 1, 2, 5}[v >> 1];
+      p = 5 + (v & 1);
+    } else if (bit() == 0) {
+      int v = (int) read(3);
+      int s2 = v >> 1;
+      int p6 = v & 1;
+      if (s2 < 3) {
+        typ = s2 == 0 ? 3 : s2 == 1 ? 4 : 6;
+        p = 5 + p6;
+      } else {
+        typ = 1 + p6;
+        p = 7;
+      }
+    } else if (bit() == 0) {
+      int s3 = (int) read(3);
+      if (s3 >= 5) throw err(Code.UNSUPPORTED_VERSION);
+      typ = new int[] {0, 3, 4, 5, 6}[s3];
+      p = 7;
+    } else {
+      if (bit() == 1) throw err(Code.UNSUPPORTED_VERSION);
+      int t = (int) read(3);
+      if (t == 7) throw err(Code.UNSUPPORTED_VERSION);
+      typ = t;
+      p = (int) read(4);
+      int o = (int) read(6);
+      if ((o & 1) != 0) throw err(Code.UNSUPPORTED_VERSION);
+      if (o == 0 && p >= 5 && p <= 7) throw err(Code.NON_CANONICAL);
+      if ((o & 12) == 4) throw err(Code.BAD_HEADER);
+      wide = (o & 32) != 0;
+      open = (o & 16) != 0;
+      hasZ = (o & 8) != 0;
+      hasM = (o & 4) != 0;
+      cs = (o & 2) != 0;
+      if (p > 7 && !wide) throw err(Code.BAD_HEADER);
+    }
+    if (line && typ != 1) throw err(Code.WRONG_TYPE);
+    if (cs) {
+      if (s.length() < 9) throw err(Code.TRUNCATED);
+      int body = s.length() - 6;
+      int at = body * 6;
+      int save = pos;
+      pos = at;
+      long sum = read(36);
+      if ((int) (sum >>> 4) != crc32c(s, body) || (sum & 15) != 0) throw err(Code.CHECKSUM);
+      pos = save;
+      end = at;
+      clearFrom(at);
+    }
+    if (hasZ) {
+      int v = (int) read(5);
+      xf[0] = POW10[v >> 1];
+      xpred[0] = (v & 1) != 0;
+      nx = 1;
+    }
+    if (hasM) {
+      int v = (int) read(5);
+      xf[1] = POW10[v >> 1];
+      xpred[1] = (v & 1) != 0;
+      nx = 2;
+    }
+    prec = p;
+    f = POW10[p];
+    k1 = KI[p];
+    k2 = 0;
+    return typ;
+  }
+
+  // ------------------------------------------------------------------ positions
+
+  /** Reads a position (SPEC.md section 7) into the carried state. */
+  private void position() {
+    if (!started) {
+      started = true;
+      if (wide) {
+        long a = sized();
+        long b = sized();
+        lat = unzig64(a);
+        lng = unzig64(b);
+      } else {
+        long a = anchor(2 * prec);
+        long b = anchor(2 * prec + 1);
+        lat = a;
+        lng = b;
+      }
+    } else if (bit() == 1) {
+      int len = (int) read(wide ? 6 : 5) + 1;
+      if (len > 53) throw err(Code.OUT_OF_RANGE);
+      long a = read(len);
+      long b = read(len);
+      if (((a | b) >>> (len - 1)) == 0) throw err(Code.NON_CANONICAL);
+      if (wide) {
+        lat += unzig64(a);
+        lng += unzig64(b);
+      } else {
+        lat = (int) lat + unzig32(a);
+        lng = (int) lng + unzig32(b);
+      }
+    }
+    for (int x = 0; x < nx; x++) {
+      long z = sized();
+      xv[x] += unzig64(z);
+      if (Math.abs(xv[x]) > LIMIT50) throw err(Code.OUT_OF_RANGE);
+    }
+    if (wide && (Math.abs(lat) > LIMIT50 || Math.abs(lng) > LIMIT50)) throw err(Code.OUT_OF_RANGE);
+  }
+
+  /** One rotated truncated binary coordinate. */
+  private long anchor(int a) {
+    long u = read(AB[a]);
+    if (u >= AT[a]) {
+      u = 2 * u + bit() - AT[a];
+      if (u >= AN[a]) throw err(Code.OUT_OF_RANGE);
+    }
+    long val = u - AOFF[a];
+    if (val > AMAX[a]) val -= AN[a];
+    if (val < -AMAX[a]) val += AN[a];
+    return val;
+  }
+
+  /** Writes the carried position as point o of flat. */
+  private void putPoint(double[] flat, int o) {
+    int at = o * stride;
+    flat[at + latIdx] = lat / f;
+    flat[at + lngIdx] = lng / f;
+    for (int x = 0; x < nx; x++) flat[at + 2 + x] = xv[x] / xf[x];
+  }
+
+  // ------------------------------------------------------------------ paths
+
+  /**
+   * Decodes one path (SPEC.md section 6) into a new array, stride values per
+   * point, and leaves the number of points, the closing copy included, in
+   * total.
+   */
+  private double[] path(int mode, int kind) {
+    boolean closed;
+    if (kind == KIND_LINE || (kind == KIND_RING && open)) closed = bit() == 1;
+    else closed = kind == KIND_RING;
+    int m = count();
+    if (m == 0) {
+      if (closed) throw err(Code.EMPTY_CLOSED_PATH);
+      total = 0;
+      return null;
+    }
+    boolean split = mode == 2 || mode == 3 || mode == 5;
+    long left = end - pos;
+    if (split ? m - 1 > left : m - 1 > 4 * left) throw err(Code.COUNT_TOO_LARGE);
+    int tot = closed ? m + 1 : m;
+    double[] flat = new double[tot * stride];
+    position();
+    putPoint(flat, 0);
+    if (m > 1) {
+      ve[0] = ve[1] = 0;
+      if (split) split(mode, flat, m, closed);
+      else if (wide) pairedWide(mode, flat, m);
+      else paired(mode, flat, m);
+    }
+    if (closed) System.arraycopy(flat, 0, flat, m * stride, stride);
+    total = tot;
+    return flat;
+  }
+
+  /** The Z and M values of a block (SPEC.md section 11), for cnt points from o on. */
+  private void extras(double[] flat, int o, int cnt) {
+    for (int x = 0; x < nx; x++) {
+      int ke = param(xk[x], 6, KMAX_WIDE, -1);
+      xk[x] = Math.max(ke, 0);
+      double sc = xf[x];
+      boolean pred = xpred[x];
+      for (int j = 0; j < cnt; j++) {
+        long z = ke >= 0 ? single(ke, 53) : 0;
+        long dv = unzig64(z);
+        if (pred) dv += ve[x];
+        ve[x] = dv;
+        long v = xv[x] + dv;
+        xv[x] = v;
+        if (Math.abs(v) > LIMIT50) throw err(Code.OUT_OF_RANGE);
+        flat[(o + j) * stride + 2 + x] = v / sc;
+      }
+    }
+  }
+
+  /**
+   * The m - 1 points after the first in modes 0, 1 and 4 of an ordinary
+   * string (SPEC.md sections 8.2 and 9.1). The hot loop: the common pair is
+   * read inline from one peek, with no call.
+   */
+  private void paired(int mode, double[] flat, int m) {
+    final long[] wd = words;
+    final int s = stride;
+    final int li = latIdx;
+    final int gi = lngIdx;
+    final double fs = f;
+    int la = (int) lat;
+    int ln = (int) lng;
+    int va = 0;
+    int vb = 0;
+    int n = m - 1;
+    for (int i = 0; i < n; i += BLOCK) {
+      int cnt = Math.min(BLOCK, n - i);
+      int k = param(k1, 5, KMAX_NARROW, -2);
+      k1 = Math.max(k, 0);
+      long mask = 0;
+      if (k == -1) {
+        mask = read(cnt);
+        if (mask == 0) throw err(Code.NON_CANONICAL);
+      }
+      int at = (i + 1) * s;
+      for (int j = 0; j < cnt; j++) {
+        int z1 = 0;
+        int z2 = 0;
+        if (k >= 0) {
+          // k is at most 24, so the pair fits the 64 bits of one peek
+          // whenever both classes are below 6.
+          int p = pos;
+          int wi = p >>> 6;
+          int sh = p & 63;
+          long w = (wd[wi] << sh) | ((wd[wi + 1] >>> 1) >>> (63 - sh));
+          int c1 = Long.numberOfLeadingZeros(w);
+          boolean fast = false;
+          if (c1 < 6) {
+            w <<= c1 + 1;
+            int c2 = Long.numberOfLeadingZeros(w);
+            if (c2 < 6) {
+              int nb = c1 + c2 + 2 + 2 * k;
+              if (p + nb <= end) {
+                w <<= c2 + 1;
+                int sk = 63 - k;
+                z1 = (c1 << k) | (int) ((w >>> 1) >>> sk);
+                w <<= k;
+                z2 = (c2 << k) | (int) ((w >>> 1) >>> sk);
+                pos = p + nb;
+                fast = true;
+              }
+            }
+          }
+          if (!fast) {
+            pairSlow(k, k, 32);
+            z1 = (int) pz1;
+            z2 = (int) pz2;
+          }
+        } else if (k == -1 && ((mask >>> (cnt - 1 - j)) & 1) != 0) {
+          pair(0, 0, 32);
+          long a = pz1;
+          long b = pz2;
+          if (a == 0) {
+            if (b >= 0xFFFFFFFFL) throw err(Code.OUT_OF_RANGE);
+            b++;
+          }
+          z1 = (int) a;
+          z2 = (int) b;
+        }
+        // unzig32 of the 32-bit pattern in an int.
+        int da = (z1 >>> 1) ^ -(z1 & 1);
+        int db = (z2 >>> 1) ^ -(z2 & 1);
+        if (mode == 1) {
+          da += va;
+          db += vb;
+          va = da;
+          vb = db;
+        } else if (mode == 4) {
+          da += va;
+          db += vb;
+          if (i + j == 0) {
+            va = da;
+            vb = db;
+          } else {
+            va = (va + da) >> 1;
+            vb = (vb + db) >> 1;
+          }
+        }
+        la += da;
+        ln += db;
+        flat[at + li] = la / fs;
+        flat[at + gi] = ln / fs;
+        at += s;
+      }
+      if (nx > 0) extras(flat, i + 1, cnt);
+    }
+    lat = la;
+    lng = ln;
+  }
+
+  /** paired for wide strings: exact integers, 53-bit values, a range check per point. */
+  private void pairedWide(int mode, double[] flat, int m) {
+    long va = 0;
+    long vb = 0;
+    int n = m - 1;
+    for (int i = 0; i < n; i += BLOCK) {
+      int cnt = Math.min(BLOCK, n - i);
+      int k = param(k1, 6, KMAX_WIDE, -2);
+      k1 = Math.max(k, 0);
+      long mask = 0;
+      if (k == -1) {
+        mask = read(cnt);
+        if (mask == 0) throw err(Code.NON_CANONICAL);
+      }
+      for (int j = 0; j < cnt; j++) {
+        long z1 = 0;
+        long z2 = 0;
+        if (k >= 0) {
+          pair(k, k, 53);
+          z1 = pz1;
+          z2 = pz2;
+        } else if (k == -1 && ((mask >>> (cnt - 1 - j)) & 1) != 0) {
+          pair(0, 0, 53);
+          z1 = pz1;
+          z2 = pz2;
+          if (z1 == 0) {
+            if (z2 >= (1L << 53) - 1) throw err(Code.OUT_OF_RANGE);
+            z2++;
+          }
+        }
+        long da = unzig64(z1);
+        long db = unzig64(z2);
+        if (mode == 1) {
+          da += va;
+          db += vb;
+          va = da;
+          vb = db;
+        } else if (mode == 4) {
+          da += va;
+          db += vb;
+          if (i + j == 0) {
+            va = da;
+            vb = db;
+          } else {
+            va = (va + da) >> 1;
+            vb = (vb + db) >> 1;
+          }
+        }
+        lat += da;
+        lng += db;
+        if (Math.abs(lat) > LIMIT50 || Math.abs(lng) > LIMIT50) throw err(Code.OUT_OF_RANGE);
+        int at = (i + j + 1) * stride;
+        flat[at + latIdx] = lat / f;
+        flat[at + lngIdx] = lng / f;
+      }
+      if (nx > 0) extras(flat, i + 1, cnt);
+    }
+  }
+
+  // The U and V frame of mode 3 (SPEC.md section 9.4).
+  private int fc2;
+  private boolean fswU;
+  private boolean fswV;
+  private int fsU;
+  private int fsV;
+
+  private void setFrame(int ua, int ub) {
+    while (abs32(ua) >= 262144 || abs32(ub) >= 262144) {
+      ua >>= 1;
+      ub >>= 1;
+    }
+    int va = -((fc2 * ub + 2048) >> 12);
+    int vb = ua;
+    if (abs32(ub) >= abs32(ua)) {
+      fswU = true;
+      fsU = divSlope(ua, ub);
+    } else {
+      fswU = false;
+      fsU = divSlope(ub, ua);
+    }
+    if (abs32(vb) >= abs32(va)) {
+      fswV = true;
+      fsV = divSlope(va, vb);
+    } else {
+      fswV = false;
+      fsV = divSlope(vb, va);
+    }
+  }
+
+  /** The m - 1 points after the first in modes 2, 3 and 5 (SPEC.md sections 8.3, 9.3 and 9.4). */
+  private void split(int mode, double[] flat, int m, boolean closed) {
+    int n = m - 1;
+    int la = (int) lat;
+    int ln = (int) lng;
+    final int lat0 = la;
+    final int lng0 = ln;
+    boolean closingK2 = mode == 3 && closed && m >= 4;
+    // slope state
+    boolean sw = true;
+    int s = 0;
+    int g = 0;
+    int pM = 0;
+    // ortho state
+    int c2s = 0;
+    if (mode == 3) {
+      fc2 = cos2Spec(lat0, prec);
+      c2s = fc2 >> 4;
+    }
+    long maxL1 = 0;
+    boolean nextV = true;
+    int da1 = 0;
+    int db1 = 0;
+    for (int i = 0; i < n; i += BLOCK) {
+      int cnt = Math.min(BLOCK, n - i);
+      int bk1 = k1;
+      int bk2 = k2;
+      if (!(closingK2 && i == n - 1)) {
+        bk1 = param(k1, 5, KMAX_NARROW, 0);
+        k1 = bk1;
+      }
+      if (!(i == 0 && n == 1)) {
+        bk2 = param(k2, 5, KMAX_NARROW, -1);
+        k2 = Math.max(bk2, 0);
+      }
+      for (int j = 0; j < cnt; j++) {
+        int idx = i + j;
+        int da;
+        int db;
+        if (idx == 0) {
+          pair(bk1, bk1, 32);
+          da = unzig32(pz1);
+          db = unzig32(pz2);
+          if (mode == 3) {
+            da1 = da;
+            db1 = db;
+            setFrame(da, db);
+            maxL1 = abs32(da) + abs32(db);
+            nextV = true;
+          } else {
+            sw = abs32(db) >= abs32(da);
+            int dM = sw ? db : da;
+            int dm = sw ? da : db;
+            s = 0;
+            pM = dM;
+            g = 0;
+            if (dM != 0) {
+              s = divSlope(dm, dM);
+              g = dM >> 31;
+            }
+          }
+        } else if (closingK2 && idx == n - 1) {
+          int ea = 0;
+          int eb = 0;
+          if (bk2 >= 0) {
+            pair(bk2, bk2, 32);
+            ea = unzig32(pz1);
+            eb = unzig32(pz2);
+          }
+          int pda = 0;
+          int pdb = 0;
+          if (m == 4) {
+            pda = -da1;
+            pdb = -db1;
+          } else {
+            boolean fsw = nextV ? fswV : fswU;
+            int fs = nextV ? fsV : fsU;
+            long pA = fsw ? fs >> 4 : 256;
+            long pB = fsw ? 256 : fs >> 4;
+            long wB = (c2s * pB + 128) >> 8;
+            long denom = pA * pA + wB * pB;
+            if (denom > 0) {
+              long num = (long) (lat0 - la) * pA + (long) (lng0 - ln) * wB;
+              pda = (int) (num * pA / denom);
+              pdb = (int) (num * pB / denom);
+            }
+          }
+          da = pda + ea;
+          db = pdb + eb;
+        } else {
+          long z1;
+          long z2 = 0;
+          if (bk2 < 0) {
+            z1 = single(bk1, 32);
+          } else {
+            pair(bk1, bk2, 32);
+            z1 = pz1;
+            z2 = pz2;
+          }
+          int ev = unzig32(z2);
+          if (mode == 3) {
+            boolean fsw = nextV ? fswV : fswU;
+            int fs = nextV ? fsV : fsU;
+            boolean osw = nextV ? fswU : fswV;
+            int os = nextV ? fsU : fsV;
+            int dM = unzig32(z1);
+            int dm = ((dM * fs + 2048) >> 12) + ev;
+            da = fsw ? dm : dM;
+            db = fsw ? dM : dm;
+            int oM = osw ? db : da;
+            int om = osw ? da : db;
+            int oerr = om - ((oM * os + 2048) >> 12);
+            boolean stayed = abs32(ev) <= abs32(oerr);
+            boolean wasU = nextV ? !stayed : stayed;
+            nextV = wasU;
+            long ada = abs32(da);
+            long adb = abs32(db);
+            if (ada < 262144 && adb < 262144 && ada + adb > maxL1) {
+              maxL1 = ada + adb;
+              if (wasU) setFrame(da, db);
+              else setFrame(db, -div32(da << 12, fc2));
+            }
+          } else {
+            int dM;
+            if (mode == 5) {
+              dM = pM + unzig32(z1);
+            } else {
+              int u = (int) z1;
+              int uf = (u & 7) == 7 ? ~(u >>> 3) : u - (u >>> 3);
+              dM = (uf ^ g) - g;
+            }
+            int dm = ((dM * s + 2048) >> 12) + ev;
+            da = sw ? dm : dM;
+            db = sw ? dM : dm;
+            pM = dM;
+            if (abs32(dm) > abs32(dM)) {
+              sw = !sw;
+              s = divSlope(dM, dm);
+              pM = dm;
+            } else if (ev != 0 && dM != 0) {
+              int ds = divSlope(ev, dM);
+              if (abs32(dM) < 4) ds >>= 1;
+              s += ds;
+            }
+            if (pM != 0) g = pM >> 31;
+          }
+        }
+        la += da;
+        ln += db;
+        int at = (idx + 1) * stride;
+        flat[at + latIdx] = la / f;
+        flat[at + lngIdx] = ln / f;
+      }
+      if (nx > 0) extras(flat, i + 1, cnt);
+    }
+    lat = la;
+    lng = ln;
+  }
+
+  // ------------------------------------------------------------------ structure
+
+  private Coords geoPath(int mode, int kind) {
+    double[] flat = path(mode, kind);
+    return flat == null ? Coords.empty(stride) : new Coords(flat, stride);
+  }
+
+  private Polygon polygon(int mode) {
+    int n = 1;
+    if (bit() == 0) {
+      n = bounded();
+      if (n == 1) throw err(Code.NON_CANONICAL);
+    }
+    Coords[] rings = new Coords[n];
+    for (int i = 0; i < n; i++) rings[i] = geoPath(mode, KIND_RING);
+    return new Polygon(Geometry.<Coords>wrap(rings));
+  }
+
+  private Geometry body(int t, int depth) {
+    if (t == 0) {
+      if (bit() == 0) return Point.empty();
+      position();
+      double[] p = new double[stride];
+      putPoint(p, 0);
+      return new Point(p);
+    }
+    if (t == 6) {
+      if (depth >= MAX_DEPTH) throw err(Code.TOO_DEEP);
+      int n = bounded();
+      Geometry[] members = new Geometry[n];
+      for (int i = 0; i < n; i++) {
+        int mt = (int) read(3);
+        if (mt == 7) throw err(Code.UNSUPPORTED_VERSION);
+        members[i] = body(mt, depth + 1);
+      }
+      return new GeometryCollection(Geometry.<Geometry>wrap(members));
+    }
+    int mode = mode();
+    if (wide && (mode == 2 || mode == 3 || mode == 5)) throw err(Code.BAD_MODE);
+    switch (t) {
+      case 1:
+        return new LineString(geoPath(mode, KIND_LINE));
+      case 2:
+        return polygon(mode);
+      case 3:
+        return new MultiPoint(geoPath(mode, KIND_POINTS));
+      case 4: {
+        int n = bounded();
+        Coords[] lines = new Coords[n];
+        for (int i = 0; i < n; i++) lines[i] = geoPath(mode, KIND_LINE);
+        return new MultiLineString(Geometry.<Coords>wrap(lines));
+      }
+      default: {
+        int n = bounded();
+        Polygon[] polys = new Polygon[n];
+        for (int i = 0; i < n; i++) polys[i] = polygon(mode);
+        return new MultiPolygon(Geometry.<Polygon>wrap(polys));
+      }
+    }
+  }
+
+  /**
+   * Decodes a string into a geometry, with positions in GeoJSON order:
+   * longitude, latitude, then Z and M when the string has them. Each number
+   * is the integer in the string divided by 10^precision, one correctly
+   * rounded division, so the doubles are exactly what every other
+   * implementation returns.
+   *
+   * @param s the string
+   * @return the geometry
+   * @throws GeotiniException with the code of the first rule the string breaks
+   * @throws NullPointerException if s is null
+   */
+  public Geometry decode(String s) {
+    int t = header(s, false);
+    stride = 2 + nx;
+    latIdx = 1;
+    lngIdx = 0;
+    Geometry g = body(t, 0);
+    finish();
+    return g;
+  }
+
+  /** Decodes a LineString string, latitude first, and returns its flat values. */
+  private double[] line(String s) {
+    header(s, true);
+    stride = 2 + nx;
+    latIdx = 0;
+    lngIdx = 1;
+    int mode = mode();
+    if (wide && (mode == 2 || mode == 3 || mode == 5)) throw err(Code.BAD_MODE);
+    double[] flat = path(mode, KIND_LINE);
+    finish();
+    return flat == null ? new double[0] : flat;
+  }
+
+  /**
+   * Decodes a LineString string into points in polyline order: latitude,
+   * longitude, then Z and M when the string has them. Any other geometry type
+   * is refused with {@code WRONG_TYPE}.
+   *
+   * @param s the string
+   * @return one array per point
+   * @throws GeotiniException with the code of the first rule the string breaks
+   */
+  public double[][] decodeLine(String s) {
+    double[] flat = line(s);
+    int st = stride;
+    int n = flat.length / st;
+    double[][] out = new double[n][];
+    for (int i = 0; i < n; i++) {
+      double[] p = new double[st];
+      System.arraycopy(flat, i * st, p, 0, st);
+      out[i] = p;
+    }
+    return out;
+  }
+
+  /**
+   * {@link #decodeLine(String)} into one flat array, without an array per
+   * point.
+   *
+   * @param s the string
+   * @return the values, latitude first, and their dimension
+   * @throws GeotiniException with the code of the first rule the string breaks
+   */
+  public FlatLine decodeLineFlat(String s) {
+    double[] flat = line(s);
+    return new FlatLine(flat, stride);
+  }
+
+  /** Shrinks the internal buffer if a long string made it large. */
+  void trim() {
+    if (words.length > 1 << 16) words = new long[32];
+  }
+}
