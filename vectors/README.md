@@ -6,9 +6,9 @@ These files are the contract for every geotini implementation, in any language. 
 |---|--:|---|
 | `encode.json` | 1,780 | an input and options, and the exact string the encoder must write |
 | `decode.json` | 1,710 | a string, and the exact geometry or line the decoder must return |
-| `invalid.json` | 1,721 | a string, and the error code the decoder must refuse it with |
+| `invalid.json` | 1,775 | a string, and the error code the decoder must refuse it with |
 
-They cover every geometry type and every empty, precisions 0 to 15, Z and M at every extra precision (through `encodeLine` too), the checksum on and off, all three `favor` settings, wide strings (precision 8 and up, integers past 32 bits, first points off the globe), all six predictor modes at block boundaries, ortho at precision 0 with first latitudes past 754,974,720, collections nested 32 deep, and the decompression bombs from SPEC.md section 15.
+They cover every geometry type and every empty, precisions 0 to 15, Z and M at every extra precision (through `encodeLine` too), the checksum on and off, all three `favor` settings, wide strings (precision 8 and up, integers past 32 bits, first points off the globe), all six predictor modes at block boundaries, ortho at precision 0 with first latitudes past 754,974,720, collections nested 32 deep, the decompression bombs from SPEC.md section 15, and Rice-T6 classes too large inside a string that ends soon after (the code is `OUT_OF_RANGE`, not `TRUNCATED`).
 
 ## What's normative
 

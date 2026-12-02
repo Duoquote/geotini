@@ -355,6 +355,35 @@ for (const s of [
     for (let cut = from; cut <= full.length; cut++) addInvalid(full.slice(0, cut), cut === full.length ? why + ', outside 2^50' : why + ', outside 2^50 and cut');
   }
 }
+// A Rice-T6 class is too large at its (maxBits + 4 - k)th zero (SPEC.md
+// section 8.4). In each of these that zero is inside the string and the
+// string ends soon after, so the code is OUT_OF_RANGE; the default codec
+// found the refusal past the end and said TRUNCATED. The first was found
+// by a Java port, IX2q8J... by hand, the others by a differential fuzz of
+// the two codecs.
+for (const [why, list] of [
+  ['the run of zeros was read 24 bits at a time, checking for the end of the string first (wide strings, Z and M)', [
+    '45APvluqyCgfhZIwnOU__qgB0AAAAEAAGLKnYeLqHQAAAAAA', '4rAcAAAJwAAA', '6ZAUu743epAAAAEAAAAA', '5CQo-9AAAAAQAAAAA', '7EYyFNIO_kAAAAABAAAAAA',
+  ]],
+  ["x's class too large, then a run of 36 zeros for y's class that reaches the end", [
+    'I5ihcAAAAAgAAAAB', '4mAG7ZTwAAACAAAB', 'KU9oMS0uRMAIAAAC', 'LKLRfCF_y7wAAAAB', 'Q6aqFZ7zHAhAAAAAB', 'gIznKje1ZIIAwAAAC', 'OUPKfSGkp3wgAAAAI',
+  ]],
+  ["y's class too large, then x's quotient too large once the bit after the end is read", [
+    'IX2q8JAAAAAGGAAAAAAAAACABAAAAAAAA_', 'IdDPdLieA2gAAAAEAAAAANH____', 'Q634QOKQHZgAAAAEAAAAAK_____', 'j9JNwJC6YvSABEAACAAAjl6y5X__', 'sdyhzB5jaT3RAIAAAIAAABnrLW___',
+  ]],
+  ["y's class too large after x's quotient of 2^31 or more, with k1 = 0", [
+    'LMOvttYGgzggCgAGlMvAAAAAAQAAAAAX', 'Lw6iZD5iZY2AQBAAAAgACWe3UAAAAAAIAAAAEpK',
+  ]],
+]) for (const s of list) addInvalid(s, 'class too large inside the string, not TRUNCATED: ' + why);
+// The same kind of string from two audits of the spec, with the default
+// codec and reimpl/decode.py. reimpl capped the class limit at 5 zeros, so
+// with maxBits 53 and k 52 it read one zero too many (4xAKDgUAaA), and it
+// checked a wide block point's range after the whole block, not right after
+// its pair (5jA6VP-kAAAAAAAAMgEAMkAAAA): both were TRUNCATED there.
+for (const s of ['4rAKAABAAAAAAAAAA', 'IUAAAAAAAAgAAAAC', 'XWzg-YwAAAAKEAAAABA', '4rAKAAANCA', '4xAKDgUAaA', 'IUAAAAAAAAAMAAQ', 'KWAAAAAAAABAMYAAAAAIAE']) {
+  addInvalid(s, 'class too large inside the string, not TRUNCATED: from a spec audit');
+}
+addInvalid('5jA6VP-kAAAAAAAAMgEAMkAAAA', 'wide block point outside 2^50, refused right after its pair, before the rest of the block is read');
 
 // ---------------------------------------------------------------- write
 
