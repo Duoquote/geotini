@@ -26,19 +26,20 @@ __all__ = ['encode', 'decode', 'encode_line', 'decode_line', 'GeotiniError', 'im
 # provide comes from _pure. Setting GEOTINI_PURE=1 skips it and uses pure
 # Python only, which is how the tests check both.
 #
-# No `_native = None` before the import: `from . import _native` takes an
-# existing package attribute of that name instead of importing the module.
+# The module is bound as _compiled, never as a package attribute `_native`
+# set to None: `from . import _native` (or `from geotini import _native`
+# elsewhere) takes an existing attribute of that name instead of importing
+# the submodule.
+_compiled = None
 if os.environ.get('GEOTINI_PURE', '') in ('', '0'):
     try:
-        from . import _native
+        from . import _native as _compiled
     except ImportError:
-        _native = None
-else:
-    _native = None
+        pass
 
 
 def _pick(name):
-    return getattr(_native, name, None) or getattr(_pure, name)
+    return getattr(_compiled, name, None) or getattr(_pure, name)
 
 
 encode = _pick('encode')
@@ -47,4 +48,4 @@ encode_line = _pick('encode_line')
 decode_line = _pick('decode_line')
 
 #: 'native' when any function comes from geotini._native, else 'pure'.
-implementation = 'native' if _native is not None else 'pure'
+implementation = 'native' if _compiled is not None else 'pure'

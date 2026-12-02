@@ -53,8 +53,9 @@ pub(crate) fn with_decoder<R>(f: impl FnOnce(&mut Decoder) -> R) -> R {
 
 /// Work this size or larger runs with the GIL released (detached from the
 /// interpreter, on the free-threaded build). Detaching and attaching again
-/// costs about 0.1 µs, as much as decoding a short line, so small calls keep
-/// it. The unit is characters for decoding and positions for encoding.
+/// cost 50 to 130 ns per call when measured, 5 to 15% of encoding or
+/// decoding a 5-point polygon, so small calls keep the GIL. The unit is
+/// characters for decoding and positions for encoding.
 pub(crate) const DETACH_CHARS: usize = 2048;
 pub(crate) const DETACH_POSITIONS: usize = 512;
 
