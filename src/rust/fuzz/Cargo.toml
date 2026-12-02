@@ -1,0 +1,37 @@
+[package]
+name = "geotini-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+geotini = { path = ".." }
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "encode"
+path = "fuzz_targets/encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ragged"
+path = "fuzz_targets/ragged.rs"
+test = false
+doc = false
+bench = false
+
+# Keep the fuzz crate out of the parent's workspace.
+[workspace]

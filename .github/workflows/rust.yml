@@ -1,0 +1,94 @@
+# CI for the Rust crate in src/rust (geotini on crates.io). It runs when the
+# crate, the shared vectors or the spec change; other languages have their
+# own workflows.
+name: rust
+
+on:
+  push:
+    paths: ['src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/rust.yml']
+  pull_request:
+    paths: ['src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/rust.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: src/rust
+
+env:
+  CARGO_TERM_COLOR: always
+  # Resolve dependencies to versions that support the crate's rust-version,
+  # so the MSRV jobs build with the same lockfile logic as everyone else.
+  CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.rust }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        rust: [stable, '1.81']
+        include:
+          - rust: stable
+            features: --all-features
+          # geojson 1.0 uses edition 2024 (Rust 1.85), so the MSRV jobs
+          # leave that one feature out.
+          - rust: '1.81'
+            features: --features serde,geo-types
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Lockfile for the MSRV
+        run: cargo +stable generate-lockfile
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: clippy, rustfmt
+      - run: cargo +${{ matrix.rust }} fmt --check
+      - run: cargo +${{ matrix.rust }} clippy --all-targets ${{ matrix.features }} -- -D warnings
+      - run: cargo +${{ matrix.rust }} test --release ${{ matrix.features }}
+      - name: Docs build without warnings
+        if: matrix.rust == 'stable'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --all-features
+
+  # The encoders must write the same strings as the JavaScript package, and
+  # the decoder agree with the JavaScript reference decoder, on random input
+  # as well as on the vectors. No npm install: the package has no
+  # dependencies.
+  javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Same strings and codes as src/js on 100,000 random cases
+        env:
+          GEOTINI_JS_CASES: '100000'
+        run: cargo test --release --test js_identity -- --ignored --nocapture
+
+  # A few minutes of each fuzz target, to catch a panic early.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Seed the decode corpus with the vectors
+        run: node fuzz/seed.mjs
+      - name: decode
+        run: cargo +nightly fuzz run decode -- -max_total_time=120 -max_len=4096
+      - name: encode
+        run: cargo +nightly fuzz run encode -- -max_total_time=120
+      - name: ragged
+        run: cargo +nightly fuzz run ragged -- -max_total_time=60
