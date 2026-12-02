@@ -10,7 +10,7 @@
 //! `memoryview.tobytes()`, because the stable ABI before Python 3.11 has no
 //! direct buffer access; the copy is a memcpy, small next to the encoder.
 
-use geotini::{BatchError, Dim, Error, Geometry, GeometryType, RaggedArray, RaggedRef};
+use geotini::{BatchError, Dim, Error, GeometryType, RaggedArray, RaggedRef};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyList, PyMemoryView, PyString, PyTuple};
@@ -302,64 +302,14 @@ fn decode_all(
     let mut out = RaggedArray::new(ty, dim)
         .map_err(|error| DecodeFail::Batch(BatchError { index: 0, error }))?;
     with_decoder(|dec| {
+        // An empty geometry's header says 2D whatever its column, and
+        // decode_ragged_push takes it into an array of any dimension.
         for (index, s) in strings.iter().enumerate() {
-            match dec.decode_ragged_push(s, &mut out) {
-                Ok(()) => {}
-                Err(Error::DimensionMismatch)
-                    if dec
-                        .decode(s)
-                        .is_ok_and(|g| g.dim().is_none() && push_empty(&mut out, &g)) => {}
-                Err(error) => return Err(DecodeFail::Batch(BatchError { index, error })),
-            }
+            dec.decode_ragged_push(s, &mut out)
+                .map_err(|error| DecodeFail::Batch(BatchError { index, error }))?;
         }
         Ok(out)
     })
-}
-
-/// Appends an empty geometry (no positions) to `out`, whatever its
-/// dimension. `Decoder::decode_ragged_push` refuses one when the array has
-/// Z or M, because an empty geometry's header says 2D; but a Z column with
-/// an empty geometry in it is ordinary, and `encode_ragged` writes exactly
-/// such strings. False if `g` doesn't fit the array's type.
-fn push_empty(out: &mut RaggedArray, g: &Geometry) -> bool {
-    use GeometryType as T;
-    let dims = out.dim.size();
-    let at = (out.coords.len() / dims) as i64;
-    let ty = out.geometry_type;
-    let RaggedArray {
-        coords, offsets, ..
-    } = out;
-    let close = |o: &mut Vec<Vec<i64>>, level: usize| {
-        let v = o[level - 1].len() as i64 - 1;
-        o[level].push(v);
-    };
-    let parts = |o: &mut Vec<Vec<i64>>, n: usize| {
-        for _ in 0..n {
-            o[0].push(at);
-        }
-        close(o, 1);
-    };
-    match (ty, g) {
-        (T::Point, Geometry::Point(None)) => coords.extend(std::iter::repeat_n(f64::NAN, dims)),
-        (T::MultiPoint, Geometry::Point(None) | Geometry::MultiPoint(_))
-        | (T::LineString, Geometry::LineString(_)) => offsets[0].push(at),
-        (T::MultiLineString, Geometry::LineString(_)) => parts(offsets, 1),
-        (T::MultiLineString, Geometry::MultiLineString(v)) | (T::Polygon, Geometry::Polygon(v)) => {
-            parts(offsets, v.len())
-        }
-        (T::MultiPolygon, Geometry::Polygon(v)) => {
-            parts(offsets, v.len());
-            close(offsets, 2);
-        }
-        (T::MultiPolygon, Geometry::MultiPolygon(v)) => {
-            for p in v {
-                parts(offsets, p.len());
-            }
-            close(offsets, 2);
-        }
-        _ => return false,
-    }
-    true
 }
 
 /// A one-dimensional memoryview of `values` with format `code`, over a new
