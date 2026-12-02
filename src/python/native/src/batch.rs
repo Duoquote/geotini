@@ -261,7 +261,7 @@ enum DecodeFail {
 /// dimension among them: an empty geometry has a 2D header whatever its
 /// column, so a smaller one is only checked when it's decoded.
 fn infer(
-    strings: &[String],
+    strings: &[&str],
     want_type: Option<GeometryType>,
     want_dim: Option<Dim>,
 ) -> Result<(GeometryType, Dim), DecodeFail> {
@@ -294,7 +294,7 @@ fn infer(
 }
 
 fn decode_all(
-    strings: &[String],
+    strings: &[&str],
     ty: Option<GeometryType>,
     dim: Option<Dim>,
 ) -> Result<RaggedArray, DecodeFail> {
@@ -418,10 +418,11 @@ pub(crate) fn decode_ragged<'py>(
 ) -> PyResult<Decoded<'py>> {
     let ty = geometry_type.map(parse_type).transpose()?;
     let d = dim.map(dim_of).transpose()?;
-    let mut texts = Vec::new();
+    let mut held = Vec::new();
     for s in strings.try_iter()? {
-        texts.push(text_of(&s?)?.into_owned());
+        held.push(text_of(&s?)?);
     }
+    let texts: Vec<&str> = held.iter().map(|t| t.as_str()).collect();
     let out = py
         .detach(|| decode_all(&texts, ty, d))
         .map_err(|e| match e {

@@ -185,17 +185,48 @@ fn get<'py>(node: &Bound<'py, PyAny>, key: &Bound<'py, PyString>) -> PyResult<Bo
     node.call_method1(intern!(node.py(), "get"), (key,))
 }
 
-fn type_index(name: &str) -> Option<u8> {
-    Some(match name {
-        "Point" => 0,
-        "LineString" => 1,
-        "Polygon" => 2,
-        "MultiPoint" => 3,
-        "MultiLineString" => 4,
-        "MultiPolygon" => 5,
-        "GeometryCollection" => 6,
-        _ => return None,
-    })
+const TYPE_NAMES: [&str; 7] = [
+    "Point",
+    "LineString",
+    "Polygon",
+    "MultiPoint",
+    "MultiLineString",
+    "MultiPolygon",
+    "GeometryCollection",
+];
+
+/// `TYPE_INDEX.get(t)` for a str `t`. Names written in Python source are
+/// interned, so the identity check against the interned names usually
+/// answers. Otherwise (a dict from `json.loads`, say) the names of the same
+/// length are compared as str objects: getting a str's text as UTF-8 costs
+/// an allocation under the stable ABI for 3.9, about 60 ns a call.
+fn type_index(t: &Bound<'_, PyAny>) -> Option<u8> {
+    let py = t.py();
+    let interned = [
+        intern!(py, "Point"),
+        intern!(py, "LineString"),
+        intern!(py, "Polygon"),
+        intern!(py, "MultiPoint"),
+        intern!(py, "MultiLineString"),
+        intern!(py, "MultiPolygon"),
+        intern!(py, "GeometryCollection"),
+    ];
+    if let Some(i) = interned.iter().position(|s| t.is(*s)) {
+        return Some(i as u8);
+    }
+    let n = t.cast::<PyString>().ok()?.len().ok()?;
+    (0..7)
+        .find(|&i| TYPE_NAMES[i].len() == n && t.eq(interned[i]).unwrap_or(false))
+        .map(|i| i as u8)
+}
+
+/// `t == 'Feature'`, with the same shortcut.
+fn is_feature(t: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let feature = intern!(t.py(), "Feature");
+    if t.is(feature) {
+        return Ok(true);
+    }
+    t.eq(feature)
 }
 
 struct Conv<'py> {
@@ -392,10 +423,7 @@ impl<'py> Conv<'py> {
                 Err(e) => return Err(e.into()),
             }
         };
-        let ty = t
-            .as_ref()
-            .and_then(|t| t.cast::<PyString>().ok())
-            .and_then(|s| s.to_cow().ok().and_then(|s| type_index(&s)));
+        let ty = t.as_ref().and_then(type_index);
         let Some(ty) = ty else {
             return Err(Fail::Type(format!("Invalid geometry: {}", repr(&g))));
         };
@@ -481,7 +509,7 @@ pub(crate) fn geometry<'py>(
     if !g.is_exact_instance_of::<PyDict>() {
         g = geometry_of(g)?;
     }
-    if is_mapping(&g)? && get(&g, intern!(py, "type"))?.eq("Feature")? {
+    if is_mapping(&g)? && is_feature(&get(&g, intern!(py, "type"))?)? {
         g = geometry_of(get(&g, intern!(py, "geometry"))?)?;
     }
     let mut cv = Conv::new(py, o);

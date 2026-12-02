@@ -15,11 +15,11 @@
 // and all.
 #![allow(clippy::too_many_arguments)]
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 
 use geotini::{Decoder, Encoder, Error, Favor, Options};
 use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyInt, PyString, PyType};
@@ -140,7 +140,11 @@ pub(crate) fn encode_error(e: Error) -> PyErr {
 /// non-ASCII characters (or lone surrogates) is refused with the code and at
 /// the position the pure decoder gives: both see a character outside the
 /// alphabet at the same index.
-pub(crate) fn text_of<'a>(s: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, str>> {
+///
+/// The bytes object is kept and borrowed rather than copied into a String:
+/// under the stable ABI for 3.9 there's no way to borrow a str's text, and
+/// `PyString::to_cow` makes two copies.
+pub(crate) fn text_of<'py>(s: &Bound<'py, PyAny>) -> PyResult<Text<'py>> {
     let Ok(st) = s.cast::<PyString>() else {
         let name = s
             .get_type()
@@ -149,16 +153,27 @@ pub(crate) fn text_of<'a>(s: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, str>> {
             .unwrap_or_default();
         return Err(PyTypeError::new_err(format!("Expected a str, got {name}")));
     };
-    if let Ok(c) = st.to_cow() {
-        if c.is_ascii() {
-            return Ok(c);
-        }
+    let py = s.py();
+    // SAFETY: PyUnicode_AsASCIIString returns a new reference, or null with
+    // an exception set (UnicodeEncodeError for any other character), which
+    // from_owned_ptr_or_err takes.
+    let ascii =
+        unsafe { Bound::from_owned_ptr_or_err(py, ffi::PyUnicode_AsASCIIString(st.as_ptr())) };
+    let b = match ascii {
+        Ok(b) => b,
+        Err(_) => st.call_method1("encode", ("ascii", "replace"))?,
+    };
+    Ok(Text(b.cast_into::<PyBytes>()?))
+}
+
+/// ASCII text held in a bytes object.
+pub(crate) struct Text<'py>(Bound<'py, PyBytes>);
+
+impl Text<'_> {
+    pub(crate) fn as_str(&self) -> &str {
+        // Only ASCII gets here, so this never falls back.
+        std::str::from_utf8(self.0.as_bytes()).unwrap_or("")
     }
-    let b = st.call_method1("encode", ("ascii", "replace"))?;
-    let b = b.cast::<PyBytes>()?;
-    Ok(Cow::Owned(
-        String::from_utf8_lossy(b.as_bytes()).into_owned(),
-    ))
 }
 
 #[pyfunction]
@@ -236,8 +251,9 @@ fn encode_line(
 /// Decode a geotini string to a GeoJSON geometry dict. Raises GeotiniError.
 /// Same as geotini._pure.decode.
 fn decode<'py>(py: Python<'py>, s: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let text = text_of(s)?;
-    let run = || with_decoder(|d| d.decode(&text));
+    let held = text_of(s)?;
+    let text = held.as_str();
+    let run = || with_decoder(|d| d.decode(text));
     let r = if text.len() >= DETACH_CHARS {
         py.detach(run)
     } else {
@@ -253,11 +269,12 @@ fn decode<'py>(py: Python<'py>, s: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Py
 /// Decode a geotini LineString to [[lat, lng], ...]. Raises GeotiniError,
 /// with code WRONG_TYPE for any other type. Same as geotini._pure.decode_line.
 fn decode_line<'py>(py: Python<'py>, s: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let text = text_of(s)?;
+    let held = text_of(s)?;
+    let text = held.as_str();
     let run = || {
         with_decoder(|d| {
             let mut flat = Vec::new();
-            d.decode_line_into(&text, &mut flat)
+            d.decode_line_into(text, &mut flat)
                 .map(|(_, dim)| (flat, dim))
         })
     };
