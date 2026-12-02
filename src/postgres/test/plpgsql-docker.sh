@@ -17,9 +17,9 @@ status=0
 for image in $images; do
   name=geotini-plpgsql-test-$$
   docker run -d --rm --name "$name" -e POSTGRES_HOST_AUTH_METHOD=trust -v "$repo:/repo:ro" "$image" >/dev/null
-  until docker exec "$name" pg_isready -U postgres -q 2>/dev/null; do sleep 1; done
-  # the entrypoint restarts the server once after initdb
-  sleep 2
+  # The entrypoint runs a temporary server for its init scripts (PostGIS
+  # images create the extension there), then restarts; wait for the real one.
+  until docker logs "$name" 2>&1 | grep -q 'init process complete'; do sleep 1; done
   until docker exec "$name" pg_isready -U postgres -q 2>/dev/null; do sleep 1; done
   echo "== $image"
   if docker exec -e PGUSER=postgres "$name" sh -c '

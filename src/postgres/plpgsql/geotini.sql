@@ -1,6 +1,9 @@
 -- geotini for PostgreSQL, in plain PL/pgSQL: no extension, no C, nothing to
 -- install on the server. Runs on PostgreSQL 12 and later, including managed
--- services that don't allow custom extensions.
+-- services that don't allow custom extensions. 12 is the floor because the
+-- GeoJSON reader uses jsonpath, and because 12 is the first version whose
+-- float8 output is the shortest exact decimal, which geotini_decode relies
+-- on for exact numbers.
 --
 --   psql -f geotini.sql        or paste the whole file into an SQL console
 --
@@ -31,6 +34,19 @@
 --   typed arrays they mirror.
 
 BEGIN;
+
+-- Not over the native extension: the two use the same schema and names.
+DO $guard$
+BEGIN
+  IF current_setting('server_version_num')::integer < 120000 THEN
+    RAISE EXCEPTION 'geotini needs PostgreSQL 12 or later';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_depend WHERE deptype = 'e' AND classid = 'pg_proc'::regclass
+             AND objid = to_regprocedure('geotini.geotini_version()')) THEN
+    RAISE EXCEPTION 'the geotini extension is installed in this database; DROP EXTENSION geotini first to use the PL/pgSQL version';
+  END IF;
+END
+$guard$;
 
 CREATE SCHEMA IF NOT EXISTS geotini;
 COMMENT ON SCHEMA geotini IS 'geotini: compact base64url text for GeoJSON geometries (PL/pgSQL)';
