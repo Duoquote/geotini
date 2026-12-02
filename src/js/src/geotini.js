@@ -15,6 +15,12 @@ const P2 = /* @__PURE__ */ Float64Array.from({ length: 64 }, (_, i) => 2 ** i);
 const KI = [0, 0, 0, 0, 0, 3, 6, 9, 13, 16, 19, 23, 26, 29, 33, 36];
 const COS2 = [4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048, 1658, 1270, 913, 601, 345, 156, 39, 16];
 const KMAX = 24, KWIDE = 52, BLOCK = 16, MAX_DEPTH = 32, MAXN = 134217719, LIMIT = 2 ** 50, H = 0.49999999999999994, KEEP = 1 << 20;
+// The parameter a 5-bit long-form code stands for: 25 and 26 are -1 and -2,
+// and 99 is outside every range, so the range check after it refuses 27 to
+// 31. A table and not a branch on purpose: the decode loops seldom read a
+// long form, but with the branch written out in them routes decoded 3 to 4%
+// slower on Node and Deno. The loops came out compiled differently.
+const LK = /* @__PURE__ */ Int8Array.from({ length: 32 }, (_, i) => (i <= KMAX ? i : i <= KMAX + 2 ? KMAX - i : 99));
 // The longest string this decoder takes: bit positions are 32-bit integers.
 // A longer one is refused with LIMIT_EXCEEDED (SPEC.md section 14).
 const MAX_LEN = 2 ** 28;
@@ -174,9 +180,16 @@ const CUT = /* @__PURE__ */ (() => {
 // ---------------------------------------------------------------- shared decode helpers
 
 let DD = DV, SP = 0, SEND = 0, SLAT = 0, SLNG = 0, SK1 = 0, SK2 = 0, WIDE = 0, OPEN = 0, STARTED = 0, PREC = 5, NX = 0;
-// STEPS counts the block-coded points so far. BIG says a wide string needed
-// to be wide, OPENED that a ring was open, CHECK which check the string has.
-let STEPS = 0, BIG = 0, OPENED = 0, CHECK = 0;
+// What the canonical-form checks need. It's kept off the ordinary path on
+// purpose: counting steps per path and resetting four more variables per
+// string made small geometries decode 2 to 5% slower on all three runtimes.
+// OPTS is the six option bits of an extended header, 0 for a short one, so
+// the end checks cost one test when there's nothing to check. STEPS, the
+// block-coded points so far, BIG, that a wide string needed to be wide, and
+// OPENED, that a ring was open, are only kept for strings with options.
+// LOW counts paths without a step and polygons without a ring, and is never
+// reset: a geometry is without a step when LOW grew by all it holds.
+let STEPS = 0, BIG = 0, OPENED = 0, OPTS = 0, LOW = 0;
 const XF = [1, 1], XP = [0, 0], XV = [0, 0], XK = [0, 0];
 let RA = 0, RB = 0, RK1 = 0, RK2 = 0;
 
@@ -287,7 +300,7 @@ function bodyCoord(d, p, end, out, o, m, lin, geo, a, b, f, k) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k = (k + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); k = x; }
+    else { x = LK[(w << 8) >>> 27]; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
     if (k < -2 || k > KMAX) throw err(R, p, end);
 
     if (k === -2) {
@@ -374,7 +387,7 @@ function bodyEma(d, p, end, out, o, m, geo, a, b, f, k) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k = (k + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); k = x; }
+    else { x = LK[(w << 8) >>> 27]; n = x - k; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k = x; p += 13; }
     if (k < -2 || k > KMAX) throw err(R, p, end);
 
     if (k < 0) {
@@ -471,14 +484,14 @@ function bodySlope(d, p, end, out, o, m, lin, geo, a, b, f, k1, k2) {
     const stop = o + BLOCK < m ? o + BLOCK : m;
     w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
     if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-    else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); k1 = x; }
+    else { x = LK[(w << 8) >>> 27]; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
     if (k1 >>> 0 > KMAX) throw err(R, p, end);
 
     let bk2 = k2;
     if (!(o === 1 && m === 2)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); bk2 = x; }
+      else { x = LK[(w << 8) >>> 27]; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
       if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
       k2 = bk2 < 0 ? 0 : bk2;
     }
@@ -580,12 +593,12 @@ function bodyOrtho4(d, p, end, out, geo, a, b, f, prec, k1, k2) {
   const tj = TJ, inv = INV, c2 = cos2Int(geo ? b : a, prec);
   let w = d.getInt32(p >> 3) << (p & 7), x = Math.clz32(w), y = 0, n = 0, e = 0, z1 = 0, z2 = 0;
   if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-  else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); k1 = x; }
+  else { x = LK[(w << 8) >>> 27]; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
   if (k1 >>> 0 > KMAX) throw err(R, p, end);
   w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
   let bk2 = k2;
   if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-  else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); bk2 = x; }
+  else { x = LK[(w << 8) >>> 27]; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
   if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
   k2 = bk2 < 0 ? 0 : bk2;
 
@@ -684,14 +697,14 @@ function bodyOrtho(d, p, end, out, o, m, closed, geo, a, b, f, prec, k1, k2) {
     if (!(closingK2 && o === m - 1)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; k1 = (k1 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); k1 = x; }
+      else { x = LK[(w << 8) >>> 27]; n = x - k1; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); k1 = x; p += 13; }
       if (k1 >>> 0 > KMAX) throw err(R, p, end);
     }
     let bk2 = k2;
     if (!(o === 1 && m === 2)) {
       w = d.getInt32(p >> 3) << (p & 7); x = Math.clz32(w);
       if (x < 8) { p += x + 1; bk2 = (k2 + ((x >>> 1) ^ -(x & 1))) | 0; }
-      else { x = (w << 8) >>> 27; p += 13; if (x > KMAX) { if (x > KMAX + 2) throw err(R, p, end); x = KMAX - x; } n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p, end); bk2 = x; }
+      else { x = LK[(w << 8) >>> 27]; n = x - k2; if ((n < 0 ? -2 * n - 1 : 2 * n) < 8) throw err(NC, p + 13, end); bk2 = x; p += 13; }
       if (bk2 < -1 || bk2 > KMAX) throw err(R, p, end);
       k2 = bk2 < 0 ? 0 : bk2;
     }
@@ -967,17 +980,16 @@ function slowPath(d, mode, m, closed, open, geo, f, prec) {
 // open: the path has a closed bit and it's 0. Such a path can't end on its
 // first point: closed is how that's written (SPEC.md section 6).
 function decodePath(d, mode, kind, geo, f, prec) {
-  let p = SP, closed = kind === 2 ? 0 : 1, open = 0;
+  let p = SP, closed = kind === 2 ? 0 : 1, open = 0, lat0 = 0, lng0 = 0;
   if (p > SEND) throw err(T);
   if (kind === 0 || (kind === 1 && OPEN)) { closed = (d.getInt32(p >> 3) << (p & 7)) >>> 31; SP = p + 1; open = closed ^ 1; if (kind === 1 && open) OPENED = 1; }
   const m = readCount(d);
-  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', SP); return []; }
+  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', SP); LOW++; return []; }
   const isSplit = mode === 2 || mode === 3 || mode === 5;
   if (m - 1 > (isSplit ? SEND - SP : 4 * (SEND - SP))) throw err(T);
-  STEPS += m - 1;
-  if (WIDE | NX) return slowPath(d, mode, m, closed, open, geo, f, prec);
+  if (WIDE | NX) { STEPS += m - 1; if (m === 1) LOW++; return slowPath(d, mode, m, closed, open, geo, f, prec); }
   readPositionFast(d, prec);
-  const lat0 = SLAT, lng0 = SLNG;
+  if (open) { lat0 = SLAT; lng0 = SLNG; }
   const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), first = (out[0] = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f]);
   if (m > 1) {
     const a = geo ? SLNG : SLAT, b = geo ? SLAT : SLNG;
@@ -987,7 +999,7 @@ function decodePath(d, mode, kind, geo, f, prec) {
     else { SP = bodySlope(d, SP, SEND, out, 1, m, mode === 5 ? -1 : 0, -geo, a, b, f, SK1, SK2); SK1 = RK1; SK2 = RK2; }
     if (geo) { SLNG = RA; SLAT = RB; } else { SLAT = RA; SLNG = RB; }
     if (open && SLAT === lat0 && SLNG === lng0) throw err(NC, SP);
-  }
+  } else LOW++;
   if (closed) out[m] = [first[0], first[1]];
   return out;
 }
@@ -995,7 +1007,7 @@ function decodePolygon(d, mode, f, prec) {
   const p = SP; let n = 1;
   if (p > SEND) throw err(T);
   SP = p + 1;
-  if (d.getInt32(p >> 3) << (p & 7) >= 0) { n = readCount(d); if (n * 4 > SEND - SP) throw err(T); if (n === 1) throw err(NC, SP); }
+  if (d.getInt32(p >> 3) << (p & 7) >= 0) { n = readCount(d); if (n * 4 > SEND - SP) throw err(T); if (n === 1) throw err(NC, SP); if (n === 0) LOW++; }
   const rings = Array(n < RP ? n : RP);
   for (let i = 0; i < n; i++) rings[i] = decodePath(d, mode, 1, 1, f, prec);
   return rings;
@@ -1021,20 +1033,29 @@ function decodeBody(d, type, depth, f, prec) {
     }
     return { type: 'GeometryCollection', geometries };
   }
-  const mode = readMode(d), before = STEPS;
-  let coordinates;
+  const mode = readMode(d), before = LOW;
+  let coordinates, n = 1;
   if (type === 1) coordinates = decodePath(d, mode, 0, 1, f, prec);
   else if (type === 2) coordinates = decodePolygon(d, mode, f, prec);
   else if (type === 3) coordinates = decodePath(d, mode, 2, 1, f, prec);
   else {
-    const n = readCount(d); if (n * 4 > SEND - SP) throw err(T);
+    n = readCount(d); if (n * 4 > SEND - SP) throw err(T);
     coordinates = Array(n <= RP || 32 * n <= SEND - SP ? n : RP);
     if (type === 4) for (let i = 0; i < n; i++) coordinates[i] = decodePath(d, mode, 0, 1, f, prec);
     else for (let i = 0; i < n; i++) coordinates[i] = decodePolygon(d, mode, f, prec);
   }
-  // A mode that predicted nothing must be 0 (SPEC.md section 4).
-  if (mode !== 0 && STEPS === before) throw err(NC, SP);
+  // A mode that predicted nothing must be 0 (SPEC.md section 4): the
+  // geometry holds nothing, or everything it holds is without a step.
+  if (mode !== 0 && (LOW !== before || n === 0) && LOW - before === held(type, coordinates, n)) throw err(NC, SP);
   return { type: TYPES[type], coordinates };
+}
+// How many paths a geometry holds, a polygon without a ring counting as one.
+function held(type, c, n) {
+  if (type === 2) return c.length || 1;
+  if (type !== 5) return type === 4 ? n : 1;
+  let u = 0;
+  for (let i = 0; i < c.length; i++) u += c[i].length || 1;
+  return u;
 }
 
 const T2_MAP = [0, 1, 2, 5], S2_MAP = [3, 4, 6], S3_MAP = [0, 3, 4, 5, 6];
@@ -1044,7 +1065,7 @@ function decodeHeader(str, len, line, need) {
   if (len === 0) throw err(T);
   if (len > MAX_LEN) throw err('LIMIT_EXCEEDED');
   let d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
-  const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = STEPS = BIG = OPENED = CHECK = 0;
+  const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = OPTS = 0;
   let type = 0, prec = 5, p = 4;
   if (h >= 0) { type = T2_MAP[(h >>> 29) & 3]; prec = 5 + ((h >>> 28) & 1); }
   else if ((h & 0x40000000) === 0) {
@@ -1058,14 +1079,14 @@ function decodeHeader(str, len, line, need) {
     // The extended header: all 17 bits before any is judged, and the check
     // before the rest, so a damaged header is CHECKSUM whatever it says.
     if (len < 3) throw err(T);
-    type = (h >>> 25) & 7; prec = (h >>> 21) & 15; const o = (h >>> 15) & 63; p = 17;
-    CHECK = o & 3;
-    if (CHECK === 3) throw verErr();
-    if (CHECK) {
-      const tail = CHECK === 2 ? 6 : 2;
+    type = (h >>> 25) & 7; prec = (h >>> 21) & 15; const o = (h >>> 15) & 63, check = o & 3; p = 17;
+    OPTS = o; STEPS = BIG = OPENED = 0;
+    if (check === 3) throw verErr();
+    if (check) {
+      const tail = check === 2 ? 6 : 2;
       if (len < 3 + tail) throw err(T);
       const at = (len - tail) * 6, crc = crc32c(str, len - tail);
-      if (CHECK === 2 ? bitsBig(d, at, 32) !== crc || bits32(d, at + 32, 4) : bits32(d, at, 12) !== crc >>> 20) throw err(CS);
+      if (check === 2 ? bitsBig(d, at, 32) !== crc || bits32(d, at + 32, 4) : bits32(d, at, 12) !== crc >>> 20) throw err(CS);
       len -= tail; d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
     } else if (need) throw err(CS);
     if (type === 7 || (o & 12) === 4) throw verErr();
@@ -1076,7 +1097,7 @@ function decodeHeader(str, len, line, need) {
     if (o & 8) { XF[0] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[0] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[0] = XK[0] = 0; NX = 1; p += 5; }
     if (o & 4) { XF[1] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[1] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[1] = XK[1] = 0; NX = 2; p += 5; }
   }
-  if (need && !CHECK) throw err(CS);
+  if (need && (OPTS & 3) === 0) throw err(CS);
   if (line && type !== 1) throw err('WRONG_TYPE');
   DD = d; PREC = prec; SP = p; SEND = len * 6; SK1 = KI[prec]; SK2 = 0;
   return type;
@@ -1086,7 +1107,7 @@ function decodeHeader(str, len, line, need) {
 function checkEnded(d) {
   const p = SP;
   if (p > SEND) throw err(T);
-  if ((WIDE && !BIG) || (OPEN && !OPENED) || (NX && (!STARTED || (STEPS === 0 && (XP[0] || (NX > 1 && XP[1])))))) throw err(NC);
+  if (OPTS !== 0 && ((WIDE && !BIG) || (OPEN && !OPENED) || (NX && (!STARTED || (STEPS === 0 && (XP[0] || (NX > 1 && XP[1]))))))) throw err(NC);
   if (SEND - p > 5 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
 }
 
@@ -1118,9 +1139,9 @@ export function decodeLine(str, options) {
   const h = d.getInt32(0);
   if (len < 2 || (h >>> 29) !== 1 || options !== undefined) {
     decodeHeader(str, len, 1, options != null && !!options.checksum);
-    const dd = DD, mode = readMode(dd);
+    const dd = DD, mode = readMode(dd), before = LOW;
     const line = decodePath(dd, mode, 0, 0, POW[PREC], PREC);
-    if (mode !== 0 && STEPS === 0) throw err(NC, SP);
+    if (mode !== 0 && LOW !== before) throw err(NC, SP);
     checkEnded(dd);
     return line;
   }
@@ -2539,7 +2560,7 @@ export function encodeLine(points, options) {
 // are equal exactly when their geometries are (SPEC.md section 16.5).
 export function canonical(str) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
-  const type = decodeHeader(str, str.length, 0, 0), d = DD, prec = PREC, check = CHECK, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
+  const type = decodeHeader(str, str.length, 0, 0), d = DD, prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
   const g = decodeBody(d, type, 0, POW[prec], prec);
   checkEnded(d);
   if (OUT === null) setupEncoder();

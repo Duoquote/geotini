@@ -106,7 +106,8 @@ export interface EncodeOptions {
    * it costs every predictor and every parameter exactly, and for the same
    * geometry and options it writes the same string in every implementation
    * and every release. Use it when the string is a key or gets compared.
-   * It's about 1% smaller than the default and many times slower.
+   * Its strings are about 1% smaller than the default's, and it takes 5 to
+   * 17 times as long.
    *
    * The default picks predictors from samples and parameters from estimates.
    * `'speed'` skips the costly predictors, for strings about 3% larger.

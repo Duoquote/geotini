@@ -15,25 +15,25 @@ const from = (file, names) => `export ${names} from './src/${file}.js'`;
 // CI catches real growth. Raise one on purpose, in the same commit.
 // Last raised for the format freeze. The decoders got the canonical-form
 // refusals, the long-form parameters -1 and -2, both checks and the option
-// to require one (decode from 11,131 to 11,797). The encoder got the
+// to require one (decode from 11,131 to 11,897). The encoder got the
 // canonical encoder, which costs all six modes and writes wide strings and
 // Z and M, in place of a three-mode one (encode from 13,453 to 16,086). The
 // reference codec got the same rules, inspect() and canonical().
 export const entries = [
-  { name: 'everything', code: from('geotini', '*'), budget: 28800 },
-  { name: 'import { decode }', code: from('geotini', '{ decode }'), budget: 12150 },
-  { name: 'import { decodeLine }', code: from('geotini', '{ decodeLine }'), budget: 12600 },
+  { name: 'everything', code: from('geotini', '*'), budget: 28900 },
+  { name: 'import { decode }', code: from('geotini', '{ decode }'), budget: 12250 },
+  { name: 'import { decodeLine }', code: from('geotini', '{ decodeLine }'), budget: 12650 },
   { name: 'import { encode }', code: from('geotini', '{ encode }'), budget: 16550 },
-  { name: 'import { encodeLine, decodeLine }', code: from('geotini', '{ encodeLine, decodeLine }'), budget: 27850 },
+  { name: 'import { encodeLine, decodeLine }', code: from('geotini', '{ encodeLine, decodeLine }'), budget: 27900 },
   { name: '/reference (everything)', code: from('reference', '*'), budget: 10550 },
   { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 5450 },
   // The adapters, each with the codec it imports.
-  { name: '/leaflet', code: from('leaflet', '*'), budget: 28300 },
-  { name: '/maplibre', code: from('maplibre', '*'), budget: 28250 },
-  { name: '/openlayers', code: from('openlayers', '*'), budget: 27850 },
-  { name: '/deckgl', code: from('deckgl', '*'), budget: 13100 },
-  { name: '/turf', code: from('turf', '*'), budget: 27950 },
-  { name: '/google', code: from('google', '*'), budget: 28500 },
+  { name: '/leaflet', code: from('leaflet', '*'), budget: 28400 },
+  { name: '/maplibre', code: from('maplibre', '*'), budget: 28350 },
+  { name: '/openlayers', code: from('openlayers', '*'), budget: 28000 },
+  { name: '/deckgl', code: from('deckgl', '*'), budget: 13200 },
+  { name: '/turf', code: from('turf', '*'), budget: 28050 },
+  { name: '/google', code: from('google', '*'), budget: 28600 },
 ];
 
 export async function measure(e) {
