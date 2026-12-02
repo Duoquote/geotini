@@ -51,6 +51,20 @@ pub(crate) struct Dec<'a> {
     geo: bool,
 }
 
+/// The most elements a container count reserves up front. The bounds rule
+/// lets a refused string pass a count at every level at once (32 nested
+/// collections of 1.5 million members each in a megabyte, before any member
+/// is read), so a count only sizes the first part, and the vector grows with
+/// the members that are really there.
+const RESERVE_PARTS: usize = 1 << 10;
+/// The same for the positions of a path: 1 MB of 2D doubles.
+const RESERVE_POINTS: usize = 1 << 16;
+
+#[inline(always)]
+fn reserve(n: u64) -> usize {
+    (n as usize).min(RESERVE_PARTS)
+}
+
 #[inline(always)]
 fn take(w: u64, n: u32) -> u64 {
     (w >> 1) >> (63 - n)
@@ -429,7 +443,7 @@ impl<'a> Dec<'a> {
         let first = out.len();
         // Bounded by the bounds rule, but a forged count can still be large,
         // so reserve a part and let the vector grow if the points are real.
-        out.reserve((m + closed as usize).min(1 << 16) * dims);
+        out.reserve((m + closed as usize).min(RESERVE_POINTS) * dims);
         self.position()?;
         self.push_point(out);
         if m > 1 {
@@ -824,7 +838,7 @@ impl<'a> Dec<'a> {
             }
             n
         };
-        out.reserve(n as usize);
+        out.reserve(reserve(n));
         for _ in 0..n {
             out.push(self.coords(mode, Kind::Ring)?);
         }
@@ -867,7 +881,7 @@ impl<'a> Dec<'a> {
                     return Err(self.fail(Error::TooDeep, self.pos));
                 }
                 let n = self.container_count()?;
-                let mut members = Vec::with_capacity(n as usize);
+                let mut members = Vec::with_capacity(reserve(n));
                 for _ in 0..n {
                     let t = self.read(3) as u32;
                     if t == 7 {
@@ -889,7 +903,7 @@ impl<'a> Dec<'a> {
                     }
                     4 => {
                         let n = self.container_count()?;
-                        let mut lines = Vec::with_capacity(n as usize);
+                        let mut lines = Vec::with_capacity(reserve(n));
                         for _ in 0..n {
                             lines.push(self.coords(mode, Kind::Line)?);
                         }
@@ -897,7 +911,7 @@ impl<'a> Dec<'a> {
                     }
                     _ => {
                         let n = self.container_count()?;
-                        let mut polys = Vec::with_capacity(n as usize);
+                        let mut polys = Vec::with_capacity(reserve(n));
                         for _ in 0..n {
                             let mut rings = Vec::new();
                             self.rings(mode, &mut rings)?;
