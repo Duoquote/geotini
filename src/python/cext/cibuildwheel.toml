@@ -1,0 +1,35 @@
+# cibuildwheel settings for the C extension wheels (python.yml, job cext):
+#
+#   python build_cext.py --stage stage
+#   cibuildwheel --config-file cext/cibuildwheel.toml --output-dir dist stage
+#
+# The module uses the stable ABI of CPython 3.2, so each platform needs one
+# build, with any CPython: CIBW_BUILD picks a cp312 one per platform. The
+# wheel is tagged cp32-abi3 by setup.py. Tests run in python.yml afterwards,
+# on the old Pythons the wheel is for, not here.
+[tool.cibuildwheel]
+build-frontend = "build"
+test-skip = "*"
+
+[tool.cibuildwheel.linux]
+# Rust's standard library needs glibc 2.17, so manylinux2014 is the oldest
+# image it builds in, and musllinux_1_2 for musl.
+manylinux-x86_64-image = "manylinux2014"
+manylinux-aarch64-image = "manylinux2014"
+musllinux-x86_64-image = "musllinux_1_2"
+musllinux-aarch64-image = "musllinux_1_2"
+before-all = "curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
+environment = { PATH = "$HOME/.cargo/bin:$PATH" }
+
+[tool.cibuildwheel.windows]
+# For the 32-bit wheel; setup.py builds for it when the Python is 32-bit.
+before-all = "rustup target add i686-pc-windows-msvc"
+
+# Rust's oldest macOS: 10.12 on x86_64, 11.0 on arm64.
+[[tool.cibuildwheel.overrides]]
+select = "*-macosx_x86_64"
+environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
+
+[[tool.cibuildwheel.overrides]]
+select = "*-macosx_arm64"
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
