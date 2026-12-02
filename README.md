@@ -18,12 +18,15 @@ That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJS
 | Python | [`geotini`](src/python) | `pip install geotini` |
 | Rust | [`geotini`](src/rust) | `cargo add geotini` |
 | Go | [`github.com/duoquote/geotini/src/go`](src/go) | `go get github.com/duoquote/geotini/src/go` |
+| Java and Kotlin | [`io.github.duoquote:geotini`](src/java) | not published yet |
 
 The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps.
 
 The Python package runs on 3.6 and newer. On CPython 3.9 and newer it's compiled from the Rust crate on Linux, macOS and Windows, and it falls back to pure Python everywhere else, with the same results. It takes GeoJSON dicts or anything with `__geo_interface__`, so Shapely geometries work as they are.
 
 The Rust crate has no required dependencies, never panics on bad input, and has optional `serde`, `geojson` and `geo-types` support. The Go module uses only the standard library.
+
+The Java library is pure Java compiled for Java 8, with no dependencies, so it runs on any JVM and should run on Android. A separate `geotini-jts` artifact converts to and from JTS geometries.
 
 None of them is published yet. Each folder has its own README with the API.
 
