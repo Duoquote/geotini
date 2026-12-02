@@ -382,6 +382,55 @@ class Equivalence(unittest.TestCase):
         self.assertEqual(str(cm.exception), str(_pure_error('DZqSC6hP')))
 
 
+@unittest.skipIf(_native is None, 'geotini._native is not built')
+class Threads(unittest.TestCase):
+    def test_free_threaded_keeps_the_gil_off(self):
+        # The module declares it doesn't need the GIL; importing it on a
+        # free-threaded build must not turn the GIL back on.
+        import sys
+        import sysconfig
+        if not sysconfig.get_config_var('Py_GIL_DISABLED'):
+            self.skipTest('not a free-threaded build')
+        self.assertFalse(sys._is_gil_enabled())
+
+    def test_many_threads(self):
+        # Every thread encodes and decodes its own inputs, big enough to
+        # release the GIL, and refuses broken strings, all at once.
+        import threading
+        r = random.Random(12)
+        jobs = []
+        for i in range(48):
+            g = rand_geometry(r, r.choice((2, 3)))
+            line = [[p[1], p[0]] for p in rand_path(r, r.choice((5, 700, 3000)), 2, 90)]
+            s, ls = _pure.encode(g, precision=6), _pure.encode_line(line)
+            jobs.append((g, s, _pure.decode(s), line, ls, _pure.decode_line(ls), damaged(r, ls)))
+        bad = {t: outcome(_pure.decode_line, t) for job in jobs for t in job[6]}
+        errors = []
+        start = threading.Barrier(8)
+
+        def work(k):
+            try:
+                start.wait()
+                for _ in range(4):
+                    for g, s, back, line, ls, lback, broken in jobs[k::2] + jobs[::3]:
+                        if _native.encode(g, precision=6) != s or same(_native.decode(s), back):
+                            errors.append(s)
+                        if _native.encode_line(line) != ls or same(_native.decode_line(ls), lback):
+                            errors.append(ls)
+                        for t in broken:
+                            o = outcome(_native.decode_line, t)
+                            if o[0] != bad[t][0] or (o[0] != 'ok' and o[1] != bad[t][1]):
+                                errors.append(t)
+            except BaseException as e:  # noqa: BLE001
+                errors.append(repr(e))
+        threads = [threading.Thread(target=work, args=(k,)) for k in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors[:3], [])
+
+
 def _pure_error(s):
     try:
         _pure.decode(s)
