@@ -92,8 +92,8 @@ Gzipped, bundled with esbuild:
 
 | Import | Size |
 |---|--:|
-| everything | 28,079 B |
-| `import { decode }` | 11,897 B |
+| everything | 28,087 B |
+| `import { decode }` | 11,927 B |
 | `import { encode }` | 16,086 B |
 | `@duoquote/geotini/reference` | 10,241 B |
 
