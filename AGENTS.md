@@ -29,7 +29,7 @@ From `src/js/` (after `npm ci`):
 | `node scripts/identity.js [path]` | Every string is byte-identical to the research codec's (Cairn), on about 275,000 inputs. Needs a checkout of `polytini-research/encoding-cairn`, next to this repository by default. Not in CI. |
 | `node scripts/size.js` | Gzipped size of each import against its budget. |
 | `node scripts/check-deps.js` | No runtime dependencies in package.json or in `src/` imports. |
-| `node scripts/example.js` | Prints SPEC.md's worked examples, bit by bit, from the reference codec. |
+| `node scripts/example.js` | Prints SPEC.md's worked examples bit by bit from the reference codec, with the default encoder's string for each. `test/spec.test.js` checks SPEC.md's strings and bit tables against the default encoder. |
 | `npx tsc -p test/types` | The type files compile and describe the API. |
 
 The JSR check, run from `src/js/` without `node_modules` the way JSR's server sees the package: `DENO_NO_PACKAGE_JSON=1 deno publish --dry-run --allow-dirty`.
