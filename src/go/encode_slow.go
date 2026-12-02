@@ -53,7 +53,7 @@ func invalid(format string, args ...any) error {
 }
 
 func (s *slowEnc) quant(x, sc float64) (int64, error) {
-	v := x * sc
+	v := float64(x * sc) // rounded, never fused (see quantize)
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, invalid("coordinate %v is not a finite number", x)
 	}

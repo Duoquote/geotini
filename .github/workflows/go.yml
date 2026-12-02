@@ -29,7 +29,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macos-latest and ubuntu-24.04-arm are arm64, where Go fuses a multiply
+        # and an add unless told not to (SPEC.md section 17).
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
         # 1.22 is the minimum in go.mod; stable is the latest release.
         go: ['1.22.x', stable]
     runs-on: ${{ matrix.os }}

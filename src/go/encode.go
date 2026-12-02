@@ -166,9 +166,15 @@ func paramCost(k, pk int) int {
 // quantize rounds a scaled pair the way the JavaScript fast paths do. It
 // fails for anything the fast paths leave to the general encoder: NaN,
 // infinities and values past about 2^31.
+//
+// The products are converted explicitly: the Go spec lets a compiler fuse
+// x*f + roundH into one multiply-add without rounding the product, and on
+// arm64, ppc64le, s390x and riscv64 it does, which turned 48.05 at
+// precision 1 into 480 instead of JavaScript's 481. A conversion forces
+// the rounding. TestNoFusedMultiplyAdd checks the compiled code.
 func quantize(x, y, f float64) (int32, int32, bool) {
-	x *= f
-	y *= f
+	x = float64(x * f)
+	y = float64(y * f)
 	if !(float64(x*x)+float64(y*y) < 4.6e18) {
 		return 0, 0, false
 	}
