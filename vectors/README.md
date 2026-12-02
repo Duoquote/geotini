@@ -4,11 +4,11 @@ These files are the contract for every geotini implementation, in any language. 
 
 | File | Cases | Each case |
 |---|--:|---|
-| `encode.json` | 1,721 | an input and options, and the exact string the encoder must write |
-| `decode.json` | 1,653 | a string, and the exact geometry or line the decoder must return |
-| `invalid.json` | 1,665 | a string, and the error code the decoder must refuse it with |
+| `encode.json` | 1,753 | an input and options, and the exact string the encoder must write |
+| `decode.json` | 1,683 | a string, and the exact geometry or line the decoder must return |
+| `invalid.json` | 1,721 | a string, and the error code the decoder must refuse it with |
 
-They cover every geometry type and every empty, precisions 0 to 15, Z and M at every extra precision, the checksum on and off, all three `favor` settings, wide strings (precision 8 and up, integers past 32 bits, first points off the globe), all six predictor modes at block boundaries, collections nested 32 deep, and the decompression bombs from SPEC.md section 15.
+They cover every geometry type and every empty, precisions 0 to 15, Z and M at every extra precision (through `encodeLine` too), the checksum on and off, all three `favor` settings, wide strings (precision 8 and up, integers past 32 bits, first points off the globe), all six predictor modes at block boundaries, ortho at precision 0 with first latitudes past 754,974,720, collections nested 32 deep, and the decompression bombs from SPEC.md section 15.
 
 ## What's normative
 
@@ -54,7 +54,7 @@ Each file is one JSON object with a `cases` array, one case per line.
 ```
 
 - `kind` says which entry point to call, as above.
-- `code` is one of the stable codes in SPEC.md section 14. When a string breaks more than one rule, the code is the first rule a decoder reading one bit at a time breaks, and reading past the end counts as `TRUNCATED`. Every string here was checked against both JavaScript decoders and the Python one in `reimpl/`.
+- `code` is one of the stable codes in SPEC.md section 14. When a string breaks more than one rule, the code is the first rule a decoder reading one bit at a time breaks, and reading past the end counts as `TRUNCATED`. Every string here was checked against both JavaScript decoders and the Python one in `reimpl/`. The code depends only on the string, never on what the decoder decoded before.
 - `why` describes the hand-built cases. The rest are cut, mutated or random strings.
 
 ## Generating and checking

@@ -130,7 +130,8 @@ export function decode(str: string): Geometry;
 
 /**
  * Encodes a line given as `[lat, lng]` points, polyline order, as a
- * LineString. `[lat, lng, z]` and `[lat, lng, z, m]` work too.
+ * LineString. `[lat, lng, z]` and `[lat, lng, z, m]` work too, with
+ * `zPrecision` and `mPrecision` as in `encode`.
  *
  * ```js
  * encodeLine([[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]]); // 'JXO9tgHjZgAJOtsCSe-KJgFAo4'

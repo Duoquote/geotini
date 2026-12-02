@@ -26,10 +26,10 @@ From `src/js/` (after `npm ci`):
 | Command | What it checks |
 |---|---|
 | `npm test`, `npm run test:bun`, `npm run test:deno` | The whole suite on each runtime, the conformance vectors included. `node test/run.js leaflet` runs only files whose name contains "leaflet". |
-| `node scripts/identity.js [path]` | Every string is byte-identical to the research codec's (Cairn), on about 275,000 inputs. Needs a checkout of `polytini-research/encoding-cairn`, next to this repository by default. Not in CI. |
+| `node scripts/identity.js [path]` | Every string is byte-identical to the research codec's (Cairn), on about 275,000 inputs, except where geotini fixed a Cairn bug (src/js/CHANGELOG.md): lines with Z or M are compared with Cairn's `encode`, and no input reaches the precision-0 ortho range. Needs a checkout of `polytini-research/encoding-cairn`, next to this repository by default. Not in CI. |
 | `node scripts/size.js` | Gzipped size of each import against its budget. |
 | `node scripts/check-deps.js` | No runtime dependencies in package.json or in `src/` imports. |
-| `node scripts/example.js` | Prints SPEC.md's worked examples, bit by bit, from the reference codec. |
+| `node scripts/example.js` | Prints SPEC.md's worked examples bit by bit from the reference codec, with the default encoder's string for each. `test/spec.test.js` checks SPEC.md's strings and bit tables against the default encoder. |
 | `npx tsc -p test/types` | The type files compile and describe the API. |
 
 The JSR check, run from `src/js/` without `node_modules` the way JSR's server sees the package: `DENO_NO_PACKAGE_JSON=1 deno publish --dry-run --allow-dirty`.
@@ -39,7 +39,7 @@ The JSR check, run from `src/js/` without `node_modules` the way JSR's server se
 Don't change these without the maintainer asking for it:
 
 - The wire format. Version 1 strings are fixed: every string any implementation writes today must decode the same way forever, and the normative encoders (the default, `favor: 'size'` and `favor: 'speed'`) must keep writing the same strings. `vectors/` is the check. If a change makes `node vectors/generate.mjs --check` fail, the change is wrong, not the vectors. Never edit a vector by hand.
-- Byte-identical to Cairn. The JavaScript codec is the research codec renamed. `scripts/identity.js` must keep passing.
+- Byte-identical to Cairn. The JavaScript codec is the research codec renamed, with the bug fixes in src/js/CHANGELOG.md. `scripts/identity.js` must keep passing.
 - Error codes. The codes in SPEC.md section 14 are part of the contract between languages. Don't rename one, and don't change which code a string gets, unless SPEC.md changes with it.
 - No runtime dependencies. In `src/js/`, `dependencies`, `peerDependencies` and `optionalDependencies` stay absent, and `src/` imports only its own files. The adapters take their map library from the caller (`install(L)`, `createGeotiniFormat({ GeoJSON })`) or call methods on objects they're given. Dev dependencies for tests are fine.
 - Exactness. Decoding divides the integer by 10^precision, and rounding is half away from zero, exact at 0.49999999999999994. Decoded numbers equal polytini's `decode(encode(points, p), p)` by `Object.is`. Don't change either for speed.

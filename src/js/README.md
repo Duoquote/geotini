@@ -20,7 +20,7 @@ import { encode, decode } from '@duoquote/geotini';
 encode({ type: 'Point', coordinates: [13.40495, 52.52001] });
 // 'DZqSC6hPP'
 
-decode('TKxjLqBqz8ABYgECRc8-ULQIUA');
+decode('TKxjLqBqz8AWAhCAYVzz5RyEHA');
 // { type: 'Polygon', coordinates: [
 //   [[0, 0], [0.001, 0], [0.001, 0.001], [0, 0.001], [0, 0]],
 //   [[0.0002, 0.0002], [0.0004, 0.0002], [0.0004, 0.0004], [0.0002, 0.0002]] ] }
@@ -44,7 +44,7 @@ decodeLine('JXO9tgHjZgAJOtsCSe-KJgFAo4');                           // [[38.5, -
 |---|---|
 | `encode(geometry, options?)` | A GeoJSON geometry (or a Feature's geometry) to a string. `[lng, lat]`, then `z` and `m`. |
 | `decode(str)` | A string back to a GeoJSON geometry. The precision travels in the string. |
-| `encodeLine(points, options?)` | `[lat, lng]` points to a LineString string. |
+| `encodeLine(points, options?)` | `[lat, lng]` points to a LineString string. `[lat, lng, z]` and `[lat, lng, z, m]` work too, with the same options as `encode`. |
 | `decodeLine(str)` | A LineString string to `[lat, lng]` points. Other types throw `WRONG_TYPE`. |
 | `GeotiniError` | What decoding throws, with a `code`. |
 
@@ -63,7 +63,7 @@ For the same input and options, `encode` writes the same string on every runtime
 
 ## The reference codec
 
-`@duoquote/geotini/reference` is the same format written as plainly as I could, one bit at a time, following SPEC.md section by section. It's what the tests check the default codec against. It decodes the same strings to the same numbers and refuses the same strings with the same codes, and it's smaller (9.3 KB gzipped against 26 KB), but it's several times slower. Its encoder tries every predictor and every Rice parameter, so its strings can differ from the default encoder's; they're valid, just not the normative ones. It also takes `{ mode }` to force a predictor, and a `trace` callback that prints each field's bits, which is how SPEC.md's worked examples were made.
+`@duoquote/geotini/reference` is the same format written as plainly as I could, one bit at a time, following SPEC.md section by section. It's what the tests check the default codec against. It decodes the same strings to the same numbers and refuses the same strings with the same codes, and it's smaller (9.3 KB gzipped against 26 KB), but it's several times slower. Its encoder tries every predictor and every Rice parameter, so its strings can differ from the default encoder's; they're valid, just not the normative ones. It also takes `{ mode }` to force a predictor, and a `trace` callback that prints each field's bits. `scripts/example.js` uses it to print SPEC.md's worked examples.
 
 I made the fast codec the default because it's the one measured against everything else, and because only its encoder writes the normative strings. If bundle size matters more to you than speed and you only decode, the reference is the smaller choice.
 

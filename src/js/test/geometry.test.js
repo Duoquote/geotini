@@ -124,3 +124,51 @@ test('the synthetic corpus: the input rounded like polytini, on both decoders, e
     }
   }
 });
+
+test('encodeLine honours zPrecision and mPrecision like encode, on both codecs', () => {
+  const lines = [
+    [[[50, 14, 300], [50.001, 14.001, 301]], { precision: 5, zPrecision: 2 }],
+    [[[1, 2, 3], [4, 5, 6], [1, 2, 3]], { precision: 5, zPrecision: 2 }],
+    [Array.from({ length: 70 }, (_, i) => [52.5 + i * 0.00005, 13.4 + i * 0.0001, 34.5 + i * 0.1, 1700000000 + i * 5]), { precision: 6, zPrecision: 1, mPrecision: 0 }],
+    [[[0, 0, 1.25, 2.5]], { precision: 7, zPrecision: 2, mPrecision: 1, checksum: true }],
+    [[[10, 20, 0.123456789], [10.5, 20.5, 0.987654321]], { precision: 9, zPrecision: 9 }],
+  ];
+  for (const [pts, o] of lines) {
+    const geom = { type: 'LineString', coordinates: pts.map(([a, b, ...r]) => [b, a, ...r]) };
+    for (const [name, C] of [['Fast', Fast], ['Ref', Ref]]) {
+      for (const favor of C === Fast ? [undefined, 'size', 'speed'] : [undefined]) {
+        const s = C.encodeLine(pts, { ...o, favor });
+        exact(s, C.encode(geom, { ...o, favor }), `${name} encodeLine ${JSON.stringify(o)} favor=${favor}`);
+        const back = Ref.decodeLine(s), zf = 10 ** o.zPrecision, mf = 10 ** (o.mPrecision ?? o.precision);
+        exact(back.map((p) => p.slice(2)), pts.map((p) => [Math.round(p[2] * zf) / zf, ...(p.length > 3 ? [Math.round(p[3] * mf) / mf] : [])]), `${name} Z/M values ${JSON.stringify(o)}`);
+      }
+    }
+  }
+  // The line from the report: at zPrecision 2 the Z values keep 2 decimals, not 5.
+  const s = Fast.encodeLine([[50, 14, 300], [50.001, 14.001, 301]], { precision: 5, zPrecision: 2 });
+  exact(s === Fast.encodeLine([[50, 14, 300], [50.001, 14.001, 301]], { precision: 5, zPrecision: 5 }), false, 'zPrecision 2 and 5 wrote the same string');
+});
+
+test('ortho at precision 0 far from the globe: cos² of SPEC.md 9.4 without 32-bit wrapping', () => {
+  // |lat0| * 256 / 90 passes 2^31 from 754,974,720; a truncation with | 0
+  // wrapped there and gave a scale of 0 or less instead of 16.
+  const s = '6gBr5X1UsQXP7LQXeYAAAATAGtAAWsG1h63avAABZAB3D9B8--g';
+  exact(Fast.decode(s), Ref.decode(s), s);
+  for (const L of [754974719, 754974720, 754974721, 1e9, 1509949439, 1509949440, 1509949441, 1.5e9, 2e9, 2147470000]) {
+    for (const sign of [1, -1]) {
+      const y = sign * L, d = sign * 7000;
+      const g = { type: 'MultiPolygon', coordinates: [
+        [[[10, 10], [13, 10], [13, 13], [10, 13], [10, 10]]],
+        [[[0, y], [7000, y], [7000, y + d], [0, y + d], [0, y]]],
+        [[[0, y], [3000, y], [3000, y + d / 7], [1000, y + d / 7], [1000, y + (3 * d) / 7], [0, y + (3 * d) / 7], [0, y]]],
+      ] };
+      for (const favor of [undefined, 'size', 'speed']) {
+        const sf = Fast.encode(g, { precision: 0, favor });
+        exact(Ref.decode(sf), g, `Ref(Fast) lat0=${y} favor=${favor}`);
+        exact(Fast.decode(sf), g, `Fast(Fast) lat0=${y} favor=${favor}`);
+      }
+      const sr = Ref.encode(g, { precision: 0, mode: 3 });
+      exact(Fast.decode(sr), g, `Fast(Ref ortho) lat0=${y}`);
+    }
+  }
+});

@@ -320,6 +320,7 @@ COS2_17 = [4096, 4057, 3940, 3751, 3495, 3183, 2826, 2438, 2048,
 At the start of each path, with `(lat0, lng0) = P[0]`:
 
 - `u = min(256, floor(|lat0| * 256 / (90 * 10^p)))`, `i = u >> 4`, `rem = u & 15`.
+  Compute `u` without 32-bit truncation. At precision 0, `|lat0| * 256 / 90` reaches 2^31 when `|lat0| >= 754,974,720`, which the first point of a later path can reach in an ordinary string; there `u` is 256.
 - `c2 = 16` if `i >= 16`, else `(COS2_17[i] * (16 - rem) + COS2_17[i + 1] * rem + 8) >> 4`; and `c2s = c2 >> 4`.
 - `swU = 0`, `sU = 0`, `swV = 0`, `sV = 0`, `maxL1 = 0`, `nextV = 1`, `da1 = 0`, `db1 = 0`.
 
@@ -416,7 +417,9 @@ A conforming decoder refuses a string with the code of the first rule it breaks,
 | `TRAILING_DATA` | 6 or more bits left after the geometry, or a 1 bit in the padding. |
 | `WRONG_TYPE` | A line was asked for (section 18) and the header's type isn't LineString. Checked right after the header, before the checksum. |
 
-Where this document lists two checks at the same point, the first one listed comes first. `vectors/invalid.json` has 1,665 refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. The two JavaScript decoders also agreed on all of a million random, mutated and cut strings.
+Where this document lists two checks at the same point, the first one listed comes first. The code depends only on the string: a decoder that keeps state between calls must give the same code whatever it decoded before.
+
+`vectors/invalid.json` has 1,721 refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. The two JavaScript decoders also gave the same geometry or the same code for each of 1,000,000 random, mutated and cut strings, decoded in random order through `decode` and `decodeLine` with valid long and short strings decoded in between (`src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000`).
 
 ---
 
@@ -448,7 +451,7 @@ Any string that follows sections 2 to 15 decodes the same everywhere. But an enc
 
 There are three normative encoders, chosen with the `favor` option: the default, `favor: "size"` and `favor: "speed"`. Each has two entry points with slightly different choices for the same line: a GeoJSON geometry (`encode`), and a list of `[lat, lng]` points written as a LineString (`encodeLine`). For example, `encodeLine` uses its short-line path for up to 18 points and `encode` for up to 17, so on 32 of 102,954 real lines the two give different, equally valid strings.
 
-The algorithm is defined by the default codec of the JavaScript implementation, `src/js/src/geotini.js`, and `vectors/encode.json` holds 1,721 strings that every implementation must reproduce exactly. The outline below is a map of that code, not a replacement for it. Where they differ, the code wins and the outline has a bug.
+The algorithm is defined by the default codec of the JavaScript implementation, `src/js/src/geotini.js`, and `vectors/encode.json` holds 1,753 strings that every implementation must reproduce exactly. The outline below is a map of that code, not a replacement for it. Where they differ, the code wins and the outline has a bug.
 
 The reference encoder in `src/js/src/reference.js` isn't normative. It tries every mode and Rice parameter, so it sometimes writes a shorter string than the default encoder.
 
@@ -500,7 +503,7 @@ Package versions are separate from the format version: each implementation has i
 
 ## 20. Worked examples
 
-Every bit below comes from the reference codec (`node src/js/scripts/example.js` prints them).
+Each string below is the one the normative default encoder writes (section 16), and the bits below it are that string, field by field. `src/js/test/spec.test.js` checks both against the code. The reference encoder writes the same strings for 20.1 and 20.2, and `node src/js/scripts/example.js` prints its bits; for 20.3 and 20.4 it picks other Rice parameters, as noted there.
 
 ### 20.1 A Point
 
@@ -547,7 +550,7 @@ Google's example line `[[-120.2,38.5],[-120.95,40.7],[-126.453,43.252]]` at prec
   [[0.0002,0.0002],[0.0004,0.0002],[0.0004,0.0004],[0.0002,0.0002]]]}
 ```
 
-At precision 5 this is `TKxjLqBqz8ABYgECRc8-ULQIUA`: 26 characters, 151 bits.
+At precision 5 this is `TKxjLqBqz8AWAhCAYVzz5RyEHA`: 26 characters, 153 bits.
 
 ```
 0100                        header: Polygon, p5
@@ -557,24 +560,27 @@ At precision 5 this is `TKxjLqBqz8ABYgECRc8-ULQIUA`: 26 characters, 151 bits.
 1100                        ring 1: m = 4 coded points (the closing point is left out)
 011000110010111010100000    ring 1 P0 lat 0 + 6500000 = 6500000 (24 bits)
 0110101011001111110000000   ring 1 P0 lng 0 + 14000000 = 14000000 (25 bits)
-0000001                     k1: 3 -> 6 (dk = +3, zig = 6)
+001                         k1: 3 -> 4 (dk = +1, zig = 2)
 01                          k2: 0 -> -1 (all-zero minor block, dk = -1, zig = 1)
-1 0001                      step 1 (k1=6, k1=6): (da=0, db=100) -> z=(0, 200), q=(0, 3)
-000000 001000               fields: 0, 8 (6 bits each); sets U=(0,100), V=(-100,0)
-0001 001000                 step 2 (k1=6, z2 left out): dM=+100, z1=200 (q=3, f=8), err=0
+1 00000001                  step 1 (k1=4, k1=4): (da=0, db=100) -> z=(0, 200), q=(0, 12), classes 0 and 7
+0000 1000                   fields: 0, 8 (4 bits each)
+010                         z2 extra part: 12 = 2^3 + 2 + 2, so 2 in 3 bits; sets U=(0,100), V=(-100,0)
+00000001 1000 010           step 2 (k1=4, z2 left out): dM=+100, z1=200 (class 7, f=8, extra 2), err=0
                             step 3 (closing corner, m=4): exact parallelogram (-0,-100), k2=-1 -> 0 bits
 1011                        ring 2: m = 3 coded points (a triangle)
 1 00111                     P0 jump: width L = 8 (7 + 1)
 10011111                    dlat = 20 - 100 = -80 -> zig = 159 (8 bits)
 00101000                    dlng = 20 - 0 = +20 -> zig = 40 (8 bits)
-01                          k1: 6 -> 5 (dk = -1)
-01                          k2: 0 -> -1 (all-zero minor block)
-1 01 00000 01000            step 1 (k1=5, k1=5): (0, 20) -> z=(0, 40), q=(0, 1), f=(0, 8)
-01 01000                    step 2 (k1=5, z2 left out): dM=+20, z1=40 (q=1, f=8), err=0
-(5 zero pad bits -> 156 bits = 26 chars)
+1                           k1: 4 -> 4 (unchanged)
+1                           k2: 0 -> 0 (unchanged)
+1 001 0000 1000             step 1 (k1=4, k1=4): (0, 20) -> z=(0, 40), q=(0, 2), f=(0, 8)
+001 1 1000                  step 2 (k1=4, k2=0): dM=+20, z1=40 (q=2, f=8), err=0 -> z2=0 (class 0, no field bits)
+(3 zero pad bits -> 156 bits = 26 chars)
 ```
 
 The second ring starts with a jump from where the first ring's last coded point was, `(100, 0)`, not from its closing point.
+
+The reference encoder (section 16) picks other Rice parameters here, `k1 = 6` for the first ring and `k1 = 5, k2 = -1` for the second, and writes `TKxjLqBqz8ABYgECRc8-ULQIUA`, 151 bits. That string is valid and decodes to the same polygon, but it isn't the normative one.
 
 ### 20.4 A MultiPolygon
 
@@ -584,7 +590,7 @@ The second ring starts with a jump from where the first ring's last coded point 
   [[[2.3541,48.857],[2.3546,48.857],[2.3546,48.8575],[2.3541,48.8575],[2.3541,48.857]]]]}
 ```
 
-At precision 5 this is `bVutuzxsmyoBYgEPHJye0tAkZA`: 26 characters, 152 bits.
+At precision 5 this is `bVutuzxsmyoHAgQDxycntLEBBI`: 26 characters, 155 bits.
 
 ```
 0110                        header: MultiPolygon, p5
@@ -594,20 +600,22 @@ At precision 5 this is `bVutuzxsmyoBYgEPHJye0tAkZA`: 26 characters, 152 bits.
 1011                        ring 1: m = 3 coded points
 101011011011101100111100    P0 lat 4885660 + 6500000 (24 bits)
 0110110010011011001010100   P0 lng 235220 + 14000000 (25 bits)
-0000001                     k1: 3 -> 6
-01                          k2: 0 -> -1 (all-zero minor block)
-1 0001 000000 001000        step 1: (0, +100) -> z=(0, 200)
-01 111000                   step 2 (z2=0): dM=+60 -> z1=120 (q=1, f=56)
+00001                       k1: 3 -> 5 (dk = +2, zig = 4)
+1                           k2: 0 -> 0 (unchanged)
+1 0000001 00000 01000 00    step 1 (k1=5, k1=5): (0, +100) -> z=(0, 200), q=(0, 6): class 6, f=(0, 8), extra 0 in 2 bits
+0001 1 11000                step 2 (k1=5, k2=0): dM=+60 -> z1=120 (q=3, f=24), err=0 -> z2=0
 1                           polygon 2: a single ring
 1100                        ring 1: m = 4 coded points
 1 00111 00100111 10110100   jump (-20, +90) -> zig=(39, 180) in 8 bits
-1                           k1: 6 -> 6 (unchanged, 1 bit)
+1                           k1: 5 -> 5 (unchanged)
 01                          k2: 0 -> -1 (all-zero minor block)
-1 01 000000 100100          step 1: (0, +50) -> z=(0, 100)
-01 100100                   step 2 (z2=0): dM=+50 -> z1=100 (q=1, f=36)
+1 0001 00000 00100          step 1 (k1=5, k1=5): (0, +50) -> z=(0, 100), q=(0, 3), f=(0, 4)
+0001 00100                  step 2 (k1=5, z2 left out): dM=+50 -> z1=100 (q=3, f=4)
                             step 3 (m=4, closing parallelogram): k2=-1 -> 0 bits
-(4 zero pad bits -> 156 bits = 26 chars)
+(1 zero pad bit -> 156 bits = 26 chars)
 ```
+
+The reference encoder picks `k1 = 6` and `k2 = -1` for the first polygon and writes `bVutuzxsmyoBYgEPHJye0tAkZA`, 152 bits, which decodes the same.
 
 ---
 
@@ -633,7 +641,7 @@ A few short strings to start with, at precision 5 unless stated. `vectors/` has 
 | `IUxl1A1Z-Aeg` | `LineString [[0, 0], [0.00001, 0.00001]]` |
 | `QQ` | empty `Polygon` |
 | `TcscPQarw4FggA4` | `Polygon [[[-0.1, 51.5], [-0.0996, 51.5], [-0.0996, 51.5003], [-0.1, 51.5003], [-0.1, 51.5]]]` (ortho) |
-| `5Khq2MuoGrPwABFoAAIagMNQA` | `Polygon [[[0, 0], [1, 0], [1, 1]]]` (`openRings`) |
+| `5KgVsZdQNWfgACEQAADUAYagAAA` | `Polygon [[[0, 0], [1, 0], [1, 1]]]` (`openRings`) |
 | `kUljLqBqz8AmHg` | `MultiLineString [[[0, 0]], [[0.00001, -0.00002]]]` |
 | `pA` | empty `GeometryCollection` |
 | `pQsx3wNcmICKAElhqAhqA` | `GeometryCollection [Point [1, 2], LineString [[1, 2], [3, 4]]]` |

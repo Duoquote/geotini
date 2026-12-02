@@ -1,7 +1,12 @@
 // Prints the worked examples and conformance strings of SPEC.md sections 20
-// and 21 from src/reference.js, bit by bit, and checks each one decodes back.
+// and 21, and checks each one decodes back. The bits come from the reference
+// encoder's trace. SPEC.md shows the normative default encoder's strings,
+// which are the same for 20.1 and 20.2; for 20.3 and 20.4 the reference
+// picks other Rice parameters, and this prints both strings.
+// test/spec.test.js checks SPEC.md's bit tables against the normative ones.
 //   node scripts/example.js
 import { encode, decode } from '../src/reference.js';
+import { encode as encodeDefault } from '../src/geotini.js';
 import assert from 'node:assert/strict';
 
 function show(title, geom, opts) {
@@ -11,7 +16,12 @@ function show(title, geom, opts) {
   assert.deepEqual(back, geom, 'round-trip mismatch for ' + title);
   const allBits = rows.map((r) => r[0]).join('');
   console.log(`\n### ${title}`);
-  console.log(`String (${str.length} chars, ${allBits.length} bits): \`${str}\`\n`);
+  console.log(`String (${str.length} chars, ${allBits.length} bits): \`${str}\``);
+  if (opts?.mode == null) {
+    const s = encodeDefault(geom, opts);
+    console.log(s === str ? 'The default encoder writes the same string.' : `The default encoder writes \`${s}\`, the string in SPEC.md. The bits below are the reference's.`);
+  }
+  console.log('');
   for (const [b, l] of rows) console.log('    ' + b.padEnd(28) + l);
 }
 
@@ -30,7 +40,7 @@ const polyHole = {
   ],
 };
 show('A Polygon with a hole (mode 0, delta)', polyHole, { precision: 5, mode: 0 });
-show('A Polygon with a hole (mode 3, ortho)', polyHole, { precision: 5, mode: 3 });
+show('A Polygon with a hole (mode 3, ortho)', polyHole, 5);
 
 // 4. MultiPolygon (two rectangles, natural ortho mode!)
 const multiPoly = {
@@ -40,7 +50,7 @@ const multiPoly = {
     [[[2.3541, 48.857], [2.3546, 48.857], [2.3546, 48.8575], [2.3541, 48.8575], [2.3541, 48.857]]],
   ],
 };
-show('A MultiPolygon (default encoder)', multiPoly, 5);
+show('A MultiPolygon', multiPoly, 5);
 
 // 5. Building in mode 3 (ortho)
 const building = {
@@ -49,7 +59,7 @@ const building = {
 };
 show('A Building in mode 3 (ortho)', building, 5);
 
-// 6. Test vector table
+// 6. The conformance strings of section 21, from the default encoder
 console.log('\n### Test vectors');
 const vectors = [
   ['empty Point', { type: 'Point', coordinates: [] }, 5],
@@ -72,7 +82,7 @@ const vectors = [
   ['GeometryCollection', { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [1, 2] }, { type: 'LineString', coordinates: [[1, 2], [3, 4]] }] }, 5],
 ];
 for (const [label, g, opts] of vectors) {
-  const s = encode(g, opts);
+  const s = encodeDefault(g, opts);
   assert.deepEqual(decode(s), g, label);
   console.log(`| \`${s}\` | ${label} |`);
 }
