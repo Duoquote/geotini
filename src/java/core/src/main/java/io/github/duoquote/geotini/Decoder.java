@@ -25,6 +25,10 @@ public final class Decoder {
   private static final int KIND_RING = 1;
   private static final int KIND_POINTS = 2;
 
+  /** Types of the 4-bit and 6-bit short headers (SPEC.md section 3). */
+  private static final int[] SHORT4 = {0, 1, 2, 5};
+  private static final int[] SHORT6 = {0, 3, 4, 5, 6};
+
   /**
    * The string's bits, 64 to a word, most significant first, with at least
    * two zero words after the data. Every bit at or after {@code end} is zero,
@@ -327,7 +331,7 @@ public final class Decoder {
     boolean hasM = false;
     if (bit() == 0) {
       int v = (int) read(3);
-      typ = new int[] {0, 1, 2, 5}[v >> 1];
+      typ = SHORT4[v >> 1];
       p = 5 + (v & 1);
     } else if (bit() == 0) {
       int v = (int) read(3);
@@ -343,7 +347,7 @@ public final class Decoder {
     } else if (bit() == 0) {
       int s3 = (int) read(3);
       if (s3 >= 5) throw err(Code.UNSUPPORTED_VERSION);
-      typ = new int[] {0, 3, 4, 5, 6}[s3];
+      typ = SHORT6[s3];
       p = 7;
     } else {
       if (bit() == 1) throw err(Code.UNSUPPORTED_VERSION);

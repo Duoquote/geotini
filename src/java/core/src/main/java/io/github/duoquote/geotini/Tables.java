@@ -185,6 +185,9 @@ final class Tables {
 
   /** JavaScript's ToInt32: truncate, then wrap modulo 2^32. NaN and infinities give 0. */
   static int jsToInt32(double f) {
+    // Inside the int range Java's cast truncates toward zero, as ToInt32 does,
+    // and a NaN casts to 0. The estimates call this once or more per point.
+    if (f > -2147483649.0 && f < 2147483648.0) return (int) f;
     if (Double.isNaN(f) || Double.isInfinite(f)) return 0;
     double t = f < 0 ? Math.ceil(f) : Math.floor(f);
     if (Math.abs(t) < 0x1p62) return (int) (long) t;
