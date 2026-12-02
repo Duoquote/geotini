@@ -419,7 +419,9 @@ A conforming decoder refuses a string with the code of the first rule it breaks,
 
 Where this document lists two checks at the same point, the first one listed comes first. The code depends only on the string: a decoder that keeps state between calls must give the same code whatever it decoded before.
 
-`vectors/invalid.json` has 1,721 refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. The two JavaScript decoders also gave the same geometry or the same code for each of 1,000,000 random, mutated and cut strings, decoded in random order through `decode` and `decodeLine` with valid long and short strings decoded in between (`src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000`).
+`vectors/invalid.json` has 1,775 refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. `src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000` decodes 1,000,000 random, mutated and cut strings in random order through `decode` and `decodeLine`, with valid long and short strings decoded in between; some are valid strings cut where a Rice-T6 value starts and then ended inside a class that's too large. It also builds 40,000 strings field by field (a header, a first position, a Rice parameter anywhere in its range, then runs of zeros around each class limit) and cuts each one at every length, 1,032,847 strings in all. The two JavaScript decoders gave the same geometry or the same code on every one of them, and on 4,991,630 more strings of the same kinds from a separate generator, and their refusals other than `TRUNCATED`, `TRAILING_DATA` and `COUNT_TOO_LARGE` kept the same code with characters appended.
+
+Earlier versions of these checks had no strings where a class is too large inside the string and the string ends soon after. On those, the fast JavaScript decoder said `TRUNCATED` where this section gives `OUT_OF_RANGE` (58,294 of the 4,991,630 strings), and so did `reimpl/` (1,319 of 171,771 strings built field by field). A Java port's differential test and two audits of this document found them.
 
 ---
 
