@@ -10,7 +10,7 @@
 // options: precision (0..15) or { precision, zPrecision, mPrecision, checksum, mode, choices }
 // trace(label, bits): optional callback used by scripts/example.js to print worked examples.
 //
-// The encoder is the canonical encoder of SPEC.md section 16: it prices every
+// The encoder is the canonical encoder of SPEC.md section 16.4: it prices every
 // mode and every Rice parameter in whole bits and keeps the cheapest, so the
 // same geometry and options give the same string in every implementation.
 /* @ts-self-types="../types/reference.d.ts" */
