@@ -5,7 +5,7 @@ import unittest
 import geotini
 from geotini import _dec, _ref, _pure
 
-from .helpers import diff, load, options
+from .helpers import diff, key_order, load, options, raised
 
 
 def _divided(case):
@@ -46,6 +46,10 @@ class Vectors(unittest.TestCase):
                 got = impl.decode_line(c['string']) if line else impl.decode(c['string'])
                 d = diff(got, want)
                 self.assertEqual(d, '', '%s: %s' % (c['string'], d))
+                if not line:
+                    self.assertTrue(isinstance(got, dict))
+                    d = key_order(got)
+                    self.assertEqual(d, '', '%s: %s' % (c['string'], d))
             d = diff(want, _divided(c))
             self.assertEqual(d, '', 'integers of %s: %s' % (c['string'], d))
 
@@ -73,9 +77,8 @@ class Vectors(unittest.TestCase):
         for c in cases:
             line = c['kind'] == 'line'
             for impl in (geotini, _pure):
-                with self.assertRaises(geotini.GeotiniError) as cm:
-                    impl.decode_line(c['string']) if line else impl.decode(c['string'])
-                self.assertEqual(cm.exception.code, c['code'], '%r (%s)' % (c['string'], c.get('why', '')))
+                e = raised(geotini.GeotiniError, impl.decode_line if line else impl.decode, c['string'])
+                self.assertEqual(e.code, c['code'], '%r (%s)' % (c['string'], c.get('why', '')))
             # The fast decoder must never take a string the spec refuses.
             with self.assertRaises(Exception):
                 _dec.fast_decode(c['string'], line)

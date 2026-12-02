@@ -9,6 +9,8 @@ from collections import OrderedDict
 
 import geotini
 
+from .helpers import raised
+
 class Shape(object):
     """Anything with __geo_interface__, like a Shapely geometry."""
 
@@ -79,17 +81,13 @@ class Api(unittest.TestCase):
                 geotini.encode_line(pts)
 
     def test_error(self):
-        with self.assertRaises(geotini.GeotiniError) as cm:
-            geotini.decode('DZqSC6hP')
-        e = cm.exception
+        e = raised(geotini.GeotiniError, geotini.decode, 'DZqSC6hP')
         self.assertEqual(e.code, 'TRUNCATED')
-        self.assertIsInstance(e, ValueError)
+        self.assertTrue(isinstance(e, ValueError))
         self.assertIn('TRUNCATED', str(e))
         back = pickle.loads(pickle.dumps(e))
         self.assertEqual((type(back), back.code, str(back)), (type(e), e.code, str(e)))
-        with self.assertRaises(geotini.GeotiniError) as cm:
-            geotini.decode_line('DZqSC6hPP')
-        self.assertEqual(cm.exception.code, 'WRONG_TYPE')
+        self.assertEqual(raised(geotini.GeotiniError, geotini.decode_line, 'DZqSC6hPP').code, 'WRONG_TYPE')
 
     def test_no_negative_zero(self):
         s = geotini.encode({'type': 'LineString', 'coordinates': [[-0.0, -0.000001], [-0.0, 0.0]]})

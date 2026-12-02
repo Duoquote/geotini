@@ -13,7 +13,9 @@ FAVORS = (None, 'size', 'speed')
 
 def rounded(x, p):
     """x at precision p, the way SPEC.md section 17 says, in exact arithmetic."""
-    v = Fraction(float(x) * float(10 ** p))  # one correctly rounded product, then exact
+    # One correctly rounded product, then exact. from_float: Fraction(float)
+    # is Python 3.2 and newer.
+    v = Fraction.from_float(float(x) * float(10 ** p))
     q = int(abs(v) + Fraction(1, 2))
     q = -q if v < 0 else q
     return q / 10 ** p
