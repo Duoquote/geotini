@@ -1,0 +1,1106 @@
+package geotini
+
+import (
+	"encoding/binary"
+	"math/bits"
+	"sync"
+)
+
+// Path kinds (SPEC.md section 6).
+const (
+	kindLine   = 0
+	kindRing   = 1
+	kindPoints = 2
+)
+
+// keepBytes is the largest buffer a pooled decoder or encoder keeps between
+// calls; a bigger one is left to the garbage collector.
+const keepBytes = 1 << 20
+
+type decoder struct {
+	r       reader
+	prec    int
+	f       float64
+	wide    bool
+	open    bool
+	nx      int
+	xf      [2]float64
+	xpred   [2]bool
+	started bool
+	lat     int64
+	lng     int64
+	k1, k2  int
+	xv      [2]int64
+	xk      [2]int
+	stride  int
+	latIdx  int
+	lngIdx  int
+	store   []byte
+	flat    []float64
+	slab    []float64  // backing values for the geometry being decoded
+	pslab   []Position // backing positions for it
+}
+
+var decoderPool = sync.Pool{New: func() any { return new(decoder) }}
+
+func getDecoder() *decoder { return decoderPool.Get().(*decoder) }
+
+func putDecoder(d *decoder) {
+	if cap(d.store) > keepBytes {
+		d.store = nil
+	}
+	if cap(d.flat) > keepBytes/8 {
+		d.flat = nil
+	}
+	d.r.buf, d.slab, d.pslab = nil, nil, nil
+	decoderPool.Put(d)
+}
+
+// load checks every character of s and decodes it into d.store, with 16
+// zero bytes after the data.
+func (d *decoder) load(s string) Code {
+	n := len(s)
+	if n == 0 {
+		return CodeTruncated
+	}
+	need := (n*6+7)>>3 + 16
+	if cap(d.store) < need {
+		d.store = make([]byte, need+need>>2)
+	}
+	buf := d.store[:need]
+	var bad int32
+	i, o := 0, 0
+	for ; i+8 <= n; i, o = i+8, o+6 {
+		a := int64(b64val[s[i]])<<42 | int64(b64val[s[i+1]])<<36 | int64(b64val[s[i+2]])<<30 | int64(b64val[s[i+3]])<<24 |
+			int64(b64val[s[i+4]])<<18 | int64(b64val[s[i+5]])<<12 | int64(b64val[s[i+6]])<<6 | int64(b64val[s[i+7]])
+		bad |= int32(a >> 32)
+		_ = buf[o+5]
+		buf[o] = byte(a >> 40)
+		buf[o+1] = byte(a >> 32)
+		buf[o+2] = byte(a >> 24)
+		buf[o+3] = byte(a >> 16)
+		buf[o+4] = byte(a >> 8)
+		buf[o+5] = byte(a)
+	}
+	if i+4 <= n {
+		v := int32(b64val[s[i]])<<18 | int32(b64val[s[i+1]])<<12 | int32(b64val[s[i+2]])<<6 | int32(b64val[s[i+3]])
+		bad |= v
+		buf[o], buf[o+1], buf[o+2] = byte(v>>16), byte(v>>8), byte(v)
+		i, o = i+4, o+3
+	}
+	var v int32
+	for sh := 18; i < n; i, sh = i+1, sh-6 {
+		x := int32(b64val[s[i]])
+		bad |= x
+		v |= x << uint(sh)
+	}
+	buf[o], buf[o+1], buf[o+2] = byte(v>>16), byte(v>>8), byte(v)
+	clear(buf[o+3:])
+	if bad < 0 {
+		return CodeBadCharacter
+	}
+	d.r = reader{buf: buf, pos: 0, end: n * 6}
+	return 0
+}
+
+// clearFrom sets every bit of the buffer from bit p on to zero.
+func (r *reader) clearFrom(p int) {
+	i := p >> 3
+	r.buf[i] &= ^byte(0xff >> uint(p&7))
+	clear(r.buf[i+1:])
+}
+
+// header reads the header and the checksum (SPEC.md sections 3 and 12) and
+// sets up the carried state. line is true for DecodeLine.
+func (d *decoder) header(s string, line bool) (int, Code) {
+	if c := d.load(s); c != 0 {
+		return 0, c
+	}
+	r := &d.r
+	d.wide, d.open, d.nx, d.started = false, false, 0, false
+	d.lat, d.lng = 0, 0
+	d.xv, d.xk = [2]int64{}, [2]int{}
+	var typ, prec int
+	var cs, hasZ, hasM bool
+	b, c := r.bit()
+	if c != 0 {
+		return 0, c
+	}
+	if b == 0 {
+		v, c := r.read(3)
+		if c != 0 {
+			return 0, c
+		}
+		typ = [4]int{0, 1, 2, 5}[v>>1]
+		prec = 5 + int(v&1)
+	} else if b, c = r.bit(); c != 0 {
+		return 0, c
+	} else if b == 0 {
+		v, c := r.read(3)
+		if c != 0 {
+			return 0, c
+		}
+		s2, p6 := v>>1, int(v&1)
+		if s2 < 3 {
+			typ = [3]int{3, 4, 6}[s2]
+			prec = 5 + p6
+		} else {
+			typ = 1 + p6
+			prec = 7
+		}
+	} else if b, c = r.bit(); c != 0 {
+		return 0, c
+	} else if b == 0 {
+		s3, c := r.read(3)
+		if c != 0 {
+			return 0, c
+		}
+		if s3 >= 5 {
+			return 0, CodeUnsupportedVersion
+		}
+		typ = [5]int{0, 3, 4, 5, 6}[s3]
+		prec = 7
+	} else {
+		if b, c = r.bit(); c != 0 {
+			return 0, c
+		} else if b == 1 {
+			return 0, CodeUnsupportedVersion
+		}
+		t, c := r.read(3)
+		if c != 0 {
+			return 0, c
+		}
+		if t == 7 {
+			return 0, CodeUnsupportedVersion
+		}
+		typ = int(t)
+		p, c := r.read(4)
+		if c != 0 {
+			return 0, c
+		}
+		prec = int(p)
+		o, c := r.read(6)
+		if c != 0 {
+			return 0, c
+		}
+		if o&1 != 0 {
+			return 0, CodeUnsupportedVersion
+		}
+		if o == 0 && prec >= 5 && prec <= 7 {
+			return 0, CodeNonCanonical
+		}
+		if o&12 == 4 {
+			return 0, CodeBadHeader
+		}
+		d.wide, d.open = o&32 != 0, o&16 != 0
+		hasZ, hasM, cs = o&8 != 0, o&4 != 0, o&2 != 0
+		if prec > 7 && !d.wide {
+			return 0, CodeBadHeader
+		}
+	}
+	if line && typ != 1 {
+		return 0, CodeWrongType
+	}
+	if cs {
+		if len(s) < 9 {
+			return 0, CodeTruncated
+		}
+		body := len(s) - 6
+		at := body * 6
+		save := r.pos
+		r.pos = at
+		sum, _ := r.read(36)
+		if uint32(sum>>4) != crc32c(s[:body]) || sum&15 != 0 {
+			return 0, CodeChecksum
+		}
+		r.pos = save
+		r.end = at
+		r.clearFrom(at)
+	}
+	if hasZ {
+		v, c := r.read(5)
+		if c != 0 {
+			return 0, c
+		}
+		d.xf[0], d.xpred[0], d.nx = pow10[v>>1], v&1 != 0, 1
+	}
+	if hasM {
+		v, c := r.read(5)
+		if c != 0 {
+			return 0, c
+		}
+		d.xf[1], d.xpred[1], d.nx = pow10[v>>1], v&1 != 0, 2
+	}
+	d.prec, d.f = prec, pow10[prec]
+	d.k1, d.k2 = ki[prec], 0
+	return typ, 0
+}
+
+// position reads a position (SPEC.md section 7) into the carried state.
+func (d *decoder) position() Code {
+	r := &d.r
+	if !d.started {
+		d.started = true
+		if d.wide {
+			a, c := r.sized()
+			if c != 0 {
+				return c
+			}
+			b, c := r.sized()
+			if c != 0 {
+				return c
+			}
+			d.lat, d.lng = unzig64(a), unzig64(b)
+		} else {
+			lat, c := r.anchor(&anchors[d.prec][0])
+			if c != 0 {
+				return c
+			}
+			lng, c := r.anchor(&anchors[d.prec][1])
+			if c != 0 {
+				return c
+			}
+			d.lat, d.lng = lat, lng
+		}
+	} else {
+		jump, c := r.bit()
+		if c != 0 {
+			return c
+		}
+		if jump == 1 {
+			width := 5
+			if d.wide {
+				width = 6
+			}
+			l, c := r.read(width)
+			if c != 0 {
+				return c
+			}
+			L := int(l) + 1
+			if L > 53 {
+				return CodeOutOfRange
+			}
+			a, c := r.read(L)
+			if c != 0 {
+				return c
+			}
+			b, c := r.read(L)
+			if c != 0 {
+				return c
+			}
+			if (a|b)>>uint(L-1) == 0 {
+				return CodeNonCanonical
+			}
+			if d.wide {
+				d.lat += unzig64(a)
+				d.lng += unzig64(b)
+			} else {
+				d.lat = int64(int32(d.lat) + unzig32(uint32(a)))
+				d.lng = int64(int32(d.lng) + unzig32(uint32(b)))
+			}
+		}
+	}
+	for x := 0; x < d.nx; x++ {
+		z, c := r.sized()
+		if c != 0 {
+			return c
+		}
+		d.xv[x] += unzig64(z)
+		if abs64(d.xv[x]) > limit50 {
+			return CodeOutOfRange
+		}
+	}
+	if d.wide && (abs64(d.lat) > limit50 || abs64(d.lng) > limit50) {
+		return CodeOutOfRange
+	}
+	return 0
+}
+
+// anchor reads one rotated truncated binary coordinate.
+func (r *reader) anchor(a *anchor) (int64, Code) {
+	v, c := r.read(a.b)
+	if c != 0 {
+		return 0, c
+	}
+	u := int64(v)
+	if u >= a.t {
+		bit, c := r.bit()
+		if c != 0 {
+			return 0, c
+		}
+		u = 2*u + int64(bit) - a.t
+		if u >= a.n {
+			return 0, CodeOutOfRange
+		}
+	}
+	val := u - a.off
+	if val > a.max {
+		val -= a.n
+	}
+	if val < -a.max {
+		val += a.n
+	}
+	return val, 0
+}
+
+// putPoint writes the carried position as point o of flat.
+func (d *decoder) putPoint(flat []float64, o int) {
+	at := o * d.stride
+	flat[at+d.latIdx] = float64(d.lat) / d.f
+	flat[at+d.lngIdx] = float64(d.lng) / d.f
+	for x := 0; x < d.nx; x++ {
+		flat[at+2+x] = float64(d.xv[x]) / d.xf[x]
+	}
+}
+
+// path decodes one path (SPEC.md section 6). It returns the points, flat at
+// d.stride per point, in dst when dst is big enough and in a new slice
+// otherwise, and how many points there are, the closing copy included.
+func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
+	r := &d.r
+	closed := false
+	if kind == kindLine || kind == kindRing && d.open {
+		b, c := r.bit()
+		if c != 0 {
+			return nil, 0, c
+		}
+		closed = b == 1
+	} else if kind == kindRing {
+		closed = true
+	}
+	m, c := r.count()
+	if c != 0 {
+		return nil, 0, c
+	}
+	if m == 0 {
+		if closed {
+			return nil, 0, CodeEmptyClosedPath
+		}
+		return dst[:0], 0, 0
+	}
+	split := mode == 2 || mode == 3 || mode == 5
+	if left := r.end - r.pos; split && m-1 > left || !split && m-1 > 4*left {
+		return nil, 0, CodeCountTooLarge
+	}
+	total := m
+	if closed {
+		total++
+	}
+	size := total * d.stride
+	var flat []float64
+	switch {
+	case dst == nil:
+		flat = d.carveFloats(size)
+	case cap(dst) >= size:
+		flat = dst[:size]
+	default:
+		flat = make([]float64, size)
+	}
+	if c := d.position(); c != 0 {
+		return nil, 0, c
+	}
+	d.putPoint(flat, 0)
+	if m > 1 {
+		switch {
+		case split:
+			c = d.split(mode, flat, m, closed)
+		case d.wide:
+			c = d.pairedWide(mode, flat, m)
+		default:
+			c = d.paired(mode, flat, m)
+		}
+		if c != 0 {
+			return nil, 0, c
+		}
+	}
+	if closed {
+		copy(flat[m*d.stride:], flat[:d.stride])
+	}
+	return flat, total, 0
+}
+
+// extras reads the Z and M values of a block (SPEC.md section 11), for the
+// cnt points from o on.
+func (d *decoder) extras(flat []float64, o, cnt int, ve *[2]int64) Code {
+	r := &d.r
+	for x := 0; x < d.nx; x++ {
+		ke, c := r.param(d.xk[x], 6, kMaxWide, -1)
+		if c != 0 {
+			return c
+		}
+		d.xk[x] = max(ke, 0)
+		for j := 0; j < cnt; j++ {
+			var z uint64
+			if ke >= 0 {
+				if z, c = r.single(ke, 53); c != 0 {
+					return c
+				}
+			}
+			dv := unzig64(z)
+			if d.xpred[x] {
+				dv += ve[x]
+			}
+			ve[x] = dv
+			d.xv[x] += dv
+			if abs64(d.xv[x]) > limit50 {
+				return CodeOutOfRange
+			}
+			flat[(o+j)*d.stride+2+x] = float64(d.xv[x]) / d.xf[x]
+		}
+	}
+	return 0
+}
+
+// paired decodes the m-1 points after the first in modes 0, 1 and 4 of an
+// ordinary string (SPEC.md sections 8.2 and 9.1). It's the hot loop: the
+// common pair is read inline from one 64-bit peek.
+func (d *decoder) paired(mode int, flat []float64, m int) Code {
+	r := &d.r
+	buf, end := r.buf, r.end
+	s, li, gi, f := d.stride, d.latIdx, d.lngIdx, d.f
+	lat, lng := int32(d.lat), int32(d.lng)
+	var va, vb int32
+	var ve [2]int64
+	n := m - 1
+	for i := 0; i < n; i += blockSize {
+		cnt := min(blockSize, n-i)
+		k, c := r.param(d.k1, 5, kMaxNarrow, -2)
+		if c != 0 {
+			return c
+		}
+		d.k1 = max(k, 0)
+		var mask uint64
+		if k == -1 {
+			if mask, c = r.read(cnt); c != 0 {
+				return c
+			}
+			if mask == 0 {
+				return CodeNonCanonical
+			}
+		}
+		at := (i + 1) * s
+		for j := 0; j < cnt; j++ {
+			var z1, z2 uint32
+			if k >= 0 {
+				// Shift counts are masked so Go needs no check for counts
+				// of 64 or more; (w>>1)>>(63-k) is w>>(64-k), and 0 for k = 0.
+				p := r.pos
+				w := binary.BigEndian.Uint64(buf[p>>3:]) << (uint(p) & 7)
+				c1 := bits.LeadingZeros64(w)
+				fast := false
+				if c1 < 6 {
+					w <<= uint(c1+1) & 63
+					c2 := bits.LeadingZeros64(w)
+					if c2 < 6 {
+						nb := c1 + c2 + 2 + 2*k
+						if nb <= 57 && p+nb <= end {
+							w <<= uint(c2+1) & 63
+							kk, sh := uint(k)&31, uint(63-k)&63
+							z1 = uint32(c1)<<kk | uint32((w>>1)>>sh)
+							w <<= kk
+							z2 = uint32(c2)<<kk | uint32((w>>1)>>sh)
+							r.pos = p + nb
+							fast = true
+						}
+					}
+				}
+				if !fast {
+					a, b, c := r.pairSlow(k, k, 32)
+					if c != 0 {
+						return c
+					}
+					z1, z2 = uint32(a), uint32(b)
+				}
+			} else if k == -1 && mask>>uint(cnt-1-j)&1 != 0 {
+				a, b, c := r.pair(0, 0, 32)
+				if c != 0 {
+					return c
+				}
+				if a == 0 {
+					if b >= 1<<32-1 {
+						return CodeOutOfRange
+					}
+					b++
+				}
+				z1, z2 = uint32(a), uint32(b)
+			}
+			da, db := unzig32(z1), unzig32(z2)
+			switch mode {
+			case 1:
+				da += va
+				db += vb
+				va, vb = da, db
+			case 4:
+				da += va
+				db += vb
+				if i+j == 0 {
+					va, vb = da, db
+				} else {
+					va, vb = (va+da)>>1, (vb+db)>>1
+				}
+			}
+			lat += da
+			lng += db
+			flat[at+li] = float64(lat) / f
+			flat[at+gi] = float64(lng) / f
+			at += s
+		}
+		if d.nx > 0 {
+			if c := d.extras(flat, i+1, cnt, &ve); c != 0 {
+				return c
+			}
+		}
+	}
+	d.lat, d.lng = int64(lat), int64(lng)
+	return 0
+}
+
+// pairedWide is paired for wide strings: exact integers, 53-bit values and
+// a coordinate check after every point.
+func (d *decoder) pairedWide(mode int, flat []float64, m int) Code {
+	r := &d.r
+	var va, vb int64
+	var ve [2]int64
+	n := m - 1
+	for i := 0; i < n; i += blockSize {
+		cnt := min(blockSize, n-i)
+		k, c := r.param(d.k1, 6, kMaxWide, -2)
+		if c != 0 {
+			return c
+		}
+		d.k1 = max(k, 0)
+		var mask uint64
+		if k == -1 {
+			if mask, c = r.read(cnt); c != 0 {
+				return c
+			}
+			if mask == 0 {
+				return CodeNonCanonical
+			}
+		}
+		for j := 0; j < cnt; j++ {
+			var z1, z2 uint64
+			if k >= 0 {
+				if z1, z2, c = r.pair(k, k, 53); c != 0 {
+					return c
+				}
+			} else if k == -1 && mask>>uint(cnt-1-j)&1 != 0 {
+				if z1, z2, c = r.pair(0, 0, 53); c != 0 {
+					return c
+				}
+				if z1 == 0 {
+					if z2 >= 1<<53-1 {
+						return CodeOutOfRange
+					}
+					z2++
+				}
+			}
+			da, db := unzig64(z1), unzig64(z2)
+			switch mode {
+			case 1:
+				da += va
+				db += vb
+				va, vb = da, db
+			case 4:
+				da += va
+				db += vb
+				if i+j == 0 {
+					va, vb = da, db
+				} else {
+					va, vb = (va+da)>>1, (vb+db)>>1
+				}
+			}
+			d.lat += da
+			d.lng += db
+			if abs64(d.lat) > limit50 || abs64(d.lng) > limit50 {
+				return CodeOutOfRange
+			}
+			d.putPoint(flat, i+j+1)
+		}
+		if d.nx > 0 {
+			if c := d.extras(flat, i+1, cnt, &ve); c != 0 {
+				return c
+			}
+		}
+	}
+	return 0
+}
+
+// orthoFrame is the U and V frame of mode 3 (SPEC.md section 9.4).
+type orthoFrame struct {
+	c2       int32
+	swU, swV bool
+	sU, sV   int32
+}
+
+func (o *orthoFrame) set(ua, ub int32) {
+	for abs32(ua) >= 262144 || abs32(ub) >= 262144 {
+		ua >>= 1
+		ub >>= 1
+	}
+	va := -((o.c2*ub + 2048) >> 12)
+	vb := ua
+	if abs32(ub) >= abs32(ua) {
+		o.swU, o.sU = true, divSlope(ua, ub)
+	} else {
+		o.swU, o.sU = false, divSlope(ub, ua)
+	}
+	if abs32(vb) >= abs32(va) {
+		o.swV, o.sV = true, divSlope(va, vb)
+	} else {
+		o.swV, o.sV = false, divSlope(vb, va)
+	}
+}
+
+// split decodes the m-1 points after the first in modes 2, 3 and 5
+// (SPEC.md sections 8.3, 9.3 and 9.4).
+func (d *decoder) split(mode int, flat []float64, m int, closed bool) Code {
+	r := &d.r
+	n := m - 1
+	lat, lng := int32(d.lat), int32(d.lng)
+	lat0, lng0 := lat, lng
+	closingK2 := mode == 3 && closed && m >= 4
+	// slope state
+	sw, s, g, pM := true, int32(0), int32(0), int32(0)
+	// ortho state
+	var fr orthoFrame
+	var c2s int32
+	if mode == 3 {
+		fr.c2 = cos2Spec(lat0, d.prec)
+		c2s = fr.c2 >> 4
+	}
+	var maxL1 int64
+	nextV := true
+	var da1, db1 int32
+	var ve [2]int64
+	for i := 0; i < n; i += blockSize {
+		cnt := min(blockSize, n-i)
+		k1, k2 := d.k1, d.k2
+		if !(closingK2 && i == n-1) {
+			var c Code
+			if k1, c = r.param(d.k1, 5, kMaxNarrow, 0); c != 0 {
+				return c
+			}
+			d.k1 = k1
+		}
+		if !(i == 0 && n == 1) {
+			var c Code
+			if k2, c = r.param(d.k2, 5, kMaxNarrow, -1); c != 0 {
+				return c
+			}
+			d.k2 = max(k2, 0)
+		}
+		for j := 0; j < cnt; j++ {
+			idx := i + j
+			var da, db int32
+			switch {
+			case idx == 0:
+				z1, z2, c := r.pair(k1, k1, 32)
+				if c != 0 {
+					return c
+				}
+				da, db = unzig32(uint32(z1)), unzig32(uint32(z2))
+				if mode == 3 {
+					da1, db1 = da, db
+					fr.set(da, db)
+					maxL1 = abs32(da) + abs32(db)
+					nextV = true
+				} else {
+					sw = abs32(db) >= abs32(da)
+					dM, dm := da, db
+					if sw {
+						dM, dm = db, da
+					}
+					s, pM, g = 0, dM, 0
+					if dM != 0 {
+						s, g = divSlope(dm, dM), dM>>31
+					}
+				}
+			case closingK2 && idx == n-1:
+				var ea, eb int32
+				if k2 >= 0 {
+					z1, z2, c := r.pair(k2, k2, 32)
+					if c != 0 {
+						return c
+					}
+					ea, eb = unzig32(uint32(z1)), unzig32(uint32(z2))
+				}
+				var pda, pdb int32
+				if m == 4 {
+					pda, pdb = -da1, -db1
+				} else {
+					fsw, fs := fr.swU, fr.sU
+					if nextV {
+						fsw, fs = fr.swV, fr.sV
+					}
+					pA, pB := int64(256), int64(fs>>4)
+					if fsw {
+						pA, pB = int64(fs>>4), 256
+					}
+					wB := (int64(c2s)*pB + 128) >> 8
+					denom := pA*pA + wB*pB
+					if denom > 0 {
+						num := int64(lat0-lat)*pA + int64(lng0-lng)*wB
+						pda, pdb = int32(num*pA/denom), int32(num*pB/denom)
+					}
+				}
+				da, db = pda+ea, pdb+eb
+			default:
+				var z1, z2 uint64
+				var c Code
+				if k2 < 0 {
+					z1, c = r.single(k1, 32)
+				} else {
+					z1, z2, c = r.pair(k1, k2, 32)
+				}
+				if c != 0 {
+					return c
+				}
+				ev := unzig32(uint32(z2))
+				if mode == 3 {
+					fsw, fs := fr.swU, fr.sU
+					osw, os := fr.swV, fr.sV
+					if nextV {
+						fsw, fs, osw, os = fr.swV, fr.sV, fr.swU, fr.sU
+					}
+					dM := unzig32(uint32(z1))
+					dm := ((dM*fs + 2048) >> 12) + ev
+					da, db = dM, dm
+					if fsw {
+						da, db = dm, dM
+					}
+					oM, om := da, db
+					if osw {
+						oM, om = db, da
+					}
+					oerr := om - ((oM*os + 2048) >> 12)
+					stayed := abs32(ev) <= abs32(oerr)
+					wasU := stayed
+					if nextV {
+						wasU = !stayed
+					}
+					nextV = wasU
+					ada, adb := abs32(da), abs32(db)
+					if ada < 262144 && adb < 262144 && ada+adb > maxL1 {
+						maxL1 = ada + adb
+						if wasU {
+							fr.set(da, db)
+						} else {
+							fr.set(db, -div32(da<<12, fr.c2))
+						}
+					}
+				} else {
+					var dM int32
+					if mode == 5 {
+						dM = pM + unzig32(uint32(z1))
+					} else {
+						u := uint32(z1)
+						var uf int32
+						if u&7 == 7 {
+							uf = int32(^(u >> 3))
+						} else {
+							uf = int32(u - u>>3)
+						}
+						dM = (uf ^ g) - g
+					}
+					dm := ((dM*s + 2048) >> 12) + ev
+					da, db = dM, dm
+					if sw {
+						da, db = dm, dM
+					}
+					pM = dM
+					if abs32(dm) > abs32(dM) {
+						sw = !sw
+						s = divSlope(dM, dm)
+						pM = dm
+					} else if ev != 0 && dM != 0 {
+						ds := divSlope(ev, dM)
+						if abs32(dM) < 4 {
+							ds >>= 1
+						}
+						s += ds
+					}
+					if pM != 0 {
+						g = pM >> 31
+					}
+				}
+			}
+			lat += da
+			lng += db
+			at := (idx + 1) * d.stride
+			flat[at+d.latIdx] = float64(lat) / d.f
+			flat[at+d.lngIdx] = float64(lng) / d.f
+		}
+		if d.nx > 0 {
+			if c := d.extras(flat, i+1, cnt, &ve); c != 0 {
+				return c
+			}
+		}
+	}
+	d.lat, d.lng = int64(lat), int64(lng)
+	return 0
+}
+
+// ---------------------------------------------------------------- structure
+
+func positions(flat []float64, total, s int) []Position {
+	ps := make([]Position, total)
+	fill(ps, flat, s)
+	return ps
+}
+
+func fill(ps []Position, flat []float64, s int) {
+	for i := range ps {
+		ps[i] = Position(flat[i*s : i*s+s : i*s+s])
+	}
+}
+
+// slabSize is how much to allocate when a geometry needs n more values:
+// n, or a guess at the rest of the string at one point per 12 bits, so a
+// geometry of many small paths takes a few allocations instead of two per
+// path. The slabs belong to the returned geometry, never to the pool.
+func (d *decoder) slabSize(n, per int) int {
+	return max(n, min((d.r.end-d.r.pos)/12*per, 1<<16))
+}
+
+func (d *decoder) carveFloats(n int) []float64 {
+	if len(d.slab) < n {
+		d.slab = make([]float64, d.slabSize(n, d.stride))
+	}
+	f := d.slab[:n:n]
+	d.slab = d.slab[n:]
+	return f
+}
+
+func (d *decoder) carvePositions(n int) []Position {
+	if len(d.pslab) < n {
+		d.pslab = make([]Position, d.slabSize(n, 1))
+	}
+	p := d.pslab[:n:n]
+	d.pslab = d.pslab[n:]
+	return p
+}
+
+func (d *decoder) geoPath(mode, kind int) ([]Position, Code) {
+	flat, total, c := d.path(mode, kind, nil)
+	if c != 0 {
+		return nil, c
+	}
+	ps := d.carvePositions(total)
+	fill(ps, flat, d.stride)
+	return ps, 0
+}
+
+func (d *decoder) polygon(mode int) ([][]Position, Code) {
+	r := &d.r
+	n := 1
+	b, c := r.bit()
+	if c != 0 {
+		return nil, c
+	}
+	if b == 0 {
+		if n, c = r.bounded(); c != 0 {
+			return nil, c
+		}
+		if n == 1 {
+			return nil, CodeNonCanonical
+		}
+	}
+	rings := make([][]Position, n)
+	for i := range rings {
+		if rings[i], c = d.geoPath(mode, kindRing); c != 0 {
+			return nil, c
+		}
+	}
+	return rings, 0
+}
+
+func (d *decoder) body(t, depth int) (Geometry, Code) {
+	r := &d.r
+	switch t {
+	case 0:
+		b, c := r.bit()
+		if c != 0 {
+			return nil, c
+		}
+		if b == 0 {
+			return Point{Coordinates: Position{}}, 0
+		}
+		if c := d.position(); c != 0 {
+			return nil, c
+		}
+		p := Position(d.carveFloats(d.stride))
+		d.putPoint(p, 0)
+		return Point{Coordinates: p}, 0
+	case 6:
+		if depth >= maxDepth {
+			return nil, CodeTooDeep
+		}
+		n, c := r.bounded()
+		if c != 0 {
+			return nil, c
+		}
+		members := make([]Geometry, n)
+		for i := range members {
+			mt, c := r.read(3)
+			if c != 0 {
+				return nil, c
+			}
+			if mt == 7 {
+				return nil, CodeUnsupportedVersion
+			}
+			if members[i], c = d.body(int(mt), depth+1); c != 0 {
+				return nil, c
+			}
+		}
+		return GeometryCollection{Geometries: members}, 0
+	}
+	mode, c := r.mode()
+	if c != 0 {
+		return nil, c
+	}
+	if d.wide && (mode == 2 || mode == 3 || mode == 5) {
+		return nil, CodeBadMode
+	}
+	switch t {
+	case 1:
+		ps, c := d.geoPath(mode, kindLine)
+		return LineString{Coordinates: ps}, c
+	case 2:
+		rings, c := d.polygon(mode)
+		return Polygon{Coordinates: rings}, c
+	case 3:
+		ps, c := d.geoPath(mode, kindPoints)
+		return MultiPoint{Coordinates: ps}, c
+	case 4:
+		n, c := r.bounded()
+		if c != 0 {
+			return nil, c
+		}
+		lines := make([][]Position, n)
+		for i := range lines {
+			if lines[i], c = d.geoPath(mode, kindLine); c != 0 {
+				return nil, c
+			}
+		}
+		return MultiLineString{Coordinates: lines}, 0
+	default:
+		n, c := r.bounded()
+		if c != 0 {
+			return nil, c
+		}
+		polys := make([][][]Position, n)
+		for i := range polys {
+			if polys[i], c = d.polygon(mode); c != 0 {
+				return nil, c
+			}
+		}
+		return MultiPolygon{Coordinates: polys}, 0
+	}
+}
+
+// Decode turns a geotini string back into a geometry, with positions in
+// GeoJSON order: longitude, latitude, then Z and M when the string has them.
+// The precision travels in the string. Each number is the integer in the
+// string divided by 10^precision, one correctly rounded float64 division, so
+// the values are exactly what the JavaScript decoder returns.
+//
+// A string that breaks a rule of the format is refused with an Error whose
+// Code says which rule (SPEC.md section 14). Decode never panics, and its
+// output is at most 24 points per character of input.
+func Decode(s string) (Geometry, error) {
+	d := getDecoder()
+	g, c := d.decode(s)
+	putDecoder(d)
+	if c != 0 {
+		return nil, c.err()
+	}
+	return g, nil
+}
+
+func (d *decoder) decode(s string) (Geometry, Code) {
+	d.slab, d.pslab = nil, nil
+	t, c := d.header(s, false)
+	if c != 0 {
+		return nil, c
+	}
+	d.stride, d.latIdx, d.lngIdx = 2+d.nx, 1, 0
+	g, c := d.body(t, 0)
+	if c != 0 {
+		return nil, c
+	}
+	if c := d.r.finish(); c != 0 {
+		return nil, c
+	}
+	return g, 0
+}
+
+// line decodes a LineString string into d.flat, latitude first, and returns
+// the number of points.
+func (d *decoder) line(s string) (int, Code) {
+	if _, c := d.header(s, true); c != 0 {
+		return 0, c
+	}
+	d.stride, d.latIdx, d.lngIdx = 2+d.nx, 0, 1
+	mode, c := d.r.mode()
+	if c != 0 {
+		return 0, c
+	}
+	if d.wide && (mode == 2 || mode == 3 || mode == 5) {
+		return 0, CodeBadMode
+	}
+	if d.flat == nil {
+		d.flat = make([]float64, 0, 64)
+	}
+	flat, total, c := d.path(mode, kindLine, d.flat[:0])
+	if c != 0 {
+		return 0, c
+	}
+	d.flat = flat
+	if c := d.r.finish(); c != 0 {
+		return 0, c
+	}
+	return total, 0
+}
+
+// DecodeLine decodes a LineString string into [lat, lng] points, the
+// polyline order. Any other geometry type is refused with WRONG_TYPE. Z and
+// M values, if the string has them, are left out; DecodeLinePositions keeps
+// them.
+func DecodeLine(s string) ([][2]float64, error) {
+	d := getDecoder()
+	total, c := d.line(s)
+	if c != 0 {
+		putDecoder(d)
+		return nil, c.err()
+	}
+	out := make([][2]float64, total)
+	flat, st := d.flat, d.stride
+	if st == 2 {
+		for i := range out {
+			out[i] = [2]float64{flat[2*i], flat[2*i+1]}
+		}
+	} else {
+		for i := range out {
+			out[i] = [2]float64{flat[i*st], flat[i*st+1]}
+		}
+	}
+	putDecoder(d)
+	return out, nil
+}
+
+// DecodeLinePositions is DecodeLine with Z and M kept: each position is
+// latitude, longitude, then Z and M when the string has them.
+func DecodeLinePositions(s string) ([]Position, error) {
+	d := getDecoder()
+	total, c := d.line(s)
+	if c != 0 {
+		putDecoder(d)
+		return nil, c.err()
+	}
+	flat := make([]float64, total*d.stride)
+	copy(flat, d.flat)
+	ps := positions(flat, total, d.stride)
+	putDecoder(d)
+	return ps, nil
+}
