@@ -85,11 +85,33 @@ test('counts at the bounds rule with nothing behind them: little memory, refused
           ok(grew < 2e6 + 40 * chars, `${fname} ${name} (${chars}): memory grew ${(grew / 1e6).toFixed(1)} MB`);
         }
       }
-      if (chars === 100_000) {
-        let got = 'accepted';
-        try { Ref.decode(s); } catch (e) { got = e.code; }
-        ok(got === code, `Ref.decode ${name}: got ${got}, expected ${code}`);
+      // The reference decoder reads its bits from the string as it goes.
+      // When it unpacked them into an array first, every string of
+      // 1,000,000 characters cost it 104 MB before the header was read.
+      const m0 = memory();
+      let got = 'accepted';
+      try { Ref.decode(s); } catch (e) { got = e.code; }
+      const m1 = memory();
+      ok(got === code, `Ref.decode ${name} (${chars}): got ${got}, expected ${code}`);
+      if (m0 && m1) {
+        const grew = Math.max(m1[0] - m0[0], m1[1] - m0[1]);
+        ok(grew < 2e6 + 40 * chars, `Ref.decode ${name} (${chars}): memory grew ${(grew / 1e6).toFixed(1)} MB`);
       }
     }
   }
+});
+
+test('the reference decoder: a long string with a check costs no second copy of it', () => {
+  const chars = 1_000_000, A = Ref.ALPHABET, body = '4KE' + 'A'.repeat(chars - 9), c = Ref.crc32c(body);
+  const s = body + A[c >>> 26] + A[(c >>> 20) & 63] + A[(c >>> 14) & 63] + A[(c >>> 8) & 63] + A[(c >>> 2) & 63] + A[(c << 4) & 63];
+  const m0 = memory();
+  let got = 'accepted';
+  try { Ref.decode(s); } catch (e) { got = e.code; }
+  const m1 = memory();
+  ok(got === 'TRAILING_DATA', `got ${got}`);
+  if (m0 && m1) {
+    const grew = Math.max(m1[0] - m0[0], m1[1] - m0[1]);
+    ok(grew < 2e6 + 40 * chars, `memory grew ${(grew / 1e6).toFixed(1)} MB`);
+  }
+  ok(Ref.crc32c(s, chars - 6) === c && Ref.crc32c('123456789') === 0xe3069283, 'crc32c of a prefix');
 });

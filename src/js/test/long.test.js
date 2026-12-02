@@ -4,6 +4,7 @@
 // canonical failed, and so did every later encode of more than 4,096 bytes.
 import { test, ok, exact } from './lib.js';
 import * as Fast from '../src/geotini.js';
+import * as Ref from '../src/reference.js';
 
 // A noisy line of n points with at most 5 decimals, [lng, lat].
 const noisy = (n) => Array.from({ length: n }, (_, i) => [Number((((i * 37) % 1000) / 1e3 + i * 1e-5).toFixed(5)), Number((((i * 91) % 1000) / 1e3).toFixed(5))]);
@@ -51,4 +52,19 @@ test('after a string of more than 1 MiB, the next encodes still work, whatever t
   ok(t.length > MIB, `the collection wrote ${t.length} characters`);
   exact(Fast.decode(t), gc, 'GeometryCollection');
   ok(Fast.encode(want[2]) === before[2], 'and a smaller one after them');
+});
+
+// The reference encoder collected every path of a geometry with one spread,
+// push(...paths), and that many arguments overflowed the stack: from about
+// 125,000 lines or rings on Node.
+test('the reference encoder writes a geometry of 200,000 paths', () => {
+  const lines = { type: 'MultiLineString', coordinates: Array.from({ length: 200000 }, (_, i) => [[(i % 360) - 180, (i % 170) - 85]]) };
+  const s = Ref.encode(lines);
+  ok(s === Fast.encode(lines, { favor: 'size' }), 'MultiLineString: not the string favor size writes');
+  exact(Ref.decode(s), lines, 'MultiLineString');
+  // the rings of one polygon went through a spread of their own
+  const rings = { type: 'Polygon', coordinates: lines.coordinates };
+  const t = Ref.encode(rings);
+  ok(t === Fast.encode(rings, { favor: 'size' }), 'Polygon: not the string favor size writes');
+  exact(Fast.decode(t), rings, 'Polygon');
 });

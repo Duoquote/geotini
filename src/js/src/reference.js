@@ -25,6 +25,9 @@ const BLOCK = 16;
 const MAX_DEPTH = 32;
 const MAX_ZEROS = 23;
 const MAX_COUNT = 134217719;
+// The longest string this decoder takes, the same as the fast codec's
+// (SPEC.md section 14: a decoder's own limit, refused with LIMIT_EXCEEDED).
+const MAX_LENGTH = 2 ** 28;
 const LIMIT = 2 ** 50;
 const I32_MIN = -(2 ** 31), I32_MAX = 2 ** 31 - 1;
 const POW = Array.from({ length: 16 }, (_, p) => 10 ** p);
@@ -99,10 +102,10 @@ export const ANCHOR = POW.slice(0, 8).map((f, p) => {
   return { NA, NB, bA, bB, TA, TB, offA: -SHORT_FROM[p][0] * f, offB: -SHORT_FROM[p][1] * f, maxA: 90 * f, maxB: 180 * f };
 });
 
-// CRC-32C (Castagnoli) over ASCII bytes of str
-export function crc32c(str) {
+// CRC-32C (Castagnoli) over the ASCII bytes of str, or of its first `length` characters
+export function crc32c(str, length = str.length) {
   let crc = 0xffffffff;
-  for (let i = 0; i < str.length; i++) {
+  for (let i = 0; i < length; i++) {
     crc ^= str.charCodeAt(i);
     for (let b = 0; b < 8; b++) crc = crc & 1 ? (crc >>> 1) ^ 0x82f63b78 : crc >>> 1;
   }
@@ -200,23 +203,47 @@ function orthoUpdate(st, da, db, err) {
 
 // ---------------------------------------------------------------- decoding
 
+// The 6 bits of each character, by character code, and -1 for a character
+// outside the alphabet.
+const VALUE = new Int8Array(128).fill(-1);
+for (let i = 0; i < 64; i++) VALUE[ALPHABET.charCodeAt(i)] = i;
+
+// Reads a string one bit at a time, the most significant bit of each
+// character first. A bit is taken from its character when it's asked for, so
+// reading takes no memory of its own, however long the string is. (It once
+// unpacked the whole string into an array of bits before the header was
+// read: 100 MB for a megabyte of characters, valid or not.)
 class Reader {
-  constructor(str, pos = 0) {
+  constructor(str) {
+    if (str.length > MAX_LENGTH) invalid('longer than this decoder takes', 'LIMIT_EXCEEDED');
     if (str.length === 0) invalid('empty string', 'TRUNCATED');
-    this.bits = [];
+    // Every character is checked before any bit is read (SPEC.md section 2).
     for (let i = 0; i < str.length; i++) {
-      const v = ALPHABET.indexOf(str[i]);
-      if (v < 0) invalid('character outside base64url alphabet', 'BAD_CHARACTER');
-      for (let b = 5; b >= 0; b--) this.bits.push((v >> b) & 1);
+      const c = str.charCodeAt(i);
+      if (c > 127 || VALUE[c] < 0) invalid('character outside base64url alphabet', 'BAD_CHARACTER');
     }
-    this.pos = pos;
+    this.str = str;
+    this.pos = 0; // the next bit to read
+    this.end = str.length * 6; // one past the last bit: the end of the string, or the start of its check
   }
   get left() {
-    return this.bits.length - this.pos;
+    return this.end - this.pos;
   }
   bit() {
-    if (this.pos >= this.bits.length) invalid('truncated', 'TRUNCATED');
-    return this.bits[this.pos++];
+    if (this.pos >= this.end) invalid('truncated', 'TRUNCATED');
+    const value = VALUE[this.str.charCodeAt(Math.floor(this.pos / 6))];
+    return (value >> (5 - (this.pos++ % 6))) & 1;
+  }
+  // The check in the last tailLen characters of the string, against the
+  // CRC-32C of the characters before them. From then on the string ends
+  // where the check starts.
+  verifyCheck(tailLen) {
+    const body = this.str.length - tailLen, crc = crc32c(this.str, body), resume = this.pos;
+    this.pos = body * 6;
+    const matches = tailLen === 6 ? this.read(32) === crc && this.read(4) === 0 : this.read(12) === crc >>> 20;
+    if (!matches) invalid('checksum mismatch', 'CHECKSUM');
+    this.pos = resume;
+    this.end = body * 6;
   }
   read(n) {
     let v = 0;
@@ -333,7 +360,7 @@ function readTruncCoord(r, N, b, T, off, maxVal) {
 // an unchecked one, and only the reader knows a check was meant to be there.
 function decodeCore(str, expectLine, rec, needCheck) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
-  let r = new Reader(str);
+  const r = new Reader(str);
 
   // Header
   let type, prec;
@@ -376,10 +403,7 @@ function decodeCore(str, expectLine, rec, needCheck) {
     if (o.check) {
       const tailLen = o.check === 2 ? 6 : 2;
       if (str.length < 3 + tailLen) invalid('truncated checksum', 'TRUNCATED');
-      const bodyStr = str.slice(0, -tailLen), crc = crc32c(bodyStr);
-      const tail = new Reader(str.slice(-tailLen));
-      if (o.check === 2 ? tail.read(32) !== crc || tail.read(4) !== 0 : tail.read(12) !== crc >>> 20) invalid('checksum mismatch', 'CHECKSUM');
-      r = new Reader(bodyStr, r.pos);
+      r.verifyCheck(tailLen);
     }
     if (type === 7) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
     if (o.m && !o.z) invalid('a fourth coordinate without a third is reserved for a later version', 'UNSUPPORTED_VERSION');
@@ -411,9 +435,12 @@ function decodeCore(str, expectLine, rec, needCheck) {
       if (Math.abs(st.lat) > LIMIT || Math.abs(st.lng) > LIMIT) invalid('coordinate exceeds 2^50', 'OUT_OF_RANGE');
       if (!fitsI32(st.lat) || !fitsI32(st.lng)) st.needWide = true;
     }
-    const pt = geoOrder ? [st.lng / f, st.lat / f] : [st.lat / f, st.lng / f];
-    for (let d = 0; d < extraF.length; d++) pt.push(st.extra[d] / extraF[d]);
-    return pt;
+    // Written at its final length. A position that grows by push keeps room
+    // for 17 more numbers: 216 bytes on V8, where this one takes 80.
+    const first = geoOrder ? st.lng / f : st.lat / f, second = geoOrder ? st.lat / f : st.lng / f;
+    if (extraF.length === 0) return [first, second];
+    if (extraF.length === 1) return [first, second, st.extra[0] / extraF[0]];
+    return [first, second, st.extra[0] / extraF[0], st.extra[1] / extraF[1]];
   };
 
   const extraStep = (d, v) => {
@@ -984,9 +1011,11 @@ export function encode(geometry, options, trace) {
   // The predictor of each extra coordinate, over every path of the string:
   // second differences when their bit lengths add up to less.
   const allPaths = [];
+  // One push for each path: a spread of every path at once overflowed the
+  // stack from about 125,000 lines or rings.
   const collectPaths = (node) => {
-    if (node.paths) allPaths.push(...node.paths);
-    else if (node.polygons) for (const p of node.polygons) allPaths.push(...p);
+    if (node.paths) for (const p of node.paths) allPaths.push(p);
+    else if (node.polygons) for (const rings of node.polygons) for (const p of rings) allPaths.push(p);
     else if (node.members) for (const m of node.members) collectPaths(m);
   };
   collectPaths(tree);

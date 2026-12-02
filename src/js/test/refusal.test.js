@@ -181,4 +181,7 @@ test('a string longer than this decoder takes is LIMIT_EXCEEDED', () => {
   try { long = 'A'.repeat(2 ** 28 + 1); } catch { return; } // a runtime that can't hold it can't be handed it either
   ok(codeOf(Fast.decode, long) === 'LIMIT_EXCEEDED', 'decode');
   ok(codeOf(Fast.decodeLine, long) === 'LIMIT_EXCEEDED', 'decodeLine');
+  // the reference decoder has the same limit; it used to throw a RangeError from 23 million characters on
+  ok(codeOf(Ref.decode, long) === 'LIMIT_EXCEEDED', 'Ref.decode');
+  ok(codeOf(Ref.decodeLine, long) === 'LIMIT_EXCEEDED', 'Ref.decodeLine');
 });

@@ -19,14 +19,18 @@ const from = (file, names) => `export ${names} from './src/${file}.js'`;
 // canonical encoder, which costs all six modes and writes wide strings and
 // Z and M, in place of a three-mode one (encode from 13,453 to 16,086). The
 // reference codec got the same rules, inspect() and canonical().
+// The reference codec's two were raised again when it stopped unpacking a
+// string into an array of bits. It reads them from the string now, judges
+// the length first, and has loops where it spread arrays (10,241 to 10,562,
+// its decode from 5,271 to 5,520).
 export const entries = [
   { name: 'everything', code: from('geotini', '*'), budget: 28900 },
   { name: 'import { decode }', code: from('geotini', '{ decode }'), budget: 12250 },
   { name: 'import { decodeLine }', code: from('geotini', '{ decodeLine }'), budget: 12650 },
   { name: 'import { encode }', code: from('geotini', '{ encode }'), budget: 16550 },
   { name: 'import { encodeLine, decodeLine }', code: from('geotini', '{ encodeLine, decodeLine }'), budget: 27900 },
-  { name: '/reference (everything)', code: from('reference', '*'), budget: 10550 },
-  { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 5450 },
+  { name: '/reference (everything)', code: from('reference', '*'), budget: 10900 },
+  { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 5700 },
   // The adapters, each with the codec it imports.
   { name: '/leaflet', code: from('leaflet', '*'), budget: 28400 },
   { name: '/maplibre', code: from('maplibre', '*'), budget: 28350 },
