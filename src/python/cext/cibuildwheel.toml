@@ -25,10 +25,12 @@ environment = { PATH = "$HOME/.cargo/bin:$PATH" }
 # For the 32-bit wheel; setup.py builds for it when the Python is 32-bit.
 before-all = "rustup target add i686-pc-windows-msvc"
 
-# Rust's oldest macOS: 10.12 on x86_64, 11.0 on arm64.
+# Rust builds for macOS 10.12 and newer on x86_64 and 11.0 on arm64, but
+# cibuildwheel raises x86_64 to 10.13, the oldest the CPython 3.12 it builds
+# with supports, so the wheel is macosx_10_13_x86_64.
 [[tool.cibuildwheel.overrides]]
 select = "*-macosx_x86_64"
-environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
+environment = { MACOSX_DEPLOYMENT_TARGET = "10.13" }
 
 [[tool.cibuildwheel.overrides]]
 select = "*-macosx_arm64"
