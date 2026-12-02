@@ -64,7 +64,11 @@ runs:
           # A .nupkg is a zip file; Expand-Archive wants the extension.
           $ext = [IO.Path]::GetExtension($f.url) -replace '^\.nupkg$', '.zip'
           $file = Join-Path $dl ($f.v + $ext)
-          Invoke-WebRequest -Uri $f.url -OutFile $file
+          # Up to 4 tries: a download timed out once on a runner.
+          for ($try = 1; ; $try++) {
+            try { Invoke-WebRequest -Uri $f.url -OutFile $file -TimeoutSec 120; break }
+            catch { if ($try -ge 4) { throw }; Write-Host "retrying $($f.url): $_"; Start-Sleep -Seconds (10 * $try) }
+          }
           $got = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
           if ($got -ne $f.sha) { throw "$($f.url): sha256 $got, expected $($f.sha)" }
           $dest = Join-Path $root $f.v
