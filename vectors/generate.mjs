@@ -909,6 +909,21 @@ for (const s of [
   const later = (z1) => ext(1, 8, { wide: 1 }) + '10 0' + count(3) + sized(0) + sized(L) + '1' + '1' + pairBits(2, 1, 13, 13) + pairBits(z1, 2, 13, 0);
   addValid(b64(later(7)), 'wide slope-fold: a second step that turns back to 2^50');
   addInvalid(b64(later(15)), 'wide slope-fold: a second step past 2^50', OR);
+  // Split modes keep their 32-bit arithmetic in a wide string; only the sum
+  // with the position is exact. With the largest steps there are, a wrap
+  // left out inside a predictor shows as a position 2^32 away.
+  {
+    const walk = (steps) => { let a = 0, b = 0; const out = [[0, 0]]; for (const [da, db] of steps) { a += da; b += db; out.push([b / 1e8, a / 1e8]); } return out; };
+    const big = 2147483647, low = -2147483648;
+    forced({ type: 'LineString', coordinates: walk([[0, -5], [0, low], [big, big], [low, low], [big, low], [1, 1], [low, big], [5, -7], [big, 0], [low, 3], [-3, low], [2, big]]) }, { precision: 8 }, 'wide: the largest 32-bit steps, every mode');
+    forced({ type: 'Polygon', coordinates: [walk([[big, 0], [0, big], [low, 5], [7, low], [-6, -4]])] }, { precision: 8 }, 'wide: a ring of four corners with the largest steps, every mode');
+    forced({ type: 'Polygon', coordinates: [walk([[big, 0], [0, big], [low, 5], [7, low], [3, 3], [-9, -7]])] }, { precision: 8 }, 'wide: a ring of five corners with the largest steps, every mode');
+    // a minor step at the edge of 32 bits against a prediction of the other sign: prediction plus error wraps
+    for (const [i, steps] of [[[-3, 3], [big, 5], [2, 2]], [[3, -3], [5, big], [2, 2]], [[3, 3], [low, 5], [2, 2]], [[3, 3], [5, low], [2, 2]], [[-3, 3], [7, 5], [big, 6], [1, 1]], [[3, 3], [7, 5], [6, low], [1, 1]]].entries()) {
+      forced({ type: 'LineString', coordinates: walk(steps) }, { precision: 8 }, 'wide: a minor step whose prediction and error wrap, path ' + (i + 1));
+      forced({ type: 'LineString', coordinates: walk(steps).map(([x, y]) => [Math.round(x * 1e8), Math.round(y * 1e8)]) }, { precision: 0 }, 'a minor step whose prediction and error wrap, path ' + (i + 1));
+    }
+  }
   // Jumps wrap at 32 bits like steps do: from 2^31 - 1 to -2^31 is a jump of one.
   both('geometry', { type: 'MultiLineString', coordinates: [[[0, 0]], [[2147483647, 2147483647]], [[-2147483648, -2147483648]], [[2147483647, -2147483648]]] }, { precision: 0 }, 'jumps that wrap at 32 bits');
   both('geometry', { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [0, 0] }, { type: 'Point', coordinates: [-2147483648, 2147483647] }, { type: 'Point', coordinates: [2147483647, -2147483648] }] }, { precision: 0 }, 'jumps that wrap at 32 bits, between Points');

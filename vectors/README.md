@@ -83,7 +83,7 @@ The canonical strings, the decoded values and the error codes come from the refe
 
 A test of the tests: change one rule of the reference codec at a time, the way a careful reader could misread SPEC.md, and see whether any vector notices.
 
-- Decoder: 169 such changes. 161 fail at least one vector. The other 8 change nothing a string can show: for example, wrapping `|x|` where the value is always below 2^18.
+- Decoder: 175 such changes. 167 fail at least one vector. The other 8 change nothing a string can show: for example, wrapping `|x|` where the value is always below 2^18.
 - Canonical encoder: 74 such changes, and all 74 fail at least one vector.
 
 Before this set, 43 of 83 decoder changes passed every vector.
