@@ -14,10 +14,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && apt-get update
 RUN pk=""; for v in 15 16 17 18 19; do pk="$pk postgresql-$v postgresql-server-dev-$v postgresql-$v-postgis-3"; done; \
     apt-get install -y --no-install-recommends $pk && rm -rf /var/lib/apt/lists/*
-RUN cargo install cargo-pgrx --version 0.20.1 --locked
+RUN rustup component add rustfmt clippy && cargo install cargo-pgrx --version 0.20.1 --locked
 RUN useradd -m dev && chmod -R a+rwX /usr/local/cargo \
  && for v in 15 16 17 18 19; do chmod a+rwx /usr/share/postgresql/$v/extension /usr/lib/postgresql/$v/lib; done
 USER dev
+# pgrx's test runner reads the user name from USER.
+ENV USER=dev
 RUN cargo pgrx init \
       --pg15 /usr/lib/postgresql/15/bin/pg_config --pg16 /usr/lib/postgresql/16/bin/pg_config \
       --pg17 /usr/lib/postgresql/17/bin/pg_config --pg18 /usr/lib/postgresql/18/bin/pg_config \

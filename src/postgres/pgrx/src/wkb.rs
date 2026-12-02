@@ -29,11 +29,19 @@ impl Reader<'_> {
     }
     fn u32(&mut self) -> Result<u32, &'static str> {
         let b = self.take::<4>()?;
-        Ok(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Ok(if self.le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     }
     fn f64(&mut self) -> Result<f64, &'static str> {
         let b = self.take::<8>()?;
-        Ok(if self.le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) })
+        Ok(if self.le {
+            f64::from_le_bytes(b)
+        } else {
+            f64::from_be_bytes(b)
+        })
     }
     fn left(&self) -> usize {
         self.b.len() - self.p
@@ -92,7 +100,15 @@ impl Reader<'_> {
         let n = self.count(8 * d)?;
         let mut v = Vec::new();
         self.positions(n, d, &mut v)?;
-        Coords::from_flat(if n == 0 { Dim::Xy } else { Dim::from_size(d).unwrap() }, v).map_err(|_| INVALID_WKB)
+        Coords::from_flat(
+            if n == 0 {
+                Dim::Xy
+            } else {
+                Dim::from_size(d).unwrap()
+            },
+            v,
+        )
+        .map_err(|_| INVALID_WKB)
     }
     fn rings(&mut self, d: usize) -> Result<Vec<Coords>, &'static str> {
         let n = self.count(4)?;
@@ -143,7 +159,11 @@ impl Reader<'_> {
                         None => return Err(UNSUPPORTED_GEOMETRY),
                     }
                 }
-                let dim = if n == 0 { Dim::Xy } else { Dim::from_size(pd).unwrap() };
+                let dim = if n == 0 {
+                    Dim::Xy
+                } else {
+                    Dim::from_size(pd).unwrap()
+                };
                 Geometry::MultiPoint(Coords::from_flat(dim, v).map_err(|_| INVALID_WKB)?)
             }
             5 => {
@@ -183,7 +203,12 @@ impl Reader<'_> {
 
 /// WKB or EWKB to a [`Geometry`]. The SRID, if any, is skipped.
 pub fn read(b: &[u8]) -> Result<Geometry, &'static str> {
-    let mut r = Reader { b, p: 0, le: false, dim: 0 };
+    let mut r = Reader {
+        b,
+        p: 0,
+        le: false,
+        dim: 0,
+    };
     let g = r.geometry(0)?;
     if r.p != b.len() {
         return Err(INVALID_WKB);
@@ -295,7 +320,12 @@ mod tests {
         let g = Geometry::GeometryCollection(vec![
             Geometry::Point(Some(Position::xyz(1.0, 2.0, 3.0))),
             Geometry::Point(None),
-            Geometry::Polygon(vec![Coords::from(vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]])]),
+            Geometry::Polygon(vec![Coords::from(vec![
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ])]),
             Geometry::MultiPoint(Coords::from(vec![[5.0, 6.0, 7.0]])),
         ]);
         let mut b = Vec::new();
@@ -311,7 +341,10 @@ mod tests {
         for x in [1.0f64, 2.0, 3.0] {
             b.extend_from_slice(&x.to_le_bytes());
         }
-        assert_eq!(read(&b).unwrap(), Geometry::Point(Some(Position::xyz(1.0, 2.0, 3.0))));
+        assert_eq!(
+            read(&b).unwrap(),
+            Geometry::Point(Some(Position::xyz(1.0, 2.0, 3.0)))
+        );
         b.push(0);
         assert_eq!(read(&b), Err(INVALID_WKB));
     }

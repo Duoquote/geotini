@@ -56,10 +56,15 @@ fn describe(code: &str) -> &'static str {
 /// take gets 22023 (invalid_parameter_value).
 fn raise(code: &str) -> ! {
     let state = match code {
-        "INVALID_PRECISION" | "INVALID_COORDINATE" | "COORDINATE_TOO_LARGE" | "DIMENSION_MISMATCH" | "INVALID_OPTION"
-        | "INVALID_GEOJSON" | "INVALID_WKB" | "UNSUPPORTED_GEOMETRY" | "INVALID_ARRAY" => {
-            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE
-        }
+        "INVALID_PRECISION"
+        | "INVALID_COORDINATE"
+        | "COORDINATE_TOO_LARGE"
+        | "DIMENSION_MISMATCH"
+        | "INVALID_OPTION"
+        | "INVALID_GEOJSON"
+        | "INVALID_WKB"
+        | "UNSUPPORTED_GEOMETRY"
+        | "INVALID_ARRAY" => PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
         // TOO_DEEP and COUNT_TOO_LARGE come from both sides; when encoding
         // they're raised through `encode_error`.
         _ => PgSqlErrorCode::ERRCODE_INVALID_TEXT_REPRESENTATION,
@@ -80,12 +85,21 @@ fn encode_error(e: Error) -> ! {
 }
 
 fn decode_error(e: Error) -> ! {
-    raise_with(PgSqlErrorCode::ERRCODE_INVALID_TEXT_REPRESENTATION, e.code())
+    raise_with(
+        PgSqlErrorCode::ERRCODE_INVALID_TEXT_REPRESENTATION,
+        e.code(),
+    )
 }
 
 // ---------------------------------------------------------------- options
 
-fn options(precision: i32, z_precision: i32, m_precision: i32, checksum: bool, favor: &str) -> Options {
+fn options(
+    precision: i32,
+    z_precision: i32,
+    m_precision: i32,
+    checksum: bool,
+    favor: &str,
+) -> Options {
     let p = |v: i32| -> Option<u8> {
         match v {
             -1 => None,
@@ -126,7 +140,8 @@ unsafe impl BoxRet for JsonbText {
     unsafe fn box_into<'fcx>(self, fcinfo: &mut FcInfo<'fcx>) -> Datum<'fcx> {
         let c = CString::new(self.0).expect("GeoJSON has no NUL");
         unsafe {
-            let d = pgrx::direct_function_call_as_datum(pg_sys::jsonb_in, &[Some(c.as_ptr().into())]);
+            let d =
+                pgrx::direct_function_call_as_datum(pg_sys::jsonb_in, &[Some(c.as_ptr().into())]);
             fcinfo.return_optional_datum(d)
         }
     }
@@ -147,7 +162,11 @@ unsafe impl BoxRet for Float8Rows {
                 let a = pg_sys::construct_empty_array(pg_sys::FLOAT8OID);
                 return fcinfo.return_raw_datum(pg_sys::Datum::from(a));
             }
-            let mut elems: Vec<pg_sys::Datum> = self.data.iter().map(|x| pg_sys::Datum::from(x.to_bits())).collect();
+            let mut elems: Vec<pg_sys::Datum> = self
+                .data
+                .iter()
+                .map(|x| pg_sys::Datum::from(x.to_bits()))
+                .collect();
             let mut dims = [(self.data.len() / self.cols) as i32, self.cols as i32];
             let mut lbs = [1i32, 1];
             let a = pg_sys::construct_md_array(
@@ -176,7 +195,11 @@ pub struct Float8Arg {
 impl_sql_translatable!(Float8Arg, "double precision[]");
 
 impl FromDatum for Float8Arg {
-    unsafe fn from_polymorphic_datum(datum: pg_sys::Datum, is_null: bool, _: pg_sys::Oid) -> Option<Self> {
+    unsafe fn from_polymorphic_datum(
+        datum: pg_sys::Datum,
+        is_null: bool,
+        _: pg_sys::Oid,
+    ) -> Option<Self> {
         if is_null {
             return None;
         }
@@ -185,7 +208,16 @@ impl FromDatum for Float8Arg {
             let raw = pgrx::array::RawArray::from_ptr(NonNull::new(ptr)?);
             let dims = raw.dims().to_vec();
             let (mut elems, mut nulls, mut n) = (std::ptr::null_mut(), std::ptr::null_mut(), 0);
-            pg_sys::deconstruct_array(ptr, pg_sys::FLOAT8OID, 8, true, pg_sys::TYPALIGN_DOUBLE as _, &mut elems, &mut nulls, &mut n);
+            pg_sys::deconstruct_array(
+                ptr,
+                pg_sys::FLOAT8OID,
+                8,
+                true,
+                pg_sys::TYPALIGN_DOUBLE as _,
+                &mut elems,
+                &mut nulls,
+                &mut n,
+            );
             let n = n as usize;
             let mut data = Vec::with_capacity(n);
             for i in 0..n {
@@ -248,7 +280,8 @@ fn geotini_encode_text(
     favor: default!(&str, "'default'"),
 ) -> String {
     let o = options(precision, z_precision, m_precision, checksum, favor);
-    let v: serde_json::Value = serde_json::from_str(geojson).unwrap_or_else(|_| raise(json::INVALID_GEOJSON));
+    let v: serde_json::Value =
+        serde_json::from_str(geojson).unwrap_or_else(|_| raise(json::INVALID_GEOJSON));
     let g = json::to_geometry(&v).unwrap_or_else(|c| raise(c));
     encode_geometry(&g, &o)
 }
@@ -317,7 +350,10 @@ fn geotini_decode_line(s: &str) -> Float8Rows {
     let (_, dim) = codec::Decoder::new()
         .decode_line_into(s, &mut data)
         .unwrap_or_else(|e| decode_error(e));
-    Float8Rows { data, cols: dim.size() }
+    Float8Rows {
+        data,
+        cols: dim.size(),
+    }
 }
 
 /// Decodes a string to big-endian EWKB, with the SRID when it's above 0.
@@ -374,12 +410,14 @@ mod tests {
 
     #[pg_test]
     fn errors_carry_the_code() {
+        let detail: String =
+            one("SELECT public.geotini_test_detail('SELECT geotini.geotini_decode(''DZqSC6hP'')')")
+                .unwrap();
+        assert_eq!(detail, "22P02 geotini: TRUNCATED TRUNCATED");
         let detail: String = one(
-            "SELECT public.geotini_test_detail('SELECT geotini.geotini_decode(''DZqSC6hP'')')",
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_encode(''{}''::jsonb, 16)')",
         )
         .unwrap();
-        assert_eq!(detail, "22P02 geotini: TRUNCATED TRUNCATED");
-        let detail: String = one("SELECT public.geotini_test_detail('SELECT geotini.geotini_encode(''{}''::jsonb, 16)')").unwrap();
         assert_eq!(detail, "22023 geotini: INVALID_PRECISION INVALID_PRECISION");
         let detail: String =
             one("SELECT public.geotini_test_detail('SELECT geotini.geotini_decode_line(''DZqSC6hPP'')')").unwrap();
@@ -394,7 +432,8 @@ mod tests {
         )
         .unwrap();
         assert!(ok);
-        let hex: String = one("SELECT encode(geotini.geotini_decode_wkb('DZqSC6hPP', 4326), 'hex')").unwrap();
+        let hex: String =
+            one("SELECT encode(geotini.geotini_decode_wkb('DZqSC6hPP', 4326), 'hex')").unwrap();
         assert!(hex.starts_with("0020000001000010e6"), "{hex}");
     }
 

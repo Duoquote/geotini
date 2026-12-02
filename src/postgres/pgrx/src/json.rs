@@ -19,16 +19,28 @@ pub fn to_geometry(v: &Value) -> Result<Geometry, &'static str> {
 
 fn walk(v: &Value, depth: usize, dim: &mut usize) -> Result<Geometry, &'static str> {
     let o = v.as_object().ok_or(INVALID_GEOJSON)?;
-    let t = o.get("type").and_then(Value::as_str).ok_or(INVALID_GEOJSON)?;
+    let t = o
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or(INVALID_GEOJSON)?;
     if t == "GeometryCollection" {
         if depth >= 32 {
             return Err(TOO_DEEP);
         }
-        let list = o.get("geometries").and_then(Value::as_array).ok_or(INVALID_GEOJSON)?;
-        let members = list.iter().map(|m| walk(m, depth + 1, dim)).collect::<Result<_, _>>()?;
+        let list = o
+            .get("geometries")
+            .and_then(Value::as_array)
+            .ok_or(INVALID_GEOJSON)?;
+        let members = list
+            .iter()
+            .map(|m| walk(m, depth + 1, dim))
+            .collect::<Result<_, _>>()?;
         return Ok(Geometry::GeometryCollection(members));
     }
-    let c = o.get("coordinates").and_then(Value::as_array).ok_or(INVALID_GEOJSON)?;
+    let c = o
+        .get("coordinates")
+        .and_then(Value::as_array)
+        .ok_or(INVALID_GEOJSON)?;
     Ok(match t {
         "Point" => {
             if c.is_empty() {
@@ -71,12 +83,18 @@ fn coords(c: &[Value], dim: &mut usize) -> Result<Coords, &'static str> {
     for p in c {
         position(p.as_array().ok_or(INVALID_GEOJSON)?, dim, &mut flat)?;
     }
-    let d = if c.is_empty() { Dim::Xy } else { Dim::from_size(*dim).unwrap_or(Dim::Xy) };
+    let d = if c.is_empty() {
+        Dim::Xy
+    } else {
+        Dim::from_size(*dim).unwrap_or(Dim::Xy)
+    };
     Coords::from_flat(d, flat).map_err(|_| DIMENSION_MISMATCH)
 }
 
 fn rings(c: &[Value], dim: &mut usize) -> Result<Vec<Coords>, &'static str> {
-    c.iter().map(|r| coords(r.as_array().ok_or(INVALID_GEOJSON)?, dim)).collect()
+    c.iter()
+        .map(|r| coords(r.as_array().ok_or(INVALID_GEOJSON)?, dim))
+        .collect()
 }
 
 /// A [`Geometry`] as GeoJSON text. Numbers are the shortest decimal that
@@ -170,12 +188,26 @@ mod tests {
     #[test]
     fn codes() {
         assert_eq!(parse("1"), Err(INVALID_GEOJSON));
-        assert_eq!(parse(r#"{"type":"Nope","coordinates":[]}"#), Err(INVALID_GEOJSON));
-        assert_eq!(parse(r#"{"type":"Point","coordinates":[1]}"#), Err(INVALID_GEOJSON));
-        assert_eq!(parse(r#"{"type":"Point","coordinates":[1,"2"]}"#), Err(INVALID_GEOJSON));
-        assert_eq!(parse(r#"{"type":"LineString","coordinates":[[1,2],[1,2,3]]}"#), Err(DIMENSION_MISMATCH));
         assert_eq!(
-            parse(r#"{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"Point","coordinates":[1,2,3]}]}"#),
+            parse(r#"{"type":"Nope","coordinates":[]}"#),
+            Err(INVALID_GEOJSON)
+        );
+        assert_eq!(
+            parse(r#"{"type":"Point","coordinates":[1]}"#),
+            Err(INVALID_GEOJSON)
+        );
+        assert_eq!(
+            parse(r#"{"type":"Point","coordinates":[1,"2"]}"#),
+            Err(INVALID_GEOJSON)
+        );
+        assert_eq!(
+            parse(r#"{"type":"LineString","coordinates":[[1,2],[1,2,3]]}"#),
+            Err(DIMENSION_MISMATCH)
+        );
+        assert_eq!(
+            parse(
+                r#"{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"Point","coordinates":[1,2,3]}]}"#
+            ),
             Err(DIMENSION_MISMATCH)
         );
     }
