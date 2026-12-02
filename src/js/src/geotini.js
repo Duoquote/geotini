@@ -1293,7 +1293,12 @@ function toText() {
       s = TXT.latin1Slice(0, chars);
     }
   } else { s = LONG === 1 ? b.base64urlSlice(0, n) : b.subarray(0, n).toBase64(B64); if (s.length > chars) s = s.slice(0, chars); }
-  if (OUT.length > KEEP) outBuffer(4096);
+  // A buffer that grew past KEEP goes back to a small one. Nothing is kept
+  // from it: outBuffer copies the WO bytes written so far, and with WO left
+  // at the length of a long string that copy didn't fit the small buffer.
+  // Every encode whose output passed 4,096 bytes then threw a RangeError,
+  // from the first one past KEEP (about 0.7 million characters) on.
+  if (OUT.length > KEEP) { WO = 0; outBuffer(4096); }
   return s;
 }
 // kind 1: the 12 high bits of the CRC in 2 characters. 2: all 32 in 6.
