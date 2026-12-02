@@ -3,11 +3,12 @@
 #   maturin build --release    platform wheels: the package plus the compiled
 #                              geotini._native, abi3 for CPython 3.9 and newer
 #                              (cp39-abi3), or cp314t for free-threaded 3.14
-#   python build_pure.py       the pure wheel (py3-none-any, Python 3.6 and
+#   python build_pure.py       the pure wheel (py3-none-any, Python 3.1 and
 #                              newer) and the sdist, with setuptools, no Rust
 #
 # build_pure.py reads this file and writes a setuptools copy of it with
-# requires-python = ">=3.6", so the metadata below is the one source for both.
+# requires-python = ">=3.1", and a setup.py with the same metadata for old
+# pips and setuptools, so the metadata below is the one source for both.
 # pip on CPython 3.9+ picks a platform wheel when one matches, and the pure
 # wheel everywhere else.
 [build-system]
@@ -22,7 +23,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 # The platform wheels need PyO3's minimum, CPython 3.9. build_pure.py
-# rewrites this line to ">=3.6" for the pure wheel and the sdist.
+# rewrites this line to ">=3.1" for the pure wheel and the sdist.
 requires-python = ">=3.9"
 authors = [{ name = "Güven Değirmenci" }]
 keywords = ["geojson", "geometry", "encoding", "compression", "polygon", "polyline", "encoded polyline",
@@ -33,6 +34,11 @@ classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.1",
+    "Programming Language :: Python :: 3.2",
+    "Programming Language :: Python :: 3.3",
+    "Programming Language :: Python :: 3.4",
+    "Programming Language :: Python :: 3.5",
     "Programming Language :: Python :: 3.6",
     "Programming Language :: Python :: 3.7",
     "Programming Language :: Python :: 3.8",
