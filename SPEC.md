@@ -475,6 +475,7 @@ All arithmetic is IEEE-754 double or 32-bit integer arithmetic, as in JavaScript
 ## 17. Quantization and dequantization
 
 - **Encode**: for a coordinate `x` (an IEEE-754 double) and precision `p`, compute the double product `v = x * 10^p` (one correctly rounded multiplication; `10^p` is exact for these `p`), then `q = sign(v) * floor(|v| + 0.5)`, rounding half away from zero, with `-0` written as 0. In JavaScript, `x < 0 ? -Math.round(-x * 10^p) : Math.round(x * 10^p)`. For `|v| < 2^31`, `(v < 0 ? v - 0.49999999999999994 : v + 0.49999999999999994) | 0` gives the same integer. An encoder refuses a coordinate that isn't a finite number, or whose `q` is outside `[-2^50, 2^50]`.
+- **No fused multiply-add**: the product `v` must be rounded to a double before anything is added to it. A compiler that contracts `x * 10^p + 0.49999999999999994` into one fused multiply-add skips that rounding and gets a different integer for products within an ulp of .5 (48.05 at precision 1 becomes 480 instead of 481). Go may fuse on arm64, ppc64le, s390x and riscv64 unless the product is converted explicitly (`float64(x * f) + h`). C and C++ need `-ffp-contract=off` or the equivalent. JavaScript, Python and Rust never fuse on their own. The same applies to every other multiply followed by an add or subtract in this spec.
 - **Decode**: divide, `q / 10^p`, as one correctly rounded IEEE-754 division. Never multiply by a reciprocal. The doubles are then exactly what `@duoquote/polytini` gives for `decode(encode(points, p), p)`, compared with `Object.is`.
 
 ---

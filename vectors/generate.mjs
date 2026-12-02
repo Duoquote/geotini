@@ -238,6 +238,17 @@ for (const [L, sign] of [[754974719, 1], [754974720, 1], [754974721, -1], [1e9, 
 }
 addDecode('6gBr5X1UsQXP7LQXeYAAAATAGtAAWsG1h63avAABZAB3D9B8--g', 'geometry');
 
+// Products that land within an ulp of .5. The product x * 10^p must be
+// rounded to a double before 0.49999999999999994 is added (SPEC.md section
+// 17). A fused multiply-add skips that rounding: Go on arm64 encoded 48.05
+// at precision 1 as 480 instead of 481.
+const halves = [[48.05, 1], [-48.05, 1], [0.15, 1], [1.005, 2], [-2.675, 2], [8.345, 2], [1.0000005, 6], [-50.000005, 6], [14.000005, 5], [0.0000125, 6], [123.4567895, 6], [-0.5, 0], [2.5, 0]];
+for (const [x, p] of halves) {
+  addEncode('line', [[x, x / 2], [x / 3, x], [x, x / 2]], { precision: p });
+  addEncode('geometry', { type: 'Point', coordinates: [x, x / 2] }, { precision: p });
+}
+addEncode('line', [[0, 48.05], ...Array.from({ length: 351 }, () => [0, 0]), [0, 48.05]], { precision: 1, checksum: true });
+
 // ---------------------------------------------------------------- invalid
 
 const codeOf = (fn, s) => { try { fn(s); return null; } catch (e) { return e.code; } };
