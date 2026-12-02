@@ -337,8 +337,10 @@ jobs:
         run: |
           for img in python:3.3-slim python:3.4-slim; do
             echo "::group::$img"
+            # PYTHONPATH: python /show.py puts /, the script's folder, on
+            # sys.path, not /w, where the package is unpacked.
             docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/show.py:/show.py:ro" -e GEOTINI_EXPECT=native \
-              -e GEOTINI_VECTORS=/repo/vectors "$img" sh -ec '
+              -e GEOTINI_VECTORS=/repo/vectors -e PYTHONPATH=/w "$img" sh -ec '
                 mkdir /w && cd /w
                 python -c "import glob, zipfile; zipfile.ZipFile(glob.glob(\"/repo/src/python/dist/*.whl\")[0]).extractall(\".\")"
                 cp -r /repo/src/python/tests .
