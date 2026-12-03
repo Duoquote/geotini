@@ -13,11 +13,14 @@
  *
  * @module
  */
-import type { EncodeOptions } from './index.d.ts';
+import type { EncodeOptions, DecodeOptions } from './index.d.ts';
 
 
-/** ol GeoJSON's constructor options plus encode's. */
-export type GeotiniFormatOptions = EncodeOptions & Record<string, unknown>;
+/** ol GeoJSON's constructor options plus encode's, and `decode` for the strings it reads. */
+export type GeotiniFormatOptions = EncodeOptions & {
+  /** decode's options (`checksum`, `maxLength`, `maxPositions`) for every string the format reads. They're apart from encode's, since `checksum` means something else there. */
+  decode?: DecodeOptions;
+} & Record<string, unknown>;
 
 /**
  * Returns a subclass of `GeoJSON` that reads geotini strings where GeoJSON
@@ -28,6 +31,8 @@ export type GeotiniFormatOptions = EncodeOptions & Record<string, unknown>;
 export function createGeotiniFormat<C extends new (options?: any) => any>(classes: { GeoJSON: C }): new (options?: GeotiniFormatOptions) => InstanceType<C> & {
   /** The encode options this format writes with. */
   readonly encodeOptions: EncodeOptions;
+  /** The decode options this format reads with, if any. */
+  readonly decodeOptions: DecodeOptions | undefined;
   writeGeometry(geometry: any, options?: object): string;
   writeFeature(feature: any, options?: object): string;
   writeFeatures(features: any[], options?: object): string;

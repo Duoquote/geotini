@@ -29,10 +29,11 @@ const open = (ring) => (ring.length > 1 && ring[0][0] === ring[ring.length - 1][
  * - MultiLineString: one path per line.
  * - Polygon: one path per ring, the outer ring first, without the closing point.
  * Use toPolygons for a MultiPolygon. Options: `LatLng`, a constructor, for
- * LatLng objects instead of literals.
+ * LatLng objects instead of literals, and decode's `checksum`, `maxLength`
+ * and `maxPositions`. toPolygons, decodePath and addGeoJson take them too.
  */
 export function toPaths(str, options) {
-  const g = decode(str), p = point(options?.LatLng);
+  const g = decode(str, options), p = point(options?.LatLng);
   if (g.type == 'LineString') return [g.coordinates.map(p)];
   if (g.type == 'MultiLineString') return g.coordinates.map((l) => l.map(p));
   if (g.type == 'Polygon') return g.coordinates.map((r) => open(r).map(p));
@@ -41,14 +42,14 @@ export function toPaths(str, options) {
 
 /** The path of a LineString string, like google.maps.geometry.encoding.decodePath. */
 export const decodePath = (str, options) => {
-  const g = decode(str);
+  const g = decode(str, options);
   if (g.type != 'LineString') throw new GeotiniError('WRONG_TYPE', `Expected a LineString, got a ${g.type}`);
   return g.coordinates.map(point(options?.LatLng));
 };
 
 /** One `paths` array per polygon of a Polygon or MultiPolygon string, for a google.maps.Polygon each. */
 export function toPolygons(str, options) {
-  const g = decode(str), p = point(options?.LatLng);
+  const g = decode(str, options), p = point(options?.LatLng);
   const paths = (rings) => rings.map((r) => open(r).map(p));
   if (g.type == 'Polygon') return [paths(g.coordinates)];
   if (g.type == 'MultiPolygon') return g.coordinates.map(paths);
@@ -89,8 +90,8 @@ export function encodePolygon(paths, options) {
 /**
  * Adds one Feature per string to a google.maps.Data layer (map.data, or a
  * new google.maps.Data), any geometry type, and returns the Data.Features
- * it made. Options: `properties` and `id` for the Features, and `idPropertyName`
- * for Data.addGeoJson.
+ * it made. Options: `properties` and `id` for the Features, `idPropertyName`
+ * for Data.addGeoJson, and decode's.
  */
 export function addGeoJson(data, encoded, options) {
   const opts = options?.idPropertyName ? { idPropertyName: options.idPropertyName } : undefined;

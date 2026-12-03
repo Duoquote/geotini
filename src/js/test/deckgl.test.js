@@ -1,7 +1,7 @@
 // /deckgl: the data shapes against deck.gl's own path and polygon
 // tesselators (they read the buffers the way the layers do and need no GPU),
 // on vectors of every type.
-import { test, exact, ok, throws } from './lib.js';
+import { test, exact, ok, throws, decoderOptions } from './lib.js';
 import { decode, encode } from '../src/geotini.js';
 import { geotiniData, binaryPaths, flatPolygons } from '../src/deckgl.js';
 import { sample } from './sample.js';
@@ -75,4 +75,13 @@ test('deckgl: flatPolygons keeps holes, and deck.gl tesselates them', () => {
 test('deckgl: geotiniData is GeoJSON for GeoJsonLayer', () => {
   const s = encode({ type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] });
   exact(geotiniData([s], { id: [7] }), { type: 'FeatureCollection', features: [{ type: 'Feature', id: 7, properties: {}, geometry: decode(s) }] });
+});
+
+test('deckgl: decoder options reach decode for each string', () => {
+  const poly = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] };
+  const plain = encode(poly), checked = encode(poly, { checksum: true });
+  decoderOptions(geotiniData, plain, checked, 'geotiniData');
+  decoderOptions((s, o) => binaryPaths([s, s], o), plain, checked, 'binaryPaths');
+  decoderOptions((s, o) => flatPolygons(s, o && { ...o, z: true }), plain, checked, 'flatPolygons');
+  ok(binaryPaths(checked, { checksum: true, float32: true }).attributes.getPath.value instanceof Float32Array, 'array options next to them');
 });

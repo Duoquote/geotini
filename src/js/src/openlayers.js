@@ -13,6 +13,9 @@
 // and the rest is ol's own code, projections included (dataProjection is
 // EPSG:4326, as geotini strings are always longitude and latitude).
 //
+// Decoder options go in the constructor under `decode`, apart from encode's
+// options, because `checksum` means something else on each side.
+//
 // Strings carry geometry only: properties, ids and feature names are left
 // out when writing. writeFeatures writes one GeometryCollection string, even
 // for one feature. ol has no empty geometries: an empty Point, LineString,
@@ -27,18 +30,21 @@ export function createGeotiniFormat({ GeoJSON }) {
   return class GeotiniFormat extends GeoJSON {
     /**
      * ol GeoJSON's options (featureProjection, geometryName, ...) plus
-     * encode's: precision, zPrecision, mPrecision, checksum and favor.
+     * encode's: precision, zPrecision, mPrecision, checksum and favor, and
+     * `decode`: decode's options (checksum, maxLength, maxPositions) for
+     * every string read.
      */
     constructor(options = {}) {
       super(options);
       this.encodeOptions = {};
       for (const k of KEYS) if (options[k] !== undefined) this.encodeOptions[k] = options[k];
+      this.decodeOptions = options.decode;
     }
     readGeometry(source, options) {
-      return super.readGeometry(typeof source == 'string' ? decode(source) : source, options);
+      return super.readGeometry(typeof source == 'string' ? decode(source, this.decodeOptions) : source, options);
     }
     readFeature(source, options) {
-      return super.readFeature(typeof source == 'string' ? { type: 'Feature', geometry: decode(source), properties: null } : source, options);
+      return super.readFeature(typeof source == 'string' ? { type: 'Feature', geometry: decode(source, this.decodeOptions), properties: null } : source, options);
     }
     /** One feature from a string, one per string from an array, or what ol's GeoJSON reads from anything else. */
     readFeatures(source, options) {

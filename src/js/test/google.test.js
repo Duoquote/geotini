@@ -2,7 +2,7 @@
 // The Maps JavaScript API is never loaded and no API key is used. The mocks
 // follow the documented interfaces: LatLng(lat, lng) with lat() and lng(),
 // MVCArray with getArray(), and Data with addGeoJson() and toGeoJson(callback).
-import { test, exact, ok, throws } from './lib.js';
+import { test, exact, ok, throws, decoderOptions } from './lib.js';
 import { decode, encode, encodeLine } from '../src/geotini.js';
 import { toPaths, toPolygons, decodePath, encodePath, encodePolygon, addGeoJson, encodeData } from '../src/google.js';
 import { sample, dims, empty } from './sample.js';
@@ -82,4 +82,16 @@ test('google: every type through a Data layer and back', async () => {
   ok(added.length === cases.length && added[4].id === 4, 'features added');
   const back = await encodeData(data, 6);
   cases.forEach((c, i) => exact(decode(back[i]), c.geometry, c.string));
+});
+
+test('google: decoder options reach decode from every reader', () => {
+  const poly = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] };
+  const line = { type: 'LineString', coordinates: [[0, 0], [1, 1]] };
+  const plain = encode(poly), checked = encode(poly, { checksum: true });
+  decoderOptions(toPaths, plain, checked, 'toPaths');
+  decoderOptions((s, o) => toPaths(s, { ...o, LatLng }), plain, checked, 'toPaths with LatLng');
+  decoderOptions(toPolygons, plain, checked, 'toPolygons');
+  decoderOptions(decodePath, encode(line), encode(line, { checksum: 'short' }), 'decodePath');
+  decoderOptions((s, o) => addGeoJson(new Data(), [s, s], o), plain, checked, 'addGeoJson');
+  ok(toPaths(checked, { LatLng, checksum: true })[0][0] instanceof LatLng, 'LatLng next to them');
 });

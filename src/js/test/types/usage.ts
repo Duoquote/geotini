@@ -73,6 +73,10 @@ f.properties.name.toUpperCase();
 toFeatureCollection([s, s], { id: [1, 2] }).features[1].geometry;
 fromFeature(f, 6);
 fromFeatureCollection({ type: 'FeatureCollection', features: [f] });
+toFeature(s, { checksum: true, maxLength: 4096, maxPositions: 1000, bbox: true }).bbox;
+toFeatureCollection([s], { maxPositions: Infinity, checksum: 'short' });
+// @ts-expect-error a limit is a number
+toFeature(s, { maxLength: '4096' });
 
 const map = { addSource() {}, addLayer() {}, getSource(): any { return null; } };
 addGeotiniLayer(map, 'id', [s], { layer: { type: 'fill', paint: {} }, beforeId: 'x', properties: [{}] }).addSource;
@@ -80,11 +84,17 @@ geotiniSource(s, { source: { promoteId: 'id' } }).data.features;
 geotiniData(s);
 setGeotiniData(map, 'id', s);
 mapbox.addGeotiniLayer(map, 'id', s);
+addGeotiniLayer(map, 'id', [s], { checksum: true, maxPositions: 1000, layer: { type: 'line' } });
+setGeotiniData(map, 'id', s, { maxLength: 4096 });
+geotiniSource(s, { maxPositions: 10, source: {} });
+mapbox.setGeotiniData(map, 'id', s, { checksum: true });
 
 const L = { Polyline: class {}, Polygon: class {}, GeoJSON: class {}, Layer: class {} };
 install(L).Polyline;
 toLatLngs(s);
 toLayer(L, [s]);
+toLatLngs(s, { checksum: true, maxPositions: 1000 });
+toLayer(L, s, { maxLength: 4096, style: {} });
 fromLayer({ toGeoJSON: () => ({}) }, 6);
 
 class GeoJSON { constructor(_options?: object) {} readFeature(_s: unknown): object { return {}; } }
@@ -93,17 +103,24 @@ const format = new Format({ precision: 6, featureProjection: 'EPSG:3857' });
 format.readFeature(s);
 const w: string = format.writeGeometry({});
 format.encodeOptions.precision;
+new Format({ checksum: true, decode: { checksum: true, maxLength: 4096, maxPositions: 1000 } }).decodeOptions?.maxPositions;
+// @ts-expect-error decode takes decode's options
+new Format({ decode: { maxPositions: 'many' } });
 
 deckData(s).features;
 const bp = binaryPaths([s], { z: true, float32: true });
 bp.attributes.getPath.value.length + bp.featureIds.length + bp.startIndices.length;
 flatPolygons(s)[0].holeIndices?.length;
+binaryPaths(s, { checksum: true, maxPositions: 1000 }).length + flatPolygons([s], { z: true, maxLength: 4096 }).length + deckData(s, { maxPositions: 5 }).features.length;
 
 class LatLng { constructor(public la: number, public ln: number) {} lat() { return this.la; } lng() { return this.ln; } }
 toPaths(s)[0][0].lat.toFixed();
 toPaths(s, { LatLng })[0][0].lat().toFixed();
 toPolygons(s)[0][0][0].lng;
 decodePath(s);
+toPaths(s, { LatLng, checksum: true, maxPositions: 1000 });
+decodePath(s, { maxLength: 4096 }).length + toPolygons(s, { checksum: 'short' }).length;
+addGeoJson({ addGeoJson: () => [] }, s, { maxPositions: 100 });
 encodePath([{ lat: 1, lng: 2 }, [3, 4], new LatLng(5, 6)]);
 encodePolygon({ getArray: () => [[{ lat: 1, lng: 2 }]] });
 addGeoJson({ addGeoJson: () => [] }, [s], { idPropertyName: 'id' });

@@ -14,7 +14,7 @@
  *
  * @module
  */
-import type { EncodeOptions } from './index.d.ts';
+import type { EncodeOptions, DecodeOptions } from './index.d.ts';
 import type { FeatureOptions } from './turf.d.ts';
 
 
@@ -42,14 +42,15 @@ export interface LayerLike {
   toGeoJSON(precision?: number | false): any;
 }
 
-/** Latlngs for a LineString, MultiLineString, Polygon or MultiPolygon string; throws GeotiniError WRONG_TYPE for other types. */
-export function toLatLngs(str: string): LatLngs;
-/** An L.GeoJSON layer for one string or many. Options are L.GeoJSON's, plus `properties` and `id` for the Features. */
+/** Latlngs for a LineString, MultiLineString, Polygon or MultiPolygon string; throws GeotiniError WRONG_TYPE for other types. Options are decode's. */
+export function toLatLngs(str: string, options?: DecodeOptions): LatLngs;
+/** An L.GeoJSON layer for one string or many. Options are L.GeoJSON's, plus `properties` and `id` for the Features and decode's options. */
 export function toLayer<L extends LeafletLike>(L: L, encoded: string | readonly string[], options?: FeatureOptions & Record<string, unknown>): any;
 /** Encodes a layer through its toGeoJSON(false); a group of several geometries becomes one GeometryCollection string. */
 export function fromLayer(layer: LayerLike, options?: number | EncodeOptions): string;
 /**
  * Adds L.Polyline.fromGeotini, L.Polygon.fromGeotini, L.GeoJSON.fromGeotini,
  * layer.toGeotini() and, where L can take it, the factory L.geotini. Returns L.
+ * Each fromGeotini(str, options) takes the layer's options plus decode's.
  */
 export function install<L extends LeafletLike>(L: L): L;

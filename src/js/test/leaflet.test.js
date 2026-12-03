@@ -1,6 +1,6 @@
 // /leaflet against the real Leaflet 1.9 and the Leaflet 2 beta, in jsdom:
 // vectors to layers and back, every type Leaflet has.
-import { test, exact, ok, throws } from './lib.js';
+import { test, exact, ok, throws, decoderOptions } from './lib.js';
 import { JSDOM } from 'jsdom';
 import { createRequire } from 'node:module';
 import { decode, encode } from '../src/geotini.js';
@@ -67,4 +67,23 @@ test('leaflet: toLatLngs nests the way Leaflet does, [lat, lng]', () => {
   exact(toLatLngs(encode({ type: 'LineString', coordinates: [[1, 2, 3], [4, 5, 6]] }, { zPrecision: 0 })), [[2, 1, 3], [5, 4, 6]]);
   throws(() => toLatLngs(encode({ type: 'Point', coordinates: [1, 2] })), (e) => e.code === 'WRONG_TYPE');
   throws(() => fromLayer({}), (e) => e instanceof TypeError);
+});
+
+test('leaflet: decoder options reach decode from every reader', () => {
+  const poly = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] };
+  const plain = encode(poly), checked = encode(poly, { checksum: true });
+  decoderOptions(toLatLngs, plain, checked, 'toLatLngs');
+  for (const [name, L] of leaflets) {
+    install(L);
+    decoderOptions((s, o) => toLayer(L, s, o), plain, checked, name + ' toLayer');
+    decoderOptions((s, o) => toLayer(L, [s, s], o), plain, checked, name + ' toLayer of many');
+    decoderOptions((s, o) => L.GeoJSON.fromGeotini(s, o), plain, checked, name + ' L.GeoJSON.fromGeotini');
+    decoderOptions((s, o) => L.Polygon.fromGeotini(s, o), plain, checked, name + ' L.Polygon.fromGeotini');
+    const line = { type: 'LineString', coordinates: [[0, 0], [1, 1]] };
+    decoderOptions((s, o) => L.Polyline.fromGeotini(s, o), encode(line), encode(line, { checksum: 'short' }), name + ' L.Polyline.fromGeotini');
+    // Leaflet's own options still arrive next to them.
+    const layer = L.Polygon.fromGeotini(checked, { color: '#c00', checksum: true });
+    ok(layer.options.color === '#c00', name + ' layer options');
+    exact(decode(layer.toGeotini()), poly, name + ' read with options');
+  }
 });

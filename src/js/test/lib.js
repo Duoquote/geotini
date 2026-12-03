@@ -61,7 +61,26 @@ export function throws(fn, check, message = '') {
   throw new AssertionError(`${message}: expected a throw`);
 }
 
-const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+/**
+ * Holds an adapter's reader to decode's options. `read(str, options)` must
+ * refuse a string without a check under `checksum: true`, one longer than
+ * `maxLength` and one that holds more than `maxPositions`, with decode's
+ * codes, take the same string within them, and pass a bad option on to
+ * decode's RangeError. `plain` and `checked` are one geometry of at least
+ * two positions, without a check and with one.
+ */
+export function decoderOptions(read, plain, checked, message = '') {
+  read(plain);
+  read(plain, {});
+  read(checked, { checksum: true });
+  read(plain, { maxLength: plain.length, maxPositions: Infinity });
+  throws(() => read(plain, { checksum: true }), (e) => e.code === 'CHECKSUM', message + ' checksum');
+  throws(() => read(plain, { maxLength: plain.length - 1 }), (e) => e.code === 'LIMIT_EXCEEDED', message + ' maxLength');
+  throws(() => read(plain, { maxPositions: 1 }), (e) => e.code === 'LIMIT_EXCEEDED', message + ' maxPositions');
+  throws(() => read(plain, { maxPositions: -1 }), (e) => e instanceof RangeError, message + ' a bad option');
+}
+
+const ALPHABET ='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 /** A bit string like '0010 00 1' as base64url, zero-padded to whole characters. */
 export function bitsToB64(bitStr) {
