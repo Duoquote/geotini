@@ -49,6 +49,14 @@ For databases that don't know the format there are [integrations](integrations):
 
 On 11,967 real geometries, MongoDB documents with the string and a centroid took 0.22 of the BSON of plain GeoJSON documents, and Redis took 0.22 of the memory for the strings as for GeoJSON text. Points are the exception in MongoDB, where an index field costs more than the string saves.
 
+For desktop GIS and GDAL there are plugins that carry the Python package:
+
+| Tool | How | Tested on |
+|---|---|---|
+| QGIS | [a plugin](integrations/qgis): expression functions, Processing algorithms that encode a layer to a text field and decode one to a layer, and copy and paste of features as strings | QGIS 3.28, 3.44 and 4.4, headless in the official images |
+| GDAL/OGR | [a driver in Python](integrations/gdal) for `.geotini` files and for text fields of any source GDAL reads, plus the SQLite extension in `ogr2ogr`'s SQL | GDAL 3.8 and 3.13, and through QGIS |
+| ArcGIS Pro | [a Python toolbox](integrations/arcgis) with the same two tools as the QGIS plugin | a stand-in for arcpy, not ArcGIS Pro |
+
 None of them is published yet. Each folder has its own README with the API.
 
 All of them implement the format as SPEC.md has it and pass every conformance vector. Most of them are also compared with the JavaScript package on random and damaged strings.
