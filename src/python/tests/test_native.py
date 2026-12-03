@@ -456,9 +456,15 @@ class Equivalence(unittest.TestCase):
                    {'z_precision': 16, 'precision': -1}, {'m_precision': 16, 'z_precision': -1}):
             # Options first, then the geometry, in the order the pure module
             # checks them: the same exception and the same message.
-            for g in (p, None, {'type': 'Point', 'coordinates': [1, 'x']}):
+            # With two bad values, the message names the one checked first:
+            # latitude, longitude, Z, then M.
+            for g in (p, None, {'type': 'Point', 'coordinates': [1, 'x']},
+                      {'type': 'Point', 'coordinates': ['a', 'b']}, {'type': 'Point', 'coordinates': [1e300, 'b']},
+                      {'type': 'Point', 'coordinates': ['a', 1e300]}, {'type': 'Point', 'coordinates': [1, 2, 'z', 'm']},
+                      {'type': 'LineString', 'coordinates': [[1, 2], [1e300, float('nan'), 0]]},
+                      {'type': 'Point', 'coordinates': [1e300, 2, 'z']}, {'type': 'Point', 'coordinates': [1, 2, 3, 'm']}):
                 self.assert_message('encode', g, **kw)
-            for pts in ([[1, 2]], None, [[1, 'x']]):
+            for pts in ([[1, 2]], None, [[1, 'x']], [['a', 'b']], [[1e300, 'b']], [['a', 1e300]], [[1, 2, 'z']]):
                 self.assert_message('encode_line', pts, **kw)
         self.assert_same('encode', p, 5, None, None, True, 'speed')
         self.assert_same('encode', p, 5, None, None, 'short', 'size')
