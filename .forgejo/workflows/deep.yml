@@ -1,0 +1,105 @@
+# Long runs on the home Forgejo (git.duonas.duo, a pull mirror of this repo),
+# on the duoproc-heavy runner: 8 CPUs, 32 GB, no internet, packages and
+# toolchains from the duonas mirrors. Forgejo reads .forgejo/workflows and
+# ignores .github/workflows when this folder exists, so GitHub's CI doesn't
+# run twice; GitHub ignores this folder.
+#
+# Benchmarks go first and alone (the runner takes two jobs at once), then
+# fuzzing and the long differential tests run side by side.
+name: deep
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: deep-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: '1.27.4'
+  # A container user's HOME may not be writable; keep Go's caches in the workspace.
+  GOCACHE: /tmp/gocache
+  GOMODCACHE: /tmp/gomodcache
+  GOFLAGS: -mod=mod
+
+jobs:
+  bench:
+    runs-on: heavy
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Go from the duonas mirror
+        run: |
+          curl -fsSL "$DUO_MIRROR/toolchains/go/go${GO_VERSION}.linux-amd64.tar.gz" | tar -xz -C /usr/local
+          echo /usr/local/go/bin >> "$GITHUB_PATH"
+      - name: Go benchmarks, this commit against its parent
+        working-directory: src/go
+        run: |
+          set -eu
+          go install golang.org/x/perf/cmd/benchstat@latest
+          git worktree add -q /tmp/parent HEAD~1
+          # Alternate the two builds so drift on the machine hits both alike.
+          for i in 1 2 3 4 5 6; do
+            (cd /tmp/parent/src/go && go test -run '^$' -bench . -benchmem -count 1 ./... >> /tmp/old.txt)
+            go test -run '^$' -bench . -benchmem -count 1 ./... >> /tmp/new.txt
+          done
+          "$(go env GOPATH)/bin/benchstat" /tmp/old.txt /tmp/new.txt | tee /tmp/benchstat.txt
+          echo '```' >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          cat /tmp/benchstat.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+  go-fuzz:
+    needs: bench
+    runs-on: heavy
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Go from the duonas mirror
+        run: |
+          curl -fsSL "$DUO_MIRROR/toolchains/go/go${GO_VERSION}.linux-amd64.tar.gz" | tar -xz -C /usr/local
+          echo /usr/local/go/bin >> "$GITHUB_PATH"
+      - name: Each fuzz target for 15 minutes
+        working-directory: src/go
+        run: |
+          set -eu
+          for t in FuzzDecode FuzzDecodeOptions FuzzEncode FuzzEncodeLine; do
+            echo "== $t"
+            go test -run '^$' -fuzz "^$t\$" -fuzztime 15m -parallel 4 . || {
+              echo "failing inputs:"; find testdata/fuzz -type f -newer go.mod -exec sh -c 'echo "-- $1"; cat "$1"' _ {} \;
+              exit 1
+            }
+          done
+
+  differential:
+    needs: bench
+    runs-on: heavy
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Go from the duonas mirror
+        run: |
+          curl -fsSL "$DUO_MIRROR/toolchains/go/go${GO_VERSION}.linux-amd64.tar.gz" | tar -xz -C /usr/local
+          echo /usr/local/go/bin >> "$GITHUB_PATH"
+      - name: JS package
+        working-directory: src/js
+        run: npm ci --no-audit --no-fund
+      - name: JS suite
+        working-directory: src/js
+        run: npm test
+      - name: Go against JS, 100,000 geometries (GitHub CI does 20,000)
+        working-directory: src/go
+        env:
+          GEOTINI_JS: '1'
+          GEOTINI_JS_CASES: '100000'
+        run: go test -count 1 -timeout 100m -run TestJavaScript .
+      - name: Pure Python against JS, 50 times GitHub's length
+        working-directory: src/python
+        env:
+          GEOTINI_PURE: '1'
+          GEOTINI_FUZZ: '200000'
+        run: python3 -m unittest -v tests.test_js
