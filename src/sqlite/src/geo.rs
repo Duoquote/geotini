@@ -187,8 +187,10 @@ pub(crate) mod fast {
         }
         fn object(&mut self, depth: usize, toks: &mut Vec<Tok>) -> Option<Geometry> {
             self.eat(b'{')?;
-            let (mut ty, mut coords, mut members): (Option<&[u8]>, Option<(usize, usize)>, Option<Vec<Geometry>>) =
-                (None, None, None);
+            let mut ty: Option<&[u8]> = None;
+            // The coordinates member, as a range of `toks`.
+            let mut coords: Option<(usize, usize)> = None;
+            let mut members: Option<Vec<Geometry>> = None;
             let mut first = true;
             loop {
                 if self.eat(b'}').is_some() {
@@ -229,13 +231,20 @@ pub(crate) mod fast {
             }
             let ty = ty?;
             if ty == b"GeometryCollection" {
-                return if coords.is_none() { members.map(Geometry::GeometryCollection) } else { None };
+                return if coords.is_none() {
+                    members.map(Geometry::GeometryCollection)
+                } else {
+                    None
+                };
             }
             if members.is_some() {
                 return None;
             }
             let (start, end) = coords?;
-            let mut r = Read { t: &toks[start..end], i: 0 };
+            let mut r = Read {
+                t: &toks[start..end],
+                i: 0,
+            };
             let g = match ty {
                 b"Point" => Geometry::Point(r.point()?),
                 b"MultiPoint" => Geometry::MultiPoint(r.coords()?),
@@ -421,12 +430,18 @@ fn coords(c: &[Value], dim: &mut usize) -> Result<Coords, &'static str> {
     for p in c {
         position(p.as_array().ok_or(INVALID_GEOJSON)?, dim, &mut flat)?;
     }
-    let d = if c.is_empty() { Dim::Xy } else { Dim::from_size(*dim).unwrap_or(Dim::Xy) };
+    let d = if c.is_empty() {
+        Dim::Xy
+    } else {
+        Dim::from_size(*dim).unwrap_or(Dim::Xy)
+    };
     Coords::from_flat(d, flat).map_err(|_| DIMENSION_MISMATCH)
 }
 
 fn rings(c: &[Value], dim: &mut usize) -> Result<Vec<Coords>, &'static str> {
-    c.iter().map(|r| coords(r.as_array().ok_or(INVALID_GEOJSON)?, dim)).collect()
+    c.iter()
+        .map(|r| coords(r.as_array().ok_or(INVALID_GEOJSON)?, dim))
+        .collect()
 }
 
 /// A JSON array of `[lat, lng(, z(, m))]` points, polyline order, as flat
@@ -546,7 +561,13 @@ pub fn write_number(x: f64, out: &mut String) {
     let mut buf = ryu::Buffer::new();
     let s = buf.format_finite(x.abs()).as_bytes();
     let (mant, exp) = match s.iter().position(|&c| c == b'e') {
-        Some(i) => (&s[..i], std::str::from_utf8(&s[i + 1..]).ok().and_then(|e| e.parse().ok()).unwrap_or(0)),
+        Some(i) => (
+            &s[..i],
+            std::str::from_utf8(&s[i + 1..])
+                .ok()
+                .and_then(|e| e.parse().ok())
+                .unwrap_or(0),
+        ),
         None => (s, 0i32),
     };
     // The digits without the point, and n: the value is 0.digits * 10^n.
@@ -627,11 +648,19 @@ impl Reader<'_> {
     }
     fn u32(&mut self) -> Result<u32, &'static str> {
         let b = self.take::<4>()?;
-        Ok(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Ok(if self.le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     }
     fn f64(&mut self) -> Result<f64, &'static str> {
         let b = self.take::<8>()?;
-        Ok(if self.le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) })
+        Ok(if self.le {
+            f64::from_le_bytes(b)
+        } else {
+            f64::from_be_bytes(b)
+        })
     }
     fn left(&self) -> usize {
         self.b.len() - self.p
@@ -782,7 +811,12 @@ impl Reader<'_> {
 /// ISO WKB or PostGIS EWKB, in either byte order, to a [`Geometry`]. An
 /// SRID is skipped. Every byte must be used.
 pub fn read_wkb(b: &[u8]) -> Result<Geometry, &'static str> {
-    let mut r = Reader { b, p: 0, le: false, dim: 0 };
+    let mut r = Reader {
+        b,
+        p: 0,
+        le: false,
+        dim: 0,
+    };
     let g = r.geometry(0)?;
     if r.p != b.len() {
         return Err(INVALID_WKB);
@@ -887,9 +921,9 @@ pub fn each_position(g: &Geometry, f: &mut impl FnMut(&[f64])) {
     match g {
         Geometry::Point(Some(p)) => f(p.as_slice()),
         Geometry::Point(None) => {}
-        Geometry::MultiPoint(c) | Geometry::LineString(c) => c.iter().for_each(|p| f(p)),
-        Geometry::MultiLineString(v) | Geometry::Polygon(v) => v.iter().for_each(|c| c.iter().for_each(|p| f(p))),
-        Geometry::MultiPolygon(v) => v.iter().flatten().for_each(|c| c.iter().for_each(|p| f(p))),
+        Geometry::MultiPoint(c) | Geometry::LineString(c) => c.iter().for_each(&mut *f),
+        Geometry::MultiLineString(v) | Geometry::Polygon(v) => v.iter().for_each(|c| c.iter().for_each(&mut *f)),
+        Geometry::MultiPolygon(v) => v.iter().flatten().for_each(|c| c.iter().for_each(&mut *f)),
         Geometry::GeometryCollection(v) => v.iter().for_each(|m| each_position(m, f)),
     }
 }
@@ -1025,9 +1059,18 @@ mod tests {
     fn geojson_codes() {
         assert_eq!(parse_geojson("1"), Err(INVALID_GEOJSON));
         assert_eq!(parse_geojson("{"), Err(INVALID_GEOJSON));
-        assert_eq!(parse_geojson(r#"{"type":"Nope","coordinates":[]}"#), Err(INVALID_GEOJSON));
-        assert_eq!(parse_geojson(r#"{"type":"Point","coordinates":[1]}"#), Err(INVALID_GEOJSON));
-        assert_eq!(parse_geojson(r#"{"type":"Point","coordinates":[1,"2"]}"#), Err(INVALID_GEOJSON));
+        assert_eq!(
+            parse_geojson(r#"{"type":"Nope","coordinates":[]}"#),
+            Err(INVALID_GEOJSON)
+        );
+        assert_eq!(
+            parse_geojson(r#"{"type":"Point","coordinates":[1]}"#),
+            Err(INVALID_GEOJSON)
+        );
+        assert_eq!(
+            parse_geojson(r#"{"type":"Point","coordinates":[1,"2"]}"#),
+            Err(INVALID_GEOJSON)
+        );
         assert_eq!(
             parse_geojson(r#"{"type":"LineString","coordinates":[[1,2],[1,2,3]]}"#),
             Err(DIMENSION_MISMATCH)

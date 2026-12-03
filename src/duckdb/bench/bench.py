@@ -23,7 +23,10 @@ import json
 import math
 import os
 import random
+import re
+import shutil
 import statistics
+import subprocess
 import time
 
 import duckdb
@@ -92,12 +95,34 @@ class Lock:
         self.path = path
         self.token = '%d-%d' % (os.getpid(), time.time_ns())
 
+    def stale(self):
+        """Older than 10 minutes, and its owner's process is gone."""
+        try:
+            age = time.time() - os.path.getmtime(self.path)
+            with open(os.path.join(self.path, 'owner.txt')) as f:
+                pid = int(re.search(r'\d+', f.read()).group(0))
+        except (OSError, AttributeError, ValueError):
+            return False
+        if age < 600:
+            return False
+        if os.name == 'nt':
+            out = subprocess.run(['tasklist', '/FI', 'PID eq %d' % pid], capture_output=True, text=True).stdout
+            return str(pid) not in out
+        try:
+            os.kill(pid, 0)
+            return False
+        except OSError:
+            return True
+
     def __enter__(self):
         while True:
             try:
                 os.mkdir(self.path)
                 break
             except FileExistsError:
+                if self.stale():
+                    shutil.rmtree(self.path, ignore_errors=True)
+                    continue
                 time.sleep(5)
         with open(os.path.join(self.path, 'owner.txt'), 'w') as f:
             f.write('%d %s geotini duckdb bench\n' % (os.getpid(), self.token))
@@ -147,10 +172,13 @@ def main():
         c.execute(sql).fetchall()
         return time.perf_counter() - t0
 
-    # Same answers first.
+    # Same answers first. Python writes 13.0 where JavaScript and the
+    # extension write 13, so the GeoJSON is compared parsed.
     for t, _, _ in sets:
-        for _, a, b in QUERIES:
-            assert c.execute(a.format(t=t)).fetchone() == c.execute(b.format(t=t)).fetchone(), (t, a)
+        rows = c.execute('SELECT geotini_encode(gj, 6), py_encode(gj), geotini_decode(s), py_decode(s), '
+                         'geotini_canonical(s), py_canonical(s) FROM %s LIMIT 2000' % t).fetchall()
+        for a, b, x, y, p, q in rows:
+            assert a == b and json.loads(x) == json.loads(y) and p == q, (t, a, b, x, y, p, q)
 
     results = []
     lock = Lock(args.lock) if args.lock else None

@@ -8,9 +8,9 @@
 
 use codec::{Checksum, DecodeOptions, Decoder, Dim, Favor, Options};
 use duckdb_neo::{
-    duckdb_entrypoint_c_api_v2,
     connection::Context,
     data_chunk::VectorCollection,
+    duckdb_entrypoint_c_api_v2,
     error::Error,
     extension::Extension,
     logical_type::{LogicalType, LogicalTypeID},
@@ -18,9 +18,7 @@ use duckdb_neo::{
     scalar::{ScalarCallbacks, ScalarFunctionBuilder},
     signature::{FunctionDocumentationBuilder, FunctionParameter, SignatureBuilder},
     types::{BlobValue, List},
-    vector::{
-        DuckDBBytes, NativeElement, ReadableNativeElement, RowReader, Unknown, Vector, VectorReader,
-    },
+    vector::{DuckDBBytes, NativeElement, ReadableNativeElement, RowReader, Unknown, Vector, VectorReader},
     DuckDBType, Result,
 };
 use std::cell::RefCell;
@@ -62,8 +60,12 @@ fn describe(code: &str) -> &'static str {
         }
         "INVALID_GEOJSON" => "not a GeoJSON geometry object",
         "INVALID_WKB" => "not valid WKB",
-        "UNSUPPORTED_GEOMETRY" => "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint",
-        "INVALID_ARRAY" => "points must be a list of [lat, lng] lists, 2 to 4 values each, the same in every point, without NULLs",
+        "UNSUPPORTED_GEOMETRY" => {
+            "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint"
+        }
+        "INVALID_ARRAY" => {
+            "points must be a list of [lat, lng] lists, 2 to 4 values each, the same in every point, without NULLs"
+        }
         _ => "an internal error, which is a bug in geotini",
     }
 }
@@ -132,7 +134,13 @@ fn options(precision: i32, z: i32, m: i32, checksum: &str, favor: &str) -> Resul
         "full" | "true" => Checksum::Full,
         _ => return Err(fail("INVALID_OPTION")),
     };
-    Ok(Options { precision: precision as u8, z_precision, m_precision, checksum, favor })
+    Ok(Options {
+        precision: precision as u8,
+        z_precision,
+        m_precision,
+        checksum,
+        favor,
+    })
 }
 
 /// The decoder options: a required check, and the limits, -1 for none.
@@ -233,9 +241,11 @@ impl<'a> DecoderArgs<'a> {
         })
     }
     fn get(&mut self, row: usize) -> Result<Option<DecodeOptions>> {
-        let (Some(c), Some(l), Some(p)) =
-            (self.checksum.get(row)?, self.max_length.get(row)?, self.max_positions.get(row)?)
-        else {
+        let (Some(c), Some(l), Some(p)) = (
+            self.checksum.get(row)?,
+            self.max_length.get(row)?,
+            self.max_positions.get(row)?,
+        ) else {
             return Ok(None);
         };
         let key = (*c, *l, *p);
@@ -330,7 +340,7 @@ fn encode(input: Input, v: &VectorCollection, output: Vector<'_, Unknown>, n: us
     };
     for row in 0..n {
         let g = match &r {
-            In::Text(r) => r.get(row)?.map(|t| geo::parse_geojson(t)),
+            In::Text(r) => r.get(row)?.map(geo::parse_geojson),
             In::Blob(r) => r.get(row)?.map(geo::read_wkb),
             In::Geom(r) => r.get(row)?.map(geo::read_wkb),
         };
@@ -375,7 +385,11 @@ fn encode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> R
             }
             size = k;
         }
-        let dim = if size == 0 { Dim::Xy } else { Dim::from_size(size).unwrap() };
+        let dim = if size == 0 {
+            Dim::Xy
+        } else {
+            Dim::from_size(size).unwrap()
+        };
         s.clear();
         encoder.encode_line_into(&flat, dim, &o, &mut s).map_err(codec_error)?;
         w.set(row, &s)?;
@@ -480,8 +494,10 @@ fn decode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> R
             Some((count, size)) => {
                 let line = &flat[at..at + count * size];
                 at += count * size;
-                let points: Vec<List<f64>> =
-                    line.chunks_exact(size).map(|p| List(p.iter().map(|x| Some(*x)).collect())).collect();
+                let points: Vec<List<f64>> = line
+                    .chunks_exact(size)
+                    .map(|p| List(p.iter().map(|x| Some(*x)).collect()))
+                    .collect();
                 w.set_elements(row, points.iter().map(Some))?;
             }
         }
@@ -506,9 +522,13 @@ fn canonical(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Res
     let to_c = v.get_vector_at::<String>(4)?.reader()?;
     let mut opts = DecoderArgs::new(v, 5)?;
     for row in 0..n {
-        let (Some(s), Some(o), Some(z), Some(m), Some(c)) =
-            (strings.get(row)?, opts.get(row)?, to_z.get(row)?, to_m.get(row)?, to_c.get(row)?)
-        else {
+        let (Some(s), Some(o), Some(z), Some(m), Some(c)) = (
+            strings.get(row)?,
+            opts.get(row)?,
+            to_z.get(row)?,
+            to_m.get(row)?,
+            to_c.get(row)?,
+        ) else {
             w.set_null(row)?;
             continue;
         };
@@ -622,7 +642,12 @@ fn register(ext: &Extension) -> Result<()> {
 
     let s = || FunctionParameter::new::<String>("s");
     for (name, kind, ty, description) in [
-        ("geotini_decode", Kind::Decode, text()?, "Decodes a geotini string to GeoJSON text."),
+        (
+            "geotini_decode",
+            Kind::Decode,
+            text()?,
+            "Decodes a geotini string to GeoJSON text.",
+        ),
         (
             "geotini_try_decode",
             Kind::TryDecode,
@@ -687,7 +712,10 @@ fn register(ext: &Extension) -> Result<()> {
             .param(FunctionParameter::with_default("checksum", false))
             .param(FunctionParameter::with_default("max_length", 16_777_216i64))
             .param(FunctionParameter::with_default("max_positions", 1_048_576i64))
-            .documentation(docs("Decodes a geotini string to a GEOMETRY.", "geotini_decode_geometry('DZqSC6hPP')")),
+            .documentation(docs(
+                "Decodes a geotini string to a GEOMETRY.",
+                "geotini_decode_geometry('DZqSC6hPP')",
+            )),
         MacroBody::Scalar(
             "geotini_decode_wkb(s, checksum := checksum, max_length := max_length, \
              max_positions := max_positions)::GEOMETRY"

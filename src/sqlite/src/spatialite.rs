@@ -38,11 +38,19 @@ impl Reader<'_> {
     }
     fn u32(&mut self) -> Result<u32, &'static str> {
         let b = self.take::<4>()?;
-        Ok(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Ok(if self.le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     }
     fn f64(&mut self) -> Result<f64, &'static str> {
         let b = self.take::<8>()?;
-        Ok(if self.le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) })
+        Ok(if self.le {
+            f64::from_le_bytes(b)
+        } else {
+            f64::from_be_bytes(b)
+        })
     }
     /// A count of items of at least `each` bytes, checked against what's
     /// left before anything is allocated.
@@ -58,8 +66,7 @@ impl Reader<'_> {
         for _ in 0..n * d {
             v.push(self.f64()?);
         }
-        Coords::from_flat(if n == 0 { Dim::Xy } else { Dim::from_size(d).unwrap() }, v)
-            .map_err(|_| INVALID_SPATIALITE)
+        Coords::from_flat(if n == 0 { Dim::Xy } else { Dim::from_size(d).unwrap() }, v).map_err(|_| INVALID_SPATIALITE)
     }
     fn seq(&mut self, d: usize) -> Result<Coords, &'static str> {
         let n = self.count(8 * d)?;
@@ -155,7 +162,11 @@ pub fn read(b: &[u8]) -> Result<Geometry, &'static str> {
     if b.len() < 2 || b[0] != 0 || b.last() != Some(&END) {
         return Err(INVALID_SPATIALITE);
     }
-    let mut r = Reader { b: &b[..b.len() - 1], p: 2, le: false };
+    let mut r = Reader {
+        b: &b[..b.len() - 1],
+        p: 2,
+        le: false,
+    };
     let g = match b[1] {
         0 | 1 => {
             r.le = b[1] == 1;
@@ -345,7 +356,10 @@ mod tests {
     #[test]
     fn refused() {
         let mut b = Vec::new();
-        assert_eq!(write(&Geometry::Point(None), Dim::Xy, 0, &mut b), Err(UNSUPPORTED_GEOMETRY));
+        assert_eq!(
+            write(&Geometry::Point(None), Dim::Xy, 0, &mut b),
+            Err(UNSUPPORTED_GEOMETRY)
+        );
         let nested = Geometry::GeometryCollection(vec![Geometry::GeometryCollection(vec![Geometry::Point(Some(
             Position::xy(1.0, 2.0),
         ))])]);

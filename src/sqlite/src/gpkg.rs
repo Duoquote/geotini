@@ -73,8 +73,16 @@ mod tests {
         for (g, dim, header) in [
             (Geometry::Point(Some(Position::xy(1.0, 2.0))), Dim::Xy, 8),
             (Geometry::Point(None), Dim::Xy, 8),
-            (Geometry::LineString(Coords::from(vec![[1.0, 2.0], [3.0, -4.0]])), Dim::Xy, 40),
-            (Geometry::LineString(Coords::from(vec![[1.0, 2.0, 5.0, 9.0]])), Dim::Xyzm, 56),
+            (
+                Geometry::LineString(Coords::from(vec![[1.0, 2.0], [3.0, -4.0]])),
+                Dim::Xy,
+                40,
+            ),
+            (
+                Geometry::LineString(Coords::from(vec![[1.0, 2.0, 5.0, 9.0]])),
+                Dim::Xyzm,
+                56,
+            ),
             (Geometry::GeometryCollection(vec![]), Dim::Xy, 8),
         ] {
             let mut b = Vec::new();
@@ -86,7 +94,12 @@ mod tests {
             assert_eq!(&b[header..], &wkb[..]);
         }
         let mut b = Vec::new();
-        write(&Geometry::LineString(Coords::from(vec![[1.0, 2.0], [3.0, -4.0]])), Dim::Xy, 4326, &mut b);
+        write(
+            &Geometry::LineString(Coords::from(vec![[1.0, 2.0], [3.0, -4.0]])),
+            Dim::Xy,
+            4326,
+            &mut b,
+        );
         // flags: little-endian, XY envelope; then minx maxx miny maxy.
         assert_eq!(b[3], 0b0000_0011);
         assert_eq!(f64::from_le_bytes(b[8..16].try_into().unwrap()), 1.0);

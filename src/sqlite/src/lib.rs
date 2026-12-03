@@ -97,8 +97,12 @@ fn describe(code: &str) -> &'static str {
         "INVALID_WKB" => "not valid WKB",
         "INVALID_GPKG" => "not a GeoPackage geometry blob",
         "INVALID_SPATIALITE" => "not a SpatiaLite geometry blob",
-        "UNSUPPORTED_GEOMETRY" => "a geometry the target can't hold: curves, surfaces, XYM, empties where they can't be",
-        "INVALID_ARRAY" => "points must be a JSON array of [lat, lng] arrays, 2 to 4 numbers each, the same in every point",
+        "UNSUPPORTED_GEOMETRY" => {
+            "a geometry the target can't hold: curves, surfaces, XYM, empties where they can't be"
+        }
+        "INVALID_ARRAY" => {
+            "points must be a JSON array of [lat, lng] arrays, 2 to 4 numbers each, the same in every point"
+        }
         _ => "an internal error, which is a bug in geotini",
     }
 }
@@ -347,7 +351,13 @@ fn options(a: &Args, at: [usize; 5]) -> Result<Options, Fail> {
         Some("full") | Some("true") => Checksum::Full,
         Some(_) => return Err(Fail("INVALID_OPTION")),
     };
-    Ok(Options { precision, z_precision, m_precision, checksum, favor })
+    Ok(Options {
+        precision,
+        z_precision,
+        m_precision,
+        checksum,
+        favor,
+    })
 }
 
 /// The encoder options from argument 1 on.
