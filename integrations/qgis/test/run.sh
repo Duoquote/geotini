@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs the plugin's tests inside a qgis/qgis image, from the repository root:
+#
+#   docker run --rm -v "$PWD:/repo:ro" -w /repo qgis/qgis:4.4.0 sh integrations/qgis/test/run.sh
+#
+# It builds the zip, unpacks it into a plugins folder the way "Install from
+# ZIP" does, and tests that copy, not the source tree. Extra arguments go to
+# unittest (a test name, say).
+set -e
+work=$(mktemp -d)
+python3 integrations/qgis/build.py "$work/dist"
+mkdir "$work/plugins"
+(cd "$work/plugins" && python3 -m zipfile -e "$work"/dist/geotini_qgis-*.zip .)
+export GEOTINI_QGIS_PLUGINS="$work/plugins"
+export GEOTINI_QGIS_ZIP=$(ls "$work"/dist/geotini_qgis-*.zip)
+export GEOTINI_VECTORS="$PWD/vectors"
+export QT_QPA_PLATFORM=offscreen
+export PYTHONPATH="/usr/share/qgis/python:/usr/share/qgis/python/plugins:${PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
+cd integrations/qgis/test
+python3 test_plugin.py "$@"
