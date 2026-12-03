@@ -23,7 +23,8 @@
 //
 // For a single line in polyline order, latitude first, there are EncodeLine
 // and DecodeLine, on [][2]float64. EncodeLinePositions and
-// DecodeLinePositions do the same with Z and M.
+// DecodeLinePositions do the same with Z and M. A line and the LineString
+// with the same positions are the same string.
 //
 // # Precision and exactness
 //
@@ -35,21 +36,33 @@
 // implementation returns, and what Google's polyline algorithm gives at the
 // same precision.
 //
-// Encoding is deterministic: for the same input and Options, Encode writes
-// the same string as the JavaScript implementation, byte for byte, for each
-// of the three encoders that Options.Favor picks.
+// # Canonical strings
 //
-// # Errors
+// FavorSize is the canonical encoder the format defines: for a geometry and
+// its settings (precisions and kind of check) it writes one string, the same
+// in every implementation. Canonical gives that string for any valid string,
+// at the string's own settings, and CanonicalTo at settings the caller
+// fixes, which is what a cache key or an allow-list needs. The default
+// encoder and FavorSpeed write valid strings faster, and what they write may
+// change between releases.
+//
+// # Errors and limits
 //
 // Decoding is strict. A string that breaks a rule of the format is refused
 // with an Error whose Code is one of the stable codes of the specification,
 // such as CodeTruncated or CodeChecksum; errors.Is works with ErrTruncated
 // and the other Err variables. A decoder never panics, and never produces
-// more than 24 points per character of input, so a forged string can't make
-// it allocate much. Options.Checksum adds a CRC-32C, so a damaged copy of a
-// string is refused instead of decoding to some other geometry.
+// more than 24 positions per character of input.
+//
+// A decoder also takes limits: by default a string of more than 2^24
+// characters, or one that holds more than 2^20 positions, is refused with
+// LIMIT_EXCEEDED. DecodeOptions sets other limits, and can require a check:
+// Options.Checksum writes a CRC-32C, so that a damaged copy of a string is
+// refused instead of decoding to some other geometry, and a reader that
+// expects one should set DecodeOptions.RequireChecksum.
 //
 // Encoding refuses input the format can't hold, such as a coordinate that
 // isn't finite or is past 2^50 after rounding, with an error wrapping
-// ErrInvalidGeometry.
+// ErrInvalidGeometry, and an option that isn't one of its values with
+// ErrInvalidOptions.
 package geotini
