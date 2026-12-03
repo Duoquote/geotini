@@ -1,5 +1,10 @@
 """geotini._native.encode_ragged and decode_ragged, the batch functions for the
-array adapters, against encode and decode one geometry at a time."""
+array adapters, against encode and decode one geometry at a time.
+
+encode_ragged must write what the compiled encode() writes for each
+geometry, and those strings must decode, with the pure decoder, to what the
+pure encoder's strings decode to. With favor='size', the canonical encoder,
+they must be the pure encoder's strings."""
 
 import array
 import math
@@ -7,17 +12,13 @@ import random
 import unittest
 
 import geotini
+from geotini import _pure
 
-from .test_native import rand_path
+from .test_native import rand_path, same
 
 try:
     from geotini import _native
 except ImportError:  # pragma: no cover
-    _native = None
-# A compiled module without canonical() is from before format v1's release
-# candidate: it reads and writes the old format, so it isn't compared until
-# the compiled layers are ported.
-if _native is not None and not hasattr(_native, 'canonical'):
     _native = None
 
 try:
@@ -93,12 +94,17 @@ class Batch(unittest.TestCase):
                 geoms = geometries(r, kind, dims, 60)
                 coords, offsets = to_ragged(geoms, kind, dims)
                 for kw in ({}, {'precision': 6, 'favor': 'speed'}, {'precision': 9, 'checksum': True},
+                           {'precision': 7, 'checksum': 'short'},
                            {'precision': 5, 'z_precision': 1, 'm_precision': 0, 'favor': 'size'}):
-                    want = [geotini.encode(g, **kw) for g in geoms]
+                    want = [_native.encode(g, **kw) for g in geoms]
                     got = _native.encode_ragged(kind, array.array('d', coords),
                                                 [array.array('q', o) for o in offsets], dim=dims, **kw)
                     self.assertEqual(got, want, '%s %d %s' % (kind, dims, kw))
-                    back = [geotini.decode(s) for s in want]
+                    pure = [_pure.encode(g, **kw) for g in geoms]
+                    if kw.get('favor') == 'size':
+                        self.assertEqual(got, pure, '%s %d %s' % (kind, dims, kw))
+                    back = [_pure.decode(s) for s in want]
+                    self.assertEqual(same(back, [_pure.decode(s) for s in pure]), '', '%s %d %s' % (kind, dims, kw))
                     back_coords, back_offsets = to_ragged(back, kind, dims)
                     # The type and dim from the headers, then given.
                     for args in ((), (kind, dims)):
@@ -110,9 +116,9 @@ class Batch(unittest.TestCase):
                         self.assertEqual(_native.encode_ragged(t, c, o, dim=d, **kw), got)
 
     def test_inferred_type(self):
-        p = geotini.encode({'type': 'Point', 'coordinates': [1, 2]})
-        mp = geotini.encode({'type': 'MultiPoint', 'coordinates': [[1, 2], [3, 4]]})
-        ln = geotini.encode({'type': 'LineString', 'coordinates': [[1, 2], [3, 4]]})
+        p = _native.encode({'type': 'Point', 'coordinates': [1, 2]})
+        mp = _native.encode({'type': 'MultiPoint', 'coordinates': [[1, 2], [3, 4]]})
+        ln = _native.encode({'type': 'LineString', 'coordinates': [[1, 2], [3, 4]]})
         self.assertEqual(_native.decode_ragged([p, p])[:2], ('Point', 2))
         t, d, c, o = _native.decode_ragged([p, mp])
         self.assertEqual((t, d), ('MultiPoint', 2))
@@ -126,10 +132,10 @@ class Batch(unittest.TestCase):
                 ('Polygon', [], [[[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 0, 1]]]),
                 ('MultiPolygon', [[]], [[[[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 0, 1]]]]),
                 ('MultiLineString', [[], []], [[[1, 2, 3], [4, 5, 6]]])):
-            strings = [geotini.encode({'type': kind, 'coordinates': c}) for c in (empty, full, empty)]
+            strings = [_native.encode({'type': kind, 'coordinates': c}) for c in (empty, full, empty)]
             t, d, c, o = _native.decode_ragged(strings)
             self.assertEqual((t, d), (kind, 3))
-            back = [geotini.decode(s) for s in strings]
+            back = [_pure.decode(s) for s in strings]
             want_c, want_o = to_ragged(back, kind, 3)
             self.assertTrue(same_floats(c.tolist(), want_c), kind)
             self.assertEqual([x.tolist() for x in o], want_o, kind)
@@ -137,11 +143,11 @@ class Batch(unittest.TestCase):
         with self.assertRaises(geotini.GeotiniError) as cm:
             _native.decode_ragged([p, ln])
         self.assertEqual((cm.exception.code, cm.exception.index), ('WRONG_TYPE', 1))
-        gc = geotini.encode({'type': 'GeometryCollection', 'geometries': []})
+        gc = _native.encode({'type': 'GeometryCollection', 'geometries': []})
         with self.assertRaises(ValueError) as cm:
             _native.decode_ragged([p, gc])
         self.assertEqual(cm.exception.index, 1)
-        z = geotini.encode({'type': 'Point', 'coordinates': [1, 2, 3]})
+        z = _native.encode({'type': 'Point', 'coordinates': [1, 2, 3]})
         with self.assertRaises(ValueError) as cm:
             _native.decode_ragged([p, z])
         self.assertNotIsInstance(cm.exception, geotini.GeotiniError)
@@ -150,8 +156,31 @@ class Batch(unittest.TestCase):
         with self.assertRaises(ValueError):
             _native.decode_ragged([p], 'Point', 3)
 
+    def test_decoder_options(self):
+        # Those of decode(), for each string on its own.
+        strings = [_native.encode({'type': 'LineString', 'coordinates': [[1, 2], [3, 4], [5, 6]]}, checksum=c)
+                   for c in (True, 'short', False)]
+        for kw, code, index in (({}, None, None), ({'checksum': True}, 'CHECKSUM', 2),
+                                ({'checksum': 'short'}, 'CHECKSUM', 2), ({'max_positions': 5}, None, None),
+                                ({'max_positions': 4}, 'LIMIT_EXCEEDED', 0),
+                                ({'max_length': len(strings[0]) - 1}, 'LIMIT_EXCEEDED', 0),
+                                ({'max_length': float('inf'), 'max_positions': float('inf')}, None, None)):
+            for args in ((), ('LineString', 2)):
+                if code is None:
+                    self.assertEqual(_native.decode_ragged(strings, *args, **kw)[:2], ('LineString', 2))
+                    continue
+                with self.assertRaises(geotini.GeotiniError) as cm:
+                    _native.decode_ragged(strings, *args, **kw)
+                self.assertEqual((cm.exception.code, cm.exception.index), (code, index), (kw, args))
+        for kw in ({'checksum': 1}, {'max_length': -1}, {'max_positions': 5.0}):
+            with self.assertRaises(ValueError) as cm:
+                _native.decode_ragged(strings, **kw)
+            self.assertIs(type(cm.exception), ValueError)
+        with self.assertRaises(TypeError):
+            _native.decode_ragged(strings, None, None, True)
+
     def test_errors(self):
-        good = geotini.encode({'type': 'Point', 'coordinates': [1, 2]})
+        good = _native.encode({'type': 'Point', 'coordinates': [1, 2]})
         with self.assertRaises(geotini.GeotiniError) as cm:
             _native.decode_ragged([good, good, 'DZqSC6hP'])
         self.assertEqual((cm.exception.code, cm.exception.index), ('TRUNCATED', 2))
@@ -186,15 +215,15 @@ class Batch(unittest.TestCase):
         self.assertEqual(_native.encode_ragged('Point', array.array('d')), [])
         # A flat buffer with dim, and the empty point as NaN.
         self.assertEqual(_native.encode_ragged('Point', array.array('d', [1, 2, 3, float('nan'), 0, 0]), dim=3),
-                         [geotini.encode({'type': 'Point', 'coordinates': [1, 2, 3]}),
-                          geotini.encode({'type': 'Point', 'coordinates': []})])
+                         [_native.encode({'type': 'Point', 'coordinates': [1, 2, 3]}),
+                          _native.encode({'type': 'Point', 'coordinates': []})])
 
     @unittest.skipIf(numpy is None, 'numpy is not installed')
     def test_numpy(self):
         r = random.Random(5)
         geoms = geometries(r, 'Polygon', 2, 50)
         coords, offsets = to_ragged(geoms, 'Polygon', 2)
-        want = [geotini.encode(g) for g in geoms]
+        want = [_native.encode(g) for g in geoms]
         c2 = numpy.array(coords).reshape(-1, 2)
         for c in (c2, numpy.asfortranarray(c2), numpy.array(coords)):
             for dtype in ('int64', 'int32', 'uint32'):

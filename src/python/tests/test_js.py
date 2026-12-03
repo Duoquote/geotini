@@ -1,11 +1,12 @@
-"""The pure module against the JavaScript package, through Node.
+"""The pure module, and the compiled one when it's built, against the
+JavaScript package, through Node.
 
 The JavaScript package in src/js is the reference implementation. On random
 geometries and lines (every type, Z and M, every precision, both kinds of
 check) and on damaged copies of their strings, under random decoder options,
-both of its codecs and the pure module must give the same strings, the same
-values and the same error codes: decode, decode_line, canonical with and
-without a target, and the canonical encoder. The default and 'speed'
+both of its codecs and each Python module must give the same strings, the
+same values and the same error codes: decode, decode_line, canonical with
+and without a target, and the canonical encoder. The default and 'speed'
 encoders aren't normative, so their strings aren't compared with
 JavaScript's (vectors/encode-informative.json is the parity check); they
 must decode to the canonical string's geometry, and their canonical
@@ -22,6 +23,11 @@ import unittest
 
 from geotini import _pure
 from geotini._error import GeotiniError
+
+try:
+    from geotini import _native
+except ImportError:  # pragma: no cover - the pure-only runs
+    _native = None
 
 from .helpers import diff
 from .test_native import damaged, rand_geometry, rand_path
@@ -134,6 +140,8 @@ def rand_target(r):
 
 @unittest.skipIf(NODE is None, 'node 18 or newer and src/js are needed')
 class AgainstJavaScript(unittest.TestCase):
+    M = _pure
+
     def compare(self, requests, mine):
         got = js(requests)
         self.assertEqual(len(got), len(requests))
@@ -152,8 +160,8 @@ class AgainstJavaScript(unittest.TestCase):
         o = outcome(fn, g, favor=favor, **kw)
         self.assertEqual(sorted(o), sorted(size), (g, favor, kw))
         if 'ok' in o:
-            self.assertEqual(_pure.canonical(o['ok']), size['ok'], (g, favor, kw))
-            self.assertEqual(diff(_pure.decode(o['ok']), _pure.decode(size['ok'])), '', (g, favor, kw))
+            self.assertEqual(self.M.canonical(o['ok']), size['ok'], (g, favor, kw))
+            self.assertEqual(diff(self.M.decode(o['ok']), self.M.decode(size['ok'])), '', (g, favor, kw))
         else:
             self.assertEqual(o, size)
         return o
@@ -163,7 +171,7 @@ class AgainstJavaScript(unittest.TestCase):
         for t in [s] + damaged(r, s):
             for f in ('decode', 'decodeLine'):
                 kw = rand_decode_options(r, t)
-                fn = _pure.decode_line if f == 'decodeLine' else _pure.decode
+                fn = self.M.decode_line if f == 'decodeLine' else self.M.decode
                 b = outcome(fn, t, **kw)
                 for codec in ('fast', 'ref'):
                     requests.append({'f': f, 'codec': codec, 's': t, 'options': js_decode_options(kw)})
@@ -171,7 +179,7 @@ class AgainstJavaScript(unittest.TestCase):
             kw = rand_decode_options(r, t)
             if r.random() < 0.5:
                 kw['to'] = rand_target(r)
-            b = outcome(_pure.canonical, t, **kw)
+            b = outcome(self.M.canonical, t, **kw)
             for codec in ('fast', 'ref'):
                 requests.append({'f': 'canonical', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
                 mine.append(b)
@@ -183,13 +191,13 @@ class AgainstJavaScript(unittest.TestCase):
         for _ in range(400 * SCALE):
             g = rand_geometry(r, r.choice((2, 2, 2, 3, 4)))
             kw = rand_encode_options(r)
-            size = outcome(_pure.encode, g, favor='size', **kw)
+            size = outcome(self.M.encode, g, favor='size', **kw)
             for codec in ('fast', 'ref'):
                 requests.append({'f': 'encode', 'codec': codec, 'g': g,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
             for favor in (None, 'speed'):
-                o = self.other_encoder(_pure.encode, g, favor, kw, size)
+                o = self.other_encoder(self.M.encode, g, favor, kw, size)
                 if 'ok' in o and o['ok'] != size['ok'] and favor is None:
                     self.strings(r, o['ok'], requests, mine, False)
             if 'ok' in size:
@@ -205,7 +213,7 @@ class AgainstJavaScript(unittest.TestCase):
             pts = [[p[1], p[0]] + list(p[2:]) for p in rand_path(r, r.choice((0, 1, 2, 17, 18, 19, 64, 65, 120)),
                                                                dims, 90, r.random() < 0.2)]
             kw = rand_encode_options(r)
-            size = outcome(_pure.encode_line, pts, favor='size', **kw)
+            size = outcome(self.M.encode_line, pts, favor='size', **kw)
             for codec in ('fast', 'ref'):
                 requests.append({'f': 'encodeLine', 'codec': codec, 'g': pts,
                                  'options': js_encode_options(dict(kw, favor='size'))})
@@ -213,7 +221,7 @@ class AgainstJavaScript(unittest.TestCase):
             if 'ok' in size:
                 self.strings(r, size['ok'], requests, mine, True)
             for favor in (None, 'speed'):
-                o = self.other_encoder(_pure.encode_line, pts, favor, kw, size)
+                o = self.other_encoder(self.M.encode_line, pts, favor, kw, size)
                 if 'ok' in o and o['ok'] != size['ok'] and favor is None:
                     self.strings(r, o['ok'], requests, mine, True)
         self.compare(requests, mine)
@@ -228,6 +236,14 @@ class AgainstJavaScript(unittest.TestCase):
             t = ''.join(r.choice(alphabet) for _ in range(r.randrange(1, 40)))
             self.strings(r, t, requests, mine, False)
         self.compare(requests, mine)
+
+
+@unittest.skipIf(NODE is None, 'node 18 or newer and src/js are needed')
+@unittest.skipIf(_native is None, 'geotini._native is not built')
+class NativeAgainstJavaScript(AgainstJavaScript):
+    """The same, for the compiled module."""
+
+    M = _native
 
 
 if __name__ == '__main__':

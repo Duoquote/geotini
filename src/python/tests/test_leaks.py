@@ -15,6 +15,12 @@ import sys
 import unittest
 
 import geotini
+from geotini import _pure
+
+try:
+    from collections.abc import Mapping
+except ImportError:  # Python 3.2
+    from collections import Mapping
 
 try:
     from geotini import _native
@@ -90,6 +96,28 @@ class Seq(object):
         return self.v[i]
 
 
+class Target(Mapping):
+    """canonical()'s to as a mapping that isn't a dict."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def __getitem__(self, k):
+        return self.d[k]
+
+    def __iter__(self):
+        return iter(self.d)
+
+    def __len__(self):
+        return len(self.d)
+
+
+TARGET = Target({'precision': 4, 'checksum': 'short'})
+TARGET_BAD = Target({'precision': 4, 'tolerance': 1})
+# A Z value no target with z_precision 15 can hold.
+BIG = _pure.encode({'type': 'Point', 'coordinates': [1, 2, 1e9]}, z_precision=0)
+
+
 def one_round(strings, line_string):
     for g in GEOMS:
         s = _native.encode(g, precision=6, checksum=True)
@@ -117,6 +145,34 @@ def one_round(strings, line_string):
             pass
     try:
         _native.encode(GEOMS[0], precision=99)
+    except ValueError:
+        pass
+    # The decoder options, canonical() with and without a target, and every
+    # kind of refusal they add.
+    s = _native.encode(GEOMS[3], checksum='short', favor='size')
+    _native.decode(s, checksum='short', max_length=1000, max_positions=float('inf'))
+    _native.canonical(s)
+    _native.canonical(s, to=7, checksum=True)
+    _native.canonical(s, to={'precision': 6, 'checksum': True, 'favor': 'size'})
+    _native.canonical(s, to=TARGET)
+    _native.decode_ragged([s, s], checksum=True, max_positions=100)
+    for kw in ({'checksum': True, 'to': 3}, {'max_positions': 2}, {'max_length': 3}, {'max_length': -1},
+               {'checksum': 'yes'}, {'max_positions': 5.0}, {'to': 16}, {'to': {'favor': 'speed'}},
+               {'to': {'bogus': 1}}, {'to': TARGET_BAD}, {'to': {'precision': 15, 'z_precision': 15}}):
+        for fn in (_native.canonical, _native.decode, _native.decode_line):
+            if 'to' in kw and fn is not _native.canonical:
+                continue
+            try:
+                fn(BIG if isinstance(kw.get('to'), dict) and 'z_precision' in kw['to'] else line_string, **kw)
+            except ValueError:
+                pass
+    for t in strings[:3]:
+        try:
+            _native.canonical(t, to=5)
+        except geotini.GeotiniError:
+            pass
+    try:
+        _native.encode(GEOMS[0], checksum=1)
     except ValueError:
         pass
     try:
@@ -190,8 +246,9 @@ class Leaks(unittest.TestCase):
         names = ['Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon',
                  'GeometryCollection', 'Feature', 'type', 'coordinates', 'geometries', 'geometry',
                  '__geo_interface__', 'get', 'index', 'tobytes', 'precision', 'z_precision', 'm_precision',
-                 'checksum', 'favor', 's', 'points', 'geometry_type', 'coords', 'offsets', 'dim', 'strings']
-        shared = [None, True, False, Ellipsis, NotImplemented, geotini.GeotiniError, numbers.Real, Mapping,
+                 'checksum', 'favor', 's', 'points', 'geometry_type', 'coords', 'offsets', 'dim', 'strings', 'to',
+                 'max_length', 'max_positions', 'short', 'size', 'speed', 'tolerance', 'bogus']
+        shared = [None, True, False, Ellipsis, NotImplemented, geotini.GeotiniError, numbers.Real, Mapping, Target,
                   collections.OrderedDict, float, int, list, tuple, dict, str, bytes, TypeError, ValueError,
                   OverflowError, IndexError, KeyError, AttributeError, SystemError, MemoryError] + \
             [sys.intern(n) for n in names] + list(range(-1, 20))
