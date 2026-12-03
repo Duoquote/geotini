@@ -200,6 +200,11 @@ def encode_array(geometries, precision=None, z_precision=None, m_precision=None,
                 if HAS_M:
                     kw['include_m'] = bool(has_m and has_z and m == 'keep')
                 _, coords, offsets = shapely.to_ragged_array(flat[idx], **kw)
+                if t == 0:
+                    odd = _arrays.partly_nan(coords)
+                    if odd is not None:
+                        scalar.append(idx[odd])
+                        idx, coords = idx[~odd], coords[~odd]
                 try:
                     strings = nat.encode_ragged(_NAMES[t], coords, offsets, **opts)
                 except ValueError as e:

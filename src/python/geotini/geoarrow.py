@@ -315,6 +315,8 @@ def _from(array, geometry_type, opts, m):
             coords = coords[:, :len(dims) - 1]
     coords = np.ascontiguousarray(coords, dtype=np.float64)
     nat = _arrays.compiled()
+    if nat is not None and name == 'Point' and _arrays.partly_nan(coords) is not None:
+        nat = None  # the pure way refuses a Point that's partly NaN
     if nat is not None:
         try:
             strings = nat.encode_ragged(name, coords, offsets, **opts)

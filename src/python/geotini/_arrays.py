@@ -200,78 +200,37 @@ def degenerate(name, coords, offsets):
 
 
 def decode_wkb(strings, opts, where=None):
-    """A list of str as a list of ISO WKB bytes, little-endian.
+    """A list of str as a list of ISO WKB bytes, little-endian, the bytes
+    _wkb.dumps writes for each geometry.
 
-    With Shapely 2 and the compiled module, each ragged group goes through
-    decode_ragged, from_ragged_array and to_wkb, all in C. The rest goes
-    through geotini.decode and the pure WKB writer (_wkb.dumps), which
-    writes the same bytes: strings with M (GEOS before 3.12 has none),
-    collections, and geometries GEOS would change (degenerate() above), so
-    WKB keeps an open ring open. Without Shapely or the compiled module,
-    everything goes that way. An error's index is where[i] for strings[i]
-    (i without where).
+    With the compiled module, each ragged group is decoded by decode_ragged
+    and written out by _wkbcol.write, with numpy; collections, and
+    everything without the compiled module, go through geotini.decode and
+    _wkb.dumps. An error's index is where[i] for strings[i] (i without
+    where).
     """
-    from geotini import _wkb
+    from geotini import _wkb, _wkbcol
     if where is None:
         where = np.arange(len(strings))
     out = [None] * len(strings)
-    shp = shapely_wkb()
-    ragged, scalar = groups(strings, () if shp is not None else TYPES)
-    scalar = [scalar]
+    ragged, scalar = groups(strings)
     for name, dim, idx in ragged:
-        if dim == 4:
-            scalar.append(idx)
-            continue
         sub = [strings[i] for i in idx.tolist()]
         try:
             coords, offsets = decode_ragged(sub, name, dim, opts)
         except Exception:
             first_error(strings, where, opts)
             raise
-        bad = degenerate(name, coords, offsets)
-        if bad is not None:
-            # GEOS can't take these: they go the scalar way, and the rest
-            # is decoded again without them.
-            scalar.append(idx[bad])
-            idx = idx[~bad]
-            if not len(idx):
-                continue
-            coords, offsets = decode_ragged([strings[i] for i in idx.tolist()], name, dim, opts)
-        if name != 'Point' and not len(coords):
-            # All empty: from_ragged_array fails on that (Shapely 2.2).
-            scalar.append(idx)
-            continue
-        geoms = shp.from_ragged_array(shp.GeometryType(SHAPELY_TYPE[name]), coords, offsets or None)
-        try:
-            wkb = shp.to_wkb(geoms, flavor='iso', output_dimension=dim, byte_order=1)
-        except TypeError:
-            # Shapely before 2.1 writes EWKB only, which is ISO WKB in 2D.
-            if dim != 2:
-                scalar.append(idx)
-                continue
-            wkb = shp.to_wkb(geoms, output_dimension=dim, byte_order=1)
-        for i, w in zip(idx.tolist(), wkb.tolist()):
+        for i, w in zip(idx.tolist(), _wkbcol.write(name, dim, coords, offsets)):
             out[i] = w
     dec = geotini.decode
     dumps = _wkb.dumps
-    for i in np.sort(np.concatenate(scalar)).tolist():
+    for i in scalar.tolist():
         try:
             out[i] = dumps(dec(strings[i], **opts))
         except Exception as e:
             raise index_error(e, where[i])
     return out
-
-
-def shapely_wkb():
-    """Shapely when it's 2.0 or newer, so it has from_ragged_array and
-    to_wkb(flavor='iso'), else None."""
-    try:
-        import shapely
-    except ImportError:
-        return None
-    if not hasattr(shapely, 'from_ragged_array'):
-        return None
-    return shapely
 
 
 LEVELS = {'Point': 0, 'LineString': 1, 'MultiPoint': 1, 'Polygon': 2, 'MultiLineString': 2, 'MultiPolygon': 3}
@@ -282,7 +241,7 @@ def dicts_from_ragged(name, coords, offsets):
     for when there's no compiled module. coords is (n, dim)."""
     rows = coords.tolist()
     if name == 'Point':
-        return [{'type': name, 'coordinates': [] if r[0] != r[0] else r} for r in rows]
+        return [{'type': name, 'coordinates': [] if all(v != v for v in r) else r} for r in rows]
     offs = [o.tolist() for o in offsets]
 
     def nest(level, a, b):
@@ -345,6 +304,16 @@ def ragged_from_dicts(geoms, name, dim):
     return arr, tuple(np.asarray(o, dtype=np.int64) for o in offs)
 
 
+def partly_nan(points):
+    """A bool per row of an (n, dim) array of Points: True where some
+    values are NaN and others aren't. encode_ragged reads a NaN row as the
+    empty Point; these go the scalar way, which refuses them. None when
+    there's none."""
+    nan = np.isnan(points)
+    odd = nan.any(axis=1) & ~nan.all(axis=1)
+    return odd if odd.any() else None
+
+
 def index_error(e, i):
     """e with an `index` attribute, unless it has one."""
     if not hasattr(e, 'index'):
@@ -368,43 +337,22 @@ def encode_dicts(geoms, opts, where):
 
 
 def canonical_column(strings, to, opts, where=None):
-    """geotini.canonical(s, to=to, **opts) for a list of str.
+    """geotini.canonical(s, to=to, **opts) for a list of str, one at a time.
 
-    With a target and the compiled module, every ragged group is decoded
-    and written again by the canonical encoder (encode_ragged with
-    favor='size') in two calls; the rest one string at a time. Without a
-    target each string keeps its own settings, so it's one at a time."""
+    There's no batch path: the compiled canonical() never leaves Rust for a
+    string, and decoding a column with decode_ragged and writing it again
+    with encode_ragged(favor='size') measured the same or slower (41 against
+    42 ms for 20,000 buildings, 52 against 47 ms for 2,000 lines of 100
+    points, CPython 3.12), because the canonical encoder is most of the
+    time either way. An error's index is where[i] for strings[i].
+    """
     if where is None:
         where = np.arange(len(strings))
-    # Checks the target before any string.
-    geotini.canonical('4AA', to=to)
-    out = [None] * len(strings)
-    scalar = [np.arange(len(strings))]
-    if to is not None and compiled() is not None:
-        target = dict(to) if not isinstance(to, int) or isinstance(to, bool) else {'precision': to}
-        target['favor'] = 'size'
-        ragged, rest = groups(strings)
-        scalar = [rest]
-        enc = compiled().encode_ragged
-        for name, dim, idx in ragged:
-            sub = [strings[i] for i in idx.tolist()]
-            try:
-                coords, offsets = decode_ragged(sub, name, dim, opts)
-            except Exception:
-                first_error(strings, where, opts)
-                raise
-            try:
-                done = enc(name, coords, offsets, **target)
-            except ValueError:
-                # A coordinate the target can't hold: the scalar way says which.
-                scalar.append(idx)
-                continue
-            for i, s in zip(idx.tolist(), done):
-                out[i] = s
     can = geotini.canonical
-    for i in np.sort(np.concatenate(scalar)).tolist():
+    out = []
+    for i, s in enumerate(strings):
         try:
-            out[i] = can(strings[i], to=to, **opts)
+            out.append(can(s, to=to, **opts))
         except Exception as e:
             raise index_error(e, where[i])
     return out
@@ -413,38 +361,52 @@ def canonical_column(strings, to, opts, where=None):
 def encode_wkb(wkbs, opts, m='keep'):
     """A list of WKB (bytes, or None for missing) as a list of geotini strings.
 
-    With the compiled module and a Shapely that holds M (2.1, GEOS 3.12),
-    the WKB is read by shapely.from_wkb and encoded through ragged arrays.
-    Everything else, and a column GEOS refuses (a ring that isn't closed or
-    has fewer than 4 positions), is read by the pure WKB reader, which
-    keeps every geometry exactly as the WKB has it.
+    With the compiled module, the WKB with the simple shape (little-endian
+    ISO WKB, one type per geometry, no collection) is read by
+    _wkbcol.read, with numpy, and each group of one type and dimension is
+    encoded by encode_ragged. The rest goes through the pure WKB reader
+    and geotini.encode one at a time, which keeps every geometry exactly as
+    the WKB has it and gives the errors. An error's index is its position
+    in wkbs.
     """
-    from geotini import _wkb
+    from geotini import _wkb, _wkbcol
     out = [None] * len(wkbs)
     vals, where = split(wkbs)
     if not vals:
         return out
-    if compiled() is not None and shapely_wkb() is not None:
-        from geotini import shapely as gs
-        geoms = None
-        if gs.HAS_M:
+    nat = compiled()
+    if nat is None:
+        rest = np.arange(len(vals))
+    else:
+        found, rest = _wkbcol.read(vals)
+        rest = [rest]
+        for name, kind, idx, coords, offsets in found:
+            if kind in (2, 3) and (m == 'drop' or kind == 2):
+                if m != 'drop':
+                    # XYM: the scalar way raises, at the first one.
+                    rest.append(idx)
+                    continue
+                coords = np.ascontiguousarray(coords[:, :-1])
+            if name == 'Point':
+                odd = partly_nan(coords)
+                if odd is not None:
+                    rest.append(idx[odd])
+                    keep = ~odd
+                    idx, coords = idx[keep], coords[keep]
             try:
-                geoms = gs.shapely.from_wkb(np.array(vals, dtype=object))
-            except Exception:
-                geoms = None
-        if geoms is not None and not gs.shapely.is_missing(geoms).any():
-            try:
-                strings = gs.encode_array(geoms, m=m, **opts)
-            except Exception as e:
-                if hasattr(e, 'index'):
-                    e.index = int(where[e.index])
-                raise
-            for i, s in zip(where.tolist(), strings.tolist()):
-                out[i] = s
-            return out
+                strings = nat.encode_ragged(name, coords, offsets, **opts)
+            except ValueError:
+                # The scalar way gives the error, or takes what the ragged
+                # layout can't hold (an empty Point in a MultiPoint).
+                rest.append(idx)
+                continue
+            for i, s in zip(idx.tolist(), strings):
+                out[where[i]] = s
+        rest = np.sort(np.concatenate(rest))
     enc = geotini.encode
     loads = _wkb.geojson
-    for k, i in enumerate(where.tolist()):
+    for k in rest.tolist():
+        i = int(where[k])
         try:
             out[i] = enc(loads(vals[k], m), **opts)
         except Exception as e:

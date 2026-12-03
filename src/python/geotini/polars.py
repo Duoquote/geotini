@@ -118,8 +118,8 @@ def canonical(series, to=None, checksum=False, max_length=None, max_positions=No
     """geotini.canonical for each string of a Series: the key to compare or
     deduplicate strings by. Pass `to` (a precision, or a dict of encode's
     options) for strings from elsewhere, so every key has the settings the
-    application fixed. With `to`, a column goes through the compiled
-    batch functions."""
+    application fixed."""
+    geotini.canonical('4AA', to=to)
     opts = _arrays.decode_opts(checksum, max_length, max_positions)
     vals, where = _arrays.split(series.to_list())
     full = [None] * len(series)
