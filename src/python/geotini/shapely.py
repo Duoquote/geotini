@@ -207,14 +207,12 @@ def encode_array(geometries, precision=None, z_precision=None, m_precision=None,
                         idx, coords = idx[~odd], coords[~odd]
                 try:
                     strings = nat.encode_ragged(_NAMES[t], coords, offsets, **opts)
-                except ValueError as e:
-                    bad = int(idx[getattr(e, 'index', 0)])
-                    # The scalar encoder gives the error with its own message.
-                    try:
-                        from_shapely(flat[bad], m=m, **opts)
-                    except Exception as e2:
-                        raise _with_index(e2, bad)
-                    raise _with_index(e, bad)
+                except ValueError:
+                    # The scalar way gives the error, with its own message,
+                    # or takes what the ragged layout can't hold (an empty
+                    # Point in a MultiPoint).
+                    scalar.append(idx)
+                    continue
                 out[idx] = strings
     for i in np.sort(np.concatenate(scalar)).tolist() if scalar else ():
         g = flat[i]
