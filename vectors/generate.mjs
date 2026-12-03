@@ -1352,10 +1352,11 @@ function packed(str) {
 // another one, because a value pads to 8 bits where a string pads to 6, and
 // the bounds rule, TRUNCATED and TRAILING_DATA look at the length. A few
 // decode: those go to binary-decode.json. A limit on length isn't carried
-// over, because it counts another unit.
+// over, because it counts another unit, and the empty string is left to the
+// cases about no bytes below.
 const carried = { kept: 0, moved: 0, valid: 0, none: 0 };
 for (const c of invalidCases.slice()) {
-  const value = c.options && 'maxLength' in c.options ? null : packed(c.string);
+  const value = c.string === '' || (c.options && 'maxLength' in c.options) ? null : packed(c.string);
   if (value === null) { carried.none++; continue; }
   const code = codeOf(c.kind === 'line' ? Ref.decodeLineBytes : Ref.decodeBytes, value, c.options);
   if (code === null) {
