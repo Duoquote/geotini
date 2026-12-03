@@ -2833,10 +2833,11 @@ function putCrc(out, n, kind) {
   out[n] = c >>> 24; out[n + 1] = c >>> 16;
   if (kind === 2) { out[n + 2] = c >>> 8; out[n + 3] = c; }
 }
-// The first n bytes of a buffer into an array. From 64 bytes on through a
-// plain view of the buffer: it can be a Node Buffer, and subarray of one
-// makes another Buffer, which on Node 26 took 1,390 ns for 200 bytes where
-// this takes 560.
+// The first n bytes of a buffer into an array: a loop for a few bytes, and
+// set from a plain view of the buffer for more. Under 64 bytes, making the
+// array and filling it took 47 to 74 ns with the loop on Node 26 and 90 to
+// 102 with set. From 65 bytes on the array is what costs, 0.6 to 1.9
+// microseconds for 65 to 1,000 bytes there, whichever way it's filled.
 function copyTo(out, b, n) {
   if (n < 64) for (let i = 0; i < n; i++) out[i] = b[i]; else out.set(new Uint8Array(b.buffer, b.byteOffset, n));
 }
