@@ -5,9 +5,9 @@ name: postgres
 
 on:
   push:
-    paths: ['src/postgres/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/postgres.yml']
+    paths: ['src/postgres/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/postgres.yml']
   pull_request:
-    paths: ['src/postgres/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/postgres.yml']
+    paths: ['src/postgres/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/postgres.yml']
   workflow_dispatch:
   workflow_call:
 
