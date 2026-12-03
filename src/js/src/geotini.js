@@ -29,10 +29,11 @@ const MAX_LEN = 2 ** 28;
 // members fit in a megabyte, and Array(n) for each took 380 MB on Node before
 // the first member was read. So a collection or a polygon reserves at most RP
 // parts, a MultiLineString or MultiPolygon at most RP or one per 32 bits
-// left, and a path at most RPT points or one per 2 bits left; the arrays grow
-// if more are written. Real strings take more bits than that per part and
-// per point and keep their exact Array(n): growing cost 12% on a MultiPolygon
-// of 3,000 buildings and 20 to 35% on lines of 200,000 points on Node.
+// left, and a path at most RPT points or one value per bit left (a point is 2
+// values, 3 with Z, 4 with Z and M: SPEC.md section 15); the arrays grow if
+// more are written. Real strings take more bits than that per part and per
+// point and keep their exact Array(n): growing cost 12% on a MultiPolygon of
+// 3,000 buildings and 20 to 35% on lines of 200,000 points on Node.
 const RP = 1024, RPT = 65536;
 
 export { GeotiniError };
@@ -903,7 +904,7 @@ function slowPoint(geo, f) {
 }
 function pointX(a, b) { return NX === 1 ? [a, b, XV[0] / XF[0]] : [a, b, XV[0] / XF[0], XV[1] / XF[1]]; }
 function slowPath(d, mode, m, closed, open, geo, f, prec) {
-  const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), wide = WIDE, maxBits = wide ? 53 : 32, maxVal = P2[maxBits] - 1;
+  const out = Array(m + closed <= RPT || (2 + NX) * m <= SEND - SP ? m + closed : RPT), wide = WIDE, maxBits = wide ? 53 : 32, maxVal = P2[maxBits] - 1;
   const isSplit = mode === 2 || mode === 3 || mode === 5, n = m - 1, ve = [0, 0];
   slowPosition(d, prec); out[0] = slowPoint(geo, f);
   const unsure = wide && BIG === 0; // wide, and nothing so far needed it

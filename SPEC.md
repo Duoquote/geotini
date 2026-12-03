@@ -534,7 +534,17 @@ A count that passes is read on, even if what follows is too short for it; the st
 
 Geotini has no run-length codes, no back-references and no dictionary, so a decoder's output and its running time are both linear in the length of the string: at most 24 points per character in any mode.
 
-**Allocation.** The bounds rule limits what a valid string can hold, not what a decoder may reserve before it reads the elements. A string can pass the rule at every level at once and be refused right after its counts: up to 32 collections, a MultiPolygon, a polygon's rings and a path can all hold counts near their limits before any member is read. A decoder must not reserve memory for all of them up front. It may size at most `min(n, 1,024)` parts for a collection or a polygon's rings; `min(n, 1,024)` parts, or all `n` if `n * 32 <= bitsLeft`, for a MultiLineString or MultiPolygon; and `min(m + 1, 65,536)` positions, or all of them if `2m <= bitsLeft`, for a path. It then grows the output as elements are decoded. A decoder may be stricter. This keeps what a refused string can cost below a fixed amount plus a small multiple of its length, at any depth.
+**Allocation.** The bounds rule limits what a valid string can hold, not what a decoder may reserve before it reads the elements. A string can pass the rule at every level at once and be refused right after its counts: up to 32 collections, a MultiPolygon, a polygon's rings and a path can all hold counts near their limits before any member is read. A decoder must not reserve memory for all of them up front. From a count it may reserve at most:
+
+- `min(n, 1,024)` parts for a collection or a polygon's rings;
+- `min(n, 1,024)` parts, or all `n` if `n * 32 <= bitsLeft`, for a MultiLineString or MultiPolygon;
+- `min(m + 1, 65,536)` positions for a path, or all of them if `v * m <= bitsLeft`, where `v` is the number of values in a position of this string: 2, 3 with `Z`, 4 with `Z` and `M`.
+
+It then grows the output as elements are decoded. A decoder may be stricter, and one with a limit on positions (section 14) counts a path against the limit before it reserves anything for it.
+
+The path rule is one value per bit left. A decoder that keeps a path as doubles in one array reserves at most 8 bytes per bit that way, 48 MB for a megabyte of characters, whatever a position holds. Before, the rule was `2m <= bitsLeft` for every string, and the same megabyte made such a decoder reserve 97 MB when its positions had `Z` and `M`. This keeps what a refused string can cost below a fixed amount plus a multiple of its length, at any depth.
+
+The exception for a path whose values fit the bits left is there for speed on valid strings: real paths take more than a bit per value, so they're sized once and never grown. With every path capped at 65,536 positions instead, the JavaScript decoder took 27 to 30% longer on lines of 200,000 positions, and 3 to 4% longer on lines of 100,000 with `Z`. A path of up to 65,536 positions never uses the exception.
 
 ---
 

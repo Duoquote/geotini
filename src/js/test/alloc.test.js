@@ -34,7 +34,16 @@ function builder(chars) {
 // After a path's count: the first position of a p5 string (all zero bits),
 // then a block parameter in the long form the short one could write.
 const FAIL = '0'.repeat(49) + '00000000 00011';
+// The same after a position with Z, and with Z and M: each is one more
+// sized number, 6 zero bits.
+const FAIL_Z = '0'.repeat(6) + FAIL, FAIL_ZM = '0'.repeat(12) + FAIL;
+// The headers of a LineString at precision 5 with Z, and with Z and M, both
+// at precision 5 and without a predictor, then mode 0 and an open path.
+const LINE_Z = '1110 001 0101 001000 0101 0 00 0', LINE_ZM = '1110 001 0101 001100 0101 0 0101 0 00 0';
 
+// Each case: a name, the code it's refused with,
+// the string, and the most bytes a character of it may cost a decoder (2
+// when nothing is said: the arrays stay at their caps).
 export function adversarial(chars) {
   const make = (f) => { const b = builder(chars); f(b); return b.text(); };
   return [
@@ -45,7 +54,17 @@ export function adversarial(chars) {
     ['MultiPolygon', 'NON_CANONICAL', make((b) => { b.put('0110 00'); b.container(); b.put('0'); b.container(); b.path(); b.put(FAIL); })],
     // Just under the most the decoder sizes exactly: one part per 32 bits
     // left, one point per 2 bits left.
-    ['MultiPolygon at the exact-size limits', 'NON_CANONICAL', make((b) => { b.put('0110 00'); b.container(33); b.put('0'); b.container(); b.path(false, 0.49); b.put(FAIL); })],
+    ['MultiPolygon at the exact-size limits', 'NON_CANONICAL', make((b) => { b.put('0110 00'); b.container(33); b.put('0'); b.container(); b.path(false, 0.49); b.put(FAIL); }), 27],
+    // A path is sized exactly when its values fit the bits left, one bit a
+    // value: a position with Z is 3 values and with Z and M 4, so their
+    // limits are a third and a quarter of the bits. The rule was 2 points
+    // per bit whatever a position held, and these two "past" strings then
+    // reserved 16 and 12 MB at 1,000,000 characters (twice that where a
+    // position is stored in the array itself).
+    ['path with Z just under its exact-size limit', 'NON_CANONICAL', make((b) => { b.put(LINE_Z); b.path(false, 0.333); b.put(FAIL_Z); }), 17],
+    ['path with Z past its exact-size limit', 'NON_CANONICAL', make((b) => { b.put(LINE_Z); b.path(false, 0.34); b.put(FAIL_Z); })],
+    ['path with Z and M just under its exact-size limit', 'NON_CANONICAL', make((b) => { b.put(LINE_ZM); b.path(false, 0.249); b.put(FAIL_ZM); }), 13],
+    ['path with Z and M past its exact-size limit', 'NON_CANONICAL', make((b) => { b.put(LINE_ZM); b.path(false, 0.26); b.put(FAIL_ZM); })],
     ['32 collections', 'UNSUPPORTED_VERSION', make((b) => { b.put('10100'); b.container(); for (let i = 0; i < 31; i++) { b.put('110'); b.container(); } b.put('111'); })],
     ['32 collections, MultiPolygon', 'NON_CANONICAL', make((b) => {
       b.put('10100'); b.container();
@@ -55,48 +74,49 @@ export function adversarial(chars) {
   ];
 }
 
-// Collect the garbage of building the strings first where the runtime lets
-// a script ask (Bun, and Node or Deno with --expose-gc), so it isn't counted.
-const memory = () => {
-  globalThis.Bun?.gc(true);
-  globalThis.gc?.();
+// Memory in use, as [heap, resident], or null where the runtime doesn't say.
+const usage = () => {
   const m = globalThis.process?.memoryUsage?.();
   return m ? [m.heapUsed, m.rss] : null;
 };
+// What a call that's refused costs: its code, its time, and how much memory
+// was in use when it threw over what was before it began. The second reading
+// is taken in the catch, before anything is collected: an array sized from a
+// count is garbage as soon as the string is refused, and a reading after a
+// collection doesn't see it. The first is taken after a collection where
+// the runtime lets a script ask (Bun, and Node or Deno with --expose-gc), so
+// that the garbage of building the strings isn't counted.
+function refusal(fn) {
+  globalThis.Bun?.gc(true);
+  globalThis.gc?.();
+  const m0 = usage(), t0 = performance.now();
+  let code = 'accepted', m1 = null;
+  try { fn(); } catch (e) { m1 = usage(); code = e.code; }
+  return { code, took: performance.now() - t0, grew: m0 && m1 ? Math.max(m1[0] - m0[0], m1[1] - m0[1]) : 0 };
+}
+const MB = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 
 test('counts at the bounds rule with nothing behind them: little memory, refused at once', () => {
   for (const chars of [100_000, 1_000_000]) {
-    for (const [name, code, s] of adversarial(chars)) {
+    for (const [name, code, s, most = 2] of adversarial(chars)) {
       ok(s.length === chars, `${name}: ${s.length} characters`);
       const fns = [['decode', Fast.decode]];
       if (name.includes('path')) fns.push(['decodeLine', Fast.decodeLine]);
       for (const [fname, fn] of fns) {
-        const m0 = memory(), t0 = performance.now();
-        let got = 'accepted';
-        try { fn(s); } catch (e) { got = e.code; }
-        const took = performance.now() - t0, m1 = memory();
-        ok(got === code, `${fname} ${name} (${chars}): got ${got}, expected ${code}`);
-        ok(took < 100, `${fname} ${name} (${chars}): ${took.toFixed(1)} ms`);
-        // Before the fix: 190 MB for the path and 380 MB for the
+        const r = refusal(() => fn(s));
+        ok(r.code === code, `${fname} ${name} (${chars}): got ${r.code}, expected ${code}`);
+        ok(r.took < 100, `${fname} ${name} (${chars}): ${r.took.toFixed(1)} ms`);
+        // Before the first fix: 190 MB for the path and 380 MB for the
         // collections at 1,000,000 characters, on Node, Bun and Deno. Now
-        // 2 MB, and 26 MB at the exact-size limits.
-        if (m0 && m1) {
-          const grew = Math.max(m1[0] - m0[0], m1[1] - m0[1]);
-          ok(grew < 2e6 + 40 * chars, `${fname} ${name} (${chars}): memory grew ${(grew / 1e6).toFixed(1)} MB`);
-        }
+        // 2 MB, and 13 to 26 MB at the exact-size limits.
+        ok(r.grew < 2e6 + most * chars, `${fname} ${name} (${chars}): memory grew ${MB(r.grew)}`);
       }
       // The reference decoder reads its bits from the string as it goes.
       // When it unpacked them into an array first, every string of
       // 1,000,000 characters cost it 104 MB before the header was read.
-      const m0 = memory();
-      let got = 'accepted';
-      try { Ref.decode(s); } catch (e) { got = e.code; }
-      const m1 = memory();
-      ok(got === code, `Ref.decode ${name} (${chars}): got ${got}, expected ${code}`);
-      if (m0 && m1) {
-        const grew = Math.max(m1[0] - m0[0], m1[1] - m0[1]);
-        ok(grew < 2e6 + 40 * chars, `Ref.decode ${name} (${chars}): memory grew ${(grew / 1e6).toFixed(1)} MB`);
-      }
+      const r = refusal(() => Ref.decode(s));
+      ok(r.code === code, `Ref.decode ${name} (${chars}): got ${r.code}, expected ${code}`);
+      ok(r.grew < 2e6 + 2 * chars, `Ref.decode ${name} (${chars}): memory grew ${MB(r.grew)}`);
     }
   }
 });
@@ -104,14 +124,8 @@ test('counts at the bounds rule with nothing behind them: little memory, refused
 test('the reference decoder: a long string with a check costs no second copy of it', () => {
   const chars = 1_000_000, A = Ref.ALPHABET, body = '4KE' + 'A'.repeat(chars - 9), c = Ref.crc32c(body);
   const s = body + A[c >>> 26] + A[(c >>> 20) & 63] + A[(c >>> 14) & 63] + A[(c >>> 8) & 63] + A[(c >>> 2) & 63] + A[(c << 4) & 63];
-  const m0 = memory();
-  let got = 'accepted';
-  try { Ref.decode(s); } catch (e) { got = e.code; }
-  const m1 = memory();
-  ok(got === 'TRAILING_DATA', `got ${got}`);
-  if (m0 && m1) {
-    const grew = Math.max(m1[0] - m0[0], m1[1] - m0[1]);
-    ok(grew < 2e6 + 40 * chars, `memory grew ${(grew / 1e6).toFixed(1)} MB`);
-  }
+  const r = refusal(() => Ref.decode(s));
+  ok(r.code === 'TRAILING_DATA', `got ${r.code}`);
+  ok(r.grew < 2e6 + 2 * chars, `memory grew ${MB(r.grew)}`);
   ok(Ref.crc32c(s, chars - 6) === c && Ref.crc32c('123456789') === 0xe3069283, 'crc32c of a prefix');
 });
