@@ -11,7 +11,9 @@
     "./openlayers": "./src/openlayers.js",
     "./deckgl": "./src/deckgl.js",
     "./turf": "./src/turf.js",
-    "./google": "./src/google.js"
+    "./google": "./src/google.js",
+    "./mongodb": "./src/mongodb.js",
+    "./redis": "./src/redis.js"
   },
   "publish": {
     "include": [

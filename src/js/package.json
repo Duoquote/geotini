@@ -26,6 +26,8 @@
     "deck.gl",
     "turf",
     "google maps",
+    "mongodb",
+    "redis",
     "bun",
     "deno",
     "typescript",
@@ -78,6 +80,14 @@
     "./google": {
       "types": "./types/google.d.ts",
       "default": "./src/google.js"
+    },
+    "./mongodb": {
+      "types": "./types/mongodb.d.ts",
+      "default": "./src/mongodb.js"
+    },
+    "./redis": {
+      "types": "./types/redis.d.ts",
+      "default": "./src/redis.js"
     },
     "./package.json": "./package.json"
   },
