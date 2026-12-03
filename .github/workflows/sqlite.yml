@@ -1,0 +1,152 @@
+# CI for the SQLite extension in src/sqlite, a loadable extension built
+# over the Rust crate in src/rust. It runs when the extension, the crate,
+# the shared vectors, the JavaScript package it's compared with, or the
+# spec change.
+#
+# - rust: formatting, clippy and the unit tests, on stable and on 1.88, the
+#   oldest Rust it builds with. src/sqlite/src/geo.rs must be the same file
+#   as src/duckdb/src/geo.rs.
+# - test: builds the extension on Linux, macOS and Windows, x86_64 and
+#   arm64, and runs every vector through SQL, with 1,500 random geometries
+#   compared with the JavaScript package: through Python's sqlite3 module
+#   where it can load extensions, and through the sqlite3 shell of the
+#   latest SQLite release. Uploads the extension (geotini.so, .dylib or
+#   .dll) and the static library as artifacts.
+# - linux: test/linux.sh: SQLite 3.8.3 and the latest release built from
+#   the amalgamation, the static library linked into a program, SpatiaLite
+#   and GDAL. Also Ubuntu 22.04's Python, whose SQLite is 3.37.2.
+name: sqlite
+
+on:
+  push:
+    paths: ['src/sqlite/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/sqlite.yml']
+  pull_request:
+    paths: ['src/sqlite/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/sqlite.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The latest SQLite release, for the shell the tests run through.
+  SQLITE_YEAR: '2026'
+  SQLITE_VERSION: '3540100'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/sqlite
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: geo.rs is the same in src/sqlite and src/duckdb
+        run: cmp src/geo.rs ../duckdb/src/geo.rs
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --release --locked
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.88'
+      - run: cargo +1.88 test --release --locked
+
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-24.04, lib: libgeotini_sqlite.so, ext: so, static: libgeotini_sqlite.a }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, lib: libgeotini_sqlite.so, ext: so, static: libgeotini_sqlite.a }
+          - { name: macos-x86_64, runner: macos-15-intel, lib: libgeotini_sqlite.dylib, ext: dylib, static: libgeotini_sqlite.a }
+          - { name: macos-arm64, runner: macos-latest, lib: libgeotini_sqlite.dylib, ext: dylib, static: libgeotini_sqlite.a }
+          - { name: windows-x64, runner: windows-latest, tools: win-x64, lib: geotini_sqlite.dll, ext: dll, static: geotini_sqlite.lib }
+          - { name: windows-arm64, runner: windows-11-arm, tools: win-arm64, lib: geotini_sqlite.dll, ext: dll, static: geotini_sqlite.lib }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Build
+        working-directory: src/sqlite
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          dist=dist/geotini-sqlite-${{ matrix.name }}
+          mkdir -p "$dist"
+          cp "src/sqlite/target/release/${{ matrix.lib }}" "$dist/geotini.${{ matrix.ext }}"
+          cp "src/sqlite/target/release/${{ matrix.static }}" "$dist/"
+          cp src/sqlite/README.md src/sqlite/LICENSE src/sqlite/CHANGELOG.md "$dist/"
+          ls -l "$dist"
+      - name: The latest sqlite3 shell
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            curl -sSfLo tools.zip "https://www.sqlite.org/$SQLITE_YEAR/sqlite-tools-${{ matrix.tools }}-$SQLITE_VERSION.zip"
+            mkdir -p sqlite-tools && unzip -q -o tools.zip -d sqlite-tools
+            echo "SQLITE_CLI=$(cygpath -m "$PWD")/sqlite-tools/sqlite3.exe" >> "$GITHUB_ENV"
+          else
+            # Built from the amalgamation, with the shell's default options,
+            # which allow .load.
+            curl -sSfLo amal.zip "https://www.sqlite.org/$SQLITE_YEAR/sqlite-amalgamation-$SQLITE_VERSION.zip"
+            unzip -q -o amal.zip
+            src=sqlite-amalgamation-$SQLITE_VERSION
+            cc -O2 -w -o sqlite3 $src/shell.c $src/sqlite3.c -lpthread -ldl -lm
+            echo "SQLITE_CLI=$PWD/sqlite3" >> "$GITHUB_ENV"
+          fi
+      - name: Every vector through the sqlite3 shell
+        run: python src/sqlite/test/run.py --ext "dist/geotini-sqlite-${{ matrix.name }}/geotini" --cli "$SQLITE_CLI"
+      - name: Every vector and the comparison with JavaScript through Python's sqlite3
+        run: |
+          if python -c 'import sqlite3; sqlite3.connect(":memory:").enable_load_extension(True)'; then
+            python src/sqlite/test/run.py --ext "dist/geotini-sqlite-${{ matrix.name }}/geotini" \
+              --jsdiff 1500 --seed "$GITHUB_RUN_ID"
+          else
+            echo "::notice::This Python's sqlite3 can't load extensions; the shell ran the vectors."
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: geotini-sqlite-${{ matrix.name }}
+          path: dist/geotini-sqlite-${{ matrix.name }}
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: SpatiaLite and GDAL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-mod-spatialite gdal-bin
+      - name: test/linux.sh with Ubuntu's Python
+        env:
+          SQLITE_NEW: ${{ env.SQLITE_YEAR }}/sqlite-amalgamation-${{ env.SQLITE_VERSION }}
+          SEED: ${{ github.run_id }}
+        run: sh src/sqlite/test/linux.sh
+
+  old-sqlite:
+    # Python 3.10 on Ubuntu 22.04 uses the system's SQLite 3.37.2.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - working-directory: src/sqlite
+        run: cargo build --release --locked
+      - run: /usr/bin/python3 src/sqlite/test/run.py --ext src/sqlite/target/release/libgeotini_sqlite.so

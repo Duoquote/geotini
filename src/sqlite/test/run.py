@@ -558,6 +558,24 @@ def per_statement(m, failures):
     # Too many arguments is SQLite's own error.
     if m.code("SELECT geotini_decode('A', 0, 1, 2, 3)") is None:
         failures.append(('errors', 'geotini_decode with 5 arguments did not fail'))
+    # Deterministic and innocuous: in an expression index, a generated
+    # column and a view of the database's own schema, with trusted_schema
+    # off (SQLite 3.31 and newer).
+    if tuple(int(x) for x in m.one('SELECT sqlite_version()').split('.')) >= (3, 31):
+        try:
+            db.executescript('''
+                PRAGMA trusted_schema = OFF;
+                CREATE TABLE u(s TEXT, k TEXT GENERATED ALWAYS AS (geotini_canonical(s, 6)) VIRTUAL);
+                CREATE UNIQUE INDEX u_key ON u(geotini_canonical(s, 6));
+                CREATE VIEW uv AS SELECT geotini_decode(s) AS g, k FROM u;
+                INSERT INTO u(s) VALUES ('4MDgMjBBSydNArK');
+            ''')
+            if db.execute('SELECT k FROM uv').fetchone()[0] != 'HAZGCClk6a':
+                failures.append(('schema', 'the generated column'))
+            if m.code("INSERT INTO u(s) VALUES ('HAZGCClk6a')") is None:
+                failures.append(('schema', 'the unique index let the same geometry in twice'))
+        except sqlite3.Error as e:
+            failures.append(('schema', str(e)))
 
 
 def main():
