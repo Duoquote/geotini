@@ -5,7 +5,7 @@
 #
 # It builds the zip, unpacks it into a plugins folder the way "Install from
 # ZIP" does, and tests that copy, not the source tree. Extra arguments go to
-# unittest (a test name, say).
+# unittest (a test name, say); `run.sh bench ...` runs bench.py instead.
 set -e
 work=$(mktemp -d)
 python3 integrations/qgis/build.py "$work/dist"
@@ -20,5 +20,15 @@ export GEOTINI_VECTORS="$PWD/vectors"
 export QT_QPA_PLATFORM=offscreen
 export PYTHONPATH="/usr/share/qgis/python:/usr/share/qgis/python/plugins:${PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
+# With GEOTINI_WHEEL set, a compiled geotini wheel is installed first, so
+# the plugin runs it instead of its pure copy.
+if [ -n "$GEOTINI_WHEEL" ]; then
+  python3 -m pip install -q --break-system-packages "$GEOTINI_WHEEL" 2>/dev/null || python3 -m pip install -q "$GEOTINI_WHEEL"
+fi
 cd integrations/qgis/test
-python3 test_plugin.py "$@"
+if [ "$1" = bench ]; then
+  shift
+  python3 bench.py "$@"
+else
+  python3 test_plugin.py "$@"
+fi

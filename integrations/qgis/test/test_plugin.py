@@ -533,6 +533,25 @@ class Algorithms(unittest.TestCase):
         self.assertEqual(sorted((f['n'], f['geotini_error']) for f in rejected.getFeatures()),
                          [(i, c['code']) for i, c in enumerate(bad)])
 
+    def test_without_the_cache(self):
+        """Past CACHE_BYTES the second pass decodes again: same output."""
+        from geotini_qgis import algorithms
+        strings = [c['string'] for c in load('decode.json')
+                   if c['kind'] == 'geometry' and not c.get('options') and c['geometry']['type'] == 'Polygon']
+        strings += ['x!', '', None]
+        runs = []
+        for budget in (algorithms.CACHE_BYTES, 0, 3000):
+            saved, algorithms.CACHE_BYTES = algorithms.CACHE_BYTES, budget
+            try:
+                out = processing.run('geotini:decode', {'INPUT': table(strings), 'FIELD': 's',
+                                                       'OUTPUT': 'memory:'})['OUTPUT']
+            finally:
+                algorithms.CACHE_BYTES = saved
+            runs.append([(f['n'], bytes(f.geometry().asWkb()), str(f['geotini_error'])) for f in out.getFeatures()])
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(runs[0], runs[2])
+        self.assertEqual(len(runs[0]), len(strings))
+
     def test_decoder_options(self):
         s = G.encode({'type': 'LineString', 'coordinates': [[i, i] for i in range(50)]}, checksum=True)
         plain = G.encode({'type': 'Point', 'coordinates': [1, 2]})

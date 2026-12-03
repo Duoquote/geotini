@@ -37,6 +37,9 @@ from . import compat, convert
 from .loader import GeotiniError, _wkb, geotini
 
 DEFAULT_MAX_LENGTH = 16777216
+# The WKB the decode algorithm keeps between its two passes, so a layer is
+# decoded once when it fits. 100,000 buildings take about 20 MB.
+CACHE_BYTES = 256 * 1024 * 1024
 DEFAULT_MAX_POSITIONS = 1048576
 
 CHECKSUMS = ['none', 'short', 'full']
@@ -260,24 +263,23 @@ class DecodeAlgorithm(_Base, QgsProcessingAlgorithm):
         total = source.featureCount()
         step = 50.0 / total if total and total > 0 else 0
 
-        # First pass: the output's geometry type.
+        # First pass: the output's geometry type. Each string's WKB is kept
+        # for the second pass while it fits in CACHE_BYTES, so most layers
+        # are decoded once.
         types, z, has_m = set(), False, False
+        cache, cached = {}, 0
         request = QgsFeatureRequest().setFlags(compat.NO_GEOMETRY_FLAG).setSubsetOfAttributes([index])
         for i, f in enumerate(source.getFeatures(request, compat.SKIP_VALIDITY)):
             if feedback.isCanceled():
                 return {}
-            s = f.attributes()[index]
-            if isinstance(s, str) and s:
-                try:
-                    g = geotini.decode(s, **read)
-                except GeotiniError:
-                    continue
-                if m == 'drop':
-                    g = _wkb.strip_m(g)
-                types.add(g['type'])
-                d = _wkb._dim_of(g)
-                z = z or d >= 3
-                has_m = has_m or d == 4
+            done = _decode_wkb(f.attributes()[index], read, m)
+            if done[0] is not None:
+                types.add(done[0])
+                z = z or done[1] >= 3
+                has_m = has_m or done[1] == 4
+            if cached < CACHE_BYTES:
+                cache[f.id()] = done
+                cached += 64 + (len(done[2]) if done[2] else 0)
             feedback.setProgress(i * step)
         wkb_type, wrap = output_type(types, z, has_m)
 
@@ -318,15 +320,15 @@ class DecodeAlgorithm(_Base, QgsProcessingAlgorithm):
             if feedback.isCanceled():
                 break
             attrs = f.attributes()
-            s = attrs[index]
-            geom, code = None, None
-            if isinstance(s, str) and s:
-                try:
-                    geom = convert.to_qgs(s, m=m, **read)
-                except GeotiniError as e:
-                    code = e.code
-                except ValueError:
-                    code = 'UNSUPPORTED_GEOMETRY'
+            done = cache.pop(f.id(), None) or _decode_wkb(attrs[index], read, m)
+            geom, code = None, done[3]
+            if done[2] is not None:
+                geom = QgsGeometry()
+                geom.fromWkb(done[2])
+                if geom.isNull():
+                    # QGIS 3.40 and newer refuse a MultiPoint holding an
+                    # empty Point, which WKB can carry.
+                    geom, code = None, 'UNSUPPORTED_GEOMETRY'
             if code is not None:
                 refused += 1
                 first.setdefault(code, f.id())
@@ -364,6 +366,20 @@ class DecodeAlgorithm(_Base, QgsProcessingAlgorithm):
         if err_dest is not None:
             results[self.ERRORS] = err_dest
         return results
+
+
+def _decode_wkb(s, read, m):
+    """(geometry type, values per position, WKB, error code) for one value of
+    the field: all None for NULL and empty strings."""
+    if not isinstance(s, str) or not s:
+        return None, None, None, None
+    try:
+        g = geotini.decode(s, **read)
+    except GeotiniError as e:
+        return None, None, None, e.code
+    if m == 'drop':
+        g = _wkb.strip_m(g)
+    return g['type'], _wkb._dim_of(g), _wkb.dumps(g), None
 
 
 def output_type(types, z, m):
