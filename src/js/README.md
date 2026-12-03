@@ -52,6 +52,8 @@ decodeLine('JXO9tgHjZgAJOtsCSe-KJgFAo4');                           // [[38.5, -
 | `encodeLine(points, options?)` | `[lat, lng]` points to a LineString string, the same one `encode` writes for that LineString. `[lat, lng, z]` and `[lat, lng, z, m]` work too, with the same options as `encode`. |
 | `decodeLine(str, options?)` | A LineString string to `[lat, lng]` points, with the options of `decode`. Other types throw `WRONG_TYPE`. |
 | `canonical(str, options?)` | The canonical string for the geometry `str` decodes to: at the settings `str` has, or at the ones in `options.to`. It reads `str` with the options of `decode`. |
+| `encodeBytes(geometry, options?)`, `decodeBytes(bytes, options?)` | The same as a `Uint8Array` three quarters as long as the string: see [Binary values](#binary-values). `encodeLineBytes`, `decodeLineBytes` and `canonicalBytes` are the other three. |
+| `toBytes(str, options?)`, `fromBytes(bytes, options?)` | A string to its binary value, and back. |
 | `GeotiniError` | What decoding throws, with a `code`. |
 
 Options are a precision number, or `{ precision, zPrecision, mPrecision, checksum, favor }`:
@@ -115,9 +117,40 @@ The canonical encoder doesn't always write the shortest possible string, by the 
 
 `encodeLine(points)` and `encode` of the LineString with the same positions write the same string, at every setting.
 
+## Binary values
+
+A string spends a character on every 6 bits, which is what makes it safe in a URL. Where bytes can be stored as they are, `encodeBytes` writes the same bits 8 to a byte:
+
+```js
+import { encodeBytes, decodeBytes, toBytes, fromBytes } from '@duoquote/geotini';
+
+const value = encodeBytes({ type: 'Point', coordinates: [13.40495, 52.52001] });
+// Uint8Array(7) [0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c]. The string, 'DZqSC6hPP', has 9 characters.
+
+decodeBytes(value);    // { type: 'Point', coordinates: [13.40495, 52.52001] }
+fromBytes(value);      // 'DZqSC6hPP'
+toBytes('DZqSC6hPP');  // the same 7 bytes
+```
+
+It isn't a second format. A value holds the bits of its string, every valid string has exactly one value, and both decode to the same numbers. So `encodeBytes`, `decodeBytes`, `encodeLineBytes`, `decodeLineBytes` and `canonicalBytes` take the options of the functions without `Bytes` and refuse with the same codes, except that `maxLength` counts bytes and there's no `BAD_CHARACTER`. Any `Uint8Array` goes in, a Node `Buffer` or a view into a larger buffer included, and a new `Uint8Array` comes out. SPEC.md section 23 has the rules.
+
+A value is 0.75 of its string for long geometries and a little more for short ones: 0.753 on buildings, 0.754 on lines of 3 to 17 points, and 0.775 on Points, which are 7 bytes for 9 characters. That's for a `bytea` or `BLOB` column, a Redis value, a field of MessagePack or Protocol Buffers. It doesn't help where something compresses the data anyway, because a compressor finds the 6 bits in a character on its own. We wrote each of 15 test sets as a column both ways and compressed it. With gzip the values came out between 2.6% smaller and 1.8% larger than the strings. With brotli they were between 0.3% smaller and 3.5% larger on 12 of the sets, and 7 to 19% larger on the three with a few very long geometries. Over HTTP, in JSON and in URLs, use strings.
+
+Three things differ from strings:
+
+- The check. A value's check covers its bytes. `checksum: true` is the CRC-32C in 4 bytes, and `'short'` is 16 bits of it in 2, which catches every single wrong byte in a value of up to 1,139 bytes. So `toBytes` and `fromBytes` compute the check again and don't copy it. As with strings, it only protects when the reader requires it.
+- Converting costs a decode. Nothing in a string or a value marks where its padding starts, so `toBytes` and `fromBytes` read the whole geometry to know how long the other form is. They also refuse whatever `decode` or `decodeBytes` would refuse, with the same code. If you need both forms of the same geometries often, keep both.
+- A value isn't marked. Nothing in it says geotini, and bytes that were never a value can decode as one. The characters of a string given to `decodeBytes` are usually refused, but 4 of our 6,470 test strings decoded to some other geometry that way. WKB never does: it starts with a byte `00` or `01`, and no value does unless it's the single byte `00`. Keep values and strings in fields of their own type. Where values come from elsewhere, write them with `checksum` and read them with `{ checksum: true }`, which refuses every string and let none of 13 million random byte sequences through. `node scripts/foreign-bytes.js` prints these numbers.
+
+Decoding a value skips base64, and that shows on short geometries. `decodeBytes` took 0.62 of `decode`'s time for Points on Node and 0.68 on Deno, 0.72 to 0.74 for lines of 3 to 17 points, and 0.74 to 0.91 for buildings. On Bun the gain is smaller: 0.85 to 0.90 for lines and buildings, and Points came out anywhere from 0.92 to 1.05. Long lines decode in about the same time either way, because base64 is a small part of the work there: 0.98 to 1.01 of it with both forms decoded in turn in one process. The paired runs can't tell them apart. Their ratios were between 0.92 and 1.11 on a machine that was busy with other work, and two runs of the same code differed by as much.
+
+`encodeBytes` takes the time of `encode` on Node and Bun: 0.99 and 0.97 as geometric means over 15 kinds of input. On Deno it's slower for small geometries, 6.5 times for Points and 1.2 times for short lines and building outlines. A new `Uint8Array` took 0.5 to 1 microsecond there, even one of 7 bytes, which is more than encoding a Point takes. Each call returns an array of its own with its own buffer and not a view into a shared one, and that's what it costs. `toBytes` took 0.9 to 1.5 times as long as decoding the string for lines and polygons on Node and Bun, and 2.5 to 3.2 times for Points, where `decode` has a shortcut. These are medians of paired runs in fresh processes on a Linux machine with Node 26, Bun 1.4.5 and Deno 2.9.8.
+
+The other implementations don't have the binary form yet.
+
 ## The reference codec
 
-`@duoquote/geotini/reference` is the same format written as plainly as I could, one bit at a time, following SPEC.md section by section. It's what the tests check the default codec against. It decodes the same strings to the same numbers and refuses the same strings with the same codes, and it's smaller (10.8 KB gzipped against 29.0 KB), but it's several times slower. Its encoder is the canonical encoder written the plain way, so it writes what `favor: 'size'` writes. It also has `inspect(str)`, which returns a string's header fields and coding choices next to its geometry, a `{ mode }` option to force a predictor, and a `trace` callback that prints each field's bits. `scripts/example.js` uses it to print SPEC.md's worked examples.
+`@duoquote/geotini/reference` is the same format written as plainly as I could, one bit at a time, following SPEC.md section by section. It's what the tests check the default codec against. It decodes the same strings to the same numbers and refuses the same strings with the same codes, and it's smaller (11.5 KB gzipped against 31.9 KB), but it's several times slower. Its encoder is the canonical encoder written the plain way, so it writes what `favor: 'size'` writes. It has the functions for binary values too, and `inspect(str)`, which returns a string's header fields and coding choices next to its geometry, a `{ mode }` option to force a predictor, and a `trace` callback that prints each field's bits. `scripts/example.js` uses it to print SPEC.md's worked examples.
 
 I made the fast codec the default because it's the one measured against everything else. If bundle size matters more to you than speed and you only decode, the reference is the smaller choice.
 
@@ -127,12 +160,14 @@ Gzipped, bundled with esbuild:
 
 | Import | Size |
 |---|--:|
-| everything | 28,960 B |
-| `import { decode }` | 12,497 B |
-| `import { encode }` | 16,188 B |
-| `@duoquote/geotini/reference` | 10,846 B |
+| everything | 31,888 B |
+| `import { decode }` | 12,512 B |
+| `import { encode }` | 16,233 B |
+| `import { decodeBytes }` | 11,593 B |
+| `import { encodeBytes, decodeBytes }` | 26,922 B |
+| `@duoquote/geotini/reference` | 11,488 B |
 
-It's large for a codec because the decoder has a separate loop for each predictor with no function calls inside, which is what made it fast on V8. `encode` is two encoders: the fast one, and the canonical one that also writes every wide string and every string with Z or M.
+It's large for a codec because the decoder has a separate loop for each predictor with no function calls inside, which is what made it fast on V8. `encode` is two encoders: the fast one, and the canonical one that also writes every wide string and every string with Z or M. The functions for binary values add about 2.9 KB to "everything" and almost nothing to an import that doesn't use them: `decodeBytes` has its own copy of the header and of the two short paths, so that decoding a string costs what it did.
 
 Decoding a geometry took 0.15 to 0.16 of the time `JSON.parse` takes for the same geometry as GeoJSON on Node 25 and Deno 2.5, and 0.30 on Bun 1.4.3. Encoding took 0.75 to 0.81 of `JSON.stringify`'s time, and 0.51 to 0.55 with `favor: 'speed'`. A single line decodes at about the speed of a Google polyline with polytini: 1.02 to 1.12 of its time by default and 0.93 to 1.04 with strings written using `favor: 'speed'`. All of these are medians of paired runs in fresh processes on one Windows machine.
 
@@ -286,7 +321,7 @@ npm run test:bun
 npm run test:deno
 ```
 
-The suite checks the conformance vectors, exactness against polytini by `Object.is`, every geometry type and predictor mode, every refusal rule with its code, decompression bombs, the two limits and what they count, canonical form on every valid string it can make, and 30,000 random plus mutated and cut strings on which the default and reference codecs must agree, with the limits and without.
+The suite checks the conformance vectors, exactness against polytini by `Object.is`, every geometry type and predictor mode, every refusal rule with its code, decompression bombs, the two limits and what they count, canonical form on every valid string it can make, and 30,000 random plus mutated and cut strings on which the default and reference codecs must agree, with the limits and without. Binary values get the same: every vector in both forms, each form turned into the other and back, and random, changed and cut values on both codecs.
 
 ## License
 

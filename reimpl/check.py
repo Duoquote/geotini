@@ -10,6 +10,13 @@ A case can carry `options` for the decoder: a required check and the two
 limits of SPEC.md section 14. They're passed on, each under its Python name.
 The `canonical` field of decode.json and the two encode files are skipped:
 this is a decoder, written from SPEC.md alone to show the spec is enough.
+
+The binary form (SPEC.md section 23) is decode_bin.py, written from that
+section alone on top of decode.py. Every `binary` of decode.json and of
+binary-decode.json must decode to the case's result and turn into the case's
+string and back, every value in binary-invalid.json must be refused with its
+code, by the decoder and by the conversion, and every string in invalid.json
+must be refused by the conversion with the code the decoder gives it.
 """
 
 import json
@@ -19,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from decode import GeotiniError, decode, decode_line  # noqa: E402
+from decode_bin import decode_bytes, decode_line_bytes, from_bytes, to_bytes  # noqa: E402
 
 VECTORS = Path(__file__).resolve().parent.parent / 'vectors'
 
@@ -143,7 +151,91 @@ def main():
         sys.exit(1)
     print(f'PASS: {decoded} strings decoded exactly, {refused} invalid strings refused with the expected code, '
           f'{appended} with characters appended still refused with it; {optioned} of the cases set a decoder option')
+    binary()
     allocation()
+
+
+def fail(message):
+    print('FAIL ' + message, file=sys.stderr)
+    sys.exit(1)
+
+
+def code_of(fn, *args, **kwargs):
+    """The code a call is refused with, or None when it returns."""
+    try:
+        fn(*args, **kwargs)
+    except GeotiniError as e:
+        return e.code
+    return None
+
+
+def has_checksum_bytes(v):
+    """has_checksum for a value: the same two bits, the last of the second
+    byte and the first of the third."""
+    return len(v) >= 3 and v[0] >> 4 == 14 and ((v[1] & 1) << 1 | v[2] >> 7) in (1, 2)
+
+
+# Appended to a refused value, as TAILS are to a refused string.
+BYTE_TAILS = (b'\x00', b'\x00' * 12, b'\xff', b'\x80' + b'\x00' * 19)
+
+
+def binary():
+    """The binary form: decode_bin.py against the `binary` fields and the two
+    files of values."""
+    decoded = converted = refused = appended = optioned = 0
+    for name in ('decode.json', 'binary-decode.json'):
+        for case in json.loads((VECTORS / name).read_text(encoding='utf-8'))['cases']:
+            v, s, line = bytes.fromhex(case['binary']), case['string'], case['kind'] == 'line'
+            opts = options(case)
+            optioned += bool(opts)
+            try:
+                got = decode_line_bytes(v, **opts) if line else decode_bytes(v, **opts)
+            except GeotiniError as e:
+                fail(f'{name}: refused the valid value {case["binary"]} {opts}: {e.code} {e}')
+            for what, expected in (('value', case['line'] if line else case['geometry']), ('integers', divided(case))):
+                d = same(got, expected)
+                if d:
+                    fail(f'{name}: {case["kind"]} {case["binary"]} {what}{d}')
+            decoded += 1
+            # The two forms correspond (section 23.5), and convert both ways
+            # (section 23.6). In binary-decode.json the options are for the
+            # value alone, so the string is converted without them.
+            if from_bytes(v, **opts) != s:
+                fail(f'{name}: from_bytes({case["binary"]}) is {from_bytes(v, **opts)!r}, expected {s!r}')
+            if to_bytes(s, **(opts if name == 'decode.json' else {})) != v:
+                fail(f'{name}: to_bytes({s!r}) is not {case["binary"]}')
+            if case['canonical'] is not True and to_bytes(case['canonical']).hex() != case['canonicalBinary']:
+                fail(f'{name}: to_bytes({case["canonical"]!r}) is not {case["canonicalBinary"]}')
+            converted += 1
+    for case in json.loads((VECTORS / 'binary-invalid.json').read_text(encoding='utf-8'))['cases']:
+        v, line = bytes.fromhex(case['binary']), case['kind'] == 'line'
+        opts = options(case)
+        optioned += bool(opts)
+        fn = decode_line_bytes if line else decode_bytes
+        code = code_of(fn, v, **opts)
+        if code != case['code']:
+            fail(f'{case["kind"]} value {case["binary"]} {opts}: {code or "accepted"}, expected {case["code"]}')
+        if not line and code_of(from_bytes, v, **opts) != code:
+            fail(f'from_bytes({case["binary"]}) {opts}: {code_of(from_bytes, v, **opts)}, expected {code}')
+        refused += 1
+        if code not in LENGTH_CODES and not has_checksum_bytes(v) and 'max_length' not in opts:
+            for tail in BYTE_TAILS:
+                if code_of(fn, v + tail, **opts) != code:
+                    fail(f'{case["kind"]} value {case["binary"]} + {tail.hex()}: {code_of(fn, v + tail, **opts)}, expected {code} as without it')
+                appended += 1
+    strings = 0
+    for case in json.loads((VECTORS / 'invalid.json').read_text(encoding='utf-8'))['cases']:
+        if case['kind'] == 'line':
+            continue
+        code = code_of(to_bytes, case['string'], **options(case))
+        if code != case['code']:
+            fail(f'to_bytes({case["string"]!r}) {options(case)}: {code or "accepted"}, expected {case["code"]}')
+        strings += 1
+    if optioned < 100:
+        fail(f'only {optioned} cases of the binary form set a decoder option')
+    print(f'PASS, the binary form: {decoded} values decoded exactly, {converted} turned into their string and back, '
+          f'{refused} invalid values refused with the expected code, {appended} with bytes appended still refused with it, '
+          f'{strings} invalid strings refused by to_bytes with their code; {optioned} of the cases set a decoder option')
 
 
 def allocation(chars=100_000):

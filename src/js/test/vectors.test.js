@@ -8,12 +8,19 @@
 //
 // A decode or invalid case can carry `options` for the decoder: a required
 // check, maxLength, maxPositions. They're passed on as they are.
+//
+// The binary form (SPEC.md section 23) is in the same cases: `binary` is the
+// value of a case's string, in hexadecimal, and what the case says of the
+// string it says of the value. binary-decode.json and binary-invalid.json
+// hold the cases a string can't carry.
 import { readFileSync } from 'node:fs';
 import { test, ok, exact } from './lib.js';
 import * as Fast from '../src/geotini.js';
 import * as Ref from '../src/reference.js';
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../../../vectors/${name}`, import.meta.url), 'utf8'));
+const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (h) => Uint8Array.from(h.match(/../g) || [], (x) => parseInt(x, 16));
 
 test('encode.json: favor "size" writes every canonical string exactly, on both codecs and through both functions', () => {
   const { cases, normative } = load('encode.json');
@@ -99,4 +106,110 @@ test('invalid.json: both decoders refuse every string with its code, whatever wa
     if (c.options) optioned++;
   }
   ok(optioned > 40, `only ${optioned} cases with decoder options`);
+});
+
+// ---------------------------------------------------------------- the binary form
+
+test('encode.json and encode-informative.json: the encoders write each value in binary, and it is the value of the case\'s string', () => {
+  let n = 0;
+  for (const file of ['encode.json', 'encode-informative.json']) {
+    for (const c of load(file).cases) {
+      const got = c.kind === 'line' ? Fast.encodeLineBytes(c.input, c.options) : Fast.encodeBytes(c.input, c.options);
+      ok(got instanceof Uint8Array && hex(got) === c.binary, `${file} ${JSON.stringify(c.options)}: wrote ${hex(got)}, expected ${c.binary} (${c.string})`);
+      if (file === 'encode.json') {
+        const { favor, ...rest } = c.options;
+        const ref = c.kind === 'line' ? Ref.encodeLineBytes(c.input, rest) : Ref.encodeBytes(c.input, rest);
+        ok(hex(ref) === c.binary, `reference ${JSON.stringify(rest)}: wrote ${hex(ref)}, expected ${c.binary}`);
+        ok(hex(Fast.canonicalBytes(got)) === c.binary, `${c.binary} isn't its own canonical form`);
+      }
+      // One value per line.
+      if (c.kind === 'geometry' && c.input.type === 'LineString') {
+        const pts = c.input.coordinates.map(([x, y, ...e]) => [y, x, ...e]);
+        ok(hex(Fast.encodeLineBytes(pts, c.options)) === c.binary, `encodeLineBytes differs from encodeBytes for ${c.string}`);
+      }
+      for (const [name, M] of [['Fast', Fast], ['Ref', Ref]]) {
+        ok(hex(M.toBytes(c.string)) === c.binary, `${name}.toBytes(${c.string})`);
+        ok(M.fromBytes(got) === c.string, `${name}.fromBytes(${c.binary})`);
+      }
+      n++;
+    }
+  }
+  ok(n > 2500, `only ${n} cases`);
+});
+
+// What a case says of its string it says of its value, under the same
+// options. A value is never longer than its string, so a maxLength the
+// string passes the value passes too. binary-decode.json has the cases whose
+// options are for the value alone, and there the string is converted without
+// them.
+test('decode.json and binary-decode.json: both decoders return every value\'s geometry, convert both ways, and give the canonical value', () => {
+  let n = 0, other = 0, optioned = 0;
+  for (const file of ['decode.json', 'binary-decode.json']) {
+    const { cases, normative } = load(file);
+    ok(normative === true, `${file} isn't normative`);
+    for (const c of cases) {
+      const value = unhex(c.binary), want = c.kind === 'line' ? c.line : c.geometry, own = file === 'decode.json' ? c.options : undefined;
+      ok(value.length <= c.string.length, `${c.binary} is longer than ${c.string}`);
+      for (const [name, M] of [['Fast', Fast], ['Ref', Ref]]) {
+        exact(c.kind === 'line' ? M.decodeLineBytes(value, c.options) : M.decodeBytes(value, c.options), want, `${name} ${c.binary}`);
+        ok(M.fromBytes(value, c.options) === c.string, `${name}.fromBytes(${c.binary}) isn't ${c.string}`);
+        ok(hex(M.toBytes(c.string, own)) === c.binary, `${name}.toBytes(${c.string}) isn't ${c.binary}`);
+        const canon = c.canonical === true ? c.binary : c.canonicalBinary;
+        ok(hex(M.canonicalBytes(value, c.options)) === canon, `${name}.canonicalBytes(${c.binary})`);
+        if (c.canonical !== true) ok(hex(M.toBytes(c.canonical)) === c.canonicalBinary, `${name}: canonicalBinary isn't the value of canonical for ${c.string}`);
+      }
+      const h = Ref.inspectBytes(value, c.options);
+      ok(h.precision === c.precision && h.zPrecision === c.zPrecision && h.mPrecision === c.mPrecision, `${c.binary}: precisions`);
+      if (c.canonical !== true) other++;
+      if (c.options) optioned++;
+      n++;
+    }
+  }
+  ok(n > 4000 && other > 500 && optioned > 30, `${n} cases, ${other} that aren't canonical, ${optioned} with options`);
+});
+
+// As for strings, the fast codec refuses each value three times: after a
+// long valid value, after a one-byte one, and right after the previous case.
+test('binary-invalid.json: both decoders refuse every value with its code, whatever was decoded before, and so do fromBytes and canonicalBytes', () => {
+  const { cases, normative } = load('binary-invalid.json');
+  ok(normative === true && cases.length > 3000, 'too few invalid values');
+  const long = Fast.encodeBytes({ type: 'LineString', coordinates: Array.from({ length: 3000 }, (_, i) => [i * 0.001, i * 0.002]) });
+  const before = [() => Fast.decodeBytes(long), () => Fast.decodeBytes(Uint8Array.of(0)), () => {}];
+  let optioned = 0;
+  const codes = new Set();
+  for (const c of cases) {
+    const value = unhex(c.binary);
+    for (const [name, fn] of c.kind === 'line' ? [['Fast', Fast.decodeLineBytes], ['Ref', Ref.decodeLineBytes]] : [['Fast', Fast.decodeBytes], ['Ref', Ref.decodeBytes]]) {
+      for (const prior of name === 'Fast' ? before : before.slice(2)) {
+        prior();
+        let code = 'accepted';
+        try { fn(value, c.options); } catch (e) { code = e.code; }
+        ok(code === c.code, `${name} ${c.kind} ${c.binary}${c.options ? ' with ' + JSON.stringify(c.options) : ''}: ${code}, expected ${c.code}`);
+      }
+    }
+    if (c.kind === 'geometry') {
+      for (const [name, fn] of [['Fast.fromBytes', Fast.fromBytes], ['Ref.fromBytes', Ref.fromBytes], ['Fast.canonicalBytes', Fast.canonicalBytes], ['Ref.canonicalBytes', Ref.canonicalBytes]]) {
+        let code = 'accepted';
+        try { fn(value, c.options); } catch (e) { code = e.code; }
+        ok(code === c.code, `${name} ${c.binary}: ${code}, expected ${c.code}`);
+      }
+    }
+    codes.add(c.code);
+    if (c.options) optioned++;
+  }
+  ok(optioned > 40, `only ${optioned} cases with decoder options`);
+  ok(codes.size === 12 && !codes.has('BAD_CHARACTER'), `the codes of a value: ${[...codes]}`);
+});
+
+// A string that's refused has no value: toBytes refuses it with the code
+// decode gives it.
+test('invalid.json: toBytes refuses every string with its code', () => {
+  for (const c of load('invalid.json').cases) {
+    if (c.kind !== 'geometry') continue;
+    for (const [name, M] of [['Fast', Fast], ['Ref', Ref]]) {
+      let code = 'accepted';
+      try { M.toBytes(c.string, c.options); } catch (e) { code = e.code; }
+      ok(code === c.code, `${name}.toBytes ${JSON.stringify(c.string)}: ${code}, expected ${c.code}`);
+    }
+  }
 });

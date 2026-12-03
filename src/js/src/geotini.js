@@ -1426,6 +1426,12 @@ export function decodeLine(str, options) {
 // ---------------------------------------------------------------- encoder: branchless bit writer + hybrid toText
 
 let OUT = null, ODV = null, WO = 0, WACC = 0, WN = 0;
+// Set while an encoder writes a binary value (SPEC.md section 23): toText and
+// addSum then give the bits as bytes, through it. The encoders are the same
+// ones. It's a function and not a flag so that the code for values is named
+// only by the exports that write them: with a flag, toText named it, and
+// import { encode } alone grew by 282 bytes gzipped.
+let BIN = null;
 function outBuffer(size) { const b = BufferCtor ? BufferCtor.allocUnsafeSlow(size) : new Uint8Array(size); if (OUT) b.set(OUT.subarray(0, WO)); OUT = b; ODV = new DataView(b.buffer, b.byteOffset, size); }
 function room(bytes) { if (WO + bytes + 8 > OUT.length) outBuffer(OUT.length * 2 + bytes); }
 function put(n, v) { const nb = WN + n, acc = (WACC << n) | v; ODV.setInt32(WO, acc << (32 - nb)); WACC = acc; WO += nb >> 3; WN = nb & 7; }
@@ -1471,6 +1477,7 @@ function setupEncoder() {
   }
 }
 function toText() {
+  if (BIN !== null) return BIN(null, 0);
   const b = OUT, total = WO * 8 + WN, chars = ((total + 5) / 6) | 0;
   let n = WO; if (WN) b[n++] = WACC << (8 - WN);
   b[n] = b[n + 1] = b[n + 2] = b[n + 3] = 0;
@@ -1493,6 +1500,7 @@ function toText() {
 }
 // kind 1: the 12 high bits of the CRC in 2 characters. 2: all 32 in 6.
 function addSum(s, kind) {
+  if (BIN !== null) return BIN(s, kind);
   const c = crc32c(s, s.length);
   s += ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63];
   return kind === 1 ? s : s + ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
@@ -2794,4 +2802,347 @@ export function canonical(str, options) {
     if (to != null) return canonEncode(g, OP_P, OP_ZP < 0 ? OP_P : OP_ZP, OP_MP < 0 ? OP_P : OP_MP, OP_CS, false);
     return canonEncode(g, prec, zp, mp, check, false);
   } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+
+// ---------------------------------------------------------------- the binary form (SPEC.md section 23)
+//
+// The same bits, 8 to a byte. The decoder above works on bytes already: a
+// string is turned into them first. So a value is copied into the same
+// buffer and read by the same functions, without the base64url step, and
+// the encoders give their bytes as they are. What differs is here: the
+// check, which is over the bytes and takes whole bytes, the padding, fewer
+// than 8 zero bits, and what the limits count.
+
+// The longest value this decoder takes: as many bits as MAX_LEN characters.
+// A value of at most FREE_BYTES bytes can't hold more than DEF_POS (nothing
+// holds more than 4 to a bit), so it's decoded without being counted.
+const MAX_BYTES = 3 * 2 ** 26, FREE_BYTES = 32768;
+const notBytes = () => new TypeError('Expected a Uint8Array');
+// The message of a refusal says "string". For a value it says "value".
+const asValue = (e) => { if (e instanceof GeotiniError) e.message = e.message.replace('string', 'value'); return e; };
+
+function crcBytes(b, len) {
+  if (!CRC) crc32c('', 0);
+  let crc = -1;
+  for (let i = 0; i < len; i++) crc = CRC[(crc ^ b[i]) & 255] ^ (crc >>> 8);
+  return ~crc >>> 0;
+}
+// kind 1: the 16 high bits of the CRC of the n bytes before it, in 2 bytes. 2: all 32 in 4.
+function putCrc(out, n, kind) {
+  const c = crcBytes(out, n);
+  out[n] = c >>> 24; out[n + 1] = c >>> 16;
+  if (kind === 2) { out[n + 2] = c >>> 8; out[n + 3] = c; }
+}
+// The first n bytes of a buffer into an array: a loop for a few bytes, and
+// set from a plain view of the buffer for more. Under 64 bytes, making the
+// array and filling it took 47 to 74 ns with the loop on Node 26 and 90 to
+// 102 with set. From 65 bytes on the array is what costs, 0.6 to 1.9
+// microseconds for 65 to 1,000 bytes there, whichever way it's filled.
+function copyTo(out, b, n) {
+  if (n < 64) for (let i = 0; i < n; i++) out[i] = b[i]; else out.set(new Uint8Array(b.buffer, b.byteOffset, n));
+}
+// The decode buffer as bytes: the one that's kept, or the one made for a long input.
+const bufOf = (dv) => (dv === DV ? BUF : new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+// A value in the decode buffer, with zero bytes after it as there are after a string's.
+function loadBytes(bytes, len) {
+  const dv = ensureDecBuf(len), b = bufOf(dv);
+  if (len < 64) for (let i = 0; i < len; i++) b[i] = bytes[i]; else b.set(bytes);
+  dv.setInt32(len, 0); dv.setInt32(len + 4, 0); dv.setInt32(len + 8, 0);
+  return dv;
+}
+
+// decodeHeader for a value: the same lines, but for the bytes and the check.
+// test/binary.test.js compares their text. The check is the CRC of the bytes
+// before it, and once it's verified it's cleared from the buffer, so that
+// the bytes after the payload are zero as they are after a string's.
+function headerBytes(bytes, len, line, need) {
+  if (len === 0) throw err(T);
+  const d = loadBytes(bytes, len);
+  const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = OPTS = 0;
+  let type = 0, prec = 5, p = 4;
+  if (h >= 0) { type = T2_MAP[(h >>> 29) & 3]; prec = 5 + ((h >>> 28) & 1); }
+  else if ((h & 0x40000000) === 0) {
+    const s2 = (h >>> 28) & 3, p6 = (h >>> 27) & 1; p = 5;
+    if (s2 < 3) { type = S2_MAP[s2]; prec = 5 + p6; } else { type = p6 ? 2 : 1; prec = 7; }
+  } else if ((h & 0x20000000) === 0) {
+    const s3 = (h >>> 26) & 7; if (s3 >= 5) throw verErr();
+    type = S3_MAP[s3]; prec = 7; p = 6;
+  } else {
+    if (h & 0x10000000) throw verErr();
+    // The extended header: all 17 bits before any is judged, and the check
+    // before the rest, so a damaged header is CHECKSUM whatever it says.
+    if (len < 3) throw err(T);
+    type = (h >>> 25) & 7; prec = (h >>> 21) & 15; const o = (h >>> 15) & 63, check = o & 3; p = 17;
+    OPTS = o; STEPS = BIG = OPENED = 0;
+    if (check === 3) throw verErr();
+    if (check) {
+      const tail = check << 1;
+      if (len < 3 + tail) throw err(T);
+      len -= tail; const crc = crcBytes(bytes, len);
+      if (check === 2 ? d.getInt32(len) !== (crc | 0) : d.getUint16(len) !== crc >>> 16) throw err(CS);
+      d.setInt32(len, 0);
+    } else if (need) throw err(CS);
+    if (type === 7 || (o & 12) === 4) throw verErr();
+    WIDE = o >> 5; OPEN = (o >> 4) & 1;
+    if (prec > 7) { if (!WIDE) throw err(BH); BIG = 1; }
+    if (o === 0 && prec >= 5 && prec <= 7) throw err(NC);
+    if (OPEN && (type < 2 || type === 3 || type === 4)) throw err(NC);
+    if (o & 8) { XF[0] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[0] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[0] = XK[0] = 0; NX = 1; p += 5; }
+    if (o & 4) { XF[1] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[1] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[1] = XK[1] = 0; NX = 2; p += 5; }
+  }
+  if (need && (OPTS & 3) === 0) throw err(CS);
+  if (line && type !== 1) throw err('WRONG_TYPE');
+  DD = d; PREC = prec; SP = p; SEND = len * 8; SK1 = KI[prec]; SK2 = 0;
+  return type;
+}
+// checkEnded for a value: at most 7 zero bits.
+function endedBytes(d) {
+  const p = SP;
+  if (p > SEND) throw err(T);
+  if (OPTS !== 0 && ((WIDE && !BIG) || (OPEN && !OPENED) || (NX && (!STARTED || (STEPS === 0 && (XP[0] || (NX > 1 && XP[1]))))))) throw err(NC);
+  if (SEND - p > 7 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
+}
+// A value's geometry, built or not: decodeWith's lines after its options.
+// A value of at most maxPositions / 32 bytes can't hold more than
+// maxPositions, so it isn't counted.
+function bodyBytes(bytes, len, need) {
+  if (len > (CAPL < MAX_BYTES ? CAPL : MAX_BYTES)) throw over(0);
+  const type = headerBytes(bytes, len, 0, need), d = DD;
+  let g;
+  if (len > CAPP / 32) { LEFT = CAPP; g = bodyCounted(d, type, 0, POW[PREC], PREC); } else g = decodeBody(d, type, 0, POW[PREC], PREC);
+  endedBytes(d);
+  return g;
+}
+
+// decode and decodeLine with options, or for a value long enough to hold more
+// than the default maxPositions, as decodeWith and lineWith are for a string.
+function bytesWith(bytes, len, options) {
+  try { return bodyBytes(bytes, len, options != null && decodeOptions(options)); } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+function lineBytesWith(bytes, len, options) {
+  try {
+    const need = options != null && decodeOptions(options);
+    if (len > (CAPL < MAX_BYTES ? CAPL : MAX_BYTES)) throw over(0);
+    headerBytes(bytes, len, 1, need);
+    const d = DD, counted = len > CAPP / 32;
+    if (counted) { if (SP > SEND) throw err(T); LEFT = CAPP - 1; if (LEFT < 0) throw over(1); } // the line is a geometry, and counts one like any other
+    const mode = readMode(d), before = LOW, line = counted ? pathCounted(d, mode, 0, 0, POW[PREC], PREC) : decodePath(d, mode, 0, 0, POW[PREC], PREC);
+    if (mode !== 0 && LOW !== before) throw err(NC, SP);
+    endedBytes(d);
+    return line;
+  } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+
+export function decodeBytes(bytes, options) { try { return valueGeometry(bytes, options); } catch (e) { throw asValue(e); } }
+function valueGeometry(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  const len = bytes.length;
+  // As in decode: a call with options, a value long enough to pass a default
+  // limit and the empty value leave here.
+  if (options != null || (len - 1) >>> 0 >= FREE_BYTES) return bytesWith(bytes, len, options);
+  // A Point at precision 5 or 6 with a position: 7 or 8 bytes that start
+  // with 0000 1 or 0001 1. Its bytes go to the buffer as two integers, with
+  // zero bytes after them.
+  if (len < 9) {
+    const b0 = bytes[0];
+    if (len > 6 && (b0 & 0xe8) === 8) {
+      const d = BUF.length < 32 ? ensureDecBuf(32) : DV;
+      d.setInt32(0, (b0 << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]); d.setInt32(4, (bytes[4] << 24) | (bytes[5] << 16) | (bytes[6] << 8) | (len > 7 ? bytes[7] : 0)); d.setInt32(8, 0); d.setInt32(12, 0);
+      const prec = 5 + (b0 >> 4), end = len * 8, p = readTruncAnchor(d, 5, prec), f = POW[prec];
+      if (p > end) throw err(T);
+      if (end - p > 7 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
+      return { type: 'Point', coordinates: [SLNG / f, SLAT / f] };
+    }
+  }
+  const type = headerBytes(bytes, len, 0, false), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
+  endedBytes(d);
+  return g;
+}
+
+export function decodeLineBytes(bytes, options) { try { return valueLine(bytes, options); } catch (e) { throw asValue(e); } }
+// decodeLine for a value. From the line that sets prec on, this is
+// decodeLine's text with 8 bits a byte and at most 7 bits of padding:
+// test/binary.test.js compares the two.
+function valueLine(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  const len = bytes.length;
+  if (options !== undefined || len > FREE_BYTES) return lineBytesWith(bytes, len, options);
+  const d = loadBytes(bytes, len);
+  const h = d.getInt32(0);
+  // Any other header.
+  if (len < 2 || (h >>> 29) !== 1) {
+    headerBytes(bytes, len, 1, false);
+    const dd = DD, mode = readMode(dd), before = LOW;
+    const line = decodePath(dd, mode, 0, 0, POW[PREC], PREC);
+    if (mode !== 0 && LOW !== before) throw err(NC, SP);
+    endedBytes(dd);
+    return line;
+  }
+  const prec = 5 + ((h >>> 28) & 1), f = POW[prec], end = len * 8;
+  let p = 6, mode = 0;
+  const mb = (h >>> 24) & 15;
+  if (mb < 8) mode = mb >> 2; else if (mb < 12) mode = 2; else if (mb < 14) { mode = 3; p = 7; } else { mode = 4 + (mb & 1); p = 8; }
+  const closed = (h << p) >>> 31; p++;
+  let w = h << p, z = Math.clz32(w), m = 0;
+  if (z < 10) { m = ((w << z) >>> (28 - z)) - 8; p += 4 + (z << 1); } else { SP = p; SEND = end; m = readCount(d); p = SP; }
+  // The bounds rule before the allocation: on JavaScriptCore, Array(n) for a
+  // forged count of 134 million took 140 ms and the memory with it.
+  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', p, end); }
+  else if (m - 1 > (mode === 2 || mode === 3 || mode === 5 ? end - p : 4 * (end - p))) throw err(T);
+  const out = Array(m + closed <= RPT || 2 * m <= end - p ? m + closed : RPT);
+  if (m > 0) {
+    let lat = 0, lng = 0;
+    if (prec === 5) {
+      let v = (d.getInt32(p >> 3) << (p & 7)) >>> 8; p += 24;
+      if (v >= 15554431) { v = (v << 1) + ((d.getInt32(p >> 3) << (p & 7)) >>> 31) - 15554431; p++; }
+      lat = v > 15500000 ? v - 24500001 : v - 6500000;
+      v = (d.getInt32(p >> 3) << (p & 7)) >>> 7; p += 25;
+      if (v >= 31108863) { v = (v << 1) + ((d.getInt32(p >> 3) << (p & 7)) >>> 31) - 31108863; p++; }
+      lng = v > 32000000 ? v - 50000001 : v - 14000000;
+    } else if (prec === 6) {
+      let v = (((d.getInt32(p >> 3) << (p & 7)) >>> 16) << 11) | ((d.getInt32((p + 16) >> 3) << ((p + 16) & 7)) >>> 21); p += 27;
+      if (v >= 88435455) { v = (v << 1) + ((d.getInt32(p >> 3) << (p & 7)) >>> 31) - 88435455; p++; }
+      lat = v > 105000000 ? v - 195000001 : v - 15000000;
+      v = (((d.getInt32(p >> 3) << (p & 7)) >>> 16) << 12) | ((d.getInt32((p + 16) >> 3) << ((p + 16) & 7)) >>> 20); p += 28;
+      if (v >= 176870911) { v = (v << 1) + ((d.getInt32(p >> 3) << (p & 7)) >>> 31) - 176870911; p++; }
+      lng = v > 210000000 ? v - 390000001 : v - 30000000;
+    } else { p = readTruncAnchor(d, p, prec); lat = SLAT; lng = SLNG; }
+    out[0] = [lat / f, lng / f];
+    if (m > 1) {
+      let o = 1;
+      if (m < 18 && mode < 2) {
+        const tj = TJ, lin = -mode, p0 = p;
+        let kw = d.getInt32(p >> 3) << (p & 7), k = KI[prec], e = Math.clz32(kw), n = 0, z1 = 0, z2 = 0, va = 0, vb = 0, a = lat, b = lng;
+        if (e < 8) { p += e + 1; k = (k + ((e >>> 1) ^ -(e & 1))) | 0; }
+        else { e = (kw << 8) >>> 27; n = e - k; k = e > KMAX || (n < 0 ? -2 * n - 1 : 2 * n) < 8 ? -9 : e; p += 13; }
+        if (k >>> 0 <= KMAX) {
+          const kk = k + k, mk = (1 << k) - 1, one = kk < 15;
+          let x = 0, y = 0;
+          for (; o < m; o++) {
+            kw = d.getInt32(p >> 3) << (p & 7); e = tj[kw >>> 21];
+            if (e !== 0) {
+              if (one) {
+                n = e >> 8; kw = ((kw << n) >>> 1) >>> (31 - kk);
+                z1 = ((e & 15) << k) | (kw >>> k); z2 = (((e >> 4) & 15) << k) | (kw & mk); p += n + kk;
+              } else {
+                p += e >> 8;
+                z1 = ((e & 15) << k) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k)); p += k;
+                z2 = (((e >> 4) & 15) << k) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k)); p += k;
+              }
+            } else {
+              x = Math.clz32(kw); if (x > 23) { p += 24; x = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (x > 11) throw err(R, p + 12 - k, end); p += x + 1; x += 24; } else p += x + 1;
+              y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 23) { p += 24; y = Math.clz32(d.getInt32(p >> 3) << (p & 7)); if (y > 11) throw err(R, x + k > 35 ? p - x + 11 - k : p + 12 - k, end); p += y + 1; y += 24; } else p += y + 1;
+              z1 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
+              z2 = ((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - k); p += k;
+              if (x >= 6) { n = x - 4; if (n + k > 31) throw err(R, p - x - y - k - 2 * k + 34, end); x = 1; if (n > 16) { x = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } x = (((x << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((x >>> 0) < 2 || (k && (x >>> (32 - k)))) throw err(R, y + k > 35 ? p - y - k - 2 * k + 35 - (31 - Math.clz32(x - 2)) : p, end); }
+              if (y >= 6) { n = y - 4; if (n + k > 31) throw err(R, p - y - k - 2 * k + 35 - ((x >>> 0) >= 6 ? 31 - Math.clz32(x - 2) : 0), end); y = 1; if (n > 16) { y = (1 << (n - 16)) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (47 - n)); p += n - 16; n = 16; } y = (((y << n) | (((d.getInt32(p >> 3) << (p & 7)) >>> 1) >>> (31 - n))) + 2) | 0; p += n; if ((y >>> 0) < 2 || (k && (y >>> (32 - k)))) throw err(R, p, end); }
+              z1 |= x << k; z2 |= y << k;
+            }
+            va = ((va & lin) + ((z1 >>> 1) ^ -(z1 & 1))) | 0; vb = ((vb & lin) + ((z2 >>> 1) ^ -(z2 & 1))) | 0;
+            a = (a + va) | 0; b = (b + vb) | 0; out[o] = [a / f, b / f];
+          }
+          RA = a; RB = b;
+        }
+        if (o < m) { o = 1; p = p0; }
+      }
+      if (o < m) {
+        if (mode < 2) p = bodyCoord(d, p, end, out, 1, m, -mode, 0, lat, lng, f, KI[prec]);
+        else if (mode === 4) p = bodyEma(d, p, end, out, 1, m, 0, lat, lng, f, KI[prec]);
+        else if (mode === 3) p = m === 4 && closed === 1 ? bodyOrtho4(d, p, end, out, 0, lat, lng, f, prec, KI[prec], 0) : bodyOrtho(d, p, end, out, 1, m, closed, 0, lat, lng, f, prec, KI[prec], 0);
+        else p = bodySlope(d, p, end, out, 1, m, mode === 5 ? -1 : 0, 0, lat, lng, f, KI[prec], 0);
+      }
+      // An open line can't end on its first point: closed is how that's written.
+      if (closed === 0 && RA === lat && RB === lng) throw err(NC, p, end);
+    } else if (mode !== 0) throw err(NC, p, end); // a mode that predicted nothing must be 0
+    if (closed) out[m] = [lat / f, lng / f];
+  } else if (mode !== 0) throw err(NC, p, end);
+  if (p > end) throw err(T);
+  if (end - p > 7 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
+  return out;
+}
+
+// The encoders' bytes as a value of its own: toText in binary.
+function toBin() {
+  const b = OUT; let n = WO; if (WN) b[n++] = WACC << (8 - WN);
+  const out = new Uint8Array(n);
+  copyTo(out, b, n);
+  if (OUT.length > KEEP) { WO = 0; outBuffer(4096); }
+  return out;
+}
+// addSum in binary: the value with its check after it.
+function sumBin(b, kind) {
+  const n = b.length, out = new Uint8Array(n + (kind << 1));
+  out.set(b); putCrc(out, n, kind);
+  return out;
+}
+
+// What BIN is while a value is written: toText (no bytes yet) or addSum.
+function binOut(b, kind) { return b === null ? toBin() : sumBin(b, kind); }
+
+// The same encoders, every one of them: what they'd write as a string comes
+// out as its value (SPEC.md section 23.5). The encoder is set up first,
+// because setting up tries toText and must get text.
+export function encodeBytes(geometry, options) {
+  if (OUT === null) setupEncoder();
+  BIN = binOut;
+  try { return encode(geometry, options); } finally { BIN = null; }
+}
+export function encodeLineBytes(points, options) {
+  if (OUT === null) setupEncoder();
+  BIN = binOut;
+  try { return encodeLine(points, options); } finally { BIN = null; }
+}
+
+// canonical() for a value: the canonical value for what it decodes to, at
+// its own settings or at options.to.
+export function canonicalBytes(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  try {
+    let need = false, to;
+    if (options !== undefined) { need = decodeOptions(options); if (options !== null) to = options.to; }
+    if (to != null) { parseOpts(to); if (OP_FV === 'speed') throw new RangeError("canonical writes with favor 'size'"); }
+    const g = bodyBytes(bytes, bytes.length, need), prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
+    if (OUT === null) setupEncoder();
+    BIN = binOut;
+    if (to != null) return canonEncode(g, OP_P, OP_ZP < 0 ? OP_P : OP_ZP, OP_MP < 0 ? OP_P : OP_MP, OP_CS, false);
+    return canonEncode(g, prec, zp, mp, check, false);
+  } catch (e) { throw asValue(e); } finally { BIN = null; CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+
+// The value for a string (SPEC.md section 23.6). How many bytes it has
+// depends on where the string's geometry ends, and only decoding says where,
+// so the string is decoded, with decode's options, and what decode refuses
+// this refuses with the same code. Its bits are in the decode buffer by
+// then, 8 to a byte with zero bits after them: the value, but for its check.
+function valueFor(str, options) {
+  if (typeof str !== 'string') throw new TypeError('Expected a string');
+  try {
+    const need = options != null && decodeOptions(options), len = str.length;
+    if (len > CAPL) throw over(0);
+    const type = decodeHeader(str, len, 0, need), d = DD, check = OPTS & 3;
+    if (len > CAPP / 24) { LEFT = CAPP; bodyCounted(d, type, 0, POW[PREC], PREC); } else decodeBody(d, type, 0, POW[PREC], PREC);
+    checkEnded(d);
+    const n = (SP + 7) >> 3, src = bufOf(d), out = new Uint8Array(n + (check << 1));
+    copyTo(out, src, n);
+    if (check) putCrc(out, n, check);
+    return out;
+  } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+export { valueFor as toBytes };
+
+// The string for a value: the same the other way. The value's bits go to
+// the encoder's buffer, and toText writes them as it writes any string.
+export function fromBytes(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  try {
+    bodyBytes(bytes, bytes.length, options != null && decodeOptions(options));
+    const n = SP >> 3, bits = SP & 7, check = OPTS & 3, src = bufOf(DD);
+    if (OUT === null) setupEncoder();
+    WO = 0; room(n);
+    const o = OUT;
+    copyTo(o, src, n);
+    WO = n; WN = bits; WACC = bits ? src[n] >>> (8 - bits) : 0;
+    const s = toText();
+    return check ? addSum(s, check) : s;
+  } catch (e) { throw asValue(e); } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }

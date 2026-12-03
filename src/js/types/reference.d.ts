@@ -2,10 +2,11 @@
 /**
  * The reference codec: SPEC.md turned into code one bit at a time, written
  * to be easy to check, not to be fast. It decodes exactly what the default
- * codec decodes and refuses the same strings with the same codes. Its
+ * codec decodes and refuses the same strings with the same codes, and the
+ * same binary values. Its
  * encoder is the canonical encoder of SPEC.md section 16.4, the one the
  * main entry calls `favor: 'size'`, and the two write the same strings.
- * About 11 KB gzipped against 29.
+ * About 11 KB gzipped against 32.
  *
  * ```js
  * import { decode } from '@duoquote/geotini/reference';
@@ -66,6 +67,8 @@ export interface Inspection {
   wide: boolean;
   /** Whether rings carry a closed bit. */
   openRings: boolean;
+  /** The number of payload bits: from the first bit of the header to the last bit of the geometry, without padding or check (SPEC.md section 23.5). The same for a string and its binary value. */
+  bits: number;
   /** The coding choices. */
   choices: Choices;
   /** What the string decodes to. */
@@ -93,6 +96,23 @@ export function inspect(str: string, options?: DecodeOptions): Inspection;
  */
 export function canonical(str: string, options?: CanonicalOptions): string;
 
+/** Encodes a geometry as a binary value (SPEC.md section 23): the bits of `encode`'s string for the same options, 8 to a byte, with the check of a value. `trace` sees each field as it's written. */
+export function encodeBytes(geometry: Geometry | Feature, options?: number | ReferenceEncodeOptions, trace?: Trace): Uint8Array;
+/** Decodes a binary value to a GeoJSON geometry, reading one bit at a time. Takes `decode`'s options, with `maxLength` in bytes. */
+export function decodeBytes(bytes: Uint8Array, options?: DecodeOptions): Geometry;
+/** Encodes `[lat, lng]` points as a LineString value: the same bytes as `encodeBytes` of that LineString. */
+export function encodeLineBytes(points: readonly (readonly number[])[], options?: number | ReferenceEncodeOptions): Uint8Array;
+/** Decodes a LineString value to `[lat, lng]` points. */
+export function decodeLineBytes(bytes: Uint8Array, options?: DecodeOptions): Position[];
+/** `inspect` for a binary value: its header fields, coding choices and geometry. They're those of its string. */
+export function inspectBytes(bytes: Uint8Array, options?: DecodeOptions): Inspection;
+/** The canonical value for the geometry a value decodes to, at its own settings or at `to`: the value of the canonical string of its string. */
+export function canonicalBytes(bytes: Uint8Array, options?: CanonicalOptions): Uint8Array;
+/** The binary value for a string (SPEC.md section 23.6). Decodes the string with `decode`'s options, and throws what `decode` throws for one that isn't valid. */
+export function toBytes(str: string, options?: DecodeOptions): Uint8Array;
+/** The string for a binary value, the inverse of `toBytes`. Decodes the value with `decodeBytes`'s options, and throws what `decodeBytes` throws for one that isn't valid. */
+export function fromBytes(bytes: Uint8Array, options?: DecodeOptions): string;
+
 /** The 64 characters, in value order. */
 export const ALPHABET: string;
 /** The geometry types by number, as in the extended header. */
@@ -109,5 +129,5 @@ export const ANCHOR: readonly { NA: number; NB: number; bA: number; bB: number; 
 export function divSlope(a: number, b: number): number;
 /** The ortho predictor's scale for a path's first latitude integer at a precision: 4096 beyond 90 degrees. */
 export function cos2Int(lat0: number, prec: number): number;
-/** CRC-32C of a string's character codes, or of its first `length` characters. */
-export function crc32c(str: string, length?: number): number;
+/** CRC-32C of a string's character codes or of bytes, or of the first `length` of them. */
+export function crc32c(data: string | Uint8Array, length?: number): number;

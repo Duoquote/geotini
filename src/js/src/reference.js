@@ -7,6 +7,12 @@
 //   inspect(string)                        ->  { type, precision, ..., choices, geometry }
 //   canonical(string)                      ->  the canonical string for the same geometry and options
 //
+// The binary form (SPEC.md section 23) holds the same bits, 8 to a byte:
+//
+//   encodeBytes, decodeBytes, encodeLineBytes, decodeLineBytes, inspectBytes
+//   and canonicalBytes are the six above for a Uint8Array
+//   toBytes(string) -> Uint8Array and fromBytes(Uint8Array) -> string convert
+//
 // options: precision (0..15) or { precision, zPrecision, mPrecision, checksum, mode, choices }
 // trace(label, bits): optional callback used by scripts/example.js to print worked examples.
 //
@@ -30,6 +36,8 @@ const MAX_COUNT = 134217719;
 // caller says how long a string may be and how much it may hold, with
 // maxLength and maxPositions, and these are what holds when it doesn't.
 const MAX_LENGTH = 2 ** 28;
+// The same for a binary value, in bytes: as many bits as MAX_LENGTH characters.
+const MAX_BYTES = 3 * 2 ** 26;
 const DEFAULT_MAX_LENGTH = 2 ** 24, DEFAULT_MAX_POSITIONS = 2 ** 20;
 const LIMIT = 2 ** 50;
 const I32_MIN = -(2 ** 31), I32_MAX = 2 ** 31 - 1;
@@ -38,13 +46,15 @@ const MODE_NAMES = ['delta', 'd2', 'slope-fold', 'ortho', 'ema', 'slope-lin'];
 
 export { GeotiniError };
 
+// What's being decoded, for the messages: a string, or a binary value.
+let WHAT = 'string';
 const invalid = (why, code) => {
-  throw new GeotiniError(code, 'Invalid geotini string: ' + why);
+  throw new GeotiniError(code, `Invalid geotini ${WHAT}: ` + why);
 };
 // LIMIT_EXCEEDED isn't about the string, which may be valid, so the message
 // names the option that decides.
 const overLimit = (what) => {
-  throw new GeotiniError('LIMIT_EXCEEDED', 'The string ' + what + ' allows');
+  throw new GeotiniError('LIMIT_EXCEEDED', `The ${WHAT} ` + what + ' allows');
 };
 
 // Pure-integer helpers
@@ -110,11 +120,13 @@ export const ANCHOR = POW.slice(0, 8).map((f, p) => {
   return { NA, NB, bA, bB, TA, TB, offA: -SHORT_FROM[p][0] * f, offB: -SHORT_FROM[p][1] * f, maxA: 90 * f, maxB: 180 * f };
 });
 
-// CRC-32C (Castagnoli) over the ASCII bytes of str, or of its first `length` characters
+// CRC-32C (Castagnoli) over the ASCII bytes of a string or over the bytes of
+// a Uint8Array, or over the first `length` of them
 export function crc32c(str, length = str.length) {
+  const text = typeof str === 'string';
   let crc = 0xffffffff;
   for (let i = 0; i < length; i++) {
-    crc ^= str.charCodeAt(i);
+    crc ^= text ? str.charCodeAt(i) : str[i];
     for (let b = 0; b < 8; b++) crc = crc & 1 ? (crc >>> 1) ^ 0x82f63b78 : crc >>> 1;
   }
   return (crc ^ 0xffffffff) >>> 0;
@@ -221,38 +233,55 @@ for (let i = 0; i < 64; i++) VALUE[ALPHABET.charCodeAt(i)] = i;
 // reading takes no memory of its own, however long the string is. (It once
 // unpacked the whole string into an array of bits before the header was
 // read: 100 MB for a megabyte of characters, valid or not.)
+//
+// With `binary` the source is a Uint8Array, the binary form of SPEC.md
+// section 23: the same bits, 8 to a byte. `unit` is how many bits one
+// character or one byte gives. Nothing else about reading differs, and the
+// three places that count characters or bytes are here: the length, the
+// check, and the padding at the end.
 class Reader {
-  constructor(str, maxLength) {
+  constructor(src, maxLength, binary) {
     // The length is judged before anything is read, whatever the string holds.
-    if (str.length > maxLength) overLimit('is longer than maxLength');
-    if (str.length === 0) invalid('empty string', 'TRUNCATED');
+    if (src.length > maxLength) overLimit('is longer than maxLength');
+    if (src.length === 0) invalid(binary ? 'no bytes' : 'empty string', 'TRUNCATED');
     // Every character is checked before any bit is read (SPEC.md section 2).
-    for (let i = 0; i < str.length; i++) {
-      const c = str.charCodeAt(i);
-      if (c > 127 || VALUE[c] < 0) invalid('character outside base64url alphabet', 'BAD_CHARACTER');
+    // A byte can have any value, so a binary value has nothing to check here.
+    if (!binary) {
+      for (let i = 0; i < src.length; i++) {
+        const c = src.charCodeAt(i);
+        if (c > 127 || VALUE[c] < 0) invalid('character outside base64url alphabet', 'BAD_CHARACTER');
+      }
     }
-    this.str = str;
+    this.src = src;
+    this.unit = binary ? 8 : 6;
     this.pos = 0; // the next bit to read
-    this.end = str.length * 6; // one past the last bit: the end of the string, or the start of its check
+    this.end = src.length * this.unit; // one past the last bit: the end of the string, or the start of its check
   }
   get left() {
     return this.end - this.pos;
   }
   bit() {
     if (this.pos >= this.end) invalid('truncated', 'TRUNCATED');
-    const value = VALUE[this.str.charCodeAt(Math.floor(this.pos / 6))];
-    return (value >> (5 - (this.pos++ % 6))) & 1;
+    const unit = this.unit, at = Math.floor(this.pos / unit);
+    const value = unit === 8 ? this.src[at] : VALUE[this.src.charCodeAt(at)];
+    return (value >> (unit - 1 - (this.pos++ % unit))) & 1;
   }
-  // The check in the last tailLen characters of the string, against the
-  // CRC-32C of the characters before them. From then on the string ends
-  // where the check starts.
-  verifyCheck(tailLen) {
-    const body = this.str.length - tailLen, crc = crc32c(this.str, body), resume = this.pos;
-    this.pos = body * 6;
-    const matches = tailLen === 6 ? this.read(32) === crc && this.read(4) === 0 : this.read(12) === crc >>> 20;
+  // The check at the end of the string, against the CRC-32C of everything
+  // before it. kind is the header's field: 1 short, 2 full. A string keeps
+  // 12 bits of the CRC in 2 characters, or all 32 and 4 zero bits in 6
+  // (SPEC.md section 12). A binary value keeps 16 bits in 2 bytes, or all 32
+  // in 4 (section 23.2). From then on the string ends where the check starts.
+  verifyCheck(kind) {
+    const binary = this.unit === 8, tailLen = kind === 1 ? 2 : binary ? 4 : 6;
+    if (this.src.length < 3 + tailLen) invalid('truncated checksum', 'TRUNCATED');
+    const body = this.src.length - tailLen, crc = crc32c(this.src, body), resume = this.pos;
+    this.pos = body * this.unit;
+    let matches;
+    if (binary) matches = kind === 2 ? this.read(32) === crc : this.read(16) === crc >>> 16;
+    else matches = kind === 2 ? this.read(32) === crc && this.read(4) === 0 : this.read(12) === crc >>> 20;
     if (!matches) invalid('checksum mismatch', 'CHECKSUM');
     this.pos = resume;
-    this.end = body * 6;
+    this.end = body * this.unit;
   }
   read(n) {
     let v = 0;
@@ -340,8 +369,9 @@ class Reader {
     if (this.bit() === 0) return 3; // 110 -> 3 (ortho)
     return 4 + this.bit(); // 1110 -> 4 (ema), 1111 -> 5 (slope-lin)
   }
+  // Fewer bits than one character or one byte gives may be left, all zero.
   finish() {
-    if (this.left > 5) invalid('trailing data', 'TRAILING_DATA');
+    if (this.left > this.unit - 1) invalid('trailing data', 'TRAILING_DATA');
     while (this.left > 0) if (this.bit() !== 0) invalid('non-zero padding', 'TRAILING_DATA');
   }
 }
@@ -367,10 +397,12 @@ function readTruncCoord(r, N, b, T, off, maxVal) {
 // With needCheck, a string that carries no check is refused like one whose
 // check fails: damage to the first characters can turn a checked string into
 // an unchecked one, and only the reader knows a check was meant to be there.
-function decodeCore(str, expectLine, rec, options) {
-  if (typeof str !== 'string') throw new TypeError('Expected a string');
-  const { needCheck, maxLength, maxPositions } = decodeOptions(options);
-  const r = new Reader(str, maxLength);
+// With binary, str is a Uint8Array: the binary form (SPEC.md section 23).
+function decodeCore(str, expectLine, rec, options, binary = false) {
+  if (binary ? !(str instanceof Uint8Array) : typeof str !== 'string') throw new TypeError(binary ? 'Expected a Uint8Array' : 'Expected a string');
+  WHAT = binary ? 'value' : 'string';
+  const { needCheck, maxLength, maxPositions } = decodeOptions(options, binary);
+  const r = new Reader(str, maxLength, binary);
   // What the string has put in the result so far, against maxPositions: one
   // for every geometry and every polygon where it begins, and for a path,
   // when its count is read, one for itself and one for every position. So a
@@ -419,11 +451,7 @@ function decodeCore(str, expectLine, rec, options) {
     o.check = r.read(2);
     if (o.check === 3) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
     if (needCheck && !o.check) invalid('a check was required and the string has none', 'CHECKSUM');
-    if (o.check) {
-      const tailLen = o.check === 2 ? 6 : 2;
-      if (str.length < 3 + tailLen) invalid('truncated checksum', 'TRUNCATED');
-      r.verifyCheck(tailLen);
-    }
+    if (o.check) r.verifyCheck(o.check);
     if (type === 7) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
     if (o.m && !o.z) invalid('a fourth coordinate without a third is reserved for a later version', 'UNSUPPORTED_VERSION');
     if (prec > 7 && !o.wide) invalid('precision above 7 requires wide option', 'BAD_HEADER');
@@ -704,9 +732,11 @@ function decodeCore(str, expectLine, rec, options) {
   if (o.open && !st.openRing) invalid('openRings without an open ring', 'NON_CANONICAL');
   if (o.z && !st.started) invalid('Z or M without a position', 'NON_CANONICAL');
   if (st.steps === 0 && extraPred.some((p) => p === 1)) invalid('extra predictor without a block-coded point', 'NON_CANONICAL');
+  // The header and the body end here. What's left is padding, then the check.
+  const bits = r.pos;
   r.finish();
   if (rec) {
-    Object.assign(rec, { type: TYPES[type], precision: prec, checksum: o.check === 2 ? true : o.check === 1 ? 'short' : false, wide: !!o.wide, openRings: !!o.open });
+    Object.assign(rec, { type: TYPES[type], precision: prec, checksum: o.check === 2 ? true : o.check === 1 ? 'short' : false, wide: !!o.wide, openRings: !!o.open, bits });
     if (o.z) rec.zPrecision = extraP[0];
     if (o.m) rec.mPrecision = extraP[1];
   }
@@ -718,9 +748,10 @@ function decodeCore(str, expectLine, rec, options) {
 // - checksum says that the string must carry a check: true, or 'short' so
 //   that one options object can go to encode and to decode. Either kind of
 //   check satisfies it.
-// - maxLength is the most characters a string may have, and maxPositions the
-//   most it may put in the result. Each is an integer from 0 up, or Infinity.
-function decodeOptions(options) {
+// - maxLength is the most characters a string may have, or the most bytes a
+//   binary value may have, and maxPositions the most it may put in the
+//   result. Each is an integer from 0 up, or Infinity.
+function decodeOptions(options, binary) {
   const out = { needCheck: false, maxLength: DEFAULT_MAX_LENGTH, maxPositions: DEFAULT_MAX_POSITIONS };
   if (options == null) return out;
   if (typeof options !== 'object') throw new TypeError('options must be an object');
@@ -730,7 +761,7 @@ function decodeOptions(options) {
     if (typeof v !== 'number' || !(v >= 0) || (v !== Infinity && !Number.isInteger(v))) throw new RangeError('maxLength and maxPositions must be integers from 0 up, or Infinity');
     out[key] = v;
   }
-  out.maxLength = Math.min(out.maxLength, MAX_LENGTH);
+  out.maxLength = Math.min(out.maxLength, binary ? MAX_BYTES : MAX_LENGTH);
   out.needCheck = checkKind(options.checksum) !== 0;
   return out;
 }
@@ -745,6 +776,74 @@ export function inspect(str, options) {
   const rec = {};
   rec.geometry = decodeCore(str, false, rec, options);
   return rec;
+}
+
+// ---------------------------------------------------------------- the binary form (SPEC.md section 23)
+
+export function decodeBytes(bytes, options) { return decodeCore(bytes, false, null, options, true); }
+export function decodeLineBytes(bytes, options) { return decodeCore(bytes, true, null, options, true); }
+export function inspectBytes(bytes, options) {
+  const rec = {};
+  rec.geometry = decodeCore(bytes, false, rec, options, true);
+  return rec;
+}
+
+// The check of a binary value: the 16 most significant bits of the CRC-32C
+// of the bytes before it in 2 bytes (kind 1), or all 32 in 4 (kind 2), most
+// significant byte first. `payload` is how many bytes come before it.
+function putCheck(bytes, payload, kind) {
+  const crc = crc32c(bytes, payload);
+  bytes[payload] = crc >>> 24;
+  bytes[payload + 1] = (crc >>> 16) & 255;
+  if (kind === 2) { bytes[payload + 2] = (crc >>> 8) & 255; bytes[payload + 3] = crc & 255; }
+}
+const checkBytes = (kind) => (kind === 2 ? 4 : kind === 1 ? 2 : 0);
+const kindOf = (checksum) => (checksum === true ? 2 : checksum === 'short' ? 1 : 0);
+
+// The binary value for a string (SPEC.md section 23.6). The string is
+// decoded first, with decode's options, and what decode refuses this refuses
+// with the same code: only a decoder knows where the geometry of a string
+// ends, and the number of bytes depends on it. Then the header and body bits
+// are written 8 to a byte, and the check is computed again, over the bytes.
+export function toBytes(str, options) {
+  const rec = {};
+  decodeCore(str, false, rec, options);
+  const kind = kindOf(rec.checksum), payload = Math.ceil(rec.bits / 8);
+  const out = new Uint8Array(payload + checkBytes(kind));
+  for (let i = 0; i < rec.bits; i++) {
+    if ((VALUE[str.charCodeAt(Math.floor(i / 6))] >> (5 - (i % 6))) & 1) out[i >> 3] |= 128 >> (i & 7);
+  }
+  if (kind) putCheck(out, payload, kind);
+  return out;
+}
+
+// The string for a binary value: the same the other way.
+export function fromBytes(bytes, options) {
+  const rec = {};
+  decodeCore(bytes, false, rec, options, true);
+  const kind = kindOf(rec.checksum);
+  let out = '';
+  for (let i = 0; i < rec.bits; i += 6) {
+    let v = 0;
+    for (let b = i; b < i + 6; b++) v = v * 2 + (b < rec.bits ? (bytes[b >> 3] >> (7 - (b & 7))) & 1 : 0);
+    out += ALPHABET[v];
+  }
+  return kind ? withCheck(out, kind) : out;
+}
+
+// The canonical binary value for what a binary value decodes to: the binary
+// form of canonical()'s string, with the same options.
+export function canonicalBytes(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected a Uint8Array');
+  const to = options == null ? null : options.to;
+  if (to == null) {
+    const h = inspectBytes(bytes, options);
+    return encodeBytes(h.geometry, { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum });
+  }
+  const target = typeof to === 'object' ? { precision: to.precision, zPrecision: to.zPrecision, mPrecision: to.mPrecision, checksum: to.checksum, favor: to.favor } : to;
+  decodeOptions(options, true);
+  encode({ type: 'Point', coordinates: [] }, target);
+  return encodeBytes(decodeBytes(bytes, options), target);
 }
 
 // The canonical string for what str decodes to.
@@ -852,6 +951,21 @@ class Writer {
     }
     return out;
   }
+  // The bits 8 to a byte, with room after them for a check of `extra` bytes.
+  toBytes(extra) {
+    const out = new Uint8Array(Math.ceil(this.bits.length / 8) + extra);
+    for (let i = 0; i < this.bits.length; i++) if (this.bits[i]) out[i >> 3] |= 128 >> (i & 7);
+    return out;
+  }
+}
+
+// A string with its check: the 12 most significant bits of the CRC-32C of
+// its characters in 2 characters (kind 1), or all 32 and 4 zero bits in 6.
+function withCheck(out, kind) {
+  const c = crc32c(out);
+  out += ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63];
+  if (kind === 2) out += ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
+  return out;
 }
 
 // The bits of a Rice-T6 value z with parameter k, and of a parameter k after prev.
@@ -990,7 +1104,12 @@ const checkKind = (v) => {
   throw new RangeError("checksum must be true, false or 'short'");
 };
 
-export function encode(geometry, options, trace) {
+export function encode(geometry, options, trace) { return encodeCore(geometry, options, trace, false); }
+// The same geometry and options as a binary value: the same bits, 8 to a
+// byte, with the binary form's check (SPEC.md section 23).
+export function encodeBytes(geometry, options, trace) { return encodeCore(geometry, options, trace, true); }
+
+function encodeCore(geometry, options, trace, binary) {
   // An option that's left out (undefined or null) takes its default. One
   // that's given must be one of its values (SPEC.md section 16.2).
   let prec = 5, zp = null, mp = null, check = 0, forcedMode = null, replay = null, force = {};
@@ -1311,20 +1430,22 @@ export function encode(geometry, options, trace) {
   };
 
   putNode(tree);
-  let out = w.toString();
-  if (check) {
-    const c = crc32c(out);
-    out += ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63];
-    if (check === 2) out += ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
+  if (binary) {
+    const out = w.toBytes(checkBytes(check));
+    if (check) putCheck(out, out.length - checkBytes(check), check);
+    return out;
   }
-  return out;
+  const out = w.toString();
+  return check ? withCheck(out, check) : out;
 }
 
-export function encodeLine(points, options) {
+const lineString = (points) => {
   if (!Array.isArray(points)) throw new TypeError('Expected array of [lat, lng] points');
   const coordinates = points.map((p) => {
     if (p == null || !(p.length >= 2)) throw new TypeError('Expected [lat, lng] point');
     return p.length === 2 ? [p[1], p[0]] : [p[1], p[0], ...p.slice(2)];
   });
-  return encode({ type: 'LineString', coordinates }, options);
-}
+  return { type: 'LineString', coordinates };
+};
+export function encodeLine(points, options) { return encode(lineString(points), options); }
+export function encodeLineBytes(points, options) { return encodeBytes(lineString(points), options); }
