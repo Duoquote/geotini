@@ -190,8 +190,8 @@ func adversarial(chars int) []adversarialCase {
 	// bounds rule in a paired mode, 100 in a split one.
 	points := func(pct int) {
 		n := 4 * total
-		for c := eg3(n); n > pct*left(c)/100+1; c = eg3(n) {
-			n = pct*left(c)/100 + 1
+		for c := eg3(n); int64(n) > int64(pct)*int64(left(c))/100+1; c = eg3(n) {
+			n = int(int64(pct)*int64(left(c))/100 + 1)
 		}
 		put(eg3(n))
 	}

@@ -198,6 +198,7 @@ func FuzzDecodeOptions(f *testing.F) {
 		f.Add(c.String, uint32(i%40), uint32(len(c.String)+1-i%3), i%5 == 0)
 	}
 	f.Fuzz(func(t *testing.T, s string, maxPos, maxLen uint32, require bool) {
+		maxPos, maxLen = maxPos>>1, maxLen>>1 // within an int on 32-bit platforms
 		none := DecodeOptions{MaxLength: Limit(NoLimit), MaxPositions: Limit(NoLimit)}
 		g, opts, c := decodeWithSettings(s, none)
 		o := DecodeOptions{RequireChecksum: require, MaxPositions: Limit(int(maxPos)), MaxLength: Limit(int(maxLen))}

@@ -485,4 +485,3 @@ func TestErrors(t *testing.T) {
 		t.Errorf("short line position: %v", err)
 	}
 }
-
