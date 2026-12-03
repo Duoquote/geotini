@@ -257,6 +257,16 @@ test("the fast decoder's header and end checks for a value are a string's but fo
   ok(header === text('headerBytes'), 'headerBytes is no longer decodeHeader with the lines about bytes: change both');
   const ended = swap(text('checkEnded'), [['function checkEnded(d) {', 'function endedBytes(d) {'], ['SEND - p > 5', 'SEND - p > 7']]);
   ok(ended === text('endedBytes'), 'endedBytes is no longer checkEnded with 7 for 5: change both');
+  // decodeLine's inline path, from the line that sets prec to the end, is
+  // the end of decodeLineBytes with 8 bits a byte and 7 bits of padding.
+  const from = (s) => { const i = s.indexOf('  const prec = 5 + ((h >>> 28) & 1), f = POW[prec], end = len * '); ok(i > 0, 'the inline path has moved'); return s.slice(i); };
+  const i = src.indexOf('\nexport function decodeLine('), line = from(src.slice(i, src.indexOf('\n}\n', i) + 2));
+  ok(line.split('\n').length > 60, 'too little of decodeLine');
+  const inline = swap(line, [
+    ['end = len * 6;', 'end = len * 8;'],
+    ['  if (end - p > 5 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);\n  return out;', '  if (end - p > 7 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);\n  return out;'],
+  ]);
+  ok(inline === from(text('valueLine')), 'decodeLineBytes is no longer decodeLine with the two lines about bytes: change both');
 });
 
 // ---------------------------------------------------------------- random, changed and cut values
