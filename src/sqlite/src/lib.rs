@@ -9,7 +9,8 @@
 //! `API` and uses only entries that SQLite 3.8.3 already had, so it loads
 //! into any SQLite from 3.8.3 on, statically linked ones included.
 
-use codec::{Checksum, DecodeOptions, Decoder, Dim, Favor, Geometry, Options};
+use codec::wkb::{WkbError, WriteOptions};
+use codec::{Checksum, DecodeOptions, Decoder, Dim, Encoder, Favor, Geometry, Options};
 use libsqlite3_sys as ffi;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -65,6 +66,12 @@ struct Fail(&'static str);
 
 impl From<codec::Error> for Fail {
     fn from(e: codec::Error) -> Self {
+        Fail(e.code())
+    }
+}
+
+impl From<WkbError> for Fail {
+    fn from(e: WkbError) -> Self {
         Fail(e.code())
     }
 }
@@ -399,6 +406,14 @@ fn srid(a: &Args, i: usize, default: i32) -> Result<i32, Fail> {
 
 thread_local! {
     static DECODER: RefCell<Decoder> = RefCell::new(Decoder::new());
+    static ENCODER: RefCell<Encoder> = RefCell::new(Encoder::new());
+}
+
+/// Encodes WKB straight to a string, with the thread's encoder.
+fn encode_wkb_bytes(wkb: &[u8], o: &Options) -> Result<Out, Fail> {
+    let mut s = String::new();
+    ENCODER.with(|e| e.borrow_mut().encode_wkb_into(wkb, &Default::default(), o, &mut s))?;
+    Ok(Out::Text(s))
 }
 
 /// Decodes `s` with `o`, and gives the geometry and the dimension its
@@ -435,8 +450,7 @@ fn encode_wkb(a: &Args) -> Result<Out, Fail> {
         return Ok(Out::Null);
     }
     let o = encoder_options(a)?;
-    let g = geo::read_wkb(a.blob(0)).map_err(Fail)?;
-    encode_geometry(&g, &o)
+    encode_wkb_bytes(a.blob(0), &o)
 }
 
 fn encode_gpkg(a: &Args) -> Result<Out, Fail> {
@@ -444,8 +458,7 @@ fn encode_gpkg(a: &Args) -> Result<Out, Fail> {
         return Ok(Out::Null);
     }
     let o = encoder_options(a)?;
-    let g = gpkg::read(a.blob(0)).map_err(Fail)?;
-    encode_geometry(&g, &o)
+    encode_wkb_bytes(gpkg::body(a.blob(0)).map_err(Fail)?, &o)
 }
 
 fn encode_spatialite(a: &Args) -> Result<Out, Fail> {
@@ -529,9 +542,13 @@ fn decode_wkb(a: &Args) -> Result<Out, Fail> {
         return Ok(Out::Null);
     }
     let o = decoder_options(a, 1)?;
-    let (g, dim) = decode_with_dim(&a.text(0), &o)?;
+    let s = a.text(0);
     let mut out = Vec::new();
-    geo::write_wkb(&g, dim, &mut out);
+    DECODER.with(|d| {
+        let mut d = d.borrow_mut();
+        d.set_options(o);
+        d.decode_wkb_into(&s, &WriteOptions::iso(), &mut out)
+    })?;
     Ok(Out::Blob(out))
 }
 

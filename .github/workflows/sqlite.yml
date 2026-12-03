@@ -4,8 +4,8 @@
 # spec change.
 #
 # - rust: formatting, clippy and the unit tests, on stable and on 1.88, the
-#   oldest Rust it builds with. src/sqlite/src/geo.rs must be the same file
-#   as src/duckdb/src/geo.rs.
+#   oldest Rust it builds with. WKB is the crate's (src/rust/src/wkb.rs), so
+#   a change there runs this workflow too.
 # - test: builds the extension on Linux, macOS and Windows, x86_64 and
 #   arm64, and runs every vector through SQL, with 1,500 random geometries
 #   compared with the JavaScript package: through Python's sqlite3 module
@@ -49,8 +49,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - name: geo.rs is the same in src/sqlite and src/duckdb
-        run: cmp src/geo.rs ../duckdb/src/geo.rs
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --release --locked

@@ -116,6 +116,8 @@ SELECT geotini_encode_wkb(ST_AsWKB(geom)) FROM roads;
 
 Z and M are kept both ways. A GEOMETRY with M but no Z has no geotini form and is `UNSUPPORTED_GEOMETRY`, like curves and surfaces. Decoding goes through DuckDB's own cast from WKB, which checks it, and that cast holds collections nested at most 15 deep. A string with a deeper one, up to the format's 32, fails there with a Conversion Error; `geotini_decode` and `geotini_decode_wkb` still give it. The GEOMETRY has no coordinate system. Cast it to one if you need it, or keep the strings in longitude and latitude, as geotini strings usually are.
 
+The WKB reader and writer are the Rust crate's `wkb` module, the same as the PostgreSQL and SQLite extensions', and WKB goes to a string and back without a geometry in between.
+
 `test/spatial.py` checks this with the spatial extension: the 4,415 decode vectors GEOMETRY can hold go into spatial through `ST_GeomFromWKB` and back through `ST_AsWKB`, and in and out as GEOMETRY, and come back as the same geometry, with `ST_NPoints` and `ST_GeometryType` agreeing on each.
 
 ## Functions

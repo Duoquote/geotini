@@ -5,6 +5,7 @@
 //! so a database can switch from one to the other. src/postgres/README.md
 //! describes it.
 
+use codec::wkb::{ByteOrder, WkbErrorKind, WriteOptions};
 use codec::{Checksum, DecodeOptions, Dim, Error, Favor, Geometry, Options};
 use pgrx::callconv::{Arg, ArgAbi, BoxRet, FcInfo};
 use pgrx::datum::Datum;
@@ -15,7 +16,6 @@ use std::ffi::CString;
 use std::ptr::NonNull;
 
 mod json;
-mod wkb;
 
 ::pgrx::pg_module_magic!(name, version);
 
@@ -326,8 +326,13 @@ fn geotini_encode_wkb(
     favor: default!(&str, "'default'"),
 ) -> String {
     let o = options(precision, z_precision, m_precision, checksum, favor);
-    let g = wkb::read(wkb).unwrap_or_else(|c| raise(c));
-    encode_geometry(&g, &o)
+    // Straight from the bytes, with the crate's reader (codec::wkb). What
+    // isn't WKB, or can't be held, is raised like any input; what the
+    // encoder refuses, as the encoder's error.
+    codec::encode_wkb(wkb, &o).unwrap_or_else(|e| match e.kind() {
+        WkbErrorKind::Encode(e) => encode_error(e),
+        _ => raise(e.code()),
+    })
 }
 
 /// Encodes `[lat, lng(, z(, m))]` rows as a LineString, in polyline order.
@@ -415,11 +420,12 @@ fn geotini_decode_wkb(
     max_positions: default!(i64, 1048576),
 ) -> Vec<u8> {
     let o = decode_options(checksum, max_length, max_positions);
-    let mut d = codec::Decoder::with_options(o);
-    let g = d.decode(s).unwrap_or_else(|e| decode_error(e));
-    let dim = d.peek(s).map(|i| i.dim).unwrap_or(Dim::Xy);
+    // The same bytes the PL/pgSQL implementation writes.
+    let w = WriteOptions::ewkb((srid > 0).then_some(srid)).with_byte_order(ByteOrder::Big);
     let mut out = Vec::with_capacity(s.len() * 6 + 16);
-    wkb::write(&g, dim, srid, &mut out);
+    codec::Decoder::with_options(o)
+        .decode_wkb_into(s, &w, &mut out)
+        .unwrap_or_else(|e| decode_error(e));
     out
 }
 

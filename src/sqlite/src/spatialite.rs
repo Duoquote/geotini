@@ -12,10 +12,12 @@
 //! collections, so those are UNSUPPORTED_GEOMETRY on the way out, like
 //! XYM and the compressed classes (1000000 and up) on the way in.
 
-use crate::geo::{self, UNSUPPORTED_GEOMETRY};
+use crate::geo;
 use codec::{Coords, Dim, Geometry, Position};
 
 pub const INVALID_SPATIALITE: &str = "INVALID_SPATIALITE";
+/// What the target can't hold, the code the WKB reader also gives.
+pub const UNSUPPORTED_GEOMETRY: &str = "UNSUPPORTED_GEOMETRY";
 
 const ENTITY: u8 = 0x69;
 const MBR_END: u8 = 0x7c;

@@ -9,6 +9,7 @@ The first release of geotini for PostgreSQL, in two forms with the same SQL API 
 - `geotini_canonical(s)` for the canonical string at the string's own settings, and `geotini_canonical(s, to_precision, ...)` at a target, for keys that stand for a geometry.
 - The PostGIS part, the extension `geotini_postgis` or `plpgsql/geotini_postgis.sql` (one file for both): `geotini_encode(geometry, ...)` and `geotini_decode_geometry(text, srid default 4326)`, over WKB, so Z and M are kept.
 - Errors with SQLSTATE `22P02` for invalid strings and `22023` for bad encoder input, the geotini code in the message and DETAIL, and its meaning in the HINT.
+- The native extension reads and writes WKB with the Rust crate's `wkb` module, the same code as the SQLite and DuckDB extensions, so the three take the same WKB and refuse the rest with the same codes. `geotini_decode_wkb` still writes the big-endian EWKB the PL/pgSQL version writes, byte for byte. It goes between WKB and strings without a geometry in between.
 - Every function is `IMMUTABLE STRICT PARALLEL SAFE`.
 - `geotini_version()` says which form is installed.
 

@@ -6,7 +6,8 @@
 //! DuckDB hands it a chunk of rows (2,048 at most) and it fills the result
 //! vector in one call. README.md describes the API.
 
-use codec::{Checksum, DecodeOptions, Decoder, Dim, Favor, Options};
+use codec::wkb::{ReadOptions, WriteOptions};
+use codec::{Checksum, DecodeOptions, Decoder, Dim, Encoder, Favor, Options};
 use duckdb_neo::{
     connection::Context,
     data_chunk::VectorCollection,
@@ -23,8 +24,10 @@ use duckdb_neo::{
 };
 use std::cell::RefCell;
 
-// Shared with src/sqlite, where the GeoPackage and SpatiaLite code uses the rest.
+// GeoJSON text, the same file as the SQLite extension's. Its GeoPackage and
+// SpatiaLite code uses the rest.
 #[allow(dead_code)]
+#[path = "../../sqlite/src/geo.rs"]
 mod geo;
 
 #[duckdb_entrypoint_c_api_v2(extension_name = "geotini", api_version = "v2.0.1")]
@@ -327,6 +330,8 @@ fn encode(input: Input, v: &VectorCollection, output: Vector<'_, Unknown>, n: us
     let mut w = out.writer()?;
     let mut opts = EncoderArgs::new(v, 1)?;
     let mut s = String::new();
+    let mut encoder = Encoder::new();
+    let read = ReadOptions::new();
     // Each input type has its own reader; the rows go through one loop.
     enum In<'a> {
         Text(VectorReader<'a, String>),
@@ -339,14 +344,19 @@ fn encode(input: Input, v: &VectorCollection, output: Vector<'_, Unknown>, n: us
         Input::Geometry => In::Geom(v.get_vector_at::<Geom>(0)?.reader()?),
     };
     for row in 0..n {
-        let g = match &r {
-            In::Text(r) => r.get(row)?.map(geo::parse_geojson),
-            In::Blob(r) => r.get(row)?.map(geo::read_wkb),
-            In::Geom(r) => r.get(row)?.map(geo::read_wkb),
+        // GeoJSON is parsed to a geometry; WKB is encoded from its bytes.
+        enum Row<'a> {
+            Json(std::result::Result<codec::Geometry, &'static str>),
+            Wkb(&'a [u8]),
+        }
+        let input = match &r {
+            In::Text(r) => r.get(row)?.map(|t| Row::Json(geo::parse_geojson(t))),
+            In::Blob(r) => r.get(row)?.map(Row::Wkb),
+            In::Geom(r) => r.get(row)?.map(Row::Wkb),
         };
         // NULL in gives NULL out before the options are looked at, as a
         // STRICT function does in PostgreSQL.
-        let Some(g) = g else {
+        let Some(input) = input else {
             w.set_null(row)?;
             continue;
         };
@@ -354,9 +364,13 @@ fn encode(input: Input, v: &VectorCollection, output: Vector<'_, Unknown>, n: us
             w.set_null(row)?;
             continue;
         };
-        let g = g.map_err(fail)?;
         s.clear();
-        codec::encode_into(&g, &o, &mut s).map_err(codec_error)?;
+        match input {
+            Row::Json(g) => codec::encode_into(&g.map_err(fail)?, &o, &mut s).map_err(codec_error)?,
+            Row::Wkb(b) => encoder
+                .encode_wkb_into(b, &read, &o, &mut s)
+                .map_err(|e| fail(e.code()))?,
+        }
         w.set(row, &s)?;
     }
     Ok(())
@@ -464,10 +478,9 @@ fn decode_wkb(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Re
                 continue;
             };
             d.set_options(o);
-            let g = d.decode(s).map_err(codec_error)?;
-            let dim = d.peek(s).map_err(codec_error)?.dim;
             bytes.clear();
-            geo::write_wkb(&g, dim, &mut bytes);
+            d.decode_wkb_into(s, &WriteOptions::iso(), &mut bytes)
+                .map_err(codec_error)?;
             w.set(row, &bytes)?;
         }
         Ok(())

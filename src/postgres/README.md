@@ -165,7 +165,7 @@ SELECT ST_Intersects(geotini.geotini_decode_geometry($1), geom) FROM zones;
 
 A geotini string has no SRID. `geotini_encode(geometry)` encodes the coordinates as they are and drops the SRID. If your data is in another system, transform it first, so the string holds longitude and latitude like every other geotini string: `geotini_encode(ST_Transform(geom, 4326), 6)`. Projected coordinates work too, they're just numbers, but pick the precision for their unit: precision 2 is a centimetre in metres.
 
-`geotini_decode_geometry(s, srid)` sets the SRID you give it, 4326 when you don't. Pass 0 for none. `geotini_decode_wkb(s, srid)` writes EWKB with the SRID when it's above 0.
+`geotini_decode_geometry(s, srid)` sets the SRID you give it, 4326 when you don't. Pass 0 for none. `geotini_decode_wkb(s, srid)` writes EWKB with the SRID when it's above 0. In the native extension, WKB goes through the Rust crate's `wkb` module, the reader and writer the SQLite and DuckDB extensions use too, so all three take the same WKB and refuse the same with the same codes.
 
 ## Functions
 
