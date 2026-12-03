@@ -123,8 +123,8 @@ BEGIN
         zp := (ARRAY[-1, 2, 0])[1 + (i % 3)]; mp := (ARRAY[-1, 3, 1])[1 + (i % 3)];
         w := geotini_test.rnd_geom(t, dims, 0);
         g := ST_GeomFromText(w, 4326);
-        d := geotini.geotini_decode_geometry(geotini.geotini_encode(g, p, zp, mp, i % 4 = 0,
-          (ARRAY['default', 'size', 'speed'])[1 + (i % 3)]), 4326);
+        d := geotini.geotini_decode_geometry(geotini.geotini_encode(g, p, zp, mp, (ARRAY['none', 'short', 'full'])[1 + (i % 3)],
+          (ARRAY['default', 'size', 'speed'])[1 + (i % 4 % 3)]), 4326);
         IF ST_GeometryType(d) <> ST_GeometryType(g) OR ST_NDims(d) <> ST_NDims(g) OR ST_NPoints(d) <> ST_NPoints(g)
            OR ST_NumGeometries(d) <> ST_NumGeometries(g) OR ST_SRID(d) <> 4326 THEN
           RAISE EXCEPTION 'shape changed: % at p%: %', w, p, ST_AsEWKT(d);
