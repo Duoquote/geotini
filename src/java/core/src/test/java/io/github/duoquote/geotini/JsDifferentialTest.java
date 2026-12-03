@@ -17,9 +17,18 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Agreement with the JavaScript implementation in src/js on random input,
- * beyond the fixed vectors: the encoders write the same strings byte for
- * byte, and the decoder gives the same doubles and the same error codes as
- * the JavaScript reference decoder, on valid and damaged strings.
+ * beyond the fixed vectors:
+ *
+ * <ul>
+ *   <li>the canonical encoder (favor "size") writes the same strings byte for
+ *       byte, and the default and "speed" encoders write valid strings of the
+ *       same geometry;
+ *   <li>the decoder gives the same doubles and the same error codes as both
+ *       JavaScript decoders, on valid and damaged strings, with random
+ *       decoder options (a required check, maxLength, maxPositions);
+ *   <li>canonical() gives the same string, at the string's own settings and
+ *       at a random target.
+ * </ul>
  *
  * <p>Needs {@code node} on the PATH, and is skipped without it.
  * {@code -Dgeotini.js.cases=N} sets the number of random cases (default
@@ -85,6 +94,17 @@ class JsDifferentialTest {
     return out;
   }
 
+  private static void options(StringBuilder sb, Options o) {
+    sb.append("{\"precision\":").append(o.precision())
+        .append(",\"zPrecision\":").append(o.zPrecision())
+        .append(",\"mPrecision\":").append(o.mPrecision());
+    if (o.checksum() == Checksum.FULL) sb.append(",\"checksum\":true");
+    if (o.checksum() == Checksum.SHORT) sb.append(",\"checksum\":\"short\"");
+    if (o.favor() == Favor.SIZE) sb.append(",\"favor\":\"size\"");
+    if (o.favor() == Favor.SPEED) sb.append(",\"favor\":\"speed\"");
+    sb.append('}');
+  }
+
   private static final class Case {
     final Geometry geometry; // or
     final double[][] line; // [lat, lng, ...]
@@ -94,6 +114,10 @@ class JsDifferentialTest {
       this.geometry = g;
       this.line = line;
       this.options = o;
+    }
+
+    Case with(Favor f) {
+      return new Case(geometry, line, options.toBuilder().favor(f).build());
     }
 
     String encode(Encoder e) {
@@ -117,14 +141,9 @@ class JsDifferentialTest {
         }
         sb.append(']');
       }
-      Options o = options;
-      sb.append(",\"options\":{\"precision\":").append(o.precision())
-          .append(",\"zPrecision\":").append(o.zPrecision())
-          .append(",\"mPrecision\":").append(o.mPrecision());
-      if (o.checksum()) sb.append(",\"checksum\":true");
-      if (o.favor() == Favor.SIZE) sb.append(",\"favor\":\"size\"");
-      if (o.favor() == Favor.SPEED) sb.append(",\"favor\":\"speed\"");
-      sb.append("}}");
+      sb.append(",\"options\":");
+      options(sb, options);
+      sb.append('}');
     }
   }
 
@@ -156,17 +175,15 @@ class JsDifferentialTest {
 
   private static List<Options> all(int p) {
     List<Options> out = new ArrayList<>();
-    for (Favor f : Favor.values()) {
-      for (boolean cs : new boolean[] {false, true}) out.add(Options.builder().precision(p).favor(f).checksum(cs).build());
-    }
+    for (Checksum cs : Checksum.values()) out.add(Options.builder().precision(p).favor(Favor.SIZE).checksum(cs).build());
     return out;
   }
 
   /** Inputs aimed at rare branches. */
   private static List<Case> edges() {
     List<Case> out = new ArrayList<>();
-    // A straight line with one reversal of more than 2^29 units: slope-fold
-    // can't fold it, and the geometry is written again with favor "speed".
+    // A straight line with one reversal of more than 2^29 units, which
+    // slope-fold writes as the large positive step that wraps to it.
     for (int len : new int[] {40, 120, 200, 400}) {
       for (int at : new int[] {5, 30, len / 2, len - 3}) {
         double[][] pts = new double[len][];
@@ -188,8 +205,8 @@ class JsDifferentialTest {
       }
     }
     // Rings far off the globe at precision 0, both sides of 754,974,720,
-    // where the ortho scale's quotient passes 2^31.
-    for (double lat : new double[] {7.0e8, 7.6e8, 1.0e9, 1.9e9, 2.1e9}) {
+    // where the ortho scale's quotient passes 2^31, and of 2^31 itself.
+    for (double lat : new double[] {7.0e8, 7.6e8, 1.0e9, 1.9e9, 2.1e9, 2.2e9, 5e12}) {
       Polygon a = ring(0, 0, 10, 10);
       Polygon b = ring(5, lat, 300, 200);
       Polygon c = Polygon.of(Coords.of(new double[][] {
@@ -212,9 +229,12 @@ class JsDifferentialTest {
       }
     }
     // Points on the edges of the globe and of 32 bits, and half-way values.
-    double[][] pts = {{180, 90}, {-180, -90}, {180.00001, 0}, {0, 90.000001}, {214.7483647, 0}, {1e3, 1e3}, {48.05, 48.05}, {-0.0, -0.0}};
+    double[][] pts = {{180, 90}, {-180, -90}, {180.00001, 0}, {0, 90.000001}, {214.7483647, 0}, {-214.7483648, 0},
+      {1e3, 1e3}, {48.05, 48.05}, {-0.0, -0.0}};
     for (double[] p : pts) {
-      for (int prec = 0; prec < 16; prec++) out.add(new Case(Point.of(p[0], p[1]), null, Options.precision(prec)));
+      for (int prec = 0; prec < 16; prec++) {
+        out.add(new Case(Point.of(p[0], p[1]), null, Options.builder().precision(prec).favor(Favor.SIZE).build()));
+      }
     }
     return out;
   }
@@ -223,11 +243,19 @@ class JsDifferentialTest {
     return Polygon.of(Coords.of(new double[][] {{x0, y0}, {x0 + w, y0}, {x0 + w, y0 + h}, {x0, y0 + h}, {x0, y0}}));
   }
 
+  /**
+   * favor "size" byte for byte. The default and "speed" encoders aren't
+   * normative: their strings must hold the same geometry as the canonical
+   * one, and how many are also JavaScript's strings is only printed.
+   */
   @Test
   void encodersWriteTheSameStrings() throws Exception {
     assumeTrue(node, "node is not on the PATH");
     List<Case> cases = edges();
-    cases.addAll(random(new Gen(seed()), cases()));
+    for (Case c : random(new Gen(seed()), cases())) {
+      cases.add(c.with(Favor.SIZE));
+      cases.add(c.with(c.options.favor() == Favor.SIZE ? Favor.DEFAULT : c.options.favor()));
+    }
     List<String> items = new ArrayList<>(cases.size());
     for (Case c : cases) {
       StringBuilder sb = new StringBuilder();
@@ -237,7 +265,7 @@ class JsDifferentialTest {
     List<?> want = runBatched("encode.mjs", items, "enc" + seed());
     Encoder enc = new Encoder();
     List<String> failures = new ArrayList<>();
-    int refused = 0;
+    int refused = 0, informative = 0, sameAsJs = 0;
     for (int i = 0; i < cases.size(); i++) {
       Case c = cases.get(i);
       Object w = want.get(i);
@@ -247,26 +275,67 @@ class JsDifferentialTest {
       } catch (GeotiniException e) {
         got = null;
       }
-      if (got == null && w instanceof Map) {
-        refused++;
-      } else if (got == null || !got.equals(w)) {
-        StringBuilder d = new StringBuilder();
-        c.json(d);
-        String in = d.length() > 2000 ? d.substring(0, 2000) + "..." : d.toString();
-        failures.add("case " + i + ": java " + got + ", js " + w + "\n  " + in);
+      if (got == null || w instanceof Map) {
+        if (got == null && w instanceof Map) refused++;
+        else failures.add("case " + i + ": java " + got + ", js " + w);
+        continue;
+      }
+      if (c.options.favor() == Favor.SIZE) {
+        if (!got.equals(w)) {
+          StringBuilder d = new StringBuilder();
+          c.json(d);
+          String in = d.length() > 2000 ? d.substring(0, 2000) + "..." : d.toString();
+          failures.add("case " + i + ": java " + got + ", js " + w + "\n  " + in);
+        }
+      } else {
+        informative++;
+        if (got.equals(w)) sameAsJs++;
+        String size = c.with(Favor.SIZE).encode(enc);
+        if (!size.equals(Geotini.canonical(got))) failures.add("case " + i + ": " + got + " isn't the geometry of " + size);
       }
     }
-    System.out.println("[js] " + cases.size() + " encode cases, " + refused + " refused by both, " + failures.size() + " differ");
+    System.out.println("[js] " + cases.size() + " encode cases, " + refused + " refused by both, " + failures.size() + " differ; "
+        + sameAsJs + " of " + informative + " default and speed strings are JavaScript's");
     assertTrue(failures.isEmpty(), failures.size() + " of " + cases.size() + " differ:\n"
         + String.join("\n", failures.subList(0, Math.min(5, failures.size()))));
   }
 
+  /** Random decoder options: often none, else a required check and limits near what the string holds. */
+  private static String decodeOptions(Gen g, String s) {
+    if (g.chance(0.5)) return null;
+    StringBuilder sb = new StringBuilder("{");
+    if (g.chance(0.3)) sb.append("\"checksum\":").append(g.chance(0.5) ? "true" : "\"short\"");
+    if (g.chance(0.3)) {
+      if (sb.length() > 1) sb.append(',');
+      sb.append("\"maxLength\":").append(Math.max(0, s.length() - 2 + g.below(5)));
+    }
+    if (g.chance(0.7)) {
+      if (sb.length() > 1) sb.append(',');
+      int n = g.chance(0.5) ? g.below(12) : g.below(Math.max(1, 4 * s.length()));
+      sb.append("\"maxPositions\":").append(n);
+    }
+    return sb.append('}').toString();
+  }
+
+  private static DecodeOptions parse(String json) {
+    if (json == null) return null;
+    @SuppressWarnings("unchecked")
+    Map<String, Object> m = (Map<String, Object>) Json.parse(json);
+    return TestUtil.decodeOptions(m);
+  }
+
+  /** What a call gave: the code of a refusal, ENCODER for an encoder's own error, or null. */
+  private static String codeOf(Object o) {
+    return o instanceof Map && ((Map<?, ?>) o).containsKey("code") ? String.valueOf(((Map<?, ?>) o).get("code")) : null;
+  }
+
   @Test
-  void decoderAgreesWithTheReferenceDecoder() throws Exception {
+  void decoderAndCanonicalAgreeWithJavaScript() throws Exception {
     assumeTrue(node, "node is not on the PATH");
     Gen g = new Gen(seed() ^ 0x5eedL);
     Encoder enc = new Encoder();
-    List<String> kinds = new ArrayList<>(), strings = new ArrayList<>();
+    List<String> kinds = new ArrayList<>(), strings = new ArrayList<>(), opts = new ArrayList<>();
+    List<Options> targets = new ArrayList<>();
     for (Case c : random(g, cases() / 2)) {
       String s;
       try {
@@ -275,51 +344,73 @@ class JsDifferentialTest {
         continue;
       }
       String kind = c.geometry != null ? "geometry" : "line";
-      kinds.add(kind);
-      strings.add(s);
-      for (int k = 0; k < 3; k++) {
-        kinds.add(kind);
-        strings.add(g.mutate(s));
+      for (int k = 0; k < 5; k++) {
+        // The string itself, three damaged copies, and one through the other entry point.
+        kinds.add(k == 4 ? (kind.equals("line") ? "geometry" : "line") : kind);
+        String str = k == 0 ? s : g.mutate(s);
+        strings.add(str);
+        opts.add(decodeOptions(g, str));
+        targets.add(g.chance(0.3) ? g.options().toBuilder().favor(Favor.SIZE).build() : null);
       }
-      // The other entry point too, for WRONG_TYPE and the line decoder's own loops.
-      kinds.add(kind.equals("line") ? "geometry" : "line");
-      strings.add(g.mutate(s));
     }
     List<String> items = new ArrayList<>(strings.size());
-    for (int i = 0; i < strings.size(); i++) items.add("{\"kind\":\"" + kinds.get(i) + "\",\"string\":\"" + strings.get(i) + "\"}");
+    for (int i = 0; i < strings.size(); i++) {
+      StringBuilder sb = new StringBuilder("{\"kind\":\"").append(kinds.get(i)).append("\",\"string\":\"").append(strings.get(i)).append('"');
+      if (opts.get(i) != null) sb.append(",\"options\":").append(opts.get(i));
+      if (targets.get(i) != null) {
+        sb.append(",\"to\":");
+        options(sb, targets.get(i));
+      }
+      items.add(sb.append('}').toString());
+    }
     List<?> want = runBatched("decode.mjs", items, "dec" + seed());
     Decoder dec = new Decoder();
     List<String> failures = new ArrayList<>();
-    int refused = 0, jsSplit = 0;
+    int refused = 0, limits = 0, jsSplit = 0, canons = 0;
     for (int i = 0; i < strings.size(); i++) {
       String kind = kinds.get(i), s = strings.get(i);
+      DecodeOptions o = parse(opts.get(i));
+      Options to = targets.get(i);
       Map<?, ?> w = (Map<?, ?>) want.get(i);
       Object ref = w.get("ref");
-      if (!String.valueOf(ref).equals(String.valueOf(w.get("fast")))) {
+      if (!String.valueOf(ref).equals(String.valueOf(w.get("fast")))
+          || !String.valueOf(w.get("canonRef")).equals(String.valueOf(w.get("canonFast")))) {
         if (jsSplit++ < 3) {
-          System.out.println("[js] reference and fast JavaScript decoders differ on " + kind + " " + s
-              + ": reference " + abbreviate(ref) + ", fast " + abbreviate(w.get("fast")));
+          System.out.println("[js] reference and fast JavaScript codecs differ on " + items.get(i) + ": " + abbreviate(w));
         }
       }
-      String wantCode = ref instanceof Map && ((Map<?, ?>) ref).containsKey("code") ? (String) ((Map<?, ?>) ref).get("code") : null;
+      String wantCode = codeOf(ref);
       if (wantCode != null) refused++;
+      if ("LIMIT_EXCEEDED".equals(wantCode)) limits++;
       try {
         if (kind.equals("line")) {
-          double[][] got = dec.decodeLine(s);
+          double[][] got = dec.decodeLine(s, o);
           if (wantCode != null) throw new AssertionError("accepted, reference refused with " + wantCode);
           TestUtil.sameLine(TestUtil.line(ref), got, s);
         } else {
-          Geometry got = dec.decode(s);
+          Geometry got = dec.decode(s, o);
           if (wantCode != null) throw new AssertionError("accepted, reference refused with " + wantCode);
           TestUtil.sameGeometry(GeoJson.geometry(ref, 0), got, s);
         }
       } catch (GeotiniException e) {
-        if (!e.code().name().equals(wantCode)) failures.add(kind + " " + s + ": java " + e.code() + ", reference " + abbreviate(ref));
+        if (!e.code().name().equals(wantCode)) failures.add(items.get(i) + ": java " + e.code() + ", reference " + abbreviate(ref));
       } catch (AssertionError e) {
-        failures.add(kind + " " + s + ": " + e.getMessage());
+        failures.add(items.get(i) + ": " + e.getMessage());
       }
+      // canonical(), at the string's settings or at the target.
+      Object wc = w.get("canonFast");
+      String got;
+      try {
+        got = Geotini.canonical(s, to, o);
+      } catch (GeotiniException e) {
+        got = e.code().isSpecCode() ? "{code=" + e.code().name() + "}" : "{code=ENCODER}";
+      }
+      String wcs = codeOf(wc) != null ? "{code=" + codeOf(wc) + "}" : String.valueOf(wc);
+      if (!got.equals(wcs)) failures.add(items.get(i) + ": canonical java " + got + ", js " + wcs);
+      if (codeOf(wc) == null) canons++;
     }
-    System.out.println("[js] " + strings.size() + " strings decoded, " + refused + " refused; the two JavaScript decoders differ on " + jsSplit);
+    System.out.println("[js] " + strings.size() + " strings decoded, " + refused + " refused (" + limits + " by a limit), "
+        + canons + " canonical strings; the two JavaScript codecs differ on " + jsSplit);
     assertTrue(failures.isEmpty(), failures.size() + " of " + strings.size() + " differ:\n"
         + String.join("\n", failures.subList(0, Math.min(10, failures.size()))));
   }

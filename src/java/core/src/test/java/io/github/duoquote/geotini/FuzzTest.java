@@ -17,12 +17,12 @@ import org.junit.jupiter.api.Test;
  * of strings (default 300,000).
  */
 class FuzzTest {
-  private static String outcome(Decoder d, String s, boolean line) {
+  private static String outcome(Decoder d, String s, boolean line, DecodeOptions o) {
     try {
-      if (line) return "line " + java.util.Arrays.deepToString(d.decodeLine(s));
-      return d.decode(s).toString();
+      if (line) return "line " + java.util.Arrays.deepToString(d.decodeLine(s, o));
+      return d.decode(s, o).toString();
     } catch (GeotiniException e) {
-      if (!e.code().isSpecCode() && e.code() != GeotiniException.Code.INPUT_TOO_LONG) fail(s + ": " + e.code());
+      if (!e.code().isSpecCode()) fail(s + ": " + e.code());
       return e.code().name();
     } catch (Throwable t) {
       throw new AssertionError("decoding " + s + " threw " + t, t);
@@ -46,7 +46,7 @@ class FuzzTest {
       }
     }
     Decoder reused = new Decoder();
-    long accepted = 0;
+    long accepted = 0, canonical = 0, limited = 0;
     long start = System.nanoTime();
     for (int i = 0; i < n; i++) {
       String s;
@@ -65,55 +65,50 @@ class FuzzTest {
         s = b.toString();
       }
       boolean line = g.chance(0.3);
-      String a = outcome(reused, s, line);
-      if (a.startsWith("{") || a.startsWith("line")) accepted++;
+      // Mostly the defaults; else a required check and a maxPositions drawn for the string.
+      DecodeOptions o = DecodeOptions.DEFAULT;
+      if (g.chance(0.25)) {
+        o = DecodeOptions.builder().requireChecksum(g.chance(0.2))
+            .maxPositions(g.chance(0.5) ? g.below(16) : g.below(4 * s.length() + 2)).build();
+      }
+      String a = outcome(reused, s, line, o);
+      boolean ok = a.startsWith("{") || a.startsWith("line");
+      if (ok) accepted++;
+      if ("LIMIT_EXCEEDED".equals(a)) limited++;
       // Every 16th string: a fresh decoder must agree with the reused one.
-      if ((i & 15) == 0) assertEquals(a, outcome(new Decoder(), s, line), s);
-      // A decoded geometry re-encodes and decodes to itself at its precision.
-      if (!line && a.startsWith("{") && (i & 7) == 0) {
-        Geometry geo = reused.decode(s);
-        int p = precisionOf(s);
-        if (p >= 0 && !hasZ(geo)) TestUtil.sameGeometry(geo, Geotini.decode(Geotini.encode(geo, Options.precision(p))), s);
+      if ((i & 15) == 0) assertEquals(a, outcome(new Decoder(), s, line, o), s);
+      // A decoded geometry's canonical string holds the same geometry, and is its own canonical string.
+      if (!line && ok && (i & 3) == 0) {
+        String c = Geotini.canonical(s, o);
+        TestUtil.sameGeometry(reused.decode(s, o), Geotini.decode(c, DecodeOptions.DEFAULT.toBuilder().maxPositions(DecodeOptions.NO_LIMIT).build()), s);
+        assertEquals(c, Geotini.canonical(c), s);
+        if (c.equals(s)) canonical++;
+      }
+      // In a string whose header says no check follows, a refusal other
+      // than TRUNCATED and TRAILING_DATA keeps its code with characters
+      // appended: the code depends on the string up to where it broke a rule.
+      if (!ok && o == DecodeOptions.DEFAULT && !a.equals("TRUNCATED") && !a.equals("TRAILING_DATA") && !a.equals("BAD_CHARACTER")
+          && !hasCheck(s)) {
+        StringBuilder b = new StringBuilder(s);
+        for (int k = 1 + g.below(8); k > 0; k--) b.append(Tables.ALPHABET.charAt(g.below(64)));
+        assertEquals(a, outcome(reused, b.toString(), line, o), s + " and " + b);
       }
     }
     double secs = (System.nanoTime() - start) / 1e9;
-    System.out.printf("[fuzz] %d strings in %.1f s, %d decoded%n", n, secs, accepted);
+    System.out.printf("[fuzz] %d strings in %.1f s, %d decoded (%d canonical), %d refused by a limit%n", n, secs, accepted, canonical,
+        limited);
   }
 
-  /** The precision in a string's header, or -1 if it can't be read. */
-  private static int precisionOf(String s) {
-    int c = Tables.B64[s.charAt(0)];
-    if (c < 32) return 5 + ((c >> 2) & 1);
-    if (c < 48) return ((c >> 2) & 3) == 3 ? 7 : 5 + ((c >> 1) & 1);
-    if (c < 56) return 7;
-    if (c < 60 && s.length() > 2) {
-      int bits = (c << 12) | (Tables.B64[s.charAt(1)] << 6) | Tables.B64[s.charAt(2)];
-      return (bits >> 7) & 15;
-    }
-    return -1;
-  }
-
-  private static boolean hasZ(Geometry g) {
-    switch (g.type()) {
-      case POINT:
-        return ((Point) g).dimension() > 2;
-      case LINE_STRING:
-        return ((LineString) g).coordinates().dimension() > 2;
-      case MULTI_POINT:
-        return ((MultiPoint) g).coordinates().dimension() > 2;
-      case MULTI_LINE_STRING:
-        for (Coords c : ((MultiLineString) g).lines()) if (c.dimension() > 2) return true;
-        return false;
-      case POLYGON:
-        for (Coords c : ((Polygon) g).rings()) if (c.dimension() > 2) return true;
-        return false;
-      case MULTI_POLYGON:
-        for (Polygon p : ((MultiPolygon) g).polygons()) if (hasZ(p)) return true;
-        return false;
-      default:
-        for (Geometry m : ((GeometryCollection) g).geometries()) if (hasZ(m)) return true;
-        return false;
-    }
+  /**
+   * Whether the header of s is an extended one whose check field isn't 00:
+   * 1110, then 3 bits of type, 4 of precision and 6 of options, the check
+   * field being bits 15 and 16.
+   */
+  private static boolean hasCheck(String s) {
+    if (s.length() < 3) return false;
+    int c = Tables.B64[s.charAt(0) & 127];
+    if (c < 56 || c >= 60) return false;
+    return ((Tables.B64[s.charAt(2) & 127] >> 1) & 3) != 0;
   }
 
   @Test

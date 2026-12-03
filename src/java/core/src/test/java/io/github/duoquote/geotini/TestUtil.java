@@ -47,10 +47,32 @@ final class TestUtil {
     if (o.get("precision") != null) b.precision(((Double) o.get("precision")).intValue());
     if (o.get("zPrecision") != null) b.zPrecision(((Double) o.get("zPrecision")).intValue());
     if (o.get("mPrecision") != null) b.mPrecision(((Double) o.get("mPrecision")).intValue());
-    if (Boolean.TRUE.equals(o.get("checksum"))) b.checksum(true);
+    b.checksum(checksum(o.get("checksum")));
     Object f = o.get("favor");
     if ("size".equals(f)) b.favor(Favor.SIZE);
     else if ("speed".equals(f)) b.favor(Favor.SPEED);
+    else if (f != null) throw new IllegalArgumentException("favor " + f);
+    return b.build();
+  }
+
+  /** The vectors' checksum: false or missing, true (full) or "short". Anything else is a broken test. */
+  static Checksum checksum(Object c) {
+    if (c == null || Boolean.FALSE.equals(c)) return Checksum.NONE;
+    if (Boolean.TRUE.equals(c)) return Checksum.FULL;
+    if ("short".equals(c)) return Checksum.SHORT;
+    throw new IllegalArgumentException("checksum " + c);
+  }
+
+  /** The decoder options of a decode or invalid case: a required check (true or "short") and the two limits. */
+  static DecodeOptions decodeOptions(Map<String, Object> o) {
+    DecodeOptions.Builder b = DecodeOptions.builder();
+    if (o == null) return b.build();
+    for (String k : o.keySet()) {
+      if (!k.equals("checksum") && !k.equals("maxLength") && !k.equals("maxPositions")) throw new IllegalArgumentException("option " + k);
+    }
+    b.requireChecksum(checksum(o.get("checksum")) != Checksum.NONE);
+    if (o.get("maxLength") != null) b.maxLength(((Double) o.get("maxLength")).longValue());
+    if (o.get("maxPositions") != null) b.maxPositions(((Double) o.get("maxPositions")).longValue());
     return b.build();
   }
 
