@@ -102,10 +102,12 @@ var (
 	clearMin = 0.02
 	seventh  = 1.0 / 7
 	roundH   = 0.49999999999999994
-	// i32h: a coordinate whose |x * 10^p| is below it rounds into 32 bits,
-	// which the fast encoders need.
-	i32h = 2147483647.5
 )
+
+// i32h: a coordinate whose |x * 10^p| is below it rounds into 32 bits,
+// which the fast encoders need. A constant keeps quantize small enough to
+// inline into the loops that collect positions.
+const i32h = 2147483647.5
 
 const (
 	sampleMin = 64
@@ -211,7 +213,7 @@ func paramCost(k, pk int) int {
 func quantize(x, y, f float64) (int32, int32, bool) {
 	x = float64(x * f)
 	y = float64(y * f)
-	if !(math.Abs(x) < i32h && math.Abs(y) < i32h) {
+	if !(x < i32h && x > -i32h && y < i32h && y > -i32h) {
 		return 0, 0, false
 	}
 	return roundJS(x), roundJS(y), true
