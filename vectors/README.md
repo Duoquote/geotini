@@ -11,7 +11,7 @@ These files are the contract for every geotini implementation, in any language. 
 
 Each file says so itself, in a `normative` field next to its `cases`. An implementation passes when it gets every case of the three normative files right.
 
-They cover every geometry type and every empty, precisions 0 to 15, Z and M at every extra precision (through `encodeLine` too) and across several paths, both kinds of check, wide strings (precision 8 and up, integers past 32 bits, first positions off the globe, projected metres), all six predictor modes at block boundaries in ordinary and wide strings, coding choices no encoder here makes, ortho along the cos² table and beyond 90 degrees, steps and products that wrap at 32 bits, the edges of 32 bits and of 2^50, collections nested 32 deep, the decompression bombs from SPEC.md section 15, and every refusal of SPEC.md section 14 with the order the checks come in.
+They cover every geometry type and every empty, precisions 0 to 15, Z and M each at every precision from 0 to 15 (through `encodeLine` too) and across several paths, both kinds of check, wide strings (precision 8 and up, integers past 32 bits, first positions off the globe, projected metres), all six predictor modes at block boundaries in ordinary and wide strings, coding choices no encoder here makes, ortho along the cos² table and beyond 90 degrees, steps and products that wrap at 32 bits, the edges of 32 bits and of 2^50, collections nested 32 deep, the decompression bombs from SPEC.md section 15, every refusal of SPEC.md section 14 with the order the checks come in, and what a caller can ask of a decoder: a required check and the two limits. The generator stops if a value of one of the three precision fields has no case. For a while Z was never at precision 15 and M only at 0, 1 and 3, and nothing said so.
 
 ## What's normative
 
@@ -64,7 +64,21 @@ Each file is one JSON object with a `cases` array, one case per line.
 - `kind` says which entry point to call, as above.
 - `code` is one of the stable codes in SPEC.md section 14. When a string breaks more than one rule, the code is the first rule a decoder reading one bit at a time breaks, and reading past the end counts as `TRUNCATED`. Every string here was checked against both JavaScript decoders. The code depends only on the string, never on what the decoder decoded before.
 - `why` describes the hand-built cases. The rest are cut, mutated or random strings.
-- No case here needs a decoder option. `LIMIT_EXCEEDED` and the check a caller can require (SPEC.md sections 14 and 12) are for an implementation's own tests.
+
+**Decoder options.** A case in `decode.json` or `invalid.json` can have `options`: what the caller asks of the decoder. The case then says what the decoder returns, or refuses with, when it's called that way.
+
+```json
+{"kind":"geometry","string":"A","code":"CHECKSUM","why":"check required: a short header has none","options":{"checksum":true}}
+{"kind":"geometry","string":"IQ","precision":5,"geometry":{"type":"LineString","coordinates":[]},"integers":{"type":"LineString","coordinates":[]},"canonical":true,"why":"a LineString that holds 2, at maxPositions 2","options":{"maxPositions":2}}
+{"kind":"geometry","string":"IQ","code":"LIMIT_EXCEEDED","why":"a LineString that holds 2, at maxPositions 1","options":{"maxPositions":1}}
+```
+
+- `checksum: true` requires a check, short or full (SPEC.md section 12).
+- `maxLength` and `maxPositions` are the two limits of SPEC.md section 14, which also says exactly where a decoder counts.
+
+130 cases have options. A case without them is decoded the way a caller who says nothing gets it: no check required, and the default limits of 2^24 characters and 2^20 positions. Four cases are there for the default `maxPositions`. They're strings of 43,709 characters with one path whose count brings what the string holds to 2^20, which is allowed, and to 2^20 + 1, which is `LIMIT_EXCEEDED`. Every other case without options is far below both defaults: the longest has 3,776 characters, and the largest counts 772. The default `maxLength` has no case, because the string would have 16.8 million characters.
+
+An implementation that lacks one of the options skips the cases that set it, and one without limits also skips every case whose code is `LIMIT_EXCEEDED`. The JavaScript package and `reimpl/` have all three options.
 
 ## Generating and checking
 
@@ -75,17 +89,32 @@ node vectors/generate.mjs           # rewrite the four files
 node vectors/generate.mjs --check   # fail if any file would change (CI runs this)
 ```
 
-The canonical strings, the decoded values and the error codes come from the reference codec (`src/js/src/reference.js`), and the generator stops if the fast codec disagrees with it on any case, or if a valid string isn't exactly what its geometry and coding choices give when written again. A change to a normative file is a change to the format, so it needs a very good reason and a note in SPEC.md.
+The canonical strings, the decoded values and the error codes come from the reference codec (`src/js/src/reference.js`), and the generator stops if the fast codec disagrees with it on any case, or if a valid string isn't exactly what its geometry and coding choices give when written again. Cases get added at the end of a file when a gap is found. That's no change to the format, because both decoders gave that answer already. Changing or removing a case is one, so it needs a very good reason and a note in SPEC.md.
+
+The generator runs the same inputs over every precision, and at the high ones some coordinates don't fit (their integer passes 2^50). It skips those by its own rule and prints how many, 81 today. Anything else an encoder refuses stops it.
 
 `py reimpl/check.py` runs the clean-room Python decoder against `decode.json` and `invalid.json`.
 
 ## How well they pin the format down
 
-A test of the tests: change one rule of the reference codec at a time, the way a careful reader could misread SPEC.md, and see whether any vector notices.
+A test of the tests: change one rule of a codec at a time, the way a careful reader could misread SPEC.md, and see whether any vector notices. A change that passes every vector is one that no string can show, or it's a gap in these files.
 
-- Decoder: 175 such changes. 167 fail at least one vector. The other 8 change nothing a string can show: for example, wrapping `|x|` where the value is always below 2^18.
-- Canonical encoder: 74 such changes, and all 74 fail at least one vector.
+Three lists of such changes have been run, written by different readers, and each found gaps the one before it had missed:
 
-Before this set, 43 of 83 decoder changes passed every vector.
+| List | Changes | Passed every vector at 8,947 cases | Pass now |
+|---|--:|--:|--:|
+| Ours, on the reference decoder | 175 | 8 | 7 |
+| Ours, on the canonical encoder | 74 | 0 | 0 |
+| First audit, on the reference codec | 451 | 39 | 12 |
+| First audit, a wrap removed from the big-integer decoder in `reimpl/` | 47 | 32 | 25 |
+| Second audit, on the reference codec | 236 | 42 | 9 |
 
-The other test was a second implementation. A decoder and a canonical encoder were written in Python from SPEC.md alone, without the code and without looking at these files, and then run: every decode, invalid and encode case passed on the first run. Dropping rules from that decoder one at a time, and from `reimpl/decode.py`, found eight more that no case noticed, like the range of Z and M and what makes a string need `wide` after its first position. Those have cases now, at the end of each file.
+We had written that our 8 changed nothing a string can show. One of them did: the product in the table branch of `divSlope`, left unwrapped. The audits found that one, and with it Z at precision 15 and M at every precision but 0, 1 and 3, which no case had, three entries of the cos² table that could be off by one, and the second Rice parameter, which a geometry in a paired mode must leave alone. Their cases are at the end of each file.
+
+What passes now changes nothing a string can show, as far as three readers can tell. Most of it is a wrap around a value that's wrapped again right after, or that never leaves 32 bits. The rest is a guard of SPEC.md section 7 that never fires, or two checks swapped where no string can fail both. Two of the second audit's nine left the code as it was.
+
+The big-integer list exists because JavaScript hides a missing wrap: its bit operators wrap their operands anyway. In a language with larger integers nothing wraps unless the decoder does it. So the wraps of the Python decoder are removed one at a time, and 22 of the 47 fail a vector now. The other 25 are wraps of the first kind above.
+
+One rule has no case and can't have one here: the default `maxLength`, because a string that long has 16.8 million characters. `src/js/test/limits.test.js` checks it for the JavaScript package. The lists themselves aren't in this repository.
+
+The other test was a second implementation. A decoder and a canonical encoder were written in Python from SPEC.md alone, without the code and without looking at these files, and then run: every decode, invalid and encode case passed on the first run. Dropping rules from that decoder one at a time, and from `reimpl/decode.py`, found eight more that no case noticed, like the range of Z and M and what makes a string need `wide` after its first position. Those have cases now, at the end of each file. The audits wrote two more decoders and canonical encoders the same way, in Go. All three still pass every case here, apart from the ones that need limits, which they don't have.

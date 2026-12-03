@@ -13,11 +13,14 @@
 // encode-informative.json holds what the fast codec's default and
 // favor: 'speed' encoders write. It isn't normative: for those settings any
 // valid string that decodes to the same values is as good (README.md here).
+//
+// Cases are added at the end of a file. A case that's there keeps its string
+// and its answer: that's what version 1 means.
 import { readFileSync, writeFileSync } from 'node:fs';
 import * as Fast from '../src/js/src/geotini.js';
 import * as Ref from '../src/js/src/reference.js';
 import { corpus, lines } from '../src/js/test/corpus.js';
-import { rng, diff, bitsToB64 } from '../src/js/test/lib.js';
+import { rng, diff, bitsToB64, counts } from '../src/js/test/lib.js';
 
 const check = process.argv.includes('--check');
 const POW = (p) => 10 ** p;
@@ -97,7 +100,27 @@ const opts = (o) => {
   return out;
 };
 // What an encoder refuses is a TypeError or a RangeError; anything else is a bug here.
+// For the calls that force a mode or a form, where a refusal says the mode
+// can't write the geometry. The cases an encoder writes on its own go
+// through fits() below.
 const tryEnc = (fn, x, o) => { try { return fn(x, o); } catch (e) { if (e instanceof TypeError || e instanceof RangeError) return null; throw e; } };
+// Whether every coordinate of an input fits its precision: the rounded
+// integer within 2^50 either way (SPEC.md section 16.2). The loops below run
+// the same inputs over every precision, and at the high ones most of them
+// don't fit. Those are skipped here, by this rule and counted, and anything
+// else an encoder refuses stops the run. They used to be dropped by catching
+// the encoder's error, whatever it was, and that hid that no case had Z at
+// precision 15.
+const LIMIT = 2 ** 50;
+const fitsAt = (x, p) => { const v = x * 10 ** p, r = v < 0 ? -Math.round(-v) : Math.round(v); return r >= -LIMIT && r <= LIMIT; };
+function fits(input, o) {
+  const p = o.precision ?? 5, ps = [p, p, o.zPrecision ?? p, o.mPrecision ?? p];
+  const walk = (c) => (typeof c[0] === 'number' ? c.every((x, i) => fitsAt(x, ps[i])) : c.every(walk));
+  const geo = (g) => (g.type === 'Feature' ? geo(g.geometry) : g.type === 'GeometryCollection' ? g.geometries.every(geo) : walk(g.coordinates));
+  return Array.isArray(input) ? walk(input) : geo(input);
+}
+const skipped = new Set();
+const skip = (kind, input, o) => { skipped.add(kind + JSON.stringify(o) + JSON.stringify(input).slice(0, 300)); };
 const swapped = (pts) => pts.map(([a, b, ...e]) => [b, a, ...e]);
 
 // The integer behind each decoded double: decoding divides the integer by
@@ -136,13 +159,16 @@ const pairBits = (z1, z2, k1, k2) => { const a = rice(z1, k1), b = rice(z2, k2);
 const encodeCases = [], informativeCases = [], decodeCases = [], invalidCases = [];
 const seen = new Set();
 
-function addDecode(str, kind, why) {
-  const key = kind + ' ' + str;
+// options, when given, are the decoder's: a required check and the limits
+// of SPEC.md section 14. The case then says that the string decodes with
+// them.
+function addDecode(str, kind, why, options) {
+  const key = kind + ' ' + (options ? JSON.stringify(options) + ' ' : '') + str;
   if (seen.has(key)) return;
   seen.add(key);
-  const h = Ref.inspect(str);
-  const g = kind === 'line' ? Ref.decodeLine(str) : h.geometry;
-  const d = diff(kind === 'line' ? Fast.decodeLine(str) : Fast.decode(str), g);
+  const h = Ref.inspect(str, options);
+  const g = kind === 'line' ? Ref.decodeLine(str, options) : h.geometry;
+  const d = diff(kind === 'line' ? Fast.decodeLine(str, options) : Fast.decode(str, options), g);
   if (d) throw new Error(`the codecs disagree on ${str}: ${d}`);
   // A valid string is its geometry, its header options and its coding
   // choices, and nothing else: written again from those, it's the same
@@ -159,6 +185,7 @@ function addDecode(str, kind, why) {
   else Object.assign(c, { geometry: g, integers: integersOf(g, p) });
   c.canonical = canonical === str ? true : canonical;
   if (why) c.why = why;
+  if (options) c.options = options;
   decodeCases.push(c);
 }
 
@@ -167,8 +194,8 @@ function addDecode(str, kind, why) {
 function addEncode(kind, input, o, why) {
   const base = { ...o };
   delete base.favor;
-  const string = tryEnc(kind === 'line' ? Ref.encodeLine : Ref.encode, input, base);
-  if (string === null) return null;
+  if (!fits(input, base)) { skip(kind, input, base); return null; }
+  const string = (kind === 'line' ? Ref.encodeLine : Ref.encode)(input, base);
   const fast = (kind === 'line' ? Fast.encodeLine : Fast.encode)(input, { ...base, favor: 'size' });
   if (fast !== string) throw new Error(`the codecs write different canonical strings: ${fast} / ${string}`);
   if (kind === 'geometry' && input.type === 'LineString') {
@@ -186,8 +213,8 @@ function addEncode(kind, input, o, why) {
 function addInformative(kind, input, o, favors = [undefined, 'speed']) {
   const base = { ...o };
   delete base.favor;
-  const canonical = tryEnc(kind === 'line' ? Ref.encodeLine : Ref.encode, input, base);
-  if (canonical === null) return;
+  if (!fits(input, base)) { skip(kind, input, base); return; }
+  const canonical = (kind === 'line' ? Ref.encodeLine : Ref.encode)(input, base);
   for (const favor of favors) {
     const string = (kind === 'line' ? Fast.encodeLine : Fast.encode)(input, { ...base, favor });
     if (Ref.canonical(string) !== canonical) throw new Error(`favor ${favor} wrote ${string}, which isn't the same geometry as ${canonical}`);
@@ -535,33 +562,36 @@ forced({ type: 'Polygon', coordinates: [[[0, 0], [400, 300], [100, 2000000000], 
 
 // ---------------------------------------------------------------- invalid
 
-const codeOf = (fn, s) => { try { fn(s); return null; } catch (e) { return e.code; } };
+const codeOf = (fn, s, o) => { try { fn(s, o); return null; } catch (e) { if (!e.code) throw e; return e.code; } };
 // The fast codec keeps decoder state in module variables. A code must not
 // depend on what the previous call read, so each one is taken three times:
 // as it comes, after a long valid string and after a one-character one.
 const longValid = Fast.encode({ type: 'LineString', coordinates: Array.from({ length: 3000 }, (_, i) => [i * 0.001, i * 0.002]) });
-const stateless = (fn, s) => {
-  const a = codeOf(fn, s);
+const stateless = (fn, s, o) => {
+  const a = codeOf(fn, s, o);
   Fast.decode(longValid);
-  const b = codeOf(fn, s);
+  const b = codeOf(fn, s, o);
   Fast.decode('A');
-  if (codeOf(fn, s) !== a || b !== a) throw new Error(`the fast codec's code for ${JSON.stringify(s)} depends on the previous call`);
+  if (codeOf(fn, s, o) !== a || b !== a) throw new Error(`the fast codec's code for ${JSON.stringify(s)} depends on the previous call`);
   return a;
 };
 let wrongType = 0;
 // expect, when given, is the code the case is there to show for decode().
-function addInvalid(str, why, expect) {
+// options are the decoder's, as in addDecode. only, 'geometry' or 'line',
+// keeps the case to one entry point, and expect is then for that one.
+function addInvalid(str, why, expect, options, only) {
   for (const [kind, f, r] of [['geometry', Fast.decode, Ref.decode], ['line', Fast.decodeLine, Ref.decodeLine]]) {
-    const key = 'x' + kind + ' ' + str;
+    if (only && kind !== only) continue;
+    const key = 'x' + kind + ' ' + (options ? JSON.stringify(options) + ' ' : '') + str;
     if (seen.has(key)) continue;
-    const a = stateless(f, str), b = codeOf(r, str);
+    const a = stateless(f, str, options), b = codeOf(r, str, options);
     if (a !== b) throw new Error(`the codecs refuse ${JSON.stringify(str)} differently: ${a} / ${b}`);
-    if (expect !== undefined && kind === 'geometry' && b !== expect) throw new Error(`${JSON.stringify(str)} (${why}) is ${b}, not ${expect}`);
+    if (expect !== undefined && kind === (only ?? 'geometry') && b !== expect) throw new Error(`${JSON.stringify(str)} (${why}) is ${b}, not ${expect}`);
     if (b === null) continue; // valid after all, as a geometry or a line
     // Every string that isn't a LineString is WRONG_TYPE for decodeLine; keep a sample.
     if (b === 'WRONG_TYPE' && !why && wrongType++ % 20) continue;
     seen.add(key);
-    invalidCases.push({ kind, string: str, code: b, ...(why ? { why } : {}) });
+    invalidCases.push({ kind, string: str, code: b, ...(why ? { why } : {}), ...(options ? { options } : {}) });
   }
 }
 // A string built to be valid: it goes to decode.json, and this fails if it isn't.
@@ -934,6 +964,257 @@ for (const s of [
     forced(sq, { precision: p }, 'a rectangle at precision ' + p + ', every mode');
   }
 }
+
+// ---------------------------------------------------------------- Z and M at every precision of their own
+
+// The two 4-bit precision fields are read apart from the header's, and each
+// had values no case used: M was only ever at 0, 1 and 3, and Z never at 15.
+// These coordinates are small enough to fit at 15 decimals.
+{
+  const small = [[0.1, 0.2, 0.3, 0.4], [0.11, 0.21, 0.35, 0.5], [0.12, 0.2, 0.4, 0.625], [0.13, 0.22, 0.45, 0.75], [0.1, 0.2, 0.3, 1]];
+  const ring = [[0.5, 0.5, 0.25], [0.51, 0.5, 0.5], [0.51, 0.51, 1], [0.5, 0.51, 0.125], [0.5, 0.5, 0.25]];
+  for (let x = 0; x <= 15; x++) {
+    both('geometry', { type: 'LineString', coordinates: small }, { precision: 5, zPrecision: 3, mPrecision: x }, x === 0 ? 'M at every precision, 0 to 15, with Z at 3' : undefined);
+    both('geometry', { type: 'MultiPoint', coordinates: small }, { precision: 6, zPrecision: x, mPrecision: 2, checksum: x % 3 === 1 ? 'short' : x % 3 === 2 }, x === 0 ? 'Z at every precision, 0 to 15, with M at 2' : undefined);
+    both('geometry', { type: 'Polygon', coordinates: [ring] }, { precision: 7, zPrecision: x }, x === 0 ? 'Z alone at every precision, 0 to 15' : undefined);
+    both('line', swapped(small), { precision: x, zPrecision: 15 - x, mPrecision: x }, x === 0 ? 'a line with the three precisions apart' : undefined);
+  }
+  // and left out: both take the header's precision
+  both('geometry', { type: 'LineString', coordinates: small }, { precision: 9 }, 'Z and M left to the precision, 9');
+  both('line', swapped(small), { precision: 4 }, 'a line with Z and M left to the precision, 4');
+}
+
+// ---------------------------------------------------------------- found by the audits of December 2026
+
+// Two independent audits of the release candidate changed one rule at a
+// time, in a decoder or in the canonical encoder, and kept every change that
+// no case noticed. Each case here tells one of those changes from the
+// format. The strings and inputs are theirs, found by search. What they
+// decode to, their codes and their canonical strings are computed here like
+// everything else, and the string of each encoder case is compared with the
+// one the audits' own implementations wrote.
+const AUDIT_ENCODE = [
+  ["geometry", {"type":"Point","coordinates":[171.08863,-89.4557]}, {"precision":5}, "D2q7-7Vd_g", "first position: latitude and longitude are both the first long code (u = T)"],
+  ["geometry", {"type":"Point","coordinates":[171.08862,-89.45571]}, {"precision":5}, "D2q792q7-", "first position: latitude and longitude are both the last short code (u = T - 1)"],
+  ["geometry", {"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[0,0,-1125899906842624]},{"type":"Point","coordinates":[0,0,1125899906842624]}]}, {"precision":5,"zPrecision":0}, "7KQChYy6gas_AZ________8WsAAAAAAAAA", "Z from -2^50 to 2^50 between two positions: a sized number of 53 bits"],
+  ["geometry", {"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[-1125899906842624,0]},{"type":"Point","coordinates":[1125899906842624,0]}]}, {"precision":0}, "7BBQgZ________8egAAAAAAAAIAAAAAAAAA", "a wide jump from -2^50 to 2^50: width 53"],
+  ["geometry", {"type":"Polygon","coordinates":[[[0,0,0],[1,0,2000],[1,1,1000],[0,0,0]]]}, {"precision":5,"zPrecision":0}, "5KQDbYy6gas_AAAEWgAAhqAw1AAC30H54", "predictor bit of Z on a closed ring: the closing step is not counted (it would turn the bit to 1)"],
+  ["geometry", {"type":"LineString","coordinates":[[13.93566,27.75903],[13.94698,27.75371],[13.95844,27.74832],[13.98104,27.73769],[13.98353,27.73651],[14.00122,27.72819],[14.01065,27.72375],[14.0272,27.71597],[14.04017,27.70987],[14.06329,27.69899],[14.08521,27.68868],[14.09605,27.68358],[14.11451,27.6749],[14.12927,27.66796],[14.13662,27.6645],[14.16091,27.65308],[14.16278,27.6522],[14.17148,27.64811],[14.19574,27.63671],[14.21869,27.62591],[14.23107,27.62009],[14.24386,27.61407],[14.25464,27.609],[14.27892,27.59758],[14.28932,27.59269],[14.30883,27.58351],[14.33046,27.57334],[14.33748,27.57004],[14.35669,27.561],[14.37768,27.55113],[14.38876,27.54591],[14.41366,27.5342],[14.42107,27.53071],[14.42443,27.52914],[14.44938,27.5174],[14.47169,27.50691],[14.49038,27.49812],[14.5136,27.4872],[14.53726,27.47607],[14.54097,27.47432],[14.55279,27.46876],[14.55735,27.46662],[14.57205,27.4597],[14.5806,27.45568],[14.59115,27.45072],[14.59285,27.44992],[14.61484,27.43959],[14.63882,27.42831],[14.65255,27.42185],[14.67055,27.41338],[14.67406,27.41173],[-5354.03506,2552.79384]]}, {"precision":5}, "KHkbE_7q4x4AVSE5sKjpwtUcQH5coaodjblFlI3JZrGHrpb0gm2M1f-Im1Cx82GVtUmgdrMpClqS1HkRkmavKeRDjvp3LAEByOkvqYsHLp0htQ1GmCUGkP0WWuYRC6JGtHEOYE7IgAAAIAAAAB____-8PbWI", "mode 2 with a major step that folds from exactly -2^29"],
+  ["geometry", {"type":"Polygon","coordinates":[[[29.304761,68.243683],[29.304635,68.243792],[29.304472,68.243765],[29.304598,68.243656],[29.304761,68.243683]]]}, {"precision":6}, "XcnsZUZxHWclW17MU", "a building at Lapland, 68.24 N: COS2_17[12] decides what the canonical encoder writes and what the string decodes to"],
+  ["geometry", {"type":"Polygon","coordinates":[[[20.959169,73.423272],[20.958831,73.423306],[20.958755,73.423243],[20.959093,73.423209],[20.959169,73.423272]]]}, {"precision":6}, "XcqKdtBhMmglgxEaX", "a building at 73.42 N: COS2_17[13] decides what the canonical encoder writes and what the string decodes to"],
+  ["geometry", {"type":"Polygon","coordinates":[[[27.441456,78.538262],[27.441541,78.538619],[27.441009,78.538624],[27.440924,78.538267],[27.441456,78.538262]]]}, {"precision":6}, "XcrYstU2x8sAp5VUEn", "a building at 78.54 N: COS2_17[14] decides what the canonical encoder writes and what the string decodes to"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":0,"mPrecision":15}, "4qYDyuzUkF1CeeBhlDhJO8cdIch-TAMmUOEk7xxwVUPfcpv_0", "Z at precision 0 and M at precision 15: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":1,"mPrecision":14}, "4qYLiuzUkF1CeeFW0NgOpY46Q5D8CGKAXGGwHUscciQ2TFuv_4", "Z at precision 1 and M at precision 14: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":2,"mPrecision":13}, "4qYTSuzUkF1CeeLiqBWbEI46Q5D8ABjcwgFZBWbEI45NpHWr7_8", "Z at precision 2 and M at precision 13: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":3,"mPrecision":12}, "4qYbCuzUkF1CeeR7TZ3r0Bx0hyH4AFNhfPAKGd69AccldPveX_w", "Z at precision 3 and M at precision 12: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":4,"mPrecision":11}, "4qYiyuzUkF1CeeZNNHSyMM46Q5D8ADSOETDIBIZZGGcciXZZLf-", "Z at precision 4 and M at precision 11: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":5,"mPrecision":10}, "4qYqiuzUkF1CeefgdIIR0a46Q5D8AEDRky-fIBCRHRrjk34R1f8", "Z at precision 5 and M at precision 10: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":6,"mPrecision":9}, "4qYySuzUkF1Ceel4kE5p9rx0hyH4AKNL8V7hywB5p9rxyWWgu_w", "Z at precision 6 and M at precision 9: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":7,"mPrecision":8}, "4qY6CuzUkF1CeetLWiDNTFY6Q5D8AFyHu25KaP6ANGmKxyJ4aL-", "Z at precision 7 and M at precision 8: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":8,"mPrecision":7}, "4qZByuzUkF1CeezeMKeWh6I6Q5D8AGjJqkpLoGfeALkeiOTk4b8", "Z at precision 8 and M at precision 7: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":9,"mPrecision":6}, "4qZJiuzUkF1Cee51vNFSWyB0hyH4APM4KbnHoiB2EAUbIHJbjXw", "Z at precision 9 and M at precision 6: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":10,"mPrecision":5}, "4qZRSuzUkF1CefBJlgLSH1s6Q5D8AISBjQoMkiqiTqgCBtnIpPe", "Z at precision 10 and M at precision 5: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":11,"mPrecision":4}, "4qZZCuzUkF1CefHb-4OGoyK6Q5D8AJDB8EyPktapXEtgBpK5Opc", "Z at precision 11 and M at precision 4: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":12,"mPrecision":3}, "4qZgyuzUkF1CefNy-mRoUEb0hyH4AUMk2L9m3eMU7NeVACm8l2w", "Z at precision 12 and M at precision 3: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":13,"mPrecision":2}, "4qZoiuzUkF1CefVH3H7BMsLaQ5D8AK33B3egSEje0UBr1wAY5FU", "Z at precision 13 and M at precision 2: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":14,"mPrecision":1}, "4qZwSuzUkF1CefbZ055xf5gqQ5D8ALi6ZKrELQixaFkIbNIQwo", "Z at precision 14 and M at precision 1: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,0.123456789012345,0.111111111111111],[13.40512,52.52012,0.987654321098765,0.999999999999999],[13.40531,52.52007,0.5,0.25]]}, {"precision":5,"zPrecision":15,"mPrecision":0}, "4qZ4CuzUkF1CefhwSIYN33kBIch-AGTEfuq6nCUd3Cb0qIBmU", "Z at precision 15 and M at precision 0: every value of the two 4-bit precision fields"],
+  ["geometry", {"type":"LineString","coordinates":[[13.40495,52.52001,34.5,1764700000],[13.40512,52.52012,35.25,1764700060]]}, {"precision":5}, "4qYpQqzUkF1CeevpSSDGgf5-p3ABIcgBApPgALHcbAA", "Z and M at the default precisions (both 5): Unix seconds as M"],
+  ["geometry", {"type":"GeometryCollection","geometries":[{"type":"LineString","coordinates":[[1.82368,45.25458],[1.82313,45.25504],[1.82224,45.25582],[1.82177,45.2562]]},{"type":"MultiPoint","coordinates":[[1.8285,45.25836],[1.82047,45.25772],[1.82137,45.25802]]},{"type":"LineString","coordinates":[[1.82369,45.27325],[1.82311,45.2725],[1.8227,45.27193],[1.82209,45.27113]]}]}, {"precision":5}, "pZmVB4ZNhn4AkjxohKTWy6jYVCKAfxXnzQzK75h0MquaIJLc", "a road, three points and a road in one collection (modes 2, 0, 2): k2 is carried across the paired geometry"],
+  ["geometry", {"type":"LineString","coordinates":[[1,2,3,4],[4,5,6,7],[1,2,3,9]]}, {"precision":5,"zPrecision":0,"mPrecision":0}, "4qYAMtmO-BrkxAHhIAKPJPgST4BSe_yIyL", "a line with Z and M that comes back to its first longitude, latitude and Z with another M: written open"],
+  ["geometry", {"type":"GeometryCollection","geometries":[{"type":"LineString","coordinates":[[50410,0],[101182,1],[151828,1],[202124,1],[252838,1],[303466,2],[353608,2],[404472,3],[454938,5],[505830,7],[556532,9],[606700,9],[656846,10],[707330,10],[757480,11],[807816,11],[858506,-2868],[909038,-2521],[959508,-3988],[1010180,-853]]},{"type":"LineString","coordinates":[[1010180,-853],[1018053,2599],[1026880,853],[1033061,-2299],[1029380,-5097],[1030285,-3605],[1035152,-2527]]}]}, {"precision":0}, "7BBR84AjidQATgAgJURN9tduiSq3yydIhjaGqQ3sxXIrakSm-6IAAWIz2gDFO5Et74nTKH_HPADKNfGwUdo-_ExPrAPMGUHuowumGybY", "a collection where the k2 carried from its first member decides the mode of the second"],
+  ["geometry", {"type":"LineString","coordinates":[[0,0,0],[1,0,1],[1,1,3],[0,0,0]]}, {"precision":5,"zPrecision":0}, "4qQHbYy6gas_AAAEWgAAhqAw1Akg", "a closed ring with Z: the closing step is not counted for the predictor bit of Z, which it would turn to 1"],
+  ["geometry", {"type":"LineString","coordinates":[[0,0,0,1125899906842624],[1,0,0,-1125899906842624],[2,0,0,1125899906842624],[3,0,0,1125899906842524],[4,0,0,1125899906842424],[5,0,0,1125899906842324],[6,0,0,1125899906842224],[7,0,0,1125899906842124],[8,0,0,1125899906842024],[9,0,0,1125899906841924],[10,0,0,1125899906841824],[11,0,0,1125899906841724],[12,0,0,1125899906841624],[13,0,0,1125899906841524],[14,0,0,1125899906841424],[15,0,0,1125899906841324],[16,0,0,1125899906841224],[17,0,0,1125899906841124],[18,0,0,1125899906841024],[19,0,0,1125899906840924],[20,0,0,1125899906840824],[21,0,0,1125899906840724],[22,0,0,1125899906840624],[23,0,0,1125899906840524],[24,0,0,1125899906840424],[25,0,0,1125899906840324],[26,0,0,1125899906840224],[27,0,0,1125899906840124],[28,0,0,1125899906840024],[29,0,0,1125899906839924],[30,0,0,1125899906839824],[31,0,0,1125899906839724],[32,0,0,1125899906839624]]}, {"precision":0,"zPrecision":0,"mPrecision":0}, "4gYACKRQUBpAAAAAAAADAAFQAgAAAAAAAH_______-gAAAAAAAgH______7j8fj8fj8fj8fj8fj8fj8cXx-Px-Px-Px-Px-Px-Px-Px-O", "a second difference of M that reaches 2^53: the predictor bit of M stays 0"],
+  ["geometry", {"type":"LineString","coordinates":[[0,0,-1125899906842624],[1,0,1125899906842624],[2,0,-1125899906842624],[3,0,-1125899906832624],[4,0,-1125899906822624],[5,0,-1125899906812624],[6,0,-1125899906802624],[7,0,-1125899906792624],[8,0,-1125899906782624],[9,0,-1125899906772624],[10,0,-1125899906762624],[11,0,-1125899906752624],[12,0,-1125899906742624],[13,0,-1125899906732624],[14,0,-1125899906722624],[15,0,-1125899906712624],[16,0,-1125899906702624],[17,0,-1125899906692624],[18,0,-1125899906682624],[19,0,-1125899906672624],[20,0,-1125899906662624],[21,0,-1125899906652624],[22,0,-1125899906642624],[23,0,-1125899906632624],[24,0,-1125899906622624],[25,0,-1125899906612624],[26,0,-1125899906602624],[27,0,-1125899906592624],[28,0,-1125899906582624],[29,0,-1125899906572624],[30,0,-1125899906562624],[31,0,-1125899906552624],[32,0,-1125899906542624],[33,0,-1125899906532624],[34,0,-1125899906522624],[35,0,-1125899906512624],[36,0,-1125899906502624],[37,0,-1125899906492624],[38,0,-1125899906482624],[39,0,-1125899906472624],[40,0,-1125899906462624],[41,0,-1125899906452624],[42,0,-1125899906442624]]}, {"precision":0,"zPrecision":0}, "4gQFGYoKz________7AAFgAAAAAAAAP_______-AAAAAAAAAP_______-gAAAAAAAAEAAAAABOHv_4oo", "a second difference of Z from 2^52 up to 2^53 - 1 fits: the predictor bit of Z is 1"],
+  ["geometry", {"type":"LineString","coordinates":[[1125899906842624,0],[-1125899906842624,1],[1125899906842624,2],[1125899906832624,3],[1125899906822624,4],[1125899906812624,5],[1125899906802624,6],[1125899906792624,7],[1125899906782624,8],[1125899906772624,9],[1125899906762624,10],[1125899906752624,11],[1125899906742624,12],[1125899906732624,13],[1125899906722624,14],[1125899906712624,15],[1125899906702624,16],[1125899906692624,17],[1125899906682624,18],[1125899906672624,19],[1125899906662624,20],[1125899906652624,21],[1125899906642624,22],[1125899906632624,23],[1125899906622624,24],[1125899906612624,25],[1125899906602624,26],[1125899906592624,27],[1125899906582624,28],[1125899906572624,29],[1125899906562624,30],[1125899906552624,31],[1125899906542624,32],[1125899906532624,33],[1125899906522624,34],[1125899906512624,35],[1125899906502624,36],[1125899906492624,37],[1125899906482624,38],[1125899906472624,39],[1125899906462624,40],[1125899906452624,41],[1125899906442624,42]]}, {"precision":0}, "4hADMDSAAAAAAAAAAyAAAAAAAgBf_______2AAAAAAAgBAAf_____6EALh-EALh-EALh-EALh-EALh-EALh-EALh-EALh-EALh-EALh-EALh-EALh-EALh-EALh_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_CAFw_hAC4fhAC4fhAC4fhAC4fhAC4fhAC4fhAC4fhAC4fhAC4fhAC4f", "a wide string where a second difference of the longitude reaches 2^53: modes 1 and 4 cannot write it"],
+  ["geometry", {"type":"LineString","coordinates":[[-22,0],[-22,11],[-12,11],[-12,16],[-24,16],[-24,-5],[-34,-5],[-34,-4],[-16,-4],[-22,0]]}, {"precision":0}, "4gBURX0gQDSZVPgmXqGA", "modes 2 and 3 cost the same: the lower one, mode 2, is written"],
+  ["geometry", {"type":"LineString","coordinates":[[59,22],[108,46],[151,68],[208,96],[251,122]]}, {"precision":0}, "4gBzUCKBAgIQq2larg", "modes 4 and 5 cost the same: the lower one, mode 4, is written"],
+  ["geometry", {"type":"LineString","coordinates":[[0,100],[3,100],[3,100]]}, {"precision":0}, "4hALIyAGgg", "a wide sparse block: the cost of a point with z1 = 0 is that of z2 - 1"],
+  ["geometry", {"type":"LineString","coordinates":[[100,40],[100.0003687,40.0001846],[100.0021835,40.0010919],[100.0024449,40.0012225],[100.0024875,40.0012437],[100.0030029,40.0015013],[100.0037634,40.0018817],[100.0041806,40.0020904],[100.0042067,40.0021033],[100.0070341,40.0035172],[100.0072951,40.0036475],[100.008075,40.0040375],[100.0081689,40.0040845],[100.0096254,40.0048127],[100.0106826,40.0053414],[100.0113795,40.0056897],[100.0117018,40.005851],[100.012292,40.0061461],[100.0129508,40.0064755],[100.0131391,40.0065697],[100.0144678,40.0072343],[100.0146861,40.0073436],[100.0147961,40.0073985],[100.0168119,40.0084063],[100.0191687,40.0095849],[100.0197665,40.0098839],[100.0198467,40.0099241],[100.0222625,40.0111319],[100.0255229,40.0127621],[100.0261307,40.0130658],[100.0262113,40.0131062],[46.33912,13.1695605],[46.3396714,13.1698361],[46.3419588,13.1709797],[46.342269,13.1711349],[46.342706,13.1713534],[46.3430367,13.1715188],[46.3441653,13.1720833],[46.3444976,13.1722495],[46.3459255,13.1729636],[46.3472716,13.1736366],[46.3474249,13.1737131],[46.3479208,13.1739611],[46.348847,13.174424],[46.3489573,13.1744791],[46.3499839,13.1749922],[46.3534709,13.1767356],[46.3537562,13.1768785],[46.355089,13.177545],[46.3559191,13.1779602],[46.3562605,13.178131],[46.3569042,13.1784527],[46.3595375,13.1797695],[46.3617365,13.1808692],[46.3648082,13.1824049],[46.3648473,13.1824243],[46.3649906,13.182496],[46.3671147,13.183558],[46.3686075,13.1843046],[46.371406,13.1857039]]}, {"precision":7}, "tBEMhFiAav0G_wIbzZmcCEQT7q3HmUC4FBR85lQWJVgQA8czb3TZEtE0MQMQVPzKfjneYw_Sy_Wn0NAu1E031k6Uhz-whSbHqwscpCAr2eBxjT2ReOZgAAAgAAAAP_7__9AH__oIWJ_jMOu3ZucE7sMcmJ3ao_32vBjzbHGxHNKz5OxRbqAQ7qysvJDuAdlDneel5eI6x0KIrA0kPhvuEzKE-08oqQHzuA", "mode 2: a major step that folds from -2^29 - 1, one below the boundary"],
+  ["geometry", {"type":"LineString","coordinates":[[100,40],[100.0003687,40.0001846],[100.0021835,40.0010919],[100.0024449,40.0012225],[100.0024875,40.0012437],[100.0030029,40.0015013],[100.0037634,40.0018817],[100.0041806,40.0020904],[100.0042067,40.0021033],[100.0070341,40.0035172],[100.0072951,40.0036475],[100.008075,40.0040375],[100.0081689,40.0040845],[100.0096254,40.0048127],[100.0106826,40.0053414],[100.0113795,40.0056897],[100.0117018,40.005851],[100.012292,40.0061461],[100.0129508,40.0064755],[100.0131391,40.0065697],[100.0144678,40.0072343],[100.0146861,40.0073436],[100.0147961,40.0073985],[100.0168119,40.0084063],[100.0191687,40.0095849],[100.0197665,40.0098839],[100.0198467,40.0099241],[100.0222625,40.0111319],[100.0255229,40.0127621],[100.0261307,40.0130658],[100.0262113,40.0131062],[46.3391201,13.1695605],[46.3396715,13.1698361],[46.3419589,13.1709797],[46.3422691,13.1711349],[46.3427061,13.1713534],[46.3430368,13.1715188],[46.3441654,13.1720833],[46.3444977,13.1722495],[46.3459256,13.1729636],[46.3472717,13.1736366],[46.347425,13.1737131],[46.3479209,13.1739611],[46.3488471,13.174424],[46.3489574,13.1744791],[46.349984,13.1749922],[46.353471,13.1767356],[46.3537563,13.1768785],[46.3550891,13.177545],[46.3559192,13.1779602],[46.3562606,13.178131],[46.3569043,13.1784527],[46.3595376,13.1797695],[46.3617366,13.1808692],[46.3648083,13.1824049],[46.3648474,13.1824243],[46.3649907,13.182496],[46.3671148,13.183558],[46.3686076,13.1843046],[46.3714061,13.1857039]]}, {"precision":7}, "tBEMhFiAav0G_wIbzZmcCEQT7q3HmUC4FBR85lQWJVgQA8czb3TZEtE0MQMQVPzKfjneYw_Sy_Wn0NAu1E031k6Uhz-whSbHqwscpCAr2eBxjT2ReOZgAAAgAAAAf_7__7_f__A2J_jMOu3ZucE7sMcmJ3ao_32vBjzbHGxHNKz5OxRbqAQ7qysvJDuAdlDneel5eI6x0KIrA0kPhvuEzKE-08oqQHzuA", "mode 2: a major step that folds from exactly -2^29"],
+];
+const AUDIT_VALID = [
+  ["geometry", "pQA", "a collection of two empty Points: every member takes exactly 4 bits, so the count passes the bounds rule with nothing to spare"],
+  ["geometry", "LLYy6gas_AQCcABQ_wAAAABNAOIf___6", "ortho: dM * s + 2048 passes 2^31 and wraps before the shift"],
+  ["geometry", "LLyi3QcnDgAC8Rkf-IAD2-VA", "ortho at latitude 67.5: COS2_17[12] alone sets the scale"],
+  ["geometry", "LL0sMUcnDgAC8Rkf-IAe3jA", "ortho at latitude 73.125: COS2_17[13] alone sets the scale"],
+  ["geometry", "LL21hYcnDgACwBURkf-L2_8w", "ortho at latitude 78.75: COS2_17[14] alone sets the scale"],
+  ["geometry", "4gB5YUFAEACeAAAPoaNFg-uQJfMQHuvBIMpgstyRzdAbgiS3ZAVbJm5AAWLObRgODJIoYAqVREu_9m0Itv_Y-ExTK3nE04AAA", "slope-lin: the slope grows past 2^21 and a * INV[|b|] wraps in divSlope"],
+  ["geometry", "7ABQigpbv4AAAA33NZPXgQDAa3QAABkASU2CeEHNuJD-KYO", "ortho closing corner with the longitude 4e9 units from the first point: remB wraps"],
+  ["geometry", "pZ9le88Dk4cAAQAFnIWKKCiUTIrDCLl_SAAdwPsunDU4YAEZyFiigolEw", "k2 is carried across a paired geometry: modes 5, 0, 5 in one collection"],
+  ["geometry", "4gBnCgoAWAJF4mKkAAQAAY6A85Ac3vsw6ESATlLuA", "ortho: in the prediction on the other axis (oerr), oM * os + 2048 passes 2^31 and wraps before the shift; the wall the step is given to depends on it"],
+  ["geometry", "4gBnCgoAQAKJvncAAAAQAAAGATj__9H__6HqWBbND7Ks8", "ortho: om minus the prediction on the other axis passes 2^31 and wraps; |err| lies between the wrapped and the exact value"],
+  ["geometry", "5BBvl_QK-gAWAKAAAA6NgY0j20ivg8tjAQ95XsQ7ORYAAADG4Y1tFM", "ortho closing corner in a wide string: the predicted step plus the residual passes 2^31 and wraps before it is added to a position that is not wrapped"],
+  ["geometry", "4hAKIyAHAAAAAB_____A", "a wide sparse block with z1 = 0 and z2 = 2^32: more than 32 bits, and valid in a wide string"],
+  ["geometry", "4gB5QUFADwCeEAAgAAX4Bf__tAX_f___KBQAf__4goAT__4FABv__BQAL__AsAD__gVAA__gM_9gH_8BgDHgw", "divSlope with |b| below 512 (a major step of 4) where a * INV[|b|] wraps at 32 bits"],
+  ["geometry", "4gB5QUFADwCeEAAgAAX4Bf__tAX_f___KBQAf__4goAT__4FABv__BQAL__AsAD__gVAA__gM4Bv_f8GbgAZA", "divSlope with |b| = 512 and |a| of 65536 or more: the division, not the table"],
+  ["geometry", "4gBmCgoASASX_f0AAhgAAAH_bIAGQ", "ortho: dM * s + 2048 wraps at 32 bits before the shift"],
+  ["geometry", "4gBmCgoAUAT_-_0ABCf4AAD_P0AF3A", "ortho: on the other axis, oM * os + 2048 wraps at 32 bits before the shift, and the wall the step is given to changes"],
+  ["geometry", "5ABuigoAYAJNxAAAAIgABL43DwZAAxG4fo", "ortho: a wall of exactly 2^18 units east is too long to set the frame"],
+  ["geometry", "5BBvAAACADAkgWAAAAB1AfTDO5rI4AIm1lAds60AAtoBAdpv2ZL8Jcg", "ortho: a slanted closing corner where the longitude left to close passes 32 bits and wB is not 0"],
+  ["geometry", "6KYELS2MuoGrPwAAAIAONzAEWGoHDUC58gACksNQIAONzv3oIAAA", "a MultiLineString with Z and M: the parameter of M is carried from one line to the next"],
+];
+const AUDIT_INVALID = [
+  ["geometry", "YlI", "TRUNCATED", "a ring count of 1 with 3 bits left: the bounds rule comes before NON_CANONICAL"],
+  ["geometry", "4RBBAA", "NON_CANONICAL", "a sized number of length 1 whose bit is 0: a second spelling of zero"],
+  ["geometry", "4hAr0gAAAAAAAAAA0_________AAAAAAAAIwAAAAAAAAAAAAAAAAA", "OUT_OF_RANGE", "class 2 with k = 52 in a wide d2 line: the value is 2^53, although the position it leads to is in range"],
+  ["geometry", "0vQH", "UNSUPPORTED_VERSION", "a collection member of type 7 in the last 3 bits of the string"],
+  ["geometry", "JSzHfA1yY", "TRUNCATED", "mode 1 on a one-point LineString, cut inside the position: the mode is judged at the end of the geometry"],
+  ["geometry", "A", "CHECKSUM", "check required: a short header has none", {"checksum":true}],
+  ["geometry", "4AA", "CHECKSUM", "check required: an extended header with check = 00", {"checksum":true}],
+  ["geometry", "1", "UNSUPPORTED_VERSION", "check required: a reserved short header is refused before the missing check", {"checksum":true}],
+  ["geometry", "4AG", "UNSUPPORTED_VERSION", "check required: check = 11 is refused before the missing check", {"checksum":true}],
+  ["geometry", "4A", "TRUNCATED", "check required: an extended header of 2 characters is TRUNCATED first", {"checksum":true}],
+  ["line", "A", "CHECKSUM", "check required, line asked for: CHECKSUM comes before WRONG_TYPE", {"checksum":true}],
+  ["geometry", "4MQLAZGCClk6aKrI", "CHECKSUM", "check required: a valid string with options and no check", {"checksum":true}],
+  ["geometry", "7gA", "CHECKSUM", "check required: an extended header with check = 00 and type 7: the missing check is judged before the type", {"checksum":true}],
+  ["geometry", "7gA", "UNSUPPORTED_VERSION", "the same string without the requirement: type 7"],
+  ["geometry", "QVA", "TRUNCATED", "a Polygon with a ring count of 2 and 7 bits left: 2 * 4 is more than 7, so the bounds rule refuses it"],
+  ["geometry", "0rg", "UNSUPPORTED_VERSION", "a collection with 2 members and 8 bits left: the count passes the bounds rule, and the member of type 7 is read"],
+  ["geometry", "kVg", "TRUNCATED", "a MultiLineString with 2 lines and 7 bits left: the bounds rule refuses it"],
+  ["geometry", "6AAXgA", "EMPTY_CLOSED_PATH", "a MultiLineString with 2 lines and 8 bits left: the count passes the bounds rule, and the closed line of no points is read"],
+  ["geometry", "4xAmgAADUAAQAAAAAAAAP_______-E", "OUT_OF_RANGE", "a wide d2 line: an all-zero block (k = -2) keeps the step and takes the position past 2^50"],
+  ["geometry", "4xArAAANYAAAAAAAAD________g", "OUT_OF_RANGE", "a wide d2 line: a point of a sparse block whose mask bit is 0 keeps the step and takes the position past 2^50"],
+  ["geometry", "5RBuaQAAAAAAAAAAAgGIBkY", "OUT_OF_RANGE", "a wide ortho ring: the closing corner takes the position past 2^50"],
+  ["geometry", "4xQAVpAAAAAAAAAAAAAY", "OUT_OF_RANGE", "a wide paired block with Z, cut before the Z values: the position past 2^50 is refused before they are read"],
+  ["geometry", "4qQAUAAAAAAAAA6QBs", "NON_CANONICAL", "the Z parameter in the long form with code 54 (-2) after 0: the short form reaches -2, so it is NON_CANONICAL before it is out of range"],
+  ["geometry", "KWAAAAAAAAgGg", "NON_CANONICAL", "k2 of a split block in the long form with code 26 (-2) after 0: the short form reaches -2, so it is NON_CANONICAL before it is out of range"],
+  ["geometry", "4hArA0gAAAAAAAB4AAAAAAAAD________IAAAAAAAAB________0", "OUT_OF_RANGE", "a wide d2 line: a sparse value with z1 = 0 and z2 = 2^53 - 1 overflows 53 bits although the position stays in range"],
+];
+for (const [kind, input, o, string, why] of AUDIT_ENCODE) {
+  const got = addEncode(kind, input, o, why);
+  if (got !== string) throw new Error(`the canonical encoder writes ${got} where the audits have ${string} (${why})`);
+  addInformative(kind, input, o);
+}
+for (const [kind, string, why] of AUDIT_VALID) addDecode(string, kind, why);
+// the cases for one entry point first, so that they keep their own note
+for (const [kind, string, code, why, options] of AUDIT_INVALID) if (kind === 'line') addInvalid(string, why, code, options, 'line');
+for (const [kind, string, code, why, options] of AUDIT_INVALID) if (kind !== 'line') addInvalid(string, why, code, options);
+
+// ---------------------------------------------------------------- what a caller can ask of a decoder
+
+// A required check (SPEC.md section 12) and the two limits (section 14) are
+// the caller's, so these cases carry them in `options`. A decoder that has
+// no such option skips the case.
+{
+  const LX = 'LIMIT_EXCEEDED', need = { checksum: true };
+  // A check that's there satisfies the requirement, short or full.
+  addDecode('4MFgMjBBSydNAh6svhg', 'geometry', 'a check is required and the full one is there', need);
+  addDecode('4MDgMjBBSydNArK', 'geometry', 'a check is required and the short one is there', need);
+  const checkedLine = Ref.encode({ type: 'LineString', coordinates: [[13.4, 52.5], [13.41, 52.51], [13.43, 52.5]] }, { precision: 5, checksum: true });
+  addDecode(checkedLine, 'line', 'a line, with a check required and the full one there', need);
+  addInvalid(checkedLine.slice(0, -1) + (checkedLine.endsWith('A') ? 'Q' : 'A'), 'a check is required, and the one that is there fails', CS, need);
+
+  // maxPositions. Every type, with every kind of empty part: at what the
+  // string holds it decodes, and at one under it it's LIMIT_EXCEEDED.
+  const square = [[0, 0], [1, 0], [1, 1], [0, 0]];
+  const shapes = [
+    { type: 'Point', coordinates: [] },
+    { type: 'Point', coordinates: [1, 2] },
+    { type: 'Point', coordinates: [1, 2, 3, 4] },
+    { type: 'LineString', coordinates: [] },
+    { type: 'LineString', coordinates: [[1, 2]] },
+    { type: 'LineString', coordinates: [[1, 2], [3, 4], [5, 7]] },
+    { type: 'LineString', coordinates: [[1, 2], [3, 4], [1, 2]] },
+    { type: 'MultiPoint', coordinates: [] },
+    { type: 'MultiPoint', coordinates: [[1, 2], [1, 2], [3, 4]] },
+    { type: 'Polygon', coordinates: [] },
+    { type: 'Polygon', coordinates: [[]] },
+    { type: 'Polygon', coordinates: [square, [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]], []] },
+    { type: 'MultiLineString', coordinates: [] },
+    { type: 'MultiLineString', coordinates: [[], [[1, 2]], [[1, 2], [3, 4]], []] },
+    { type: 'MultiPolygon', coordinates: [] },
+    { type: 'MultiPolygon', coordinates: [[], [[]], [square], [[[5, 5], [6, 5], [6, 6], [5, 5]], [[5.1, 5.1], [5.2, 5.1], [5.2, 5.2], [5.1, 5.1]]]] },
+    { type: 'GeometryCollection', geometries: [] },
+    { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [] }, { type: 'Point', coordinates: [1, 2] }, { type: 'GeometryCollection', geometries: [{ type: 'GeometryCollection', geometries: [] }, { type: 'LineString', coordinates: [[1, 2], [3, 4]] }] }, { type: 'MultiPolygon', coordinates: [[square]] }] },
+  ];
+  for (const g of shapes) {
+    const s = Ref.encode(g, { precision: 5, zPrecision: 0, mPrecision: 0 }), n = counts(Ref.decode(s)), what = `${g.type} that holds ${n}`;
+    addDecode(s, 'geometry', `a ${what}, at maxPositions ${n}`, { maxPositions: n });
+    if (g.type === 'LineString') addDecode(s, 'line', `a line that holds ${n}, at maxPositions ${n}`, { maxPositions: n });
+    addInvalid(s, `a ${what}, at maxPositions ${n - 1}`, LX, { maxPositions: n - 1 }, g.type === 'LineString' ? undefined : 'geometry');
+  }
+  // Where the count falls among the other rules.
+  const cap = (n) => ({ maxPositions: n });
+  const rest = p5 + '00000000 00011' + '1'.repeat(250); // a first position, then a parameter in the long form that the short one reaches
+  const open = '0010 00 0' + count(1000), closed = '0010 00 1' + count(1000);
+  addInvalid(b64(open), 'a count of 1,000 that the string cannot hold: the bounds rule comes before the limit', TR, cap(10));
+  addInvalid(b64(open), 'the same with nothing allowed: the geometry counts before its path is read', LX, cap(0));
+  addInvalid(b64(open + rest), 'a path of 1,000 points counts when its count is read, before any position: 1,002 with the path and the geometry', LX, cap(1001));
+  addInvalid(b64(open + rest), 'the same at 1,002: judged for what follows the count', NC, cap(1002));
+  addInvalid(b64(closed + rest), 'a closed path of 1,000 coded points counts 1,001 positions: 1,003 in all', LX, cap(1002));
+  addInvalid(b64(closed + rest), 'the same at 1,003', NC, cap(1003));
+  addInvalid(b64('0010 00 1' + count(0)), 'a closed path of no points is refused for itself: a path counts only when its count has been read and judged', 'EMPTY_CLOSED_PATH', cap(1));
+  addInvalid(b64('0010 00 1' + count(0)), 'the same with nothing allowed: the geometry counts first', LX, cap(0));
+  addInvalid(b64('0010 00 0' + '0'.repeat(24) + '1'.repeat(30)), 'a count with 24 leading zeros is COUNT_TOO_LARGE before the path counts', 'COUNT_TOO_LARGE', cap(1));
+  addInvalid(b64('0100 00 0' + count(1) + '1111 1111'), 'a ring count of 1, in a string the limit allows', NC, cap(2), 'geometry');
+  addInvalid(b64('0100 00 0' + count(1) + '1111 1111'), 'the same at 1: a polygon counts before its ring count is read', LX, cap(1), 'geometry');
+  addInvalid(b64('0100 00 0' + count(9)), 'a ring count the string cannot hold is TRUNCATED at any limit', TR, cap(2), 'geometry');
+  addInvalid(b64('10100' + count(1) + '111 000000'), 'a member of type 7 is judged before it counts', UV, cap(1), 'geometry');
+  addInvalid(b64('10100' + count(1) + '111 000000'), 'the same with nothing allowed: the collection counts first', LX, cap(0), 'geometry');
+  addInvalid(b64('10100' + count(1) + '000 0'), 'a collection of one empty Point holds 2', LX, cap(1), 'geometry');
+  addDecode(b64('10100' + count(1) + '000 0'), 'geometry', 'the same at 2', cap(2));
+  const deepest = '10100' + (count(1) + '110').repeat(32) + count(0);
+  addInvalid(b64(deepest), '33 nested collections, at 33', 'TOO_DEEP', cap(33), 'geometry');
+  addInvalid(b64(deepest), 'the same at 32: a collection counts before its depth is judged', LX, cap(32), 'geometry');
+  addInvalid(pt, 'a line is asked for and the string is a Point: WRONG_TYPE comes before any count', 'WRONG_TYPE', cap(0), 'line');
+  addInvalid(pt, 'a check is required and missing: CHECKSUM comes before any count', CS, { maxPositions: 0, checksum: true });
+  addInvalid(b64('1111'), 'a reserved header comes before any count', UV, cap(0));
+  // A count comes before the read behind it. With the limit reached, a string
+  // that ends right there is LIMIT_EXCEEDED, and TRUNCATED only when the
+  // limit allows one more. A decoder that counted after the read passed
+  // every other case here.
+  const cutPath = b64('0010 00 0' + count(3)); // a path of 3 points, and the string ends inside its first position
+  addInvalid(cutPath, 'a path of 3 points whose first position is cut short: the path and its points count before a position is read', LX, cap(4));
+  addInvalid(cutPath, 'the same at 5: now the cut is found', TR, cap(5));
+  const cutPolygon = b64('10100' + (count(1) + '110').repeat(2) + count(1) + '010' + '1110'); // three collections around a Polygon, whose mode is the last bits of the string
+  addInvalid(cutPolygon, 'a polygon that begins where the string ends: it counts before its first bit is read', LX, cap(4), 'geometry');
+  addInvalid(cutPolygon, 'the same at 5', TR, cap(5), 'geometry');
+  addInvalid('C', 'a Point whose position is cut short: the position counts before it is read', LX, cap(1), 'geometry');
+  addInvalid('C', 'the same at 2', TR, cap(2), 'geometry');
+  addInvalid('L', 'a LineString cut inside its mode: the geometry counts before the mode is read', LX, cap(0));
+  addInvalid('L', 'the same at 1', TR, cap(1));
+
+  // maxLength: judged first of all.
+  for (const s of [pt, checkedLine, 'A']) {
+    addDecode(s, 'geometry', `${s.length} characters at maxLength ${s.length}`, { maxLength: s.length });
+    addInvalid(s, `${s.length} characters at maxLength ${s.length - 1}`, LX, { maxLength: s.length - 1 });
+  }
+  addDecode(checkedLine, 'line', 'both limits and a required check, each just met', { checksum: true, maxLength: checkedLine.length, maxPositions: 5 });
+  addInvalid(checkedLine, 'both limits, and the positions one too many', LX, { maxLength: checkedLine.length, maxPositions: 4 });
+  addInvalid('!'.repeat(9), 'the length is judged before the characters are', LX, { maxLength: 8 });
+  addInvalid('!'.repeat(9), 'the same at its length: now the characters are judged', 'BAD_CHARACTER', { maxLength: 9 });
+  addInvalid('', 'the empty string is TRUNCATED at any limit', TR, { maxLength: 0 });
+  addInvalid(pt, 'the length comes before a missing check', LX, { maxLength: pt.length - 1, checksum: true });
+  addInvalid(b64('1111') + 'A', 'the length comes before a reserved header', LX, { maxLength: 1 });
+
+  // The default maxPositions, 2^20, with no option given: one string that
+  // holds one more and one that holds exactly that. Each is a count and then
+  // a string too short for it by far, but long enough for the bounds rule
+  // (a point for every 4 bits left), so it's 43,700 characters and no
+  // geometry has to be written out. The default maxLength, 2^24, has no
+  // case: the string would be 16 million characters.
+  const N = 2 ** 20, filler = '1'.repeat(N / 4);
+  const holds = (units) => b64('0010 00 0' + count(units - 2) + p5 + '00000000 00011' + filler);
+  addInvalid(holds(N + 1), 'the default maxPositions is 2^20: a path whose count brings the string to 2^20 + 1 is refused at the count', LX);
+  addInvalid(holds(N), 'the same with one point fewer holds exactly 2^20, and is judged for what follows the count', NC);
+  addInvalid(holds(N + 1), 'a limit that is given replaces the default', NC, cap(N + 1), 'geometry');
+}
+
+// ---------------------------------------------------------------- coverage that's checked
+
+// Every value of each precision field, in a string that decodes and in an
+// input the canonical encoder writes, and every option a caller can set.
+for (const [file, cases, of] of [['decode.json', decodeCases, (c) => c], ['encode.json', encodeCases, (c) => c.options]]) {
+  for (const field of ['precision', 'zPrecision', 'mPrecision']) {
+    const have = new Set(cases.map((c) => of(c)[field]));
+    for (let x = 0; x <= 15; x++) if (!have.has(x)) throw new Error(`${file} has no case with ${field} ${x}`);
+  }
+}
+for (const [file, cases] of [['decode.json', decodeCases], ['invalid.json', invalidCases]]) {
+  for (const option of ['checksum', 'maxLength', 'maxPositions']) if (!cases.some((c) => c.options && option in c.options)) throw new Error(`${file} has no case with the option ${option}`);
+}
+console.log(`${skipped.size} inputs don't fit their precision and were skipped`);
 
 // ---------------------------------------------------------------- write
 

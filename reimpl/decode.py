@@ -2,8 +2,9 @@
 
 Written from the specification alone, without the JavaScript source, to show
 that SPEC.md is complete. check.py runs it against ../vectors/. Error codes are
-the stable codes of SPEC.md section 14. This decoder sets no limits of its own,
-so it never reports LIMIT_EXCEEDED.
+the stable codes of SPEC.md section 14. It has the two limits of that section,
+max_length and max_positions, with the defaults given there, and reports
+LIMIT_EXCEEDED for a string over either. None for a limit means no limit.
 """
 
 from __future__ import annotations
@@ -22,6 +23,10 @@ _ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 _B64_LUT = [-1] * 128
 for _idx, _ch in enumerate(_ALPHABET):
     _B64_LUT[ord(_ch)] = _idx
+
+# The default limits (Section 14): 2^24 characters, and 2^20 positions and parts
+DEFAULT_MAX_LENGTH = 1 << 24
+DEFAULT_MAX_POSITIONS = 1 << 20
 
 # Powers of 10 for precisions 0..15
 _POW10 = tuple(10 ** _p for _p in range(16))
@@ -162,7 +167,10 @@ def _crc32c(data: bytes) -> int:
 class _BitReader:
     __slots__ = ('vals', 'char_idx', 'total_bits', 'pos', 'buf', 'avail')
 
-    def __init__(self, s: str) -> None:
+    def __init__(self, s: str, max_length: int | None = None) -> None:
+        # Section 14: the length limit comes first of all, before the characters
+        if isinstance(s, str) and max_length is not None and len(s) > max_length:
+            raise GeotiniError('LIMIT_EXCEEDED', 'The string is longer than max_length allows')
         if not isinstance(s, str) or len(s) == 0:
             raise GeotiniError('TRUNCATED', 'geotini string must be a non-empty string')
         vals = bytearray(len(s))
@@ -233,6 +241,7 @@ class _DecodeState:
         'num_extra', 'extra_prec', 'extra_pred', 'extra_factor',
         'started', 'lat', 'lng', 'k1', 'k2', 'last_extra', 'ke',
         'has_position', 'step_paths', 'has_open_ring', 'needs_wide',
+        'counted', 'max_positions',
     )
 
     def __init__(
@@ -242,7 +251,11 @@ class _DecodeState:
         open_rings: bool,
         extra_prec: list[int],
         extra_pred: list[int],
+        max_positions: int | None = None,
     ) -> None:
+        # What the string has put in the result so far (Section 14)
+        self.counted = 0
+        self.max_positions = max_positions
         self.precision = precision
         self.factor = _POW10[precision]
         self.wide = wide
@@ -266,6 +279,12 @@ class _DecodeState:
         self.step_paths = 0  # paths with a step so far
         self.has_open_ring = False
         self.needs_wide = precision > 7  # Section 10
+
+    def count(self, n: int) -> None:
+        # Section 14: refuse as soon as the count is above the limit
+        self.counted += n
+        if self.max_positions is not None and self.counted > self.max_positions:
+            raise GeotiniError('LIMIT_EXCEEDED', 'The string holds more than max_positions allows')
 
 
 def _read_count(reader: _BitReader) -> int:
@@ -488,6 +507,7 @@ def _decode_path(
     if closed and m == 0:
         raise GeotiniError('EMPTY_CLOSED_PATH', 'Closed path cannot have 0 coded points')
     if m == 0:
+        st.count(1)  # an empty path counts 1 (Section 14)
         return []
 
     # The bounds rule (Section 15): a count the rest of the string can't hold
@@ -499,6 +519,10 @@ def _decode_path(
     else:
         if n > 4 * bits_left:
             raise GeotiniError('TRUNCATED', 'Path point count exceeds paired-mode bit bound')
+    # The path counts once its count has passed the bounds rule: 1 for itself
+    # and 1 for each position, the repeated first position of a closed path
+    # included (Section 14)
+    st.count(1 + m + closed)
 
     p0 = _read_position(reader, st)
     pts: list[list[float]] = [p0]
@@ -825,6 +849,7 @@ def _decode_path(
 
 
 def _decode_rings(reader: _BitReader, st: _DecodeState, mode: int) -> list[list[list[float]]]:
+    st.count(1)  # a polygon counts 1 where it begins (Section 14)
     if reader.read_bits(1) == 1:
         n = 1
     else:
@@ -837,9 +862,11 @@ def _decode_rings(reader: _BitReader, st: _DecodeState, mode: int) -> list[list[
 
 
 def _decode_body(reader: _BitReader, st: _DecodeState, gtype: int, depth: int) -> dict:
+    st.count(1)  # a geometry counts 1 where it begins, before its depth is judged (Section 14)
     if gtype == _T_POINT:
         if reader.read_bits(1) == 0:
             return {'type': 'Point', 'coordinates': []}
+        st.count(1)  # and the position of a Point 1 more
         return {'type': 'Point', 'coordinates': _read_position(reader, st)}
 
     if gtype == _T_LINESTRING:
@@ -900,17 +927,32 @@ def _decode_body(reader: _BitReader, st: _DecodeState, gtype: int, depth: int) -
     raise GeotiniError('UNSUPPORTED_VERSION', f'Reserved geometry type {gtype}')
 
 
-def decode(s: str, checksum: bool = False) -> dict:
+def decode(
+    s: str,
+    checksum: bool = False,
+    max_length: int | None = DEFAULT_MAX_LENGTH,
+    max_positions: int | None = DEFAULT_MAX_POSITIONS,
+) -> dict:
     """Decode a Geotini format version 1 string into a GeoJSON geometry dict.
 
     With checksum=True the string must carry a check, short or full; one
     that has none is refused with CHECKSUM (SPEC.md section 12).
+
+    max_length is the most characters the string may have and max_positions
+    the most it may hold (SPEC.md section 14); a string over either is
+    refused with LIMIT_EXCEEDED. None means no limit.
     """
-    return _decode(s, False, checksum)
+    return _decode(s, False, checksum, max_length, max_positions)
 
 
-def _decode(s: str, expect_line: bool, require_check: bool = False) -> dict:
-    reader = _BitReader(s)
+def _decode(
+    s: str,
+    expect_line: bool,
+    require_check: bool = False,
+    max_length: int | None = None,
+    max_positions: int | None = None,
+) -> dict:
+    reader = _BitReader(s, max_length)
 
     wide = False
     open_rings = False
@@ -1002,7 +1044,7 @@ def _decode(s: str, expect_line: bool, require_check: bool = False) -> dict:
         extra_prec.append(reader.read_bits(4))
         extra_pred.append(reader.read_bits(1))
 
-    st = _DecodeState(precision, wide, open_rings, extra_prec, extra_pred)
+    st = _DecodeState(precision, wide, open_rings, extra_prec, extra_pred, max_positions)
     geom = _decode_body(reader, st, gtype, 0)
 
     # End of string (Section 13): first the options the string didn't need,
@@ -1025,12 +1067,18 @@ def _decode(s: str, expect_line: bool, require_check: bool = False) -> dict:
     return geom
 
 
-def decode_line(s: str, checksum: bool = False) -> list[list[float]]:
+def decode_line(
+    s: str,
+    checksum: bool = False,
+    max_length: int | None = DEFAULT_MAX_LENGTH,
+    max_positions: int | None = DEFAULT_MAX_POSITIONS,
+) -> list[list[float]]:
     """Decode a Geotini format version 1 LineString into [[lat, lng(, z(, m))], ...] polyline order.
 
-    Any other type is refused with WRONG_TYPE. checksum=True requires a check, as in decode().
+    Any other type is refused with WRONG_TYPE. checksum, max_length and
+    max_positions are as in decode(); a line counts like its LineString.
     """
-    geom = _decode(s, True, checksum)
+    geom = _decode(s, True, checksum, max_length, max_positions)
     return [[pt[1], pt[0], *pt[2:]] for pt in geom['coordinates']]
 
 

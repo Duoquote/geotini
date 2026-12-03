@@ -6,6 +6,8 @@ Every case in decode.json must decode to its geometry or line, double for
 double, and to its integers divided by 10^precision. Every case in
 invalid.json must be refused with its error code, and keep that code with
 more characters appended when the code doesn't depend on the length (below).
+A case can carry `options` for the decoder: a required check and the two
+limits of SPEC.md section 14. They're passed on, each under its Python name.
 The `canonical` field of decode.json and the two encode files are skipped:
 this is a decoder, written from SPEC.md alone to show the spec is enough.
 """
@@ -76,6 +78,14 @@ ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 TAILS = ('A', 'AAAAAAAAAAAA', '_', 'gAAAAAAAAAAAAAAAAAAA')
 
 
+OPTIONS = {'checksum': 'checksum', 'maxLength': 'max_length', 'maxPositions': 'max_positions'}
+
+
+def options(case):
+    """The decoder options of a case as keyword arguments."""
+    return {OPTIONS[k]: v for k, v in case.get('options', {}).items()}
+
+
 def has_checksum(s):
     """An extended header (first character 4 to 7) whose 2-bit check field,
     bits 15 and 16 of the string, says short (01) or full (10): SPEC.md
@@ -84,12 +94,14 @@ def has_checksum(s):
 
 
 def main():
-    decoded = refused = appended = 0
+    decoded = refused = appended = optioned = 0
     for case in json.loads((VECTORS / 'decode.json').read_text(encoding='utf-8'))['cases']:
         s, line = case['string'], case['kind'] == 'line'
         want = case['line'] if line else case['geometry']
+        opts = options(case)
+        optioned += bool(opts)
         try:
-            got = decode_line(s) if line else decode(s)
+            got = decode_line(s, **opts) if line else decode(s, **opts)
         except GeotiniError as e:
             print(f'FAIL refused a valid {case["kind"]} {s!r}: {e.code} {e}', file=sys.stderr)
             sys.exit(1)
@@ -101,17 +113,21 @@ def main():
         decoded += 1
     for case in json.loads((VECTORS / 'invalid.json').read_text(encoding='utf-8'))['cases']:
         s = case['string']
+        opts = options(case)
+        optioned += bool(opts)
         try:
-            got = decode_line(s) if case['kind'] == 'line' else decode(s)
+            got = decode_line(s, **opts) if case['kind'] == 'line' else decode(s, **opts)
         except GeotiniError as e:
             if e.code != case['code']:
-                print(f'FAIL {case["kind"]} {s!r}: refused with {e.code}, expected {case["code"]}', file=sys.stderr)
+                print(f'FAIL {case["kind"]} {s!r} {opts}: refused with {e.code}, expected {case["code"]}', file=sys.stderr)
                 sys.exit(1)
             refused += 1
-            if e.code not in LENGTH_CODES and not has_checksum(s):
+            # A limit on length is about the length, so it's left out as well.
+            # One on positions isn't: a string over it is over it with more appended.
+            if e.code not in LENGTH_CODES and not has_checksum(s) and 'max_length' not in opts:
                 for tail in TAILS:
                     try:
-                        decode_line(s + tail) if case['kind'] == 'line' else decode(s + tail)
+                        decode_line(s + tail, **opts) if case['kind'] == 'line' else decode(s + tail, **opts)
                         code = None
                     except GeotiniError as e2:
                         code = e2.code
@@ -120,10 +136,13 @@ def main():
                         sys.exit(1)
                     appended += 1
             continue
-        print(f'FAIL {case["kind"]} {s!r}: accepted, expected {case["code"]}: {got!r}', file=sys.stderr)
+        print(f'FAIL {case["kind"]} {s!r} {opts}: accepted, expected {case["code"]}: {got!r}', file=sys.stderr)
+        sys.exit(1)
+    if optioned < 60:
+        print(f'FAIL only {optioned} cases with decoder options', file=sys.stderr)
         sys.exit(1)
     print(f'PASS: {decoded} strings decoded exactly, {refused} invalid strings refused with the expected code, '
-          f'{appended} with characters appended still refused with it')
+          f'{appended} with characters appended still refused with it; {optioned} of the cases set a decoder option')
     allocation()
 
 
@@ -132,7 +151,10 @@ def allocation(chars=100_000):
     refused right after them: 32 nested collections of 15,000 members each,
     a MultiPolygon, its rings and a path of 2.4 million points all fit in
     100,000 characters, so a decoder that sized its output from each count
-    would take far more than the string; tracemalloc checks this one doesn't."""
+    would take far more than the string; tracemalloc checks this one doesn't.
+    That's with the limit on positions lifted. With the default one, every
+    string whose path claims more than 2^20 positions is LIMIT_EXCEEDED at
+    the count."""
     import tracemalloc
 
     def eg3(n):
@@ -170,20 +192,27 @@ def allocation(chars=100_000):
         ('32 collections', gcs + ['111'], 'UNSUPPORTED_VERSION'),
         ('32 collections, MultiPolygon', gcs + ['101 00', 'n', '0', 'n', 'm', fail], 'NON_CANONICAL'),
     ]
+    limited = 0
     for name, steps, code in cases:
         s = forge(steps)
-        tracemalloc.start()
-        try:
-            decode(s)
-            got = 'accepted'
-        except GeotiniError as e:
-            got = e.code
-        peak = tracemalloc.get_traced_memory()[1]
-        tracemalloc.stop()
-        if got != code or peak > 4 * chars + (1 << 20):
-            print(f'FAIL {name}: {got} (expected {code}), {peak} bytes at the peak', file=sys.stderr)
-            sys.exit(1)
-    print(f'PASS: {len(cases)} strings with counts at the bounds rule refused, in little memory')
+        for lifted in (True, False):
+            tracemalloc.start()
+            try:
+                decode(s, max_positions=None) if lifted else decode(s)
+                got = 'accepted'
+            except GeotiniError as e:
+                got = e.code
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            limited += got == 'LIMIT_EXCEEDED'
+            if (got != code and (lifted or got != 'LIMIT_EXCEEDED')) or peak > 4 * chars + (1 << 20):
+                print(f'FAIL {name}: {got} (expected {code}), {peak} bytes at the peak', file=sys.stderr)
+                sys.exit(1)
+    if limited != 5:
+        print(f'FAIL {limited} of the strings were over the default limit on positions, expected 5', file=sys.stderr)
+        sys.exit(1)
+    print(f'PASS: {len(cases)} strings with counts at the bounds rule refused, in little memory, '
+          f'{limited} of them at the count with the default limit on positions')
 
 
 if __name__ == '__main__':
