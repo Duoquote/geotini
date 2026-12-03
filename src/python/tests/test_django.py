@@ -182,6 +182,9 @@ class Geos(unittest.TestCase):
         self.assertEqual(gdj.to_geos(zm, m='drop').coords, ((1.0, 2.0, 3.0), (5.0, 6.0, 7.0)))
         self.assertEqual(geotini.decode(gdj.from_geos(Point())), {'type': 'Point', 'coordinates': []})
         self.assertRaises(TypeError, gdj.from_geos, {'type': 'Point', 'coordinates': [1, 2]})
+        # GEOS refuses an open ring.
+        open_ring = geotini.encode({'type': 'Polygon', 'coordinates': [[[0, 0], [1, 0], [1, 1]]]})
+        self.assertRaises(ValueError, gdj.to_geos, open_ring)
 
 
 if __name__ == '__main__':

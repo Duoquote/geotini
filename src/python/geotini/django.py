@@ -27,8 +27,8 @@ the field's settings.
 
 Z is kept. Django's GEOS geometries hold no M, so to_geos and the field
 raise ValueError for a string with M unless m='drop'; a GeoJSON field
-keeps M. GEOS keeps rings closed: an open ring gets its first position
-again at the end.
+keeps M. GEOS refuses a ring that isn't closed and a line of one
+position, and to_geos raises ValueError for them.
 """
 
 from django import forms
@@ -62,7 +62,12 @@ def _from_geojson(g, srid, m):
             raise ValueError("the geometry has M values, which Django's GEOS geometries can't hold; "
                              "pass m='drop' to leave them out")
         g = _wkb.drop_m(g, False)
-    return _geos().GEOSGeometry(memoryview(_wkb.dumps(g)), srid=srid)
+    geos = _geos()
+    try:
+        return geos.GEOSGeometry(memoryview(_wkb.dumps(g)), srid=srid)
+    except geos.GEOSException as e:
+        raise ValueError('GEOS refused the geometry (a ring that is not closed, or a line of one position?): %s'
+                         % e)
 
 
 def from_geos(geom, precision=None, z_precision=None, m_precision=None, checksum=None, favor=None):
