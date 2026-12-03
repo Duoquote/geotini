@@ -42,12 +42,13 @@ def _rows(arr):
 @unittest.skipIf(ga is None, 'pyarrow is not installed')
 class Native(unittest.TestCase):
     def check(self, strings, opts):
+        # geometry_type for the storage arrays, without geoarrow-types.
         arr = ga.to_geoarrow(strings)
         if gt is not None:
             self.assertTrue(isinstance(arr.type, pa.ExtensionType))
             self.assertEqual(arr.type.extension_name, ga.extension_name(_type(strings[0])))
         self.assertEqual(len(arr), len(strings))
-        back = ga.from_geoarrow(arr, favor='size', **opts)
+        back = ga.from_geoarrow(arr, geometry_type=_type(strings[0]), favor='size', **opts)
         self.assertEqual(back.to_pylist(), [geotini.canonical(s) for s in strings])
         return arr
 
@@ -59,11 +60,11 @@ class Native(unittest.TestCase):
             with without_compiled():
                 arr2 = ga.to_geoarrow(strings)
                 self.assertEqual(_rows(arr2), _rows(arr))
-                self.assertEqual(ga.from_geoarrow(arr, favor='size', **opts).to_pylist(),
+                self.assertEqual(ga.from_geoarrow(arr, geometry_type=key[0], favor='size', **opts).to_pylist(),
                                  [geotini.canonical(s) for s in strings])
             # Each string alone, and the default encoder.
-            self.assertEqual(ga.from_geoarrow(arr, **opts).to_pylist(), [geotini.encode(geotini.decode(s), **opts)
-                                                                         for s in strings])
+            self.assertEqual(ga.from_geoarrow(arr, geometry_type=key[0], **opts).to_pylist(),
+                             [geotini.encode(geotini.decode(s), **opts) for s in strings])
             n += len(strings)
         self.assertGreater(n, 3000)
 
@@ -73,10 +74,10 @@ class Native(unittest.TestCase):
         col = [polys[0], None, polys[1], None, polys[2], polys[3], polys[4]]
         arr = ga.to_geoarrow(pa.array(col, pa.string()))
         self.assertEqual(arr.null_count, 2)
-        self.assertEqual(ga.from_geoarrow(arr).to_pylist(), col)
-        self.assertEqual(ga.from_geoarrow(arr.slice(2, 3)).to_pylist(), col[2:5])
+        self.assertEqual(ga.from_geoarrow(arr, geometry_type='Polygon').to_pylist(), col)
+        self.assertEqual(ga.from_geoarrow(arr.slice(2, 3), geometry_type='Polygon').to_pylist(), col[2:5])
         chunked = pa.chunked_array([col[:3], col[3:]], pa.string())
-        out = ga.from_geoarrow(pa.chunked_array([ga.to_geoarrow(c) for c in chunked.chunks]))
+        out = ga.from_geoarrow(pa.chunked_array([ga.to_geoarrow(c) for c in chunked.chunks]), geometry_type='Polygon')
         self.assertTrue(isinstance(out, pa.ChunkedArray))
         self.assertEqual(out.to_pylist(), col)
         pts = [geotini.encode({'type': 'Point', 'coordinates': [1, 2]}), None,

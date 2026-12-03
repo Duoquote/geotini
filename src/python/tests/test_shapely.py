@@ -46,7 +46,8 @@ class Vectors(unittest.TestCase):
     def test_both_ways(self):
         # Through Shapely and back, the canonical encoder writes the
         # vector's canonical string: the geometry came back the same.
-        self.assertGreater(len(self.strings), 3000)
+        # Fewer without M (Shapely before 2.1, GEOS before 3.12).
+        self.assertGreater(len(self.strings), 2500)
         for s in self.strings:
             g = gs.to_shapely(s)
             self.assertEqual(gs.from_shapely(g, favor='size', **settings(s)), geotini.canonical(s), s)
