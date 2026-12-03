@@ -603,6 +603,49 @@ class Algorithms(unittest.TestCase):
             processing.run('geotini:encode', {'INPUT': table(['x']), 'FIELD_NAME': 's', 'OUTPUT': 'memory:'})
 
 
+@unittest.skipIf(not os.environ.get('GDAL_PYTHON_DRIVER_PATH'), 'the OGR driver is not on the path')
+class OgrDriver(unittest.TestCase):
+    """QGIS opens .geotini files through the OGR driver in integrations/gdal
+    when it's on GDAL_PYTHON_DRIVER_PATH."""
+
+    def test_open_a_geotini_file(self):
+        from osgeo import gdal
+        if int(gdal.VersionInfo()) < 3080000:
+            # The 3.28 image has GDAL 3.4, which loads the driver but loses
+            # some geometries on the way into QGIS.
+            self.skipTest('GDAL %s is older than 3.8, the floor of the driver' % gdal.__version__)
+        self.assertIsNotNone(gdal.GetDriverByName('GEOTINI'), gdal.__version__)
+        cases = [c for c in load('decode.json') if c['kind'] == 'geometry' and not c.get('options')
+                 and c['geometry']['type'] == 'Polygon' and dims(c['geometry']) == 2]
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, 'polygons.geotini')
+            with open(path, 'w') as f:
+                f.write('#geotini crs=EPSG:4326\n' + '\n'.join(c['string'] for c in cases) + '\n')
+            layer = QgsVectorLayer(path, 'polygons', 'ogr')
+            self.assertTrue(layer.isValid())
+            self.assertEqual(layer.dataProvider().storageType(), 'GEOTINI')
+            self.assertEqual(QgsWkbTypes.displayString(layer.wkbType()), 'Polygon')
+            self.assertEqual(layer.crs().authid(), 'EPSG:4326')
+            self.assertEqual(layer.featureCount(), len(cases))
+            got = dict((f['geotini'], f.geometry()) for f in layer.getFeatures())
+            for c in cases:
+                # QGIS's OGR provider closes an open ring as it reads it.
+                g = close_rings(c['geometry']) if has_open_ring(c['geometry']) else c['geometry']
+                self.assertEqual(bytes(got[c['string']].asWkb()), _wkb.dumps(g), c['string'])
+            # And a CSV with a column of strings, through the GEOTINI: prefix.
+            csv = os.path.join(tmp, 'places.csv')
+            with open(csv, 'w') as f:
+                f.write('name,shape\nberlin,DZqSC6hPP\n')
+            layer = QgsVectorLayer('GEOTINI:%s|option:COLUMN=shape|option:CRS=EPSG:4326' % csv, 'places', 'ogr')
+            self.assertTrue(layer.isValid())
+            f = next(layer.getFeatures())
+            self.assertEqual(f['name'], 'berlin')
+            self.assertEqual(wkt(f.geometry()), 'Point (13.40495 52.52001)')
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class Clipboard(unittest.TestCase):
     def test_copy_and_paste(self):
         merc = QgsVectorLayer('PolygonZ?crs=EPSG:3857', 'm', 'memory')

@@ -11,6 +11,9 @@ work=$(mktemp -d)
 python3 integrations/qgis/build.py "$work/dist"
 mkdir "$work/plugins"
 (cd "$work/plugins" && python3 -m zipfile -e "$work"/dist/geotini_qgis-*.zip .)
+# The OGR driver too, so the tests can check that QGIS opens .geotini files.
+python3 integrations/gdal/build.py "$work/driver"
+export GDAL_PYTHON_DRIVER_PATH="$work/driver"
 export GEOTINI_QGIS_PLUGINS="$work/plugins"
 export GEOTINI_QGIS_ZIP=$(ls "$work"/dist/geotini_qgis-*.zip)
 export GEOTINI_VECTORS="$PWD/vectors"
