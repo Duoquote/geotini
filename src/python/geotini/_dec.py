@@ -29,7 +29,8 @@ The hot loops (paired modes 0, 1 and 4, a block at a time):
 
 import binascii
 
-from ._ref import bytes_to_int, cos2_int, crc32c, div_slope
+from ._ref import (ANCHOR_START, DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS, bytes_to_int, cos2_int, crc32c,
+                   div_slope)
 from ._ref import decode as _ref_decode
 
 _ALPHABET_BYTES = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
@@ -54,11 +55,10 @@ _REFILL = 1024    # bits read from a chunk before it moves, at the next boundary
 _AN = [None] * 16
 for _p in range(8):
     _f = 10 ** _p
-    for _s, (_max, _off) in enumerate(((90 * _f, (65 if _p == 5 else 15 if _p == 6 else 90) * _f),
-                                       (180 * _f, (140 if _p == 5 else 30 if _p == 6 else 180) * _f))):
+    for _s, _max in enumerate((90 * _f, 180 * _f)):
         _n = 2 * _max + 1
         _b = _n.bit_length() - 1
-        _AN[8 * _s + _p] = (_n, _b, (1 << (_b + 1)) - _n, _off, _max)
+        _AN[8 * _s + _p] = (_n, _b, (1 << (_b + 1)) - _n, -ANCHOR_START[_p][_s] * _f, _max)
 _AN = tuple(_AN)
 
 
@@ -109,8 +109,10 @@ def _bail():
 
 
 class _D(object):
+    # steps: paths with a step so far; open_ring: whether a ring was open;
+    # left: what the string may still hold, or None when it isn't counted.
     __slots__ = ('data', 'B', 'S', 'base', 'end', 'p', 'started', 'lat', 'lng', 'k1', 'k2', 'typ',
-                 'prec', 'f', 'open_rings', 'nx', 'xf', 'xpred', 'xv', 'xk')
+                 'prec', 'f', 'open_rings', 'nx', 'xf', 'xpred', 'xv', 'xk', 'steps', 'open_ring', 'left')
 
     def fill(self, p):
         q = p >> 3
@@ -181,7 +183,11 @@ def _param(B, S, p, prev, lo):
         k = prev + ((x >> 1) ^ -(x & 1))
         p += x + 1
     else:
+        # The long form. Codes 25 and 26 are -1 and -2; 27 and up are refused
+        # below, since 24 - code is below -2.
         k = (w >> 51) & 31
+        if k > 24:
+            k = 24 - k
         dz = k - prev
         if (dz << 1 if dz >= 0 else -(dz << 1) - 1) < 8:
             _bail()
@@ -255,6 +261,8 @@ def _param6(B, S, p, prev):
         p += x + 1
     else:
         k = (w >> 50) & 63
+        if k > 52:
+            k = 52 - k
         dz = k - prev
         if (dz << 1 if dz >= 0 else -(dz << 1) - 1) < 8:
             _bail()
@@ -352,9 +360,13 @@ def _path(d, mode, kind, geo):
         d.fill(p)
     B = d.B
     S = d.S
-    if kind == 0 or (kind == 1 and d.open_rings):
+    # read: the path has a closed bit (section 6), so it can be open.
+    read = kind == 0 or (kind == 1 and d.open_rings)
+    if read:
         closed = (B >> (S + 63 - p)) & 1
         p += 1
+        if kind and not closed:
+            d.open_ring = 1
     else:
         closed = 1 if kind == 1 else 0
     # The count, inline: z zeros, then z + 4 bits holding count + 8.
@@ -367,10 +379,18 @@ def _path(d, mode, kind, geo):
     if m == 0:
         if closed:
             _bail()
+        if d.left is not None:
+            d.left -= 1
+            if d.left < 0:
+                _bail()
         d.p = p
         return []
     if m - 1 > ((end - p) if mode in (2, 3, 5) else 4 * (end - p)):
         _bail()
+    if d.left is not None:
+        d.left -= 1 + m + closed
+        if d.left < 0:
+            _bail()
     if d.started:
         p = _position(d, p)
     else:
@@ -381,6 +401,11 @@ def _path(d, mode, kind, geo):
     if d.nx:
         p = _pos_extras(d, p, out[0])
     if m > 1:
+        d.steps += 1
+        lat0 = d.lat
+        lng0 = d.lng
+        if read and not closed and d.nx:
+            xv0 = d.xv[:]
         if mode < 2:
             p = _paired(d, p, out, m, -mode, geo)
         elif mode == 4:
@@ -389,6 +414,9 @@ def _path(d, mode, kind, geo):
             p = _ortho4(d, p, out, geo)
         else:
             p = _split(d, p, out, m, closed, mode, geo)
+        # An open path can't end where it started (SPEC.md section 6).
+        if read and not closed and d.lat == lat0 and d.lng == lng0 and (not d.nx or d.xv == xv0):
+            _bail()
     if closed:
         out.append(out[0][:])
     d.p = p
@@ -1009,6 +1037,10 @@ def _rings(d, mode):
     p = d.p
     if p > d.end:
         _bail()
+    if d.left is not None:
+        d.left -= 1
+        if d.left < 0:
+            _bail()
     if p - d.base > _REFILL:
         d.fill(p)
     if (d.B >> (d.S + 63 - p)) & 1:
@@ -1027,6 +1059,11 @@ def _body(d, typ, depth):
         _bail()
     if p - d.base > _REFILL:
         d.fill(p)
+    if d.left is not None:
+        # A geometry counts 1, and a Point's position 1 more (SPEC.md section 14).
+        d.left -= 2 if typ == 0 and (d.B >> (d.S + 63 - p)) & 1 else 1
+        if d.left < 0:
+            _bail()
     if typ == 0:
         if not (d.B >> (d.S + 63 - p)) & 1:
             d.p = p + 1
@@ -1060,6 +1097,7 @@ def _body(d, typ, depth):
         return {'type': 'GeometryCollection', 'geometries': members}
     mode, used = _MODES[(d.B >> (d.S + 60 - p)) & 15]
     d.p = p + used
+    before = d.steps
     if typ == 1:
         c = _path(d, mode, 0, True)
     elif typ == 2:
@@ -1075,10 +1113,13 @@ def _body(d, typ, depth):
             c = [_path(d, mode, 0, True) for _ in range(n)]
         else:
             c = [_rings(d, mode) for _ in range(n)]
+    # A mode needs a step (SPEC.md section 4).
+    if mode and d.steps == before:
+        _bail()
     return {'type': _TYPES[typ], 'coordinates': c}
 
 
-def _start(s, line):
+def _start(s, line, require):
     """Header of s into a new _D, or None when _ref.py should decode it."""
     n = len(s)
     raw = s.encode('ascii')
@@ -1099,6 +1140,7 @@ def _start(s, line):
     w = B >> S
     end = 6 * n
     open_rings = 0
+    check = 0
     if not w >> 63:
         typ = _T2[(w >> 61) & 3]
         prec = 5 + ((w >> 60) & 1)
@@ -1125,11 +1167,15 @@ def _start(s, line):
         prec = (w >> 53) & 15
         o = (w >> 47) & 63
         p = 17
-        # Wide strings and every header refusal go to _ref.
-        if typ == 7 or o & 0b100001 or (o == 0 and 5 <= prec <= 7) or prec > 7 or (o & 12) == 4:
+        check = o & 3
+        # Wide strings and every header refusal go to _ref: type 7, the check
+        # field 11, wide, the short header written long, a precision above 7,
+        # hasM without hasZ, and openRings on a type without rings.
+        if (typ == 7 or check == 3 or o & 32 or (o == 0 and 5 <= prec <= 7) or prec > 7 or (o & 12) == 4
+                or (o & 16 and typ in (0, 1, 3, 4))):
             return None
         open_rings = (o >> 4) & 1
-        if o & 2:
+        if check == 2:
             if n < 9:
                 return None
             at = (n - 6) * 6
@@ -1137,6 +1183,15 @@ def _start(s, line):
             if tail & 15 or (tail >> 4) != crc32c(raw[:-6]):
                 return None
             end -= 36
+        elif check:
+            # The short check: the 12 high bits of the CRC in 2 characters.
+            if n < 5:
+                return None
+            at = (n - 2) * 6
+            tail = (bytes_to_int(data[at >> 3:(at >> 3) + 3], 'big') >> (12 - (at & 7))) & 0xFFF
+            if tail != crc32c(raw[:-2]) >> 20:
+                return None
+            end -= 12
         if o & 8:
             # Z, then M: a 4-bit precision and a predictor bit each.
             w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
@@ -1148,11 +1203,13 @@ def _start(s, line):
             p += 5 * nx
     else:
         return None
-    if line and typ != 1:
+    if (line and typ != 1) or (require and not check):
         return None
     d.end = end
     d.p = p
     d.started = 0
+    d.steps = 0
+    d.open_ring = 0
     d.lat = d.lng = 0
     d.k1 = _KI[prec]
     d.k2 = 0
@@ -1164,19 +1221,38 @@ def _start(s, line):
     return d
 
 
-def fast_decode(s, line):
-    """The fast decoder alone: the value, or _Bail when it leaves s to _ref.py."""
-    d = _start(s, line)
+def fast_decode(s, line, require=False, left=None):
+    """The fast decoder alone: the value, or _Bail when it leaves s to _ref.py.
+
+    require: the string must have a check. left: the most it may hold
+    (SPEC.md section 14), or None not to count.
+    """
+    d = _start(s, line, require)
     if d is None:
         _bail()
+    d.left = left
     if line:
+        # The line is a geometry, and counts 1 like any other.
+        if left is not None:
+            d.left = left - 1
+            if left < 1:
+                _bail()
         p = d.p
         mode, used = _MODES[(d.B >> (d.S + 60 - p)) & 15]
         d.p = p + used
         g = _path(d, mode, 0, False)
+        if mode and not d.steps:
+            _bail()
     else:
         g = _body(d, d.typ, 0)
-    # After the geometry: fewer than 6 bits, all zero.
+    # The end of the string (SPEC.md section 13): openRings without an open
+    # ring, Z without a position, a predictor bit without a step.
+    if d.open_rings and not d.open_ring:
+        _bail()
+    nx = d.nx
+    if nx and (not d.started or (not d.steps and (d.xpred[0] or (nx > 1 and d.xpred[1])))):
+        _bail()
+    # Then fewer than 6 bits, all zero.
     p = d.p
     left = d.end - p
     if left < 0 or left > 5 or (left and (d.B >> (d.S + 64 - p - left)) & ((1 << left) - 1)):
@@ -1184,23 +1260,84 @@ def fast_decode(s, line):
     return g
 
 
-def decode(s):
+_INF = float('inf')
+# The longest string the default max_positions needn't count: nothing holds
+# more than 24 positions to a character.
+_FREE = DEFAULT_MAX_POSITIONS // 24
+
+
+def _limit(name, v, default):
+    if v is None:
+        return default
+    if type(v) is float and v == _INF:
+        return None
+    if type(v) is bool or not isinstance(v, int) or v < 0:
+        raise ValueError("%s must be an integer from 0 up, float('inf') for no limit, or None for the default, "
+                         "got %r" % (name, v))
+    return int(v)
+
+
+def decode_options(checksum, max_length, max_positions):
+    """The decoder options, checked: (require, max_length, max_positions).
+
+    checksum is False or None (no check required), True or 'short' (a check
+    of either kind required). A limit is None for its default, an int from 0
+    up, or float('inf'); it comes back as an int, or None for no limit.
+    Anything else is a ValueError.
+    """
+    if checksum is None or checksum is False:
+        require = False
+    elif checksum is True or (isinstance(checksum, str) and checksum == 'short'):
+        require = True
+    else:
+        raise ValueError("checksum must be False, True or 'short', got %r" % (checksum,))
+    return (require, _limit('max_length', max_length, DEFAULT_MAX_LENGTH),
+            _limit('max_positions', max_positions, DEFAULT_MAX_POSITIONS))
+
+
+def _decode(s, line, require, max_length, max_positions):
+    n = len(s)
+    try:
+        if max_length is not None and n > max_length:
+            _bail()
+        return fast_decode(s, line, require, None if max_positions is None or 24 * n <= max_positions
+                           else max_positions)
+    except Exception:
+        # _ref.py decides: wide strings, and the code of a refusal.
+        return _ref_decode(s, line, require, max_length, max_positions)
+
+
+def decode(s, *, checksum=False, max_length=None, max_positions=None):
     """Decode a geotini string to a GeoJSON geometry dict.
 
     Coordinates come back in GeoJSON order, [lng, lat], then z and m when the
     string has them, each the integer in the string divided by 10^precision.
+
+    checksum=True (or 'short') requires a check: a string without one is
+    refused with code CHECKSUM. max_length is the most characters the
+    string may have, 2^24 by default, and max_positions the most it may
+    hold, 2^20 by default: its positions, plus one for each line, ring,
+    polygon and geometry. A string over either is refused with code
+    LIMIT_EXCEEDED. float('inf') is no limit.
+
     Raises GeotiniError, with a ``code`` from SPEC.md section 14, for a string
-    that isn't valid, and TypeError for anything that isn't a str.
+    that isn't valid, TypeError for anything that isn't a str, and
+    ValueError for an option that isn't one of its values.
     """
     if not isinstance(s, str):
         raise TypeError('Expected a str, got %s' % type(s).__name__)
-    try:
-        if len(s) <= 11 and 'A' <= s[:1] <= 'H':
-            return _point(s)
-        return fast_decode(s, False)
-    except Exception:
-        # _ref.py decides: wide strings, Z and M, and the code of a refusal.
-        return _ref_decode(s, False)
+    if checksum is False and max_length is None and max_positions is None:
+        n = len(s)
+        if n <= _FREE:
+            try:
+                if n <= 11 and 'A' <= s[:1] <= 'H':
+                    return _point(s)
+                return fast_decode(s, False)
+            except Exception:
+                return _ref_decode(s, False)
+        return _decode(s, False, False, DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS)
+    require, max_length, max_positions = decode_options(checksum, max_length, max_positions)
+    return _decode(s, False, require, max_length, max_positions)
 
 
 def _point(s):
@@ -1228,14 +1365,23 @@ def _point(s):
     return {'type': 'Point', 'coordinates': coordinates}
 
 
-def decode_line(s):
+def decode_line(s, *, checksum=False, max_length=None, max_positions=None):
     """Decode a geotini LineString to [[lat, lng], ...], polyline order.
 
-    Any other geometry type is refused with GeotiniError code WRONG_TYPE.
+    Any other geometry type is refused with GeotiniError code WRONG_TYPE. The
+    options are those of decode(), and a line counts against max_positions
+    as its LineString does: its positions, plus 2.
     """
     if not isinstance(s, str):
         raise TypeError('Expected a str, got %s' % type(s).__name__)
-    try:
-        return fast_decode(s, True)
-    except Exception:
-        return _ref_decode(s, True)
+    if checksum is False and max_length is None and max_positions is None:
+        if len(s) <= _FREE:
+            try:
+                return fast_decode(s, True)
+            except Exception:
+                return _ref_decode(s, True)
+        return _decode(s, True, False, DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS)
+    require, max_length, max_positions = decode_options(checksum, max_length, max_positions)
+    return _decode(s, True, require, max_length, max_positions)
+
+

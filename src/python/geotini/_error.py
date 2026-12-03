@@ -13,13 +13,13 @@ CODES = (
     'BAD_HEADER',
     'NON_CANONICAL',
     'CHECKSUM',
-    'BAD_MODE',
     'COUNT_TOO_LARGE',
     'OUT_OF_RANGE',
     'EMPTY_CLOSED_PATH',
     'TOO_DEEP',
     'TRAILING_DATA',
     'WRONG_TYPE',
+    'LIMIT_EXCEEDED',
 )
 
 
