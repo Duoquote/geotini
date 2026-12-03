@@ -127,10 +127,7 @@ def register(con, encode=None, decode=None, to=None, m='keep', prefix='geotini_'
 
     def decode_wkb(arr):
         vals, where = _arrays.split(_texts(arr))
-        out = [None] * len(arr)
-        for i, w in zip(where.tolist(), _arrays.decode_wkb(vals, dec, where)):
-            out[i] = w
-        return pa.array(out, pa.binary())
+        return pa.array(_arrays.fill(len(arr), where, _arrays.decode_wkb(vals, dec, where)), pa.binary())
 
     def decode_geojson(arr):
         out = []
@@ -146,10 +143,7 @@ def register(con, encode=None, decode=None, to=None, m='keep', prefix='geotini_'
 
     def canonical(arr):
         vals, where = _arrays.split(_texts(arr))
-        out = [None] * len(arr)
-        for i, s in zip(where.tolist(), _arrays.canonical_column(vals, to, dec, where)):
-            out[i] = s
-        return pa.array(out, pa.string())
+        return pa.array(_arrays.fill(len(arr), where, _arrays.canonical_column(vals, to, dec, where)), pa.string())
 
     table = (('encode', encode_blob, BLOB, VARCHAR), ('encode_geojson', encode_geojson, VARCHAR, VARCHAR),
              ('decode', decode_wkb, VARCHAR, BLOB), ('decode_geojson', decode_geojson, VARCHAR, VARCHAR),

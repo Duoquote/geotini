@@ -80,6 +80,7 @@ def main():
     ap.add_argument('--buildings', type=int, default=100000)
     ap.add_argument('--lines', type=int, default=10000)
     ap.add_argument('--rounds', type=int, default=5)
+    ap.add_argument('--only', default='', help='only the libraries whose names start with this')
     args = ap.parse_args()
     r = random.Random(1)
     data = {'buildings': [building(r) for _ in range(args.buildings)],
@@ -97,7 +98,7 @@ def main():
     for kind, geoms in sorted(data.items()):
         strings = [geotini.encode(g, precision=6) for g in geoms]
 
-        gs = optional('geotini.shapely')
+        gs = optional('geotini.shapely') if 'shapely'.startswith(args.only) else None
         if gs is not None:
             import shapely
             shp = gs.decode_array(strings)
@@ -111,18 +112,19 @@ def main():
                 lambda: gs.decode_array(strings),
                 lambda: [shapely.geometry.shape(geotini.decode(s)) for s in strings])
 
-        ggp = optional('geotini.geopandas')
+        ggp = optional('geotini.geopandas') if 'geopandas'.startswith(args.only) else None
         if ggp is not None:
+            from geotini import shapely as gsh
             import geopandas
             series = ggp.from_geotini(strings, crs=4326)
             row('geopandas: from_geotini vs GeoSeries([to_shapely])', kind,
                 lambda: ggp.from_geotini(strings, crs=4326),
-                lambda: geopandas.GeoSeries([gs.to_shapely(s) for s in strings], crs=4326))
+                lambda: geopandas.GeoSeries([gsh.to_shapely(s) for s in strings], crs=4326))
             row('geopandas: .geotini.encode() vs [from_shapely]', kind,
                 lambda: series.geotini.encode(precision=6),
-                lambda: [gs.from_shapely(g, precision=6) for g in series])
+                lambda: [gsh.from_shapely(g, precision=6) for g in series])
 
-        ga = optional('geotini.geoarrow')
+        ga = optional('geotini.geoarrow') if 'geoarrow'.startswith(args.only) else None
         if ga is not None:
             import pyarrow as pa
             col = pa.array(strings, pa.string())
@@ -140,7 +142,7 @@ def main():
                 lambda: ga.from_geoarrow(wkb, precision=6),
                 lambda: [geotini.encode(_wkb.geojson(w), precision=6) for w in blobs])
 
-        gpl = optional('geotini.polars')
+        gpl = optional('geotini.polars') if 'polars'.startswith(args.only) else None
         if gpl is not None:
             import polars as pl
             df = pl.DataFrame({'s': strings})
@@ -156,9 +158,10 @@ def main():
                     lambda w: geotini.encode(_wkb.geojson(w), precision=6), return_dtype=pl.String)))
             row('polars: decode(geoarrow) vs [decode(s)]', kind,
                 lambda: df['s'].geotini.decode('geoarrow'), lambda: [geotini.decode(s) for s in strings])
-            row('polars: canonical(to=6) vs [canonical(s, to=6)]', kind,
+            row('polars: canonical(to=6) vs map_elements(scalar)', kind,
                 lambda: df.select(pl.col('s').geotini.canonical(to=6)),
-                lambda: [geotini.canonical(s, to=6) for s in strings])
+                lambda: df.select(pl.col('s').map_elements(lambda s: geotini.canonical(s, to=6),
+                                                           return_dtype=pl.String)))
             # The floor a native Polars plugin could reach: the Rust decoder
             # alone, from a list of str to flat buffers, no Python objects out.
             from geotini import _arrays
@@ -169,7 +172,7 @@ def main():
                 t = timed(lambda: df['s'].to_list(), args.rounds)
                 print('%-52s %-10s %9.1f ms' % ('  Series.to_list() alone', kind, t))
 
-        gdb = optional('geotini.duckdb')
+        gdb = optional('geotini.duckdb') if 'duckdb'.startswith(args.only) else None
         if gdb is not None:
             import duckdb
             con = duckdb.connect()

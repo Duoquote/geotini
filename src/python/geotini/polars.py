@@ -67,9 +67,8 @@ def decode(series, format='wkb', geometry_type=None, dim=None, checksum=False, m
     vals, where = _arrays.split(values)
     full = [None] * len(values)
     if format == 'wkb':
-        for i, w in zip(where.tolist(), _arrays.decode_wkb(vals, opts, where)):
-            full[i] = w
-        return pl.Series(series.name, full, dtype=pl.Binary)
+        return pl.Series(series.name, _arrays.fill(len(values), where, _arrays.decode_wkb(vals, opts, where)),
+                         dtype=pl.Binary)
     dec = geotini.decode
     dumps = json.dumps
     for s, i in zip(vals, where.tolist()):
@@ -122,10 +121,8 @@ def canonical(series, to=None, checksum=False, max_length=None, max_positions=No
     geotini.canonical('4AA', to=to)
     opts = _arrays.decode_opts(checksum, max_length, max_positions)
     vals, where = _arrays.split(series.to_list())
-    full = [None] * len(series)
-    for i, s in zip(where.tolist(), _arrays.canonical_column(vals, to, opts, where)):
-        full[i] = s
-    return pl.Series(series.name, full, dtype=pl.String)
+    return pl.Series(series.name, _arrays.fill(len(series), where, _arrays.canonical_column(vals, to, opts, where)),
+                     dtype=pl.String)
 
 
 def _map(expr, fn, dtype):

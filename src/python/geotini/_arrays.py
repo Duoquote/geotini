@@ -109,6 +109,16 @@ def split(values):
     return strings, np.asarray(where, dtype=np.int64)
 
 
+def fill(n, where, values):
+    """values put back at their positions in a list of n, None elsewhere."""
+    if len(where) == n:
+        return values
+    out = [None] * n
+    for i, v in zip(where.tolist(), values):
+        out[i] = v
+    return out
+
+
 def groups(strings, scalar_types=()):
     """Sort a list of str into ragged groups and a scalar group.
 
@@ -352,13 +362,20 @@ def canonical_column(strings, to, opts, where=None):
     if where is None:
         where = np.arange(len(strings))
     can = geotini.canonical
-    out = []
-    for i, s in enumerate(strings):
-        try:
-            out.append(can(s, to=to, **opts))
-        except Exception as e:
-            raise index_error(e, where[i])
-    return out
+    # Only the options that aren't defaults: keywords cost about 0.1 us
+    # each a call, which was 15% of a column of buildings.
+    kw = dict((k, v) for k, v in opts.items() if v is not None and v is not False)
+    try:
+        if kw:
+            return [can(s, to=to, **kw) for s in strings]
+        return [can(s, to=to) for s in strings]
+    except Exception:
+        for i, s in enumerate(strings):
+            try:
+                can(s, to=to, **kw)
+            except Exception as e:
+                raise index_error(e, where[i])
+        raise
 
 
 def encode_wkb(wkbs, opts, m='keep'):
