@@ -217,19 +217,21 @@ Microseconds per position, from `test/bench.sh` on PostgreSQL 18.7 and PostGIS 3
 |---|--:|--:|--:|
 | Encode, native, geometry | 0.38 | 0.034 | 0.048 |
 | Encode, native, jsonb | 0.92 | 0.31 | 0.34 |
-| Encode, PL/pgSQL, geometry | 25 | 10 | 14 |
-| Encode, PL/pgSQL, jsonb | 23 | 8.0 | 9.1 |
+| Encode, PL/pgSQL, WKB | 57 | 27 | 33 |
+| Encode, PL/pgSQL, jsonb | 57 | 25 | 27 |
 | `ST_AsGeoJSON(geom, 6)` | 0.21 | 0.080 | 0.079 |
 | Decode, native, geometry | 0.33 | 0.043 | 0.048 |
 | Decode, native, jsonb | 1.06 | 0.41 | 0.40 |
-| Decode, PL/pgSQL, geometry | 17 | 4.6 | 4.8 |
-| Decode, PL/pgSQL, jsonb | 18 | 4.6 | 5.0 |
+| Decode, PL/pgSQL, WKB | 19 | 4.5 | 5.1 |
+| Decode, PL/pgSQL, jsonb | 21 | 4.8 | 5.4 |
 | `ST_GeomFromGeoJSON(text)` | 1.30 | 0.58 | 0.63 |
 | `text::jsonb` of the GeoJSON | 0.55 | 0.25 | 0.28 |
 
 So for lines and polygons, the native extension turns a geometry into geotini 1.6 to 2.4 times as fast as `ST_AsGeoJSON` writes GeoJSON, and reads it back about 13 times as fast as `ST_GeomFromGeoJSON`. Single points are slower to encode than `ST_AsGeoJSON`, because each call has a fixed cost. The jsonb functions are slower than the geometry ones, since building and walking jsonb costs more than the encoding itself. A table of 1,000 such Polygons encodes in about 5 ms.
 
-The PL/pgSQL version is a lot slower: on lines, about 10 microseconds per position to encode and 5 to decode, so 2 ms to encode a 200-position line. That's 100 to 300 times the native geometry functions. Each geometry also costs about 20 microseconds on top, which is why single points are the slowest. It's fine for encoding what a request returns, or for a backfill that runs once, but for millions of geometries on a managed service it may be quicker to encode in the application with one of the other packages.
+The PL/pgSQL rows were measured after the format change, on the same machine and data, without PostGIS in the timed query: "WKB" is `geotini_encode_wkb` of the stored EWKB and `geotini_decode_wkb`. Decoding is the fastest of 9 runs; encoding the fastest of 3 over the first 2,000 points, 100 lines and 50 polygons.
+
+The PL/pgSQL version is a lot slower: on lines, about 25 microseconds per position to encode and 5 to decode, so 5 ms to encode a 200-position line. It has only the canonical encoder, which costs all six modes for every geometry and picks each block's Rice parameter by its exact bits. Before the format change it had JavaScript's faster default encoder too, at 8 to 10 microseconds per position; its old `'size'` setting took 31 on lines and 49 on polygons. Each geometry also costs about 20 microseconds on top, which is why single points are the slowest. Decoding takes as long as before on lines, and about 1.5 microseconds more per geometry for the limits and the checks of SPEC.md section 13, which shows on single points (9%). It's fine for encoding what a request returns, or for a backfill that runs once, but for millions of geometries on a managed service it may be quicker to encode in the application with one of the other packages.
 
 Bytes per position stored, for the same data:
 
