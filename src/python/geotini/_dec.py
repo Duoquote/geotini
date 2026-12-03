@@ -360,15 +360,16 @@ def _path(d, mode, kind, geo):
         d.fill(p)
     B = d.B
     S = d.S
-    # read: the path has a closed bit (section 6), so it can be open.
-    read = kind == 0 or (kind == 1 and d.open_rings)
-    if read:
+    # opened: the path's closed bit was read as 0 (SPEC.md section 6).
+    if kind == 0 or (kind == 1 and d.open_rings):
         closed = (B >> (S + 63 - p)) & 1
         p += 1
-        if kind and not closed:
+        opened = not closed
+        if kind and opened:
             d.open_ring = 1
     else:
         closed = 1 if kind == 1 else 0
+        opened = False
     # The count, inline: z zeros, then z + 4 bits holding count + 8.
     w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
     z = 64 - w.bit_length()
@@ -404,7 +405,7 @@ def _path(d, mode, kind, geo):
         d.steps += 1
         lat0 = d.lat
         lng0 = d.lng
-        if read and not closed and d.nx:
+        if opened and d.nx:
             xv0 = d.xv[:]
         if mode < 2:
             p = _paired(d, p, out, m, -mode, geo)
@@ -415,7 +416,7 @@ def _path(d, mode, kind, geo):
         else:
             p = _split(d, p, out, m, closed, mode, geo)
         # An open path can't end where it started (SPEC.md section 6).
-        if read and not closed and d.lat == lat0 and d.lng == lng0 and (not d.nx or d.xv == xv0):
+        if opened and d.lat == lat0 and d.lng == lng0 and (not d.nx or d.xv == xv0):
             _bail()
     if closed:
         out.append(out[0][:])
