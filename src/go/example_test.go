@@ -124,6 +124,6 @@ func ExampleCanonicalTo() {
 	kb, _ := geotini.CanonicalTo(b, key)
 	fmt.Println(ka, kb)
 	// Output:
-	// x
-	// x
+	// DZpTg6hHg 4ODT97HAG-UdAAkN
+	// HAX34CljtA HAX34CljtA
 }
