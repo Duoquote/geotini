@@ -7,6 +7,14 @@ How to keep geotini strings in databases and warehouses that don't know the form
 - [BigQuery](bigquery): JavaScript UDFs with the codec in them, and GEOGRAPHY in and out through GeoJSON.
 - [Snowflake](snowflake): the same as JavaScript UDFs, or as Python UDFs over the pure Python package in a stage.
 
+For desktop GIS:
+
+- [QGIS](qgis): a plugin with expression functions, Processing algorithms and copy and paste.
+- [GDAL/OGR](gdal): a read-only driver in Python for `.geotini` files and text fields of other sources, and recipes for the SQLite extension in `ogr2ogr`.
+- [ArcGIS Pro](arcgis): a Python toolbox, tested against a stand-in for arcpy only.
+
+Those three carry the pure Python package, copied by `vendor/vendor.py` at the version `vendor/pin.json` pins, and have their own CI workflow, `.github/workflows/gis.yml`.
+
 The code people import lives in the packages under `src/`, like the map adapters do. This folder has what doesn't belong to one package: the tests against real servers, the storage measurements, and the build of the warehouse functions, which takes the JavaScript codec and the Python package both. That's why it's a folder of its own and not part of `src/`, where each folder is one implementation with its own release. It has its own CI workflow, `.github/workflows/integrations.yml`.
 
 ## Running it

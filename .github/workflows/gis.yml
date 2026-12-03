@@ -1,0 +1,163 @@
+# CI for the GIS integrations: the QGIS plugin (integrations/qgis), the OGR
+# driver (integrations/gdal) and the ArcGIS Pro toolbox (integrations/arcgis),
+# which all carry the pure Python package at the version pinned in
+# integrations/vendor/pin.json.
+#
+# - vendor: src/python/geotini still matches the pin. When it doesn't, the
+#   copy in the plugin, the driver and the toolbox would differ from the
+#   package: run the tests with the new files, then vendor.py pin.
+# - wheel: the compiled geotini (PyO3, manylinux2014), so the plugin and the
+#   driver are also tested running it instead of their pure copy.
+# - qgis: the plugin's tests in the qgis/qgis images: 3.28 (the oldest LTR
+#   it supports), the current LTR and the current release, headless.
+# - gdal: the driver's tests in GDAL's images, 3.8 (the oldest) and the
+#   newest, with the SQLite extension built from src/sqlite for the SQL
+#   routes.
+# - arcgis: the toolbox against a stand-in for arcpy, on the Pythons ArcGIS
+#   Pro ships (3.9 to 3.13), on Windows and Linux. ArcGIS Pro itself can't
+#   run in CI.
+name: gis
+
+on:
+  push:
+    paths: ['integrations/qgis/**', 'integrations/gdal/**', 'integrations/arcgis/**', 'integrations/vendor/**',
+            'src/python/geotini/**', 'src/python/native/**', 'src/sqlite/**', 'src/rust/**', 'vectors/**',
+            '.github/workflows/gis.yml']
+  pull_request:
+    paths: ['integrations/qgis/**', 'integrations/gdal/**', 'integrations/arcgis/**', 'integrations/vendor/**',
+            'src/python/geotini/**', 'src/python/native/**', 'src/sqlite/**', 'src/rust/**', 'vectors/**',
+            '.github/workflows/gis.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python integrations/vendor/vendor.py check
+
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: abi3 wheel for CPython 3.9 and newer
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: src/python
+          manylinux: '2014'
+          args: --release --locked --out dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: gis-wheel
+          path: src/python/dist/*.whl
+
+  qgis:
+    name: qgis (${{ matrix.name }})
+    needs: [vendor, wheel]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: '3.28 LTR', image: 'qgis/qgis:final-3_28_15' }
+          - { name: 'LTR', image: 'qgis/qgis:ltr' }
+          - { name: 'latest release', image: 'qgis/qgis:stable' }
+          - { name: 'latest release, compiled geotini', image: 'qgis/qgis:stable', wheel: true }
+    steps:
+      - uses: actions/checkout@v7
+      - if: matrix.wheel
+        uses: actions/download-artifact@v7
+        with:
+          name: gis-wheel
+          path: wheel
+      - name: The plugin's tests, from the zip as "Install from ZIP" leaves it
+        run: |
+          env=""
+          if [ -n "${{ matrix.wheel }}" ]; then
+            env="-e GEOTINI_WHEEL=/repo/$(ls wheel/*.whl) -e GEOTINI_QGIS_EXPECT=installed"
+          fi
+          docker run --rm -v "$PWD:/repo:ro" -w /repo $env ${{ matrix.image }} sh integrations/qgis/test/run.sh
+      - name: Build the zip
+        if: matrix.name == 'latest release'
+        run: python3 integrations/qgis/build.py dist
+      - uses: actions/upload-artifact@v6
+        if: matrix.name == 'latest release'
+        with:
+          name: geotini-qgis-plugin
+          path: dist/*.zip
+
+  gdal:
+    name: gdal (${{ matrix.name }})
+    needs: [vendor, wheel]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: '3.8', image: 'ghcr.io/osgeo/gdal:ubuntu-small-3.8.5' }
+          - { name: newest, image: 'ghcr.io/osgeo/gdal:ubuntu-small-latest' }
+          - { name: 'newest, compiled geotini', image: 'ghcr.io/osgeo/gdal:ubuntu-small-latest', wheel: true }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The SQLite extension, for the SQL routes
+        working-directory: src/sqlite
+        run: cargo build --release --locked && cp target/release/libgeotini_sqlite.so "$GITHUB_WORKSPACE/geotini.so"
+      - if: matrix.wheel
+        uses: actions/download-artifact@v7
+        with:
+          name: gis-wheel
+          path: wheel
+      - name: The driver's tests
+        run: |
+          env="-e GEOTINI_SQLITE_EXT=/repo/geotini.so"
+          if [ -n "${{ matrix.wheel }}" ]; then
+            env="$env -e GEOTINI_WHEEL=/repo/$(ls wheel/*.whl) -e GEOTINI_OGR_EXPECT=installed"
+          fi
+          docker run --rm -v "$PWD:/repo:ro" -w /repo $env ${{ matrix.image }} sh integrations/gdal/test/run.sh
+      - name: Build the driver folder
+        if: matrix.name == 'newest'
+        run: python3 integrations/gdal/build.py dist/geotini-ogr
+      - uses: actions/upload-artifact@v6
+        if: matrix.name == 'newest'
+        with:
+          name: geotini-ogr-driver
+          path: dist/geotini-ogr
+
+  arcgis:
+    name: arcgis (python ${{ matrix.python }}, ${{ matrix.os }})
+    needs: vendor
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: '3.9' }
+          - { os: windows-latest, python: '3.11' }
+          - { os: windows-latest, python: '3.13' }
+          - { os: ubuntu-latest, python: '3.13' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The toolbox against a stand-in for arcpy
+        run: python integrations/arcgis/test/test_toolbox.py
+      - name: Build the toolbox folder
+        if: matrix.os == 'windows-latest' && matrix.python == '3.13'
+        run: python integrations/arcgis/build.py dist/geotini-arcgis
+      - uses: actions/upload-artifact@v6
+        if: matrix.os == 'windows-latest' && matrix.python == '3.13'
+        with:
+          name: geotini-arcgis-toolbox
+          path: dist/geotini-arcgis
