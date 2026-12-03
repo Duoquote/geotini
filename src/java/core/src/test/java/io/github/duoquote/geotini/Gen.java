@@ -44,7 +44,7 @@ final class Gen {
     b.precision(p);
     if (chance(0.3)) b.zPrecision(below(16));
     if (chance(0.2)) b.mPrecision(below(16));
-    if (chance(0.2)) b.checksum(true);
+    if (chance(0.2)) b.checksum(chance(0.5) ? Checksum.FULL : Checksum.SHORT);
     int f = below(3);
     b.favor(f == 0 ? Favor.DEFAULT : f == 1 ? Favor.SIZE : Favor.SPEED);
     return b.build();

@@ -59,32 +59,17 @@ pub(crate) struct Anchor {
     pub max: i64,
 }
 
+/// Where the short codes of a first position start, in whole degrees of
+/// latitude and longitude, for precisions 0 to 7 (SPEC.md section 7).
+const SHORT_A: [i64; 8] = [-10, 29, -65, -15, 23, -65, -15, 19];
+const SHORT_B: [i64; 8] = [-10, -5, -125, -10, -10, -140, -30, -10];
+
 pub(crate) const fn anchor(prec: usize, axis: usize) -> Anchor {
     let f = POW_I[prec];
     let (span, max, off) = if axis == 0 {
-        (
-            180 * f,
-            90 * f,
-            if prec == 5 {
-                65 * f
-            } else if prec == 6 {
-                15 * f
-            } else {
-                90 * f
-            },
-        )
+        (180 * f, 90 * f, -SHORT_A[prec] * f)
     } else {
-        (
-            360 * f,
-            180 * f,
-            if prec == 5 {
-                140 * f
-            } else if prec == 6 {
-                30 * f
-            } else {
-                180 * f
-            },
-        )
+        (360 * f, 180 * f, -SHORT_B[prec] * f)
     };
     let n = span + 1;
     let b = 63 - n.leading_zeros();

@@ -1,4 +1,4 @@
-// Encodes cases with the normative JavaScript encoder, for JsDifferentialTest.
+// Encodes cases with the JavaScript encoders, for JsDifferentialTest.
 //
 //   node encode.mjs <src/js/src> cases.json out.json
 //

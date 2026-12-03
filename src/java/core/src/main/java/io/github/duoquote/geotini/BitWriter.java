@@ -30,7 +30,7 @@ final class BitWriter {
 
   /** Writes the low c bits of v, c from 0 to 32. */
   void put(int c, long v) {
-    acc = (acc << c) | (v & ((1L << c) - 1));
+    acc =(acc << c) | (v & ((1L << c) - 1));
     n += c;
     if (n >= 32) flush32();
   }
@@ -59,11 +59,20 @@ final class BitWriter {
     return true;
   }
 
-  /** A Rice parameter k after prev (SPEC.md section 8.1). */
+  /**
+   * A Rice parameter k after prev (SPEC.md section 8.1). The long form
+   * writes -1 and -2 as kMax + 1 and kMax + 2: 25 and 26 in 5 bits, 53 and 54
+   * in 6.
+   */
   void putParam(int k, int prev, int width) {
     int dz = k < prev ? 2 * (prev - k) - 1 : 2 * (k - prev);
     if (dz < 8) put(dz + 1, 1);
-    else put(8 + width, k);
+    else put(8 + width, k >= 0 ? k : (width == 6 ? KMAX_WIDE : KMAX_NARROW) - k);
+  }
+
+  /** The check field of an extended header (SPEC.md section 3): 01 short, 10 full. */
+  static int checkBits(Checksum c) {
+    return c == Checksum.FULL ? 2 : c == Checksum.SHORT ? 1 : 0;
   }
 
   void putMode(int m) {
@@ -182,8 +191,14 @@ final class BitWriter {
     putExtra(q);
   }
 
-  /** The bits as base64url text, zero-padded, with a CRC-32C after them if asked. */
-  String text(boolean checksum) {
+  /**
+   * The bits as base64url text, zero-padded, then the check of SPEC.md
+   * section 12 when one is asked for: the 12 high bits of the CRC-32C in 2
+   * characters, or all 32 and 4 zero bits in 6.
+   */
+  String text(Checksum check) {
+    boolean checksum = check != Checksum.NONE;
+    int tail = check == Checksum.FULL ? 6 : check == Checksum.SHORT ? 2 : 0;
     int total = len * 8 + n;
     int chars = (total + 5) / 6;
     if (len + 8 > buf.length) buf = java.util.Arrays.copyOf(buf, buf.length + 16);
@@ -198,7 +213,7 @@ final class BitWriter {
     buf[bl] = 0;
     buf[bl + 1] = 0;
     buf[bl + 2] = 0;
-    byte[] out = new byte[chars + (checksum ? 6 : 0)];
+    byte[] out = new byte[chars + tail];
     byte[] b = buf;
     byte[] al = ALPHA;
     int o = 0;
@@ -213,10 +228,12 @@ final class BitWriter {
       int c = crc32c(out, chars);
       out[chars] = al[c >>> 26];
       out[chars + 1] = al[(c >>> 20) & 63];
-      out[chars + 2] = al[(c >>> 14) & 63];
-      out[chars + 3] = al[(c >>> 8) & 63];
-      out[chars + 4] = al[(c >>> 2) & 63];
-      out[chars + 5] = al[(c << 4) & 63];
+      if (tail == 6) {
+        out[chars + 2] = al[(c >>> 14) & 63];
+        out[chars + 3] = al[(c >>> 8) & 63];
+        out[chars + 4] = al[(c >>> 2) & 63];
+        out[chars + 5] = al[(c << 4) & 63];
+      }
     }
     return ascii(out);
   }

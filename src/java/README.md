@@ -1,6 +1,6 @@
 # geotini for Java
 
-This library encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. It's the Java port of the JavaScript package in this repository: the same format ([SPEC.md](../../SPEC.md)), the same strings for the same input, and the same error codes. It's pure Java compiled for Java 8, with no dependencies, so it runs on any JVM from 8 on. It only uses Java 8 APIs, so it should work on Android too, but I haven't tried it on a device yet.
+This library encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. It's the Java port of the JavaScript package in this repository: the same format ([SPEC.md](../../SPEC.md), version 1 as a release candidate), the same canonical strings for the same input, and the same error codes. It's pure Java compiled for Java 8, with no dependencies, so it runs on any JVM from 8 on. It only uses Java 8 APIs, so it should work on Android too, but I haven't tried it on a device yet.
 
 It isn't on Maven Central yet. Once it is:
 
@@ -67,13 +67,57 @@ when (val g = Geotini.decode(s)) {
 ## Options
 
 ```java
-Options o = Options.builder().precision(6).zPrecision(1).checksum(true).favor(Favor.SIZE).build();
+Options o = Options.builder().precision(6).zPrecision(1).checksum(Checksum.SHORT).favor(Favor.SIZE).build();
 ```
 
 - `precision` is the number of decimals kept, 0 to 15, 5 by default. 5 is about a metre, like Google's polyline format, 6 about 10 cm and 7 about a centimetre. Rounding is half away from zero. `Options.precision(6)` is the short form.
 - `zPrecision` and `mPrecision` are the decimals for Z and M, the same as `precision` unless you set them. A Unix time in seconds needs `mPrecision(0)`, because values past 2^50 after rounding are refused.
-- `checksum(true)` adds a CRC-32C in 6 more characters, so a damaged copy of a string is refused instead of decoding to some other geometry.
-- `favor` picks the encoder: `Favor.SIZE` for strings about 1% smaller and a slower encode, `Favor.SPEED` for a faster encode and strings 3 to 4% larger. All three decode the same way.
+- `checksum` adds a CRC-32C at the end: `Checksum.FULL` in 6 characters, `Checksum.SHORT` (12 bits of it) in 2. `checksum(true)` is the full one. A damaged copy of a string is then refused instead of decoding to some other geometry. The short check catches every single wrong character in a string of up to 24 characters; past that, damage gets through when 12 bits happen to match. SPEC.md section 12 has the measurements.
+- `favor` picks the encoder. `Favor.SIZE` is the format's canonical encoder: it costs every predictor and every parameter, it writes the same string as every other implementation, and its strings are a little smaller: 0.3% on the short lines below, 0.5% on the buildings, nothing to speak of on the rest. It takes 4 to 9 times as long as the default (numbers below). `Favor.SPEED` skips the predictors that cost the most to try. On the GPS-like lines below that costs nothing in size, and on the buildings, which need the ortho predictor, 18%. All three decode the same way.
+
+A value that isn't one of an option's values, like `precision(16)`, throws `IllegalArgumentException` when you set it. A null `Checksum` or `Favor` throws `NullPointerException`.
+
+The default and `SPEED` encoders are ports of the JavaScript ones and write the same strings today: all 1,448 cases of `vectors/encode-informative.json`, and every one of about 89,000 random cases. That isn't promised, though. Either side can change its heuristics, and then the strings differ while they still decode to the same numbers. When the string itself matters, use `Favor.SIZE`.
+
+A check only protects when the reader requires it. The header says whether a check follows, so damage to the first characters can turn a checked string into one without a check, and a plain `decode` would take it. So read checked strings with a decoder option:
+
+```java
+DecodeOptions need = DecodeOptions.builder().requireChecksum(true).build();
+Geotini.decode(s, need); // CHECKSUM for a string without a check, short or full
+```
+
+## Limits
+
+A string can expand to 24 positions per character, so a megabyte of characters can hold 24 million positions. Every decode method takes a `DecodeOptions` with two limits, and a string over either is refused with `LIMIT_EXCEEDED` before the work is done:
+
+- `maxLength` is the most characters a string may have, 2^24 (16,777,216) by default. It's checked before anything else.
+- `maxPositions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, which take memory even when empty. The default is 2^20, about a million. A LineString of n positions counts n + 2. A path's count comes before its points, so a string that holds too much is refused at that count.
+
+```java
+DecodeOptions url = DecodeOptions.builder().maxLength(4096).maxPositions(1000).build();
+Geotini.decode(s, url);
+DecodeOptions none = DecodeOptions.builder().maxLength(DecodeOptions.NO_LIMIT).maxPositions(DecodeOptions.NO_LIMIT).build();
+```
+
+Both count exactly the way SPEC.md section 14 says, so every implementation refuses the same strings with the same limits. This decoder also refuses any string of more than 357,913,920 characters with `LIMIT_EXCEEDED`, because it keeps bit positions in an `int`.
+
+## Canonical strings
+
+A geometry has more than one valid string: the encoders make different coding choices, and the precisions and the kind of check are part of the string. `Geotini.canonical(s)` gives the string `Favor.SIZE` writes for the geometry `s` holds, at the settings `s` has:
+
+```java
+Geotini.canonical("TKxjLqBqz8AWAhCAYVzz5RyEHA"); // "TKxjLqBqz8ABYgECRc8-ULQIUA", the default encoder's string made canonical
+```
+
+For strings from elsewhere, the settings are the sender's: one Point has 48 canonical strings, at 16 precisions and 3 kinds of check. So for a cache key, a set or an allow-list, fix the settings yourself and pass them as the target:
+
+```java
+Options key = Options.precision(6);
+Geotini.canonical(a, key).equals(Geotini.canonical(b, key)); // true exactly when a and b hold the same geometry at 6 decimals
+Geotini.canonical(s, key, DecodeOptions.builder().maxPositions(100_000).build());
+```
+
+With a target, the result is `encode(decode(s), to)` with `Favor.SIZE`, and nothing but the geometry is taken from `s`: the key above has no check, whatever `s` had. A target with `Favor.SPEED` throws `IllegalArgumentException`, and a geometry that doesn't fit the target fails like `encode` does.
 
 ## Errors
 
@@ -87,9 +131,9 @@ try {
 }
 ```
 
-Decoding never throws anything else, whatever the string, and it never produces more than 24 points per character, because every count is checked against the bits left before anything is allocated. A forged count of 134 million points is refused without allocating anything.
+Decoding never throws anything else, whatever the string, and it never produces more than 24 points per character, because every count is checked against the bits left before anything is allocated. A forged count of 134 million points is refused without allocating anything. The code depends only on the string and the `DecodeOptions`, never on what was decoded before.
 
-The encoder throws `GeotiniException` too, with codes of its own for input the format can't hold: `INVALID_COORDINATE` for NaN or infinity, `COORDINATE_TOO_LARGE` past 2^50 after rounding, `DIMENSION_MISMATCH` for positions of different sizes in one geometry, `TOO_DEEP` for collections nested more than 32 deep, `INVALID_GEOMETRY` for a position without 2 to 4 values, and `INVALID_PRECISION` for options outside 0 to 15. GeoJSON text that isn't a geometry gets `INVALID_GEOJSON`. `Code.isSpecCode()` tells the format's codes from the library's own.
+The encoder throws `GeotiniException` too, with codes of its own for input the format can't hold: `INVALID_COORDINATE` for NaN or infinity, `COORDINATE_TOO_LARGE` past 2^50 after rounding, `DIMENSION_MISMATCH` for positions of different sizes in one geometry, `TOO_DEEP` for collections nested more than 32 deep, and `INVALID_GEOMETRY` for a position without 2 to 4 values. GeoJSON text that isn't a geometry gets `INVALID_GEOJSON`. `Code.isSpecCode()` tells the format's codes from the library's own. Bad options aren't a `GeotiniException`: they throw `IllegalArgumentException` when they're set.
 
 ## Threads
 
@@ -97,26 +141,28 @@ The static methods on `Geotini` are safe to call from any number of threads. Eac
 
 ## The same string everywhere
 
-Decoding gives exactly the same doubles as the JavaScript decoder: the integer in the string divided by 10^precision, one correctly rounded division, and never a `-0.0`. Encoding writes the same string as the JavaScript encoder, byte for byte, for each `Favor`. That meant porting the JavaScript encoder's choices one for one, including its 32-bit integer arithmetic and the double arithmetic in its estimates. Java's `int` wraps the way JavaScript's `| 0` does, so most of it carried over directly.
+Decoding gives exactly the same doubles as the JavaScript decoder: the integer in the string divided by 10^precision, one correctly rounded division, and never a `-0.0`. `Favor.SIZE` writes the same string as every other implementation, byte for byte, because SPEC.md section 16.4 defines that encoder down to the last bit, in integers. Its costs are summed in `long`: a mode that doesn't suit a long path can pass 2^32 bits, and a sum that wrapped would pick another mode and write another string.
+
+The default and `SPEED` encoders were ported from the JavaScript ones choice for choice, including the 32-bit integer arithmetic and the double arithmetic in their estimates. Java's `int` wraps the way JavaScript's `| 0` does, so most of it carried over directly.
 
 SPEC.md section 17 forbids fused multiply-adds in the rounding step. Java never fuses `x * f + h` on its own, and the library never calls `Math.fma`.
 
-The tests check all of `vectors/`: 1,780 encoder strings, 1,710 decoded values and 1,775 refused strings with their codes, on Java 8, 17 and 21. A differential test runs the JavaScript encoder and both JavaScript decoders through Node on random input. On 263,484 random encodes and 577,595 random, mutated and cut strings, over two seeds, there was no difference in a string, a number or an error code. A fuzz run of 10 million strings threw nothing but `GeotiniException`.
+The tests check all of `vectors/`, on Java 8, 17 and 21: the 1,703 canonical encoder strings, the 4,416 decoded values with the canonical string of each, and the 3,267 refused strings with their codes, the 130 cases with decoder options included. A differential test runs the JavaScript encoders, both JavaScript decoders and both `canonical` functions through Node on random input, with random decoder options and random targets. On one run of 200,957 encodes and 221,910 random, mutated and cut strings, there was no difference in a canonical string, a number or an error code. A fuzz run of 10 million strings threw nothing but `GeotiniException`, and for every fourth valid string among them, the canonical string held the same geometry and was its own canonical string.
 
 ## Speed
 
 JMH benchmarks on synthetic data at precision 6, in nanoseconds per position, with a reused `Encoder` or `Decoder`. Each set has 100,000 positions: 10,000 GPS-like lines of 10 points, 100 lines of 1,000 points, 20,000 rotated rectangular buildings (5 positions with the closing one), and 1,000 MultiPolygons of 10 rings of 10 positions.
 
-| Set | Characters per position | Call | Decode, Java 21 | Decode, Java 8 | Encode, Java 21 | Encode, Java 8 |
-|---|--:|---|--:|--:|--:|--:|
-| short lines | 3.06 | `decodeLineFlat` / `encodeLineFlat` | 16.7 | 23.2 | 41.6 | 59.3 |
-| short lines | | `decodeLine` / `encodeLine` on `double[][]` | 29.4 | 34.0 | 41.3 | 62.2 |
-| long lines | 1.82 | `decodeLineFlat` / `encodeLineFlat` | 9.3 | 12.7 | 18.7 | 22.3 |
-| long lines | | `decode` / `encode`, as LineStrings | 12.9 | 12.6 | 19.8 | 24.4 |
-| buildings | 3.50 | `decode` / `encode` | 24.9 | 45.8 | 43.7 | 72.5 |
-| MultiPolygons | 2.32 | `decode` / `encode` | 14.9 | 21.2 | 34.6 | 48.0 |
+| Set | Characters per position | Call | Decode, Java 21 | Decode, Java 8 | Encode, Java 21 | Encode, Java 8 | `Favor.SIZE`, Java 21 | `Favor.SIZE`, Java 8 |
+|---|--:|---|--:|--:|--:|--:|--:|--:|
+| short lines | 3.06 | `decodeLineFlat` / `encodeLineFlat` | 18.1 | 18.0 | 41.0 | 42.8 | 213 | 220 |
+| short lines | | `decodeLine` / `encodeLine` on `double[][]` | 29.5 | 25.1 | 41.2 | 42.9 | | |
+| long lines | 1.82 | `decodeLineFlat` / `encodeLineFlat` | 9.7 | 9.3 | 18.7 | 15.5 | 159 | 162 |
+| long lines | | `decode` / `encode`, as LineStrings | 9.6 | 9.5 | 18.0 | 16.1 | | |
+| buildings | 3.50 | `decode` / `encode` | 29.3 | 33.9 | 46.8 | 48.7 | 237 | 240 |
+| MultiPolygons | 2.32 | `decode` / `encode` | 15.9 | 18.2 | 34.6 | 38.6 | 200 | 191 |
 
-The Java 21 numbers are means of 2 forks of 5 one-second iterations, the Java 8 ones of 1 fork; the error bars were mostly within ±10%, wider for the buildings and for long lines as geometries. They're from a Ryzen 7 5800X on Windows, Temurin 21.0.3 and 8u412. Encoding takes about twice as long as decoding, because the encoder picks a predictor and a Rice parameter per block of 16 points. `java -jar bench/target/benchmarks.jar` runs them after `./mvnw package`.
+They're from a Ryzen 7 5800X on Windows, Temurin 21.0.3 and 8u412, on a machine that had other work running, so treat them as about ±10%. Decoding on Java 21 is the median of 5 runs of 5 one-second iterations each; the rest is one run. Against the decoder before the format change, the same strings decoded within 5% either way on every set, paired in alternating runs, which is inside that noise. The default encoder takes about twice as long as decoding, because it picks a predictor and a Rice parameter per block of 16 points. The canonical encoder (`Favor.SIZE`, also what `Geotini.canonical` runs) costs every predictor and every parameter exactly, and takes 160 to 240 ns a position: 0.2 seconds for a string that holds the default limit of a million positions. Where strangers can call `canonical`, set `maxPositions` to what you expect. `java -jar bench/target/benchmarks.jar` runs them after `./mvnw package`.
 
 ## JTS
 
@@ -127,6 +173,7 @@ import io.github.duoquote.geotini.jts.GeotiniJts;
 
 String s = GeotiniJts.encode(new WKTReader().read("POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"), Options.precision(6));
 org.locationtech.jts.geom.Geometry g = GeotiniJts.decode(s, new GeometryFactory());
+org.locationtech.jts.geom.Geometry h = GeotiniJts.decode(s, DecodeOptions.builder().maxPositions(10_000).build(), new GeometryFactory());
 ```
 
 Z is kept both ways. M is kept too when there's Z: geotini XYZM becomes a JTS sequence of dimension 4 with one measure, and back. geotini can't hold M without Z, so a JTS XYM geometry loses its M. JTS keeps a NaN Z on 2D coordinates, so a geometry only counts as having Z when some coordinate has a real one. JTS rings must be closed, so an open geotini ring gets its first position repeated at the end. It's tested against JTS 1.20.0.
@@ -140,7 +187,7 @@ cd src/java
 
 That needs JDK 9 or newer for `--release 8`; the wrapper downloads Maven itself. `-Djvm=/path/to/jdk8/bin/java` runs the tests on another JVM, which is how Java 8 gets tested. I picked Maven over Gradle because Sonatype's own plugin publishes to the Central Portal, the wrapper is two scripts and no binary jar, and the POM is the build file.
 
-The tests read the vectors from `../../vectors/`. They also cover round trips of every type with and without Z and M, a fuzz loop of 300,000 random, mutated and cut strings (`-Dgeotini.fuzz=N` for more), forged counts and deep nesting, and the comparison with the JavaScript implementation, which needs `node` on the PATH and is skipped without it (`-Dgeotini.js.cases=N` for more cases). `bench/` has the JMH benchmarks, run with `java -jar bench/target/benchmarks.jar`.
+The tests read the vectors from `../../vectors/`. They also cover round trips of every type with and without Z and M, a fuzz loop of 300,000 random, mutated and cut strings (`-Dgeotini.fuzz=N` for more), forged counts, deep nesting and the allocation rule by values per position, and the comparison with the JavaScript implementation, which needs `node` on the PATH and is skipped without it (`-Dgeotini.js.cases=N` for more cases). `bench/` has the JMH benchmarks, run with `java -jar bench/target/benchmarks.jar`.
 
 ## License
 

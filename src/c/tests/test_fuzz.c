@@ -1,9 +1,10 @@
 /* A random decode loop through the C API: random base64url strings, and
  * valid strings from the vectors with characters changed, inserted, deleted
  * or cut off. Every string goes through geotini_decode_geojson(),
- * geotini_decode_line(), geotini_peek() and geotini_decode_ragged(), and the
- * four must agree with each other: same refusal code where the format says
- * so, valid JSON out when a string is accepted, no internal errors.
+ * geotini_decode_line(), geotini_peek(), geotini_decode_ragged() and
+ * geotini_canonical(), and they must agree with each other: same refusal
+ * code where the format says so, valid JSON out when a string is accepted,
+ * a canonical string that is its own canonical string, no internal errors.
  *
  * Usage: test_fuzz <path to vectors/> [iterations] [seed]
  */
@@ -15,9 +16,10 @@
 
 static const char ALPHABET[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/* A code a decoder may return for any string. */
+/* A code a decoder may return for any string: SPEC.md section 14's, which
+ * skip 7 (it was BAD_MODE in drafts of the format). */
 static int decode_code(int32_t r) {
-    return r == GEOTINI_OK || (r >= GEOTINI_TRUNCATED && r <= GEOTINI_WRONG_TYPE);
+    return r == GEOTINI_OK || (r >= GEOTINI_TRUNCATED && r <= GEOTINI_LIMIT_EXCEEDED && r != 7);
 }
 
 static void one(const char *s, size_t n, long iter) {
@@ -31,12 +33,27 @@ static void one(const char *s, size_t n, long iter) {
     int32_t l = geotini_decode_line(s, n, &line);
     int32_t p = geotini_peek(s, n, &info);
     int32_t r = geotini_decode_ragged(&s, &n, 1, GEOTINI_AUTO, 0, &back, &at);
+    char *canon = NULL;
+    size_t canon_len = 0;
+    int32_t c = geotini_canonical(s, n, NULL, NULL, &canon, &canon_len);
 
     CHECK(decode_code(g) && decode_code(l) && decode_code(p) && decode_code(r),
           "iteration %ld %.*s: codes %s %s %s %s", iter, (int)n, s, geotini_error_name(g), geotini_error_name(l),
           geotini_error_name(p), geotini_error_name(r));
     CHECK(g != GEOTINI_WRONG_TYPE && p != GEOTINI_WRONG_TYPE, "iteration %ld: WRONG_TYPE from a geometry decoder",
           iter);
+    /* canonical() reads the string the way the geometry decoder does, and
+     * its string is its own canonical string. */
+    CHECK(c == g, "iteration %ld %.*s: canonical %s, geometry %s", iter, (int)n, s, geotini_error_name(c),
+          geotini_error_name(g));
+    if (c == GEOTINI_OK) {
+        char *again = NULL;
+        int32_t a = geotini_canonical(canon, canon_len, NULL, NULL, &again, NULL);
+        CHECK(a == GEOTINI_OK && strcmp(again, canon) == 0, "iteration %ld %.*s: canonical %s, then %s", iter,
+              (int)n, s, canon, again ? again : geotini_error_name(a));
+        geotini_free_string(again);
+    }
+    geotini_free_string(canon);
     if (g == GEOTINI_OK) {
         cJSON *v = cJSON_ParseWithLength(json, json_len);
         CHECK(v != NULL && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(v, "type")), "iteration %ld: JSON %s",
