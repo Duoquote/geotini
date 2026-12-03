@@ -137,3 +137,112 @@ test('the three real-world samples of the README decode exactly', () => {
     exact(Ref.decode(str), geom, 'Ref.decode ' + str);
   }
 });
+
+// ---------------------------------------------------------------- section 23, the binary form
+
+const binary = spec.slice(spec.indexOf('\n## 23. '));
+const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(' ');
+const unhex = (s) => Uint8Array.from(s.trim() ? s.trim().split(' ') : [], (x) => parseInt(x, 16));
+const codeOf = (fn, x) => { try { fn(x); return 'accepted'; } catch (e) { return e.code; } };
+
+test('SPEC.md section 23.9: the value of every conformance string, with its number of payload bits', () => {
+  const rows = [...binary.matchAll(/^\| `([A-Za-z0-9_-]+)` \| (\d+) \| `([0-9a-f]{2}(?: [0-9a-f]{2})*)`/gm)];
+  ok(rows.length >= 22, `only ${rows.length} values found in section 23.9`);
+  for (const [, str, bits, value] of rows) {
+    const c = cases.find((x) => x[0] === str);
+    ok(c, `${str} from section 23.9 isn't a conformance string of section 21`);
+    const v = unhex(value);
+    ok(hex(Fast.toBytes(str)) === value && hex(Ref.toBytes(str)) === value, `the value of ${str} is ${hex(Ref.toBytes(str))}, SPEC.md has ${value}`);
+    ok(Fast.fromBytes(v) === str && Ref.fromBytes(v) === str, `${value} doesn't turn into ${str}`);
+    exact(Fast.decodeBytes(v), c[1], 'Fast.decodeBytes ' + value);
+    exact(Ref.decodeBytes(v), c[1], 'Ref.decodeBytes ' + value);
+    ok(hex(Fast.encodeBytes(c[1], size(c[2]))) === value, `favor "size" writes another value for ${str}`);
+    ok(hex(Ref.encodeBytes(c[1], c[2])) === value, `the reference writes another value for ${str}`);
+    ok(hex(Fast.canonicalBytes(v)) === value, `${value} isn't canonical`);
+    ok(Ref.inspectBytes(v).bits === Number(bits) && Ref.inspect(str).bits === Number(bits), `${str} has ${Ref.inspect(str).bits} payload bits, SPEC.md says ${bits}`);
+    ok(v.length === Math.ceil(bits / 8) + (c[2].checksum === true ? 4 : c[2].checksum === 'short' ? 2 : 0), `${value} isn't ceil(B / 8) bytes and its check`);
+  }
+  // The three longer examples of section 20 are in the text above the table.
+  const worked = [...binary.matchAll(/`([0-9a-f]{2}(?: [0-9a-f]{2})+)` \((20\.\d), (\d+) bits in (\d+) bytes\)/g)];
+  ok(worked.length === 3, `${worked.length} worked examples in section 23.9`);
+  const strings = { 20.2: 'JXO9tgHjZgAJOtsCSe-KJgFAo4', 20.3: 'TKxjLqBqz8ABYgECRc8-ULQIUA', 20.4: 'bVutuzxsmyoBYgEPHJye0tAkZA' };
+  for (const [, value, where, bits, bytes] of worked) {
+    const str = strings[where];
+    ok(hex(Fast.toBytes(str)) === value && hex(Ref.toBytes(str)) === value, `the value of the example of ${where} isn't ${value}`);
+    ok(Ref.inspect(str).bits === Number(bits) && unhex(value).length === Number(bytes), `the example of ${where}: its bits or bytes are wrong`);
+  }
+  for (const [str] of cases) ok(rows.some((r) => r[1] === str) || Object.values(strings).includes(str), `${str} of section 21 has no value in section 23.9`);
+});
+
+test('SPEC.md section 23.9: every refused value is refused with its code by both codecs', () => {
+  const table = binary.slice(binary.indexOf('Some values a decoder refuses'));
+  const rows = [...table.matchAll(/^\| (no bytes|`[0-9a-f]{2}(?: [0-9a-f]{2})*`) \| `([A-Z_]+)` \|/gm)];
+  ok(rows.length >= 10, `only ${rows.length} refused values found in section 23.9`);
+  for (const [, value, code] of rows) {
+    const v = unhex(value === 'no bytes' ? '' : value.slice(1, -1));
+    for (const [name, fn] of [['Fast.decodeBytes', Fast.decodeBytes], ['Ref.decodeBytes', Ref.decodeBytes], ['Fast.fromBytes', Fast.fromBytes], ['Ref.fromBytes', Ref.fromBytes]]) {
+      ok(codeOf(fn, v) === code, `${name}(${value}): ${codeOf(fn, v)}, SPEC.md says ${code}`);
+    }
+  }
+});
+
+test('SPEC.md sections 23.1 and 23.5 to 23.7: the first bytes, and the examples in the text', () => {
+  // [first, last, type, precision]: the table of section 23.1
+  const TABLE = [
+    [0x00, 0x0f, 'Point', 5], [0x10, 0x1f, 'Point', 6], [0x20, 0x2f, 'LineString', 5], [0x30, 0x3f, 'LineString', 6],
+    [0x40, 0x4f, 'Polygon', 5], [0x50, 0x5f, 'Polygon', 6], [0x60, 0x6f, 'MultiPolygon', 5], [0x70, 0x7f, 'MultiPolygon', 6],
+    [0x80, 0x87, 'MultiPoint', 5], [0x88, 0x8f, 'MultiPoint', 6], [0x90, 0x97, 'MultiLineString', 5], [0x98, 0x9f, 'MultiLineString', 6],
+    [0xa0, 0xa7, 'GeometryCollection', 5], [0xa8, 0xaf, 'GeometryCollection', 6], [0xb0, 0xb7, 'LineString', 7], [0xb8, 0xbf, 'Polygon', 7],
+    [0xc0, 0xc3, 'Point', 7], [0xc4, 0xc7, 'MultiPoint', 7], [0xc8, 0xcb, 'MultiLineString', 7], [0xcc, 0xcf, 'MultiPolygon', 7], [0xd0, 0xd3, 'GeometryCollection', 7],
+    [0xd4, 0xdf, 'reserved'], [0xe0, 0xef, 'extended'], [0xf0, 0xff, 'reserved'],
+  ];
+  const h2 = (x) => x.toString(16).padStart(2, '0');
+  const first = binary.slice(binary.indexOf('### 23.1 '), binary.indexOf('### 23.2 '));
+  let next = 0;
+  for (const [lo, hi, type, precision] of TABLE) {
+    ok(lo === next, 'the table here has a gap'); next = hi + 1;
+    ok(first.includes(`\`${h2(lo)}\` to \`${h2(hi)}\``), `section 23.1 has no row for ${h2(lo)} to ${h2(hi)}`);
+    for (let b = lo; b <= hi; b++) {
+      // A reserved first byte is UNSUPPORTED_VERSION whatever follows. So is
+      // extended type 7, which is the first bytes ee and ef.
+      const v = Uint8Array.from([b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+      const reserved = type === 'reserved' || (type === 'extended' && b >= 0xee);
+      ok((codeOf(Fast.decodeBytes, v) === 'UNSUPPORTED_VERSION') === reserved && (codeOf(Ref.decodeBytes, v) === 'UNSUPPORTED_VERSION') === reserved, `first byte ${h2(b)}: ${codeOf(Ref.decodeBytes, v)}`);
+      // Asked for a line, every short header but a LineString's is WRONG_TYPE.
+      if (precision) ok((codeOf(Fast.decodeLineBytes, v) === 'WRONG_TYPE') === (type !== 'LineString') && (codeOf(Ref.decodeLineBytes, v) === 'WRONG_TYPE') === (type !== 'LineString'), `first byte ${h2(b)} as a line`);
+    }
+    if (!precision) continue;
+    // What the encoders write for that type and precision starts in the row.
+    const some = { Point: [1, 2], LineString: [[1, 2], [3, 4]], MultiPoint: [[1, 2]], Polygon: [[[0, 0], [1, 0], [1, 1], [0, 0]]], MultiLineString: [[[1, 2], [3, 4]]], MultiPolygon: [[[[0, 0], [1, 0], [1, 1], [0, 0]]]] }[type];
+    const empty = type === 'GeometryCollection' ? { type, geometries: [] } : { type, coordinates: [] };
+    const full = type === 'GeometryCollection' ? { type, geometries: [{ type: 'Point', coordinates: [1, 2] }] } : { type, coordinates: some };
+    for (const g of [empty, full]) for (const enc of [Fast.encodeBytes, Ref.encodeBytes]) {
+      const b = enc(g, { precision })[0];
+      ok(b >= lo && b <= hi, `${type} at precision ${precision} starts with ${h2(b)}, outside ${h2(lo)} to ${h2(hi)}`);
+    }
+  }
+  ok(next === 256, 'the table here stops early');
+  // The examples of section 23.6, each stated in the text.
+  const pairs = [['A', '00', 5], ['wA', 'c0', 7], ['4CB28DI', 'e0 20 76 f0 32', 40], ['4CBa1JU', 'e0 20 5a d4 95 00', 41]];
+  for (const [str, value, bits] of pairs) {
+    ok(binary.includes('`' + str + '`') && binary.includes('`' + value + '`'), `${str} or ${value} is no longer in section 23`);
+    ok(hex(Fast.toBytes(str)) === value && hex(Ref.toBytes(str)) === value && Fast.fromBytes(unhex(value)) === str && Ref.fromBytes(unhex(value)) === str, `${str} and ${value} don't correspond`);
+    ok(Ref.inspect(str).bits === bits, `${str} has ${Ref.inspect(str).bits} payload bits, not ${bits}`);
+  }
+  exact(Fast.decode('4CB28DI'), { type: 'Point', coordinates: [0, 0] }, '4CB28DI');
+  exact(Fast.decode('4CBa1JU'), { type: 'Point', coordinates: [-180, -90] }, '4CBa1JU');
+  // Section 23.5: the same bits, another answer. And 62 50 of section 23.7.
+  const answers = [
+    [Fast.decode, 'QS', 'TRUNCATED'], [Ref.decode, 'QS', 'TRUNCATED'], [Fast.decodeBytes, unhex('41 20'), 'NON_CANONICAL'], [Ref.decodeBytes, unhex('41 20'), 'NON_CANONICAL'],
+    [Fast.decode, 'w', 'TRUNCATED'], [Ref.decode, 'w', 'TRUNCATED'], [Fast.decodeBytes, unhex('c0'), 'accepted'], [Ref.decodeBytes, unhex('c0'), 'accepted'],
+    [Fast.decodeBytes, unhex('00 00'), 'TRAILING_DATA'], [Ref.decodeBytes, unhex('00 00'), 'TRAILING_DATA'], [Fast.decodeBytes, unhex('62 50'), 'accepted'], [Ref.decodeBytes, unhex('62 50'), 'accepted'],
+  ];
+  for (const [fn, x, code] of answers) ok(codeOf(fn, x) === code, `${fn.name}(${typeof x === 'string' ? x : hex(x)}): ${codeOf(fn, x)}, SPEC.md says ${code}`);
+  ok(codeOf(Fast.decode, 'bP') !== 'accepted' && codeOf(Ref.decode, 'bP') !== 'accepted', 'bP is a valid string after all');
+  // Section 23.7: CYlrU1wjl is a Point as a string, and a Polygon when its characters are taken for bytes.
+  const chars = Uint8Array.from('CYlrU1wjl', (c) => c.charCodeAt(0));
+  exact(Fast.decode('CYlrU1wjl'), { type: 'Point', coordinates: [0.92517, -32.7711] }, 'CYlrU1wjl');
+  exact(Fast.decodeBytes(chars), { type: 'Polygon', coordinates: [[[82.2271, 68.29298], [82.2272, 68.29291], [82.2271, 68.29298]]] }, 'CYlrU1wjl as bytes');
+  exact(Ref.decodeBytes(chars), Fast.decodeBytes(chars), 'CYlrU1wjl as bytes, reference');
+  ok(codeOf((v) => Fast.decodeBytes(v, { checksum: true }), chars) === 'CHECKSUM', "a required check doesn't refuse the characters of a string");
+});

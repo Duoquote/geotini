@@ -1,6 +1,6 @@
 # Geotini format, version 1
 
-**Status: release candidate.** This is the text version 1 is meant to be frozen at, and no further change is planned. Nothing is published yet, and the freeze becomes a promise when the JavaScript package reaches 1.0. From then on, any string a version 1 decoder accepts keeps its meaning, every decoder refuses the same strings with the same codes, and the canonical encoder keeps writing the same strings. Section 19 lists the hooks reserved for later versions.
+**Status: release candidate.** This is the text version 1 is meant to be frozen at, and no further change is planned. Nothing is published yet, and the freeze becomes a promise when the JavaScript package reaches 1.0. From then on, any string a version 1 decoder accepts keeps its meaning, every decoder refuses the same strings with the same codes, and the canonical encoder keeps writing the same strings. The same goes for the values of the binary form (section 23). Section 19 lists the hooks reserved for later versions.
 
 Geotini is a compact, URL-safe text encoding for whole GeoJSON geometries: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon` (with holes), `MultiPolygon` and `GeometryCollection`, each with an optional third (`Z`) and fourth (`M`) coordinate. A geotini string uses only the 64 characters of unpadded base64url (`A` to `Z`, `a` to `z`, `0` to `9`, `-`, `_`), with no marker, padding or escaping. It keeps every coordinate as a whole number of `10^-p` units, at a decimal precision `p` from 0 to 15 that the writer picks, and decodes to exactly the IEEE-754 doubles that Google's encoded polyline algorithm gives at the same precision. The integers must stay within `[-2^50, 2^50]`, which covers the globe up to precision 12 (section 17).
 
@@ -9,10 +9,13 @@ What this document fixes:
 - **Decoding** (sections 2 to 15): which strings are valid, what each one decodes to, and the code each other string is refused with.
 - **One encoder**, the canonical encoder (section 16): for a geometry and its options, exactly one string. It's specified here in full, in integers, so every implementation writes the same string.
 - **Canonical form**: a valid string holds its geometry, its header options and its coding choices, and nothing else. The canonical encoder fixes the coding choices too, so two canonical strings are equal exactly when their geometries are (section 16.5).
+- **The binary form** (section 23): which sequences of bytes are valid values, the one string each of them corresponds to, and the code each other sequence is refused with.
 
 Other encoders are free to make other coding choices (section 16.6). Any valid string is accepted by every decoder.
 
-This document is complete enough to write a decoder and the canonical encoder in any language without reading any code. `src/js/src/reference.js` follows it bit for bit, and `reimpl/decode.py` is a Python decoder written from this text alone. The conformance vectors in `vectors/` are the test every implementation must pass; `vectors/README.md` describes them.
+The same bits can also be kept 8 to a byte where bytes are stored as they are, in three quarters of the room. That's the **binary form** of section 23, an optional part of version 1. It adds nothing to a string and takes nothing from one: sections 1 to 22 are about strings, and they read the same with or without it.
+
+This document is complete enough to write a decoder and the canonical encoder in any language without reading any code. `src/js/src/reference.js` follows it bit for bit, and `reimpl/decode.py` is a Python decoder written from this text alone. `reimpl/decode_bin.py` adds the binary form to it, written the same way from section 23. The conformance vectors in `vectors/` are the test every implementation must pass; `vectors/README.md` describes them.
 
 Geotini started as a companion to [polytini](https://github.com/Duoquote/polytini), which encodes single lines in Google's polyline format; geotini covers whole geometries in its own format.
 
@@ -40,6 +43,7 @@ Geotini started as a companion to [polytini](https://github.com/Duoquote/polytin
 20. Worked examples
 21. Conformance strings
 22. Security considerations
+23. The binary form
 
 ---
 
@@ -482,6 +486,8 @@ The first column depends on the strings. On 967 strings of real geometries, none
 
 The check is for accidents: a truncated paste, a mangled URL. It isn't a signature (section 22).
 
+A binary value has a check of its own, the same CRC over its bytes with 16 or 32 of its bits kept (section 23.2). It isn't this one, and neither can stand in for the other.
+
 ---
 
 ## 13. End of string
@@ -539,6 +545,8 @@ Because a path counts before its positions are read, a string that holds too muc
 The defaults are `2^24` characters (16,777,216) and `2^20` positions (1,048,576), and the JavaScript decoders take no string of more than `2^28` characters whatever the caller asks, because they keep bit positions in 32-bit integers. Section 22 has what the defaults bound and when to change them. `vectors/` has cases with these limits set; a decoder without them skips those cases.
 
 **Encoders** don't use these codes. What an encoder refuses is in section 16.2.
+
+**Binary values** (section 23) are refused with the same codes by the same rule. Five rows of the table count characters and read differently for bytes: `TRUNCATED`, `CHECKSUM`, `TRAILING_DATA` and `LIMIT_EXCEEDED` as section 23.4 has them, and `BAD_CHARACTER` never, because a byte can be anything. A conversion between the forms refuses what the decoder of the form it reads refuses, with the same code (section 23.6). No new code was added for the binary form.
 
 `vectors/invalid.json` holds refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. `src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000` decodes 1,000,000 random, mutated and cut strings in random order through `decode` and `decodeLine`, with valid long and short strings decoded in between, and builds 40,000 more field by field (a header, a first position, a Rice parameter anywhere in its range, then runs of zeros around each class limit), each cut at every length. The two JavaScript decoders give the same geometry or the same code on every one, with the default limits and with a `maxPositions` drawn for each string. In strings whose header doesn't say a check follows, refusals other than `TRUNCATED` and `TRAILING_DATA` keep their code with characters appended. A check is the last characters of a string, so appending to a string with one changes what's verified: `7qEXQME3Q` is `UNSUPPORTED_VERSION` and `7qEXQME3QA` is `CHECKSUM`.
 
@@ -743,6 +751,8 @@ What a later version takes on with each of them:
 - No version 1 string starts with `-` or `_`, which is handy on a command line. Both characters belong to hook 1, and a later layout that uses them gives that up.
 - Only these five hooks are reserved. Whatever else a version 1 decoder refuses, it refuses with another code, and to it such a string is damaged or written wrongly. A later version shouldn't give those strings a meaning.
 
+**The binary form** (section 23) has the same header, so the five hooks are the same bits there and a version 1 decoder of values refuses each with `UNSUPPORTED_VERSION`. Section 23.4 says what a later version takes on with them in a value. The form itself is part of version 1 and uses none of the hooks: a decoder that doesn't have it is still a complete version 1 decoder, and no string says whether a value of it exists. A later version that changes what a string is has to say what becomes of its value, since each valid string has exactly one (section 23.5).
+
 Package versions are separate from the format version: each implementation has its own (see RELEASING.md).
 
 ---
@@ -918,4 +928,258 @@ A geotini string is input like any other. What a decoder of untrusted strings sh
 - **Equal strings, equal geometries.** Two different valid strings can decode to the same geometry, through their coding choices and through their settings: one Point has 48 canonical strings, at 16 precisions and with 3 kinds of check. Compare, deduplicate, cache or allow-list on the canonical string at settings you fix (section 16.5), never on whatever string arrived, and not on its canonical string at its own settings, which the sender chose. Canonical strings compare the geometry at a precision; two inputs that round to the same integers are the same string.
 - **Coordinates aren't validated.** A valid string can hold positions off the globe, rings that aren't closed or that cross themselves, and empty parts (section 18). Check what your application needs after decoding.
 - **Numbers** that come out are always finite doubles, never NaN or infinity, and at most `2^50 / 10^p` in size.
+- **Binary values** (section 23) are input like strings, and everything above holds for them with bytes for characters. Three things differ. A value can make a decoder build 32 positions a byte where a string makes it build 24 a character, and `maxLength` counts bytes, so the same limit lets a third more bits in; `maxPositions` bounds what gets built either way. A value's short check keeps 16 bits where a string's keeps 12. And a value isn't marked: bytes that were never a value can decode as one, the characters of a string among them, and only a required check rules that out (section 23.7). Keep each form in a field of its own type.
 - **Strings are plain ASCII** in the base64url alphabet, safe in URLs and JSON without escaping. As file names they need one caution: the alphabet has both cases, so on a file system that ignores case (the default on Windows and macOS) two different strings can be the same name. They can contain any sequence of those characters, including ones that read as words.
+
+---
+
+## 23. The binary form
+
+A string spends a character on every 6 bits. Where bytes can be stored as they are (a `bytea` or `BLOB` column, a Redis value, a field of MessagePack, CBOR or Protocol Buffers, a cache in memory), the same bits take three quarters of the room at 8 to a byte. That's the binary form. It's part of format version 1, and it's optional: an implementation needn't have it, and one that has it follows this section. Nothing here changes a string.
+
+A **binary value**, or just **value** in this section, is a sequence of bytes that holds the bits a string holds: the header of section 3 and the body of sections 4 to 11, bit for bit. Sections 1, 3 to 11 and 15 to 18 and the four checks of section 13 apply to a value as they're written, with "value" read for "string". Only the rules that count characters differ, and every one of them is restated here for bytes:
+
+| | String | Value |
+|---|---|---|
+| Unit | a character, 6 bits | a byte, 8 bits |
+| What a unit can be | 64 characters, any other is `BAD_CHARACTER` | every byte from 0 to 255, so no `BAD_CHARACTER` |
+| An extended header needs | 3 characters | 3 bytes |
+| Short check | 12 bits of the CRC in 2 characters | 16 bits of the CRC in 2 bytes |
+| Full check | the 32 bits of the CRC and 4 zero bits in 6 characters | the 32 bits of the CRC in 4 bytes |
+| The CRC covers | the characters before the check | the bytes before the check |
+| Shortest with a check | 5 characters (short), 9 (full) | 5 bytes (short), 7 (full) |
+| Padding after the geometry | fewer than 6 zero bits | fewer than 8 zero bits |
+| `maxLength` counts | characters | bytes |
+| A decoder can be made to build | 24 positions a character | 32 positions a byte |
+
+### 23.1 Bytes and bits
+
+Each byte gives 8 bits, most significant first, and fields of more than one bit are written most significant bit first, as in a string. A value has no marker, no length and no terminator of its own: whatever stores it says where it ends. Every byte from 0 to 255 can occur, so there's nothing to check before reading, and a decoder of values never answers `BAD_CHARACTER`. The empty value, of no bytes, refuses with `TRUNCATED`.
+
+Reading is the reading of section 1. A bit past the end of the value, or with a check past the start of the check, refuses with `TRUNCATED`.
+
+The header is the header of section 3, and the first byte holds its first 8 bits:
+
+| First byte, in hexadecimal | Header |
+|---|---|
+| `00` to `0f`, `10` to `1f` | Point at precision 5, at precision 6 |
+| `20` to `2f`, `30` to `3f` | LineString p5, p6 |
+| `40` to `4f`, `50` to `5f` | Polygon p5, p6 |
+| `60` to `6f`, `70` to `7f` | MultiPolygon p5, p6 |
+| `80` to `87`, `88` to `8f` | MultiPoint p5, p6 |
+| `90` to `97`, `98` to `9f` | MultiLineString p5, p6 |
+| `a0` to `a7`, `a8` to `af` | GeometryCollection p5, p6 |
+| `b0` to `b7`, `b8` to `bf` | LineString p7, Polygon p7 |
+| `c0` to `c3`, `c4` to `c7`, `c8` to `cb`, `cc` to `cf`, `d0` to `d3` | Point, MultiPoint, MultiLineString, MultiPolygon, GeometryCollection, each at p7 |
+| `d4` to `df` | reserved: `UNSUPPORTED_VERSION` |
+| `e0` to `ef` | the extended header |
+| `f0` to `ff` | reserved: `UNSUPPORTED_VERSION` |
+
+The 17 bits of the extended header end in the third byte. As in section 3, a decoder reads all 13 bits after `1110` before it judges any of them, so a value whose first 4 bits are `1110` and that has fewer than 3 bytes is `TRUNCATED`. The seven checks of section 3 follow in their order, with step 2 as section 23.2 has it. The rest of section 3 is unchanged.
+
+### 23.2 The check
+
+A value can end in a check of its own bytes. The `check` field of the header means what it means in a string: `00` none, `01` the short check, `10` the full check, `11` reserved. Both kinds use the CRC-32C of section 12, computed over every byte before the check.
+
+- **Full** (`check = 10`): the last 4 bytes hold the 32 CRC bits, most significant byte first.
+- **Short** (`check = 01`): the last 2 bytes hold the 16 most significant bits of the CRC, most significant byte first.
+
+When the header says a check follows (section 3, step 2):
+
+1. Refuse with `TRUNCATED` if the value has fewer than 7 bytes for the full check, or fewer than 5 for the short one (3 for the header, the rest for the check).
+2. Refuse with `CHECKSUM` if the bytes don't match the CRC.
+3. Decode the rest as a value that ends before the check. Reading into the check bytes is reading past the end (`TRUNCATED`), and section 23.3 applies to the bits before them.
+
+A check of whole bytes has no padding bits. So `CHECKSUM` has two causes here where a string has three: the bytes don't match, or the caller required a check and the value has none. Requiring a check works as in section 12 and matters for the same reason. The bits that say a check follows are the 16th and 17th bits of the header, the last bit of the second byte and the first bit of the third, and the check can't protect them.
+
+**It isn't the string's check.** A string's check covers its characters and a value's covers its bytes, and the short one keeps 16 bits where a string keeps 12. The check of a string can't be carried over into its value. How many characters a value's bits make depends on where its geometry ends (section 23.6), and a decoder learns that by reading the body. The check has to be verified before the body is read, so that damage is `CHECKSUM` and nothing else. So a value's check covers what a decoder has in hand, the bytes, and a conversion computes the check again.
+
+**What they catch.** A wrong byte changes 8 bits of what the CRC covers, and the full check sees every change of up to 32 bits in a row. So whenever it's verified it catches every single wrong byte, and every run of up to 4 wrong bytes before the check. Beyond that it misses about 1 change in `2^32`.
+
+The short check keeps 16 of the 32 bits. One replaced byte changes the CRC by an amount that depends only on the two bytes and on how many bytes follow before the check, and the 16 bits always change when fewer than 1,137 follow. So a short check that's verified catches every single replaced byte in a value of up to 1,139 bytes, the check included, and every single flipped bit in a value of up to 8,410 bytes. Further from the check, and for every other kind of damage, a damaged value gets past when the 16 bits happen to match and what's left is still a valid value. The first is 1 chance in 65,536.
+
+**Measured.** `src/js/scripts/damage-bytes.js` does for values what `damage.js` does for strings in section 12. It takes the same 665 geometries, writes each as a value without a check, with the short check and with the full one, and damages each in every way there is of six kinds: every byte replaced by each of the 255 others, every bit flipped, every byte dropped, each of the 256 bytes added at every place, every two different neighbours swapped, and every cut. That's 20 to 22 million damaged values for each kind of check. How many of them still decode:
+
+| Damage | No check | Short check | Short check, required | Full check | Full check, required |
+|---|--:|--:|--:|--:|--:|
+| One byte replaced | 63.7% | 1 in 31,543 | none | 1 in 23,333 | none |
+| One bit flipped | 77.2% | 2 of 327,552 | none | 4 of 338,192 | none |
+| One byte dropped | 16.1% | none | none | none | none |
+| One byte added | 13.2% | 1 in 23,777 | 27 of 10,651,904 | 1 in 21,221 | none |
+| Two neighbours swapped | 53.4% | none | none | none | none |
+| Cut short | none | none | none | none | none |
+
+- Without a check, most changes to a value give another valid value, as they do in a string. A flipped bit does so more often than a replaced byte, because it changes less.
+- All 984 damaged values that got past the full check had their damage in the first three bytes, where it turned the header into one without a check. With the check required, none of 22.2 million got past.
+- Of the 781 that got past the short check, 754 did so the same way. With the check required 27 of 21.5 million got past, 1 in 797,827, each an added byte and a match of the 16 bits. A string's short check, with 12 bits, let 1 in 25,502 through.
+- No replaced byte and no flipped bit got past a required short check. The longest of these values has 301 bytes with it, well inside the 1,139 above.
+
+### 23.3 The end of a value
+
+After the geometry, a decoder makes the four checks of section 13, in their order. Then fewer than 8 bits may remain before the end of the value (or before the check), and all of them must be 0. Refuse with `TRAILING_DATA` if 8 or more bits remain or any remaining bit is 1.
+
+So the last byte before the check always holds at least one bit of the geometry, and no value ends in a byte of padding. `00` is the empty Point that the string `A` is, and `00 00` is `TRAILING_DATA`.
+
+A value that ends before its geometry does is `TRUNCATED`, and never reaches these checks. Every cut of a valid value without a check is `TRUNCATED`: a cut takes at least 8 bits away, and fewer than 8 of them were padding.
+
+### 23.4 Refusal codes, the bounds rule and the limits
+
+A decoder of values refuses with the codes of section 14 and by its rule: the code of the first rule a value breaks, read from the start one field at a time. Five rows of its table count characters. For a value they read:
+
+| Code | Refused when |
+|---|---|
+| `TRUNCATED` | The value has no bytes, a read goes past the end (or into the check), an extended header has fewer than 3 bytes, a value with a check has fewer than 5 bytes (short) or 7 (full), or a count is larger than the rest of the value can hold. |
+| `BAD_CHARACTER` | Never. |
+| `CHECKSUM` | The check doesn't match, or the caller required a check and the value has none. |
+| `TRAILING_DATA` | 8 or more bits left after the geometry, or a 1 bit in the padding. |
+| `LIMIT_EXCEEDED` | The value has more bytes than `maxLength`, or holds more than `maxPositions`. |
+
+Every other code is given exactly where section 14 gives it.
+
+**The bounds rule** of section 15 is unchanged. `bitsLeft` is the number of bits left after a count, up to the end of the value or the start of its check, padding included, and the comparisons and the allocation rule are the same ones. A value expands by at most 32 positions per byte, which is the 4 per bit of a string.
+
+**The limits.** `maxLength` is the most bytes a value may have. As for a string it's checked first of all, before a byte is looked at, and the empty value is `TRUNCATED` at any limit. `maxPositions` counts exactly as section 14 says. The defaults are the same numbers, `2^24` bytes and `2^20` positions. The JavaScript decoders take no value of more than 201,326,592 bytes (`3 * 2^26`) whatever the caller asks, and refuse a longer one with `LIMIT_EXCEEDED`. That's as many bits as their `2^28` characters.
+
+It follows from that rule, for a value as for a string: where the header doesn't say a check follows, a refusal other than `TRUNCATED` and `TRAILING_DATA` keeps its code when bytes are appended, unless the longer value is over `maxLength`.
+
+**A line.** A caller can ask a decoder of values for a line, as section 18 has it for strings: `[lat, lng]` points from a LineString, and `WRONG_TYPE` for any other type, at the same place in section 3.
+
+**Later versions.** Section 19 holds for values, with bytes for characters. The five hooks are bits of the header, so they're reserved in both forms alike. Hooks 1 and 2 are judged from the first byte and hook 4 from the first three, whatever bytes follow. A later value that uses hook 5, or hook 3 as the header's type, with `check = 01` or `10` must end in the version 1 check of section 23.2, over the same bytes in the same place, or a version 1 decoder calls it `CHECKSUM`.
+
+### 23.5 One value for each string
+
+Call the header and the body of a string or of a value its **payload**: the bits from the first one to the last bit of the geometry, `B` of them. After the payload come the padding and then the check.
+
+- A valid string has `ceil(B / 6)` characters before its check, and a valid value has `ceil(B / 8)` bytes before its check. That's what fewer than 6 and fewer than 8 zero bits of padding mean.
+- A payload is valid in a string exactly when it's valid in a value. The rules of sections 3 to 13 are about the bits of the payload. Three of them also look at how long the string or the value is, and none of the three decides for a complete payload:
+  - The bounds rule compares a count with `bitsLeft`, which counts the padding, and the two forms pad differently. In a complete payload every count passes on the payload's own bits: each step of a split mode, each block of a paired mode and each part of a container takes at least the bits section 15 says it takes, and they're all there.
+  - An extended header needs 3 characters or 3 bytes. A payload with one has its 17 bits and at least one bit of body, which is 3 of either.
+  - A check needs 3 characters or bytes before it, for the same reason.
+
+So every valid string has exactly one valid value, the one with its payload, and every valid value has exactly one valid string. The two **correspond**. They decode to the same geometry, integer for integer and double for double, and they have the same header options, the same kind of check and the same coding choices.
+
+This is about valid strings and values. The bits of a string that's refused, written 8 to a byte, needn't be refused with the same code, or at all. The string `QS` is a Polygon whose ring count of 1 is written as a count, with 1 bit left: the bounds rule refuses it with `TRUNCATED`. The same bits in the bytes `41 20` leave 5, the count passes, and the value is `NON_CANONICAL`. The string `w` is the header of a Point at precision 7 and nothing more, `TRUNCATED`, and the byte `c0` is that header and two zero bits, a valid empty Point. `vectors/binary-invalid.json` has every such case of `invalid.json`.
+
+What section 16 says about strings then holds for values:
+
+- A valid value is its geometry, its header options and its coding choices (section 16.3), and nothing else: written again from those, the same bytes come out.
+- An encoder writes a value directly: the bits it would write for the string, 8 to a byte, the last byte filled with zero bits, then the check of section 23.2. What it must do and must refuse for a string (sections 16.1 and 16.2) it does and refuses for a value.
+- The canonical encoder (section 16.4) writes the value that corresponds to its string. A value is canonical when its string is, and the canonical value of a value corresponds to the canonical string of its string, at its own settings or at a target (section 16.5).
+- A line and the LineString with its positions give the same value.
+
+### 23.6 Converting between the forms
+
+To turn a string into its value:
+
+1. Decode the string by every rule of this document, with whatever the caller asked of the decoder (a required check, the limits). A string that's refused has no value: refuse the conversion with the same code.
+2. Take `B`, the number of payload bits (section 23.5): the bits read from the first one to the last bit of the geometry. The four checks of section 13 read nothing, and the padding isn't part of it.
+3. Write the first `B` bits of the string into `ceil(B / 8)` bytes, most significant bit first, and fill the last byte with zero bits.
+4. If the header names a check, append the check of section 23.2 of that kind, computed over those bytes.
+
+To turn a value into its string, do the same from the other side. Decode the value by the rules of this section, and refuse with its code a value that's refused. Write its first `B` bits into `ceil(B / 6)` characters and fill the last one with zero bits. If the header names a check, append the check of section 12 of that kind, computed over those characters.
+
+The two are inverses: a valid string turned into a value and back is the same string, and a valid value turned into a string and back is the same value.
+
+**Packing the bits again isn't enough,** in either direction, because nothing marks where the padding starts. A zero bit near the end can be padding or the last bit of a field:
+
+- The values `00` and `c0` are both one byte whose last two bits are 0. The first is the string `A`, an empty Point at precision 5, 5 bits. The second is `wA`, an empty Point at precision 7, 7 bits.
+- The strings `4CB28DI` and `4CBa1JU` both have 7 characters whose last two bits are 0. The first is the value `e0 20 76 f0 32`, the Point `[0, 0]` at precision 1 in 40 bits. The second is `e0 20 5a d4 95 00`, the Point `[-180, -90]` at precision 1 in 41 bits.
+
+Only `B` tells them apart, and only reading the geometry gives `B`. So a conversion costs a decode. An implementation needn't build the geometry on the way, as long as it refuses exactly what a decoder refuses, with the same codes. A program that often needs both forms of the same geometries is better off keeping both.
+
+A limit on length counts the form that's read: characters when a string is converted, bytes when a value is. Nothing limits what comes out. A value of 20 bytes converted at `maxLength` 20 gives a string of up to 27 characters, and a decoder of strings with the same limit refuses that string.
+
+In JavaScript these are `toBytes(str, options)` and `fromBytes(bytes, options)`.
+
+### 23.7 A value isn't marked
+
+A value doesn't say that it's a geotini value, and nothing in it tells a value from the characters of a string. Whatever stores it has to know which it holds: a column of values is a `bytea` or a `BLOB`, a column of strings is text, and one field holds one form.
+
+A marker was considered and left out. Short values gain the most from this form, and a Point at precision 5 is 7 bytes. One byte of marker is 14% of it, and 3 to 5% of a line of 20 to 30 bytes. A store that mixes kinds of bytes tags them itself, as it does for every other format in it.
+
+What happens when forms or formats get mixed up, by rule where there is one and measured where there isn't. `src/js/scripts/foreign-bytes.js` prints the measurements. It takes 6,470 valid strings and their values (every string of `vectors/decode.json`, and the test corpus written by both encoders with each kind of check) and writes the 777 geometries of the corpus in other formats.
+
+- **A string given as a value,** its characters as bytes. Every character of the alphabet is a byte below `80`, which starts a short header, so the bytes are read as a geometry without a check. Most are refused, 88% of them with `TRAILING_DATA` or `TRUNCATED`. A few decode, to a geometry nobody wrote: 4 of the 6,470 did, and 24 of 9,110 more strings of real points, lines and buildings. The string `CYlrU1wjl` is a Point at `[0.92517, -32.7711]`, and its nine characters as bytes are a valid Polygon of three points near `[82.2271, 68.29298]`. A decoder that requires a check refuses every string's characters with `CHECKSUM`, because a value with a check starts with a byte from `e0` to `ef`.
+- **A value given as a string,** each byte as a character. A byte outside the alphabet is `BAD_CHARACTER`, and 192 of the 256 bytes are outside it. All 6,470 values were refused that way. A value with an extended header always is, since its first byte is `e0` to `ef`. A short value can have all its bytes in the alphabet: `62 50` is a valid value and reads `bP`, which isn't a valid string. So this is very likely and not certain.
+- **WKB and EWKB** are never a value. They start with the byte `00` or `01`. The first five bits of both are an empty Point at precision 5, and what's left of the byte is padding. So the only value that starts with `00` is the single byte `00`, since nothing may follow padding, and no value starts with `01`, which has a 1 in it. WKB of any geometry is `TRAILING_DATA`.
+- **GeoPackage** geometries start with `47 50` (`GP`), which reads as a Polygon at precision 5. None of 6,216 decoded: the 777 geometries with and without an envelope, at four SRS ids.
+- **Other formats.** None of 702 TWKB Points and LineStrings decoded, none of 258 encoded polylines given as bytes, and none of 777 GeoJSON texts given as bytes.
+- **Random bytes** decode now and then. A value without a check has almost no redundancy, which is what makes it small, and a string is the same. Of a million random values of each length, 11,650 of 1 byte decoded (3 of the 256 bytes are empty Points), 9,219 of 7 bytes (the length of a Point), 2,401 of 16 bytes and 377 of 48. With a check required, none of 13 million did.
+
+So where a value must not be taken for anything else, it carries a check and its reader requires it (section 23.2).
+
+### 23.8 What the form saves
+
+A value has `ceil(B / 8)` bytes where its string has `ceil(B / 6)` characters, and its check is 2 or 4 bytes where a string's is 2 or 6 characters. So a value is never longer than its string, and close to three quarters of it. Measured on sets of real geometries (OpenStreetMap buildings and streets, Natural Earth places and countries, routes), written by the default JavaScript encoder without a check:
+
+| Geometries | How many | Characters | Bytes | Bytes per character |
+|---|--:|--:|--:|--:|
+| Points, precision 5 | 1,967 | 17,758 | 13,769 | 0.775 |
+| Lines of 3 to 17 points, precision 5 | 877 | 27,689 | 20,875 | 0.754 |
+| Building outlines as lines, precision 6 | 2,000 | 59,982 | 45,246 | 0.754 |
+| Buildings as Polygons, precision 6 | 1,674 | 90,735 | 68,289 | 0.753 |
+| Mixed geometries and collections, precision 5 | 1,145 | 41,327 | 31,117 | 0.753 |
+| Routes, precision 5 | 78 | 172,763 | 129,583 | 0.750 |
+| Country outlines, precision 5 | 120 | 205,041 | 153,800 | 0.750 |
+
+A Point at precision 5 is 7 bytes for 9 characters, which is why Points gain least: 54 bits fill 9 characters exactly and leave 2 bits of a byte unused.
+
+**Under compression there's nothing to gain.** A compressor finds the 6 bits in each character by itself. Each set above was written as one column, the strings joined by newlines and the values each behind its length, and compressed. With gzip at level 9 the column of values came out between 0.6% smaller and 1.8% larger than the column of strings. With brotli at quality 11 it was between 0.3% smaller and 3.5% larger. So the binary form is for bytes that are stored or sent as they are: a database column, a key in a key-value store, a field of a binary message. Over HTTP with compression, or in a compressed file, strings are as small, and they go into JSON and URLs unchanged.
+
+### 23.9 Conformance values
+
+The Point of section 20.1, `DZqSC6hPP`, is the 7 bytes `0d 9a 92 0b a8 4f 3c`. Its 54 bits are the ones printed there, and 2 zero bits fill the last byte:
+
+```
+0000 1 101100110101001001000001 0111010100001001111001111        header, point present, lat, lng: 54 bits
+
+00001101 10011010 10010010 00001011 10101000 01001111 00111100
+0d       9a       92       0b       a8       4f       3c
+```
+
+The other three examples of section 20 are `25 73 bd b6 01 e3 66 00 09 3a db 02 49 ef 8a 26 01 40 a3 80` (20.2, 153 bits in 20 bytes), `4c ac 63 2e a0 6a cf c0 01 62 01 02 45 cf 3e 50 b4 08 50` (20.3, 151 bits in 19 bytes) and `6d 5b ad bb 3c 6c 9b 2a 01 62 01 0f 1c 9c 9e d2 d0 24 64` (20.4, 152 bits in 19 bytes).
+
+The strings of section 21 and their values, with the number of payload bits `B`. Bytes are in hexadecimal. `vectors/` has the value of every string it has, and refused values with their codes.
+
+| String | `B` | Value |
+|---|--:|---|
+| `A` | 5 | `00` |
+| `Cxl1A1Z-A` | 54 | `0b 19 75 03 56 7e 00` |
+| `D2QXD4XuAA` | 55 | `0f 64 17 0f 85 ee 00` |
+| `wvwfrf5qsDv8` | 70 | `c2 fc 1f ad fe 6a b0 3b fc` |
+| `DZqSC6hPP` | 54 | `0d 9a 92 0b a8 4f 3c` |
+| `HAZGCClk6a` | 60 | `1c 06 46 08 29 64 e9 a0` |
+| `4EBt5mwg` | 47 | `e0 40 6d e6 6c 20` |
+| `4LBbvrwgDd9eEA` | 84 | `e0 b0 5b be bc 20 0d df 5e 10 00` |
+| `4MQLAZGCClk6aKrI` | 94 | `e0 c4 0b 01 91 82 0a 59 3a 68 aa c8` |
+| `4MFgMjBBSydNAh6svhg` | 73 | `e0 c1 60 32 30 41 4b 27 4d 00 80 3f 65 f9` (the full check is `80 3f 65 f9`) |
+| `4MDgMjBBSydNArK` | 73 | `e0 c0 e0 32 30 41 4b 27 4d 00 40 00` (the short check is `40 00`) |
+| `IQ` | 11 | `21 00` |
+| `ISzHfA1yYg` | 60 | `21 2c c7 7c 0d 72 62 00` |
+| `IyzHfA1yYg` | 60 | `23 2c c7 7c 0d 72 62 00` |
+| `IUxl1A1Z-Aeg` | 68 | `21 4c 65 d4 0d 59 f8 07 a0` |
+| `4lAse_qGNkbvrwmTAACAAKJHC` | 150 | `e2 50 2c 7b fa 86 36 46 ef af 09 93 00 00 80 00 a2 47 08` |
+| `QQ` | 11 | `41 00` |
+| `TcscPQarw4FggA4` | 89 | `4d cb 1c 3d 06 ab c3 81 60 80 0e 00` |
+| `5Khq2MuoGrPwABFoAAIagMNQA` | 146 | `e4 a8 6a d8 cb a8 1a b3 f0 00 11 68 00 02 1a 80 c3 50 00` |
+| `kUljLqBqz8AmHg` | 80 | `91 49 63 2e a0 6a cf c0 26 1e` |
+| `pA` | 9 | `a4 00` |
+| `pQsx3wNcmICKAElhqAhqA` | 126 | `a5 0b 31 df 03 5c 98 80 8a 00 49 61 a8 08 6a 00` |
+
+Some values a decoder refuses:
+
+| Value | Refused with | Why |
+|---|---|---|
+| no bytes | `TRUNCATED` | the empty value |
+| `01` | `TRAILING_DATA` | an empty Point with a 1 bit in its padding |
+| `00 00` | `TRAILING_DATA` | an empty Point and 11 more bits |
+| `0d 9a 92 0b a8 4f 3c 00` | `TRAILING_DATA` | the Point above and a byte of padding: 10 bits left |
+| `0d 9a 92 0b a8 4f 3d` | `TRAILING_DATA` | the Point above with a 1 bit in its padding |
+| `0d 9a 92 0b a8 4f` | `TRUNCATED` | the Point above, cut |
+| `e0 00` | `TRUNCATED` | an extended header in fewer than 3 bytes |
+| `e0 00 80` | `TRUNCATED` | the header names the short check, and 3 bytes can't hold one |
+| `e0 c1 60 32 30 41 4b 27 4d 00 80 3f 65 f8` | `CHECKSUM` | the Point with the full check above, its last bit changed |
+| `e0 c0 e0 32 30 41 4b 27 4d 00 40` | `CHECKSUM` | the Point with the short check above, cut by a byte |
+| `00` with a check required | `CHECKSUM` | a short header has no check |
+| `44 5a 71 53 43 36 68 50 50` | `TRUNCATED` | the 9 characters of `DZqSC6hPP` taken as bytes: a string isn't its value |
+| `01 01 00 00 00` and 16 more bytes | `TRAILING_DATA` | a WKB Point |
