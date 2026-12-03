@@ -693,7 +693,6 @@ impl<'a> Dec<'a> {
         let wide = WIDE;
         let (width, kmax, max_bits) = if wide { (6, KWIDE, 53) } else { (5, KMAX, 32) };
         let max_val = (1u64 << max_bits) - 1;
-        let dims = 2 + self.nx;
         let mut big = false;
         let (mut va, mut vb) = (0i64, 0i64);
         let mut ve = [0i64; 2];
@@ -701,7 +700,7 @@ impl<'a> Dec<'a> {
         let mut i = 0;
         while i < n {
             let cnt = (n - i).min(BLOCK);
-            let block_start = out.len() / dims;
+            let block_start = out.len();
             let k = self.param(self.k1, width, kmax, -2)?;
             self.k1 = k.max(0);
             let mut mask = 0u32;
@@ -784,7 +783,7 @@ impl<'a> Dec<'a> {
                 let dv = if self.xpred[d] { ve[d] + rv } else { rv };
                 ve[d] = dv;
                 self.extra_step(d, dv)?;
-                if let Some(x) = out.get_mut((block_start + j) * dims + 2 + d) {
+                if let Some(x) = out.get_mut(block_start + j * dims + 2 + d) {
                     *x = self.xv[d] as f64 / self.xf[d];
                 }
             }
@@ -852,7 +851,6 @@ impl<'a> Dec<'a> {
             return self.path_ortho4(out);
         }
         let n = m - 1;
-        let dims = 2 + self.nx;
         let closing_k2 = mode == 3 && closed && m >= 4;
         let mut slope = Slope::new();
         let c2 = if mode == 3 { cos2_int(self.lat, self.prec) } else { 0 };
@@ -866,8 +864,7 @@ impl<'a> Dec<'a> {
         let mut i = 0;
         while i < n {
             let cnt = (n - i).min(BLOCK);
-            // Only Z and M need it, and it costs a division.
-            let block_start = if self.nx > 0 { out.len() / dims } else { 0 };
+            let block_start = out.len();
             let has_k1 = !(closing_k2 && cnt == 1 && i == n - 1);
             let has_k2 = n > 1;
             let mut k1 = self.k1;
