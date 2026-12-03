@@ -1400,6 +1400,44 @@ console.log(`refused strings as values: ${carried.kept} keep their code, ${carri
     for (let b = bits; b < value.length * 8; b++) addBinInvalid(flipped(value, b), `the value of ${str} with a 1 in bit ${b - bits + 1} of its ${left} bits of padding`, TD);
     for (let cut = 1; cut < value.length; cut++) addBinInvalid(value.slice(0, cut), `the value of ${str}, cut to ${cut} of its ${value.length} bytes`, TR, undefined, 'geometry');
   }
+  // A payload that fills its last byte, and then a zero byte: exactly 8 bits
+  // are left, one more than padding can be. A decoder with a path of its own
+  // for a Point or for a line has the comparison in each of them, so there's
+  // one of these for each: a Point at precision 5 in 7 bytes, lines at each
+  // short-header precision as a geometry and as a line, a line of more than
+  // one block, a Polygon, and a line with each kind of check, where the
+  // zero byte comes before a check that's right. (A mutation test found the
+  // gap: with only the one case above, a decoder that allowed 8 bits in its
+  // Point path or its line path passed every vector.)
+  {
+    const tail = (checksum) => (checksum === true ? 4 : checksum === 'short' ? 2 : 0);
+    // The first of a row of geometries whose payload is a whole number of bytes.
+    const whole = (what, make, options) => {
+      for (let i = 0; i < 4000; i++) {
+        let v;
+        try { v = Ref.encodeBytes(make(i), options); } catch (e) { if (e instanceof RangeError) continue; throw e; }
+        if (Ref.inspectBytes(v).bits === (v.length - tail(options.checksum)) * 8) return v;
+      }
+      throw new Error(`no ${what} whose payload fills its last byte`);
+    };
+    const step = (i) => [(i % 61) * 0.00137, Math.floor(i / 61) * 0.00211];
+    // A line of n points and up, a point more every 61 tries, with its last point moved about.
+    const lineOf = (n0) => (i) => { const n = n0 + Math.floor(i / 61) % 9; return { type: 'LineString', coordinates: Array.from({ length: n }, (_, k) => [13.4 + k * 0.0011 + (k === n - 1 ? step(i)[0] : 0), 52.5 + k * 0.0007 * (k % 3) + (k === n - 1 ? step(i)[1] : 0)]) }; };
+    const found = [
+      // 56 bits: both coordinates outside the short codes of the first position. At precisions 6 and 7 a Point has 60 to 62 and 68 to 70 bits, never whole bytes.
+      ['a Point at precision 5', 'geometry', whole('Point', (i) => ({ type: 'Point', coordinates: [171.5 + (i % 40) * 0.2113, -66 - Math.floor(i / 40) * 0.3371] }), { precision: 5 })],
+      ...[5, 6, 7].flatMap((precision) => { const v = whole('line', lineOf(3), { precision }); return [[`a short LineString at precision ${precision}`, 'geometry', v], [`a short line at precision ${precision}`, 'line', v]]; }),
+      ...(() => { const v = whole('line', lineOf(36), { precision: 5 }); return [['a LineString of more than two blocks', 'geometry', v], ['a line of more than two blocks', 'line', v]]; })(),
+      ['a Polygon', 'geometry', whole('Polygon', (i) => ({ type: 'Polygon', coordinates: [[[0, 0], [0.001, 0], [0.001 + step(i)[0], 0.001 + step(i)[1]], [0, 0]]] }), { precision: 5 })],
+    ];
+    for (const [what, kind, v] of found) addBinInvalid(cat(v, [0]), `${what} whose payload fills its ${v.length} bytes, and a zero byte: 8 bits left`, TD, undefined, kind);
+    if (found[0][2].length !== 7) throw new Error('the Point at precision 5 that fills its bytes is not 7 bytes');
+    for (const checksum of ['short', true]) {
+      const v = whole('checked line', lineOf(3), { precision: 6, checksum }), n = v.length - tail(checksum);
+      const body = cat(v.slice(0, n), [0]), sum = Ref.crc32c(body);
+      addBinInvalid(cat(body, checksum === true ? be(sum, 4) : be(sum >>> 16, 2)), `a LineString with the ${checksum === true ? 'full' : 'short'} check whose payload fills its ${n} bytes, a zero byte, and the check of all ${n + 1}: 8 bits left`, TD);
+    }
+  }
   // headers
   for (const h of ['f0', 'ff', 'f000', 'd4', 'dc', 'df00']) addBinInvalid(unhex(h), 'a reserved header', UV);
   addBinInvalid(unhex('e0'), 'an extended header cut after 8 bits', TR);
