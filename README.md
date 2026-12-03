@@ -38,6 +38,17 @@ For PostgreSQL there's a native extension over the Rust crate, for 15 to 19, and
 
 SQLite and DuckDB get the same SQL functions as PostgreSQL, as extensions over the Rust crate. The SQLite one loads into any SQLite from 3.8.3 on and reads and writes GeoPackage and SpatiaLite geometry blobs. The DuckDB one is vectorized, takes and gives DuckDB's GEOMETRY, and is built for one DuckDB release at a time, 2.0.1 for now.
 
+For databases that don't know the format there are [integrations](integrations):
+
+| Database | How | Tested on |
+|---|---|---|
+| MongoDB | [`@duoquote/geotini/mongodb`](src/js#mongodb) and [`geotini.mongodb`](src/python#mongodb): the string, plus a GeoJSON box or centroid for the 2dsphere index | MongoDB 7.0 and 9.0 |
+| Redis | [`@duoquote/geotini/redis`](src/js#redis) and [`geotini.redis`](src/python#redis): strings in keys or hashes, centroids in a GEO set, and a cache keyed by the canonical string | Redis 6.2, 7.4 and 8.12, and Valkey |
+| BigQuery | [JavaScript UDFs](integrations/bigquery), GEOGRAPHY in and out through GeoJSON | a stand-in for its JavaScript environment, not BigQuery |
+| Snowflake | [JavaScript or Python UDFs](integrations/snowflake) | a stand-in for its UDF environments, not Snowflake |
+
+On 11,967 real geometries, MongoDB documents with the string and a centroid took 0.22 of the BSON of plain GeoJSON documents, and Redis took 0.22 of the memory for the strings as for GeoJSON text. Points are the exception in MongoDB, where an index field costs more than the string saves.
+
 None of them is published yet. Each folder has its own README with the API.
 
 All of them implement the format as SPEC.md has it and pass every conformance vector. Most of them are also compared with the JavaScript package on random and damaged strings.

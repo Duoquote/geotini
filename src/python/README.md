@@ -90,7 +90,7 @@ A decoder never produces more than 24 points per character, and it checks every 
 The package has optional modules for the libraries geometries usually live in. Each one imports its library when you import the module, and not before: `import geotini` loads none of them, and the core keeps no dependencies (`tests/test_imports.py` checks it). An extra installs what a module needs:
 
 ```sh
-pip install "geotini[shapely]"    # or geopandas, polars, geoarrow, duckdb, gdal, django
+pip install "geotini[shapely]"    # or geopandas, polars, geoarrow, duckdb, gdal, django, mongodb, redis
 ```
 
 | Module | Converts | Extra | Oldest versions |
@@ -102,8 +102,10 @@ pip install "geotini[shapely]"    # or geopandas, polars, geoarrow, duckdb, gdal
 | [`geotini.duckdb`](#duckdb) | SQL functions on a DuckDB connection | `duckdb` | DuckDB 1.1, pyarrow 14 |
 | [`geotini.ogr`](#gdal-and-ogr) | `osgeo.ogr.Geometry` | `gdal` | GDAL 3.1 |
 | [`geotini.django`](#django-and-geodjango) | GEOS geometries, and a model field | `django` | Django 4.2 |
+| [`geotini.mongodb`](#mongodb) | Documents with a 2dsphere index field, and query filters | `mongodb` | pymongo 4.0, MongoDB 7.0 |
+| [`geotini.redis`](#redis) | A store with a GEO set, and a cache | `redis` | redis-py 4.0, Redis 6.2 |
 
-The adapters run on the Pythons their libraries do, which is 3.9 and newer for these versions (3.8 for some). CI tests each one with its oldest version above and the newest, on Linux, and the newest of all but GDAL on Windows and macOS.
+The adapters run on the Pythons their libraries do, which is 3.9 and newer for these versions (3.8 for some). CI tests each one with its oldest version above and the newest, on Linux, and the newest of all but GDAL on Windows and macOS. `geotini.mongodb` and `geotini.redis` are the exception: they import no driver and run on every Python the package does, and CI tests them against real servers in the integrations workflow.
 
 What they have in common:
 
@@ -226,6 +228,47 @@ Parcel.objects.filter(shape=geom)
 `GeotiniField` is a `TextField`, so it works on any database, SQLite included, without a spatial one. It writes the canonical string at its own settings (`favor='size'`), so one geometry is always the same text in the column, and `filter(shape=geom)`, `unique=True` and `GROUP BY` compare geometries. It takes a GEOSGeometry, a GeoJSON dict or Feature, anything with `__geo_interface__`, or a geotini string, which it writes again as the canonical one. `checksum` is what it writes with, and also makes it require a check when it reads; `max_positions` limits what it reads.
 
 With `geometry='geojson'` the field needs nothing but Django. GEOS geometries need GeoDjango's libraries: `to_geos`, `from_geos` and a field with `geometry='geos'` (the default) use the GEOS library, and importing `django.contrib.gis.geos` loads GDAL's too, because Django's GEOS module imports its GDAL one. So both have to be installed, even though only GEOS does the work. Django's GEOS geometries have no M: a string with M raises `ValueError` there unless `m='drop'`, and a GeoJSON field keeps it. GEOS also refuses a ring that isn't closed and a line of one position, so `to_geos` raises `ValueError` for those.
+
+### MongoDB
+
+```python
+from geotini.mongodb import to_document, from_document, key, index_spec, geo_intersects, near
+
+parcels.create_index(index_spec())                     # [('geom_index', '2dsphere')]
+parcels.create_index('geom', unique=True)              # one document per geometry
+parcels.insert_one(dict(name=name, **to_document(geometry, precision=6)))
+for doc in parcels.find(geo_intersects(viewport)):
+    g = from_document(doc, max_positions=100000)
+parcels.find(near((14.42, 50.08), max_distance=500))
+```
+
+MongoDB's 2dsphere index only reads GeoJSON, so `to_document` gives two fields: `geom`, the canonical string at the settings you pass, and `geom_index`, a small GeoJSON geometry for the index. `index` picks it: `'bbox'` (the default) is the geometry's box as a polygon, `'centroid'` a Point, `'geometry'` the whole geometry in 2D with open rings closed, and `False` none. `field` and `index_field` rename the two. The box is built for MongoDB's sphere: it holds the geometry's great-circle edges, crosses the antimeridian where the geometry does, turns into a cap round a pole, and is cut into slices when it's near half the sphere. A geometry with no positions gets `None`, which no geo query finds, and a position that isn't a longitude and latitude raises ValueError.
+
+The string is always the canonical one (`favor='size'`), at `precision`, `z_precision`, `m_precision` and `checksum` as given, and a geotini string passed in is written again at those settings, so a unique index on `geom` keeps one document per geometry. `key()` gives that string alone, for lookups. A string passed in is read with `decode`, a dict of `geotini.decode`'s options.
+
+`from_document` decodes `geom` (a dotted `field` works) with `decode`'s options, and gives None when the document has none. `geo_within`, `geo_intersects` and `near` build filters on the index field from a GeoJSON geometry, a Feature, anything with `__geo_interface__`, or a geotini string. On a box they're a first pass: check the geometries they return yourself, and use `'geometry'` where `$geoWithin` must find everything. `strict=True` reads a Polygon by its winding, for one larger than a hemisphere.
+
+The module imports no driver. It builds dicts, so it doesn't matter which driver sends them; CI tests it with PyMongo, which the extra installs. The document layout is the JavaScript package's, so documents written from Node read here and the other way round. [integrations/mongodb](https://github.com/Duoquote/geotini/tree/main/integrations/mongodb) has how the box is built, and the storage measured on 11,967 real geometries: with a centroid index field, documents take 0.22 of the BSON of plain GeoJSON documents and 0.33 of the space on disk, and with a box 0.32 and 0.39. Points are the exception: with any index field they take more than GeoJSON.
+
+### Redis
+
+```python
+from geotini.redis import Store, cache_key, cached
+
+parcels = Store(client, prefix='parcel:', geo_key='parcels:geo', precision=6)
+parcels.set('p1', geometry)            # SET parcel:p1 and GEOADD parcels:geo, in one MULTI
+parcels.get('p1')                      # the geometry, or None
+parcels.search(longitude=14.42, latitude=50.08, radius=2, unit='km', with_geometry=True)
+area = cached(client, s, lambda g: str(shapely.geometry.shape(g).area), to=6, ttl=3600)
+```
+
+`client` is a redis-py client, 4.0 or newer; the module imports nothing from redis-py and sends raw commands with `execute_command`, so replies can be bytes or str. A store keeps each geometry as its canonical string in a key of its own (`prefix + id`) or, with `hash`, in fields of one hash, and its centroid in the GEO set `geo_key` (`prefix + 'geo'` unless given, False for none). `set` writes both in one MULTI, and `delete` removes both. `get_string` and `get_many` read the string, or several geometries with one MGET or HMGET. `search` runs GEOSEARCH (Redis 6.2 and newer) from a longitude and latitude or a `member`, by `radius` or a `width` by `height` box, and gives `(id, distance)` pairs, nearest first. `decode` on a store holds `geotini.decode`'s options for every string it reads.
+
+The centroid is the same as MongoDB's `'centroid'`, with the latitude kept within the 85.05112878 degrees Redis takes. `geo_point(geometry)` gives it, and `set(id, geometry, point=(lng, lat))` takes your own.
+
+`cache_key(geometry, to)` is the cache key for a geometry: `prefix` ('geotini:cache:') and the canonical string at `to`, the settings your application fixes. `to` is required, since a key at each string's own settings would give one geometry several keys. `cached` reads the key, and otherwise stores `compute(geometry)` there, with `ttl` seconds when given. Values are str.
+
+On 11,967 real geometries, geotini strings took 0.22 of the memory of GeoJSON text with a key per geometry, and 0.20 in hashes of 100 fields ([integrations/redis](https://github.com/Duoquote/geotini/tree/main/integrations/redis)).
 
 ### Speed
 
