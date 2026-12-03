@@ -179,7 +179,11 @@ class Store(object):
             if any:
                 args.append('ANY')
         args.append('WITHDIST')
-        rows = [(_text(r[0]), float(_text(r[1]))) for r in self.client.execute_command(*args)]
+        # redis-py parses a GEOSEARCH reply with the options its own
+        # geosearch() passes, and 4.x fails without them.
+        reply = self.client.execute_command(*args, store=False, store_dist=False, withdist=True, withcoord=False,
+                                            withhash=False)
+        rows = [(_text(r[0]), float(_text(r[1]))) for r in reply]
         if with_geometry and rows:
             gs = self.get_many([r[0] for r in rows])
             return [(r[0], r[1], g) for r, g in zip(rows, gs)]

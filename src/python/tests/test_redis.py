@@ -38,7 +38,7 @@ class Fake(object):
         self.db = {}
         self.log = []
 
-    def execute_command(self, *args):
+    def execute_command(self, *args, **options):
         self.log.append(args)
         for a in args:
             if not isinstance(a, str):
