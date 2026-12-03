@@ -22,7 +22,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildAll, parseArgs, LIMITS } from './build.mjs';
@@ -160,6 +160,8 @@ test('every environment decodes, encodes and refuses the vectors as the codec do
   for (const c of invalidCases) expected.push({ string: c.string, error: c.code });
   for (const c of encodeCases) expected.push({ input: c.input, precision: c.options.precision, encode: c.string });
   writeFileSync(join(dist, 'udf-expected.json'), JSON.stringify(expected));
+  // integrations/dist only exists once build.mjs has run, and CI runs this first.
+  mkdirSync(new URL('../dist/', import.meta.url), { recursive: true });
   writeFileSync(new URL('../dist/udf-expected.json', import.meta.url), JSON.stringify(expected));
 });
 
