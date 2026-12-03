@@ -1,7 +1,8 @@
-//! Conversions to and from the `geojson` crate (the `geojson` feature).
+//! Conversions to and from the `geojson` crate (the `geojson` feature). The
+//! crate docs and [`decode_geojson`] say what round-trips.
 
-use crate::{Coords, Dim, Error, Geometry, Position};
-use geojson::{Geometry as GjGeometry, GeometryValue, Position as GjPosition};
+use crate::{BatchError, Coords, DecodeOptions, Dim, Error, Geometry, Options, Position};
+use ::geojson::{Geometry as GjGeometry, GeometryValue, Position as GjPosition};
 
 fn coords_from(v: &[GjPosition]) -> Result<Coords, Error> {
     let dim = match v.first() {
@@ -101,4 +102,73 @@ impl From<Geometry> for GeometryValue {
     fn from(g: Geometry) -> Self {
         GeometryValue::from(&g)
     }
+}
+
+/// Decodes a string to a `geojson::Geometry`, with your decoder options
+/// (the `geojson` feature).
+///
+/// ```
+/// use geotini::{decode_geojson, encode_geojson, DecodeOptions, Options};
+///
+/// let g: geojson::Geometry = r#"{"type":"LineString","coordinates":[[13.4,52.5,34.0],[13.5,52.6,36.5]]}"#.parse().unwrap();
+/// let s = encode_geojson(&g, &Options::precision(6)).unwrap();
+/// let strict = DecodeOptions::new().with_max_length(Some(4096));
+/// assert_eq!(decode_geojson(&s, &strict).unwrap(), g);
+/// ```
+///
+/// GeoJSON holds everything a geotini string does, so every geometry
+/// round-trips exactly: Z and M, empty geometries, empty parts and nested
+/// collections. Every refusal of the decoder keeps its code. The `From`
+/// impls to `geojson::Geometry` and `geojson::GeometryValue` do the same
+/// conversion.
+///
+/// geojson writes two shapes that its own parser refuses: an empty Point
+/// (`"coordinates": []`) and a MultiPolygon whose first polygon is empty.
+/// A string can hold either, and they come out here as `geojson` values.
+pub fn decode_geojson(s: &str, options: &DecodeOptions) -> Result<GjGeometry, Error> {
+    Ok(GjGeometry::new(GeometryValue::from(&crate::decode_with(s, options)?)))
+}
+
+/// Encodes a `geojson::Geometry`. Its `bbox` and foreign members aren't
+/// written. A position with fewer than 2 or more than 4 values, or a
+/// sequence that mixes them, is [`Error::DimensionMismatch`].
+///
+/// The numbers are taken as they are. When you parse GeoJSON text, turn on
+/// serde_json's `float_roundtrip` feature, or the parser may be off in the
+/// last bit on some inputs.
+pub fn encode_geojson(geometry: &GjGeometry, options: &Options) -> Result<String, Error> {
+    crate::encode(&Geometry::try_from(geometry)?, options)
+}
+
+/// [`decode_geojson`] for many strings with one decoder. The error says which string
+/// failed.
+pub fn decode_geojson_all<S: AsRef<str>>(
+    strings: &[S],
+    options: &DecodeOptions,
+) -> Result<Vec<GjGeometry>, BatchError> {
+    let mut d = crate::Decoder::with_options(*options);
+    strings
+        .iter()
+        .enumerate()
+        .map(|(index, s)| {
+            d.decode(s.as_ref())
+                .map(|g| GjGeometry::new(GeometryValue::from(&g)))
+                .map_err(|error| BatchError { index, error })
+        })
+        .collect()
+}
+
+/// [`encode_geojson`] for many geometries with one encoder. The error says which geometry
+/// failed.
+pub fn encode_geojson_all(geometries: &[GjGeometry], options: &Options) -> Result<Vec<String>, BatchError> {
+    let mut e = crate::Encoder::new();
+    geometries
+        .iter()
+        .enumerate()
+        .map(|(index, g)| {
+            Geometry::try_from(g)
+                .and_then(|g| e.encode(&g, options))
+                .map_err(|error| BatchError { index, error })
+        })
+        .collect()
 }

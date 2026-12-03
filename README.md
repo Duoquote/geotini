@@ -28,7 +28,7 @@ The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependenc
 
 The Python package runs on 3.1 and newer. It's compiled from the Rust crate on Linux, macOS and Windows: with PyO3 on CPython 3.9 and newer, and through libgeotini, the C interface, on older versions down to 3.5 on Linux and 3.3 on Windows. It falls back to pure Python everywhere else, with the same results. It takes GeoJSON dicts or anything with `__geo_interface__`, so Shapely geometries work as they are. Optional modules convert whole columns for Shapely, GeoPandas, Polars, GeoArrow and DuckDB through the compiled batch functions, and single geometries for GDAL/OGR and GeoDjango, with a Django model field; each is a pip extra, like `pip install "geotini[shapely]"`.
 
-The Rust crate has no required dependencies, never panics on bad input, and has optional `serde`, `geojson` and `geo-types` support. The Go module uses only the standard library.
+The Rust crate has no required dependencies, never panics on bad input, and has optional `serde`, `geojson` and `geo-types` support, with decoder options and limits on the way in. The Go module uses only the standard library.
 
 libgeotini is the Rust crate behind a C interface, as a shared and a static library with a generated header, so any language with a C FFI can use geotini without porting the format.
 

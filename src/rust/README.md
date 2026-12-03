@@ -104,8 +104,37 @@ assert_eq!(back.coords, coords);
 ## Features
 
 - `serde`: `Serialize` and `Deserialize` for `Geometry` as a GeoJSON geometry object.
-- `geo-types`: `Geometry::from(&geo_types::Geometry)`, and `TryFrom` the other way (it fails for Z, M and the empty point, which geo-types can't hold).
-- `geojson`: conversions both ways with `geojson::Geometry` and `geojson::GeometryValue`. geojson 1.0 needs Rust 1.85.
+- `geo-types` (0.7.13 or newer): `decode_geo_types`, `decode_geo_types_xy`, `encode_geo_types`, the batch versions `decode_geo_types_all` and `encode_geo_types_all`, and `From`/`TryFrom` between `Geometry` and `geo_types::Geometry<f64>`.
+- `geojson` (1.0 or newer, which needs Rust 1.85): `decode_geojson`, `encode_geojson`, `decode_geojson_all` and `encode_geojson_all`, and conversions both ways with `geojson::Geometry` and `geojson::GeometryValue`.
+
+The decoders take your `DecodeOptions`, so a string from outside gets the same limits and check as anywhere else, and a refusal keeps its `Error`:
+
+```rust,ignore
+use geotini::{decode_geo_types, decode_geojson, encode_geo_types, DecodeOptions, Error, Options};
+
+let untrusted = DecodeOptions::new().with_max_length(Some(4096)).with_max_positions(Some(10_000));
+let g = decode_geo_types("U6-EgwypdYOSOLEubRTJXU", &untrusted).unwrap();
+let s = encode_geo_types(&g, &Options::precision(6)).unwrap();
+assert_eq!(s, "U6-EgwypdYOSOLEubRTJXU");
+
+let strict = untrusted.with_required_checksum(true);
+assert_eq!(decode_geojson(&s, &strict), Err(Error::Checksum));
+```
+
+They're functions and not modules named `geo_types` and `geojson`, because those would clash with the crates themselves in code that has `use geotini::*`.
+
+The `_all` versions do many at once with one decoder or encoder, and their `BatchError` says which item failed. They're for that, not for speed: on 20,000 building outlines they took the time of a loop over the single calls, within the 10% noise of the runs, since the single calls already reuse a decoder per thread. Converting costs something on top of `decode`: about 20% for geo-types (39 ns a position against 33) and 3 times as long for geojson (100 ns), which keeps every position in its own `Vec`. For speed on many geometries of one type, use the flat API above.
+
+What each one keeps:
+
+- geojson holds everything a string does: Z and M, empty geometries and parts, nested collections. All 4,416 cases of `vectors/decode.json` come back as the same doubles and encode to their canonical strings. So do the vectors' GeoJSON texts when the geojson crate parses them, apart from 174 it refuses: an empty Point (`"coordinates": []`) and a MultiPolygon whose first polygon is empty. geojson writes those two shapes but can't read them. A geometry's `bbox` and foreign members aren't written to the string. Parse GeoJSON text with serde_json's `float_roundtrip` feature on, or a number may be off in its last bit.
+- geo-types is 2D and has no empty point. `decode_geo_types` refuses a string with Z or M with `Error::DimensionMismatch`, and one with an empty point with `Error::WrongType`, rather than drop them. `decode_geo_types_xy` drops Z and M when you only need x and y. geo-types also closes polygon rings, so an open ring comes back one position longer, and a polygon whose only ring is empty comes back with no rings. A `Line`, `Rect` or `Triangle` is written as a LineString or Polygon. Of the 4,416 decode vectors, 3,705 round-trip exactly and encode to their canonical strings, 209 come back with a ring closed or emptied, 387 have Z or M, and 115 an empty point.
+
+For a cache or deduplication key, encode with `Favor::Size` at settings you fix. That's the canonical string, the same in every implementation.
+
+`tests/adapters.rs` holds all of this, and the refusals of `vectors/invalid.json` with their codes. CI runs it with the newest geo-types and geojson, and with the oldest ones the manifest allows (geo-types 0.7.13, geojson 1.0.0).
+
+There's no `wkb` feature. The [`wkb`](https://crates.io/crates/wkb) crate is maintained, but it reads and writes through the [`geo-traits`](https://crates.io/crates/geo-traits) traits. Implementing those for `Geometry` would put two 0.x crates in this crate's public API, and `wkb` needs Rust 1.82. Going through geo-types instead would lose Z and M, which WKB holds.
 
 ## Speed
 

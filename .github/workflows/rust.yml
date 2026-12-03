@@ -60,6 +60,22 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --all-features
 
+  # The geo-types and geojson features at the oldest versions Cargo.toml
+  # allows. The test job above resolves the latest ones.
+  oldest-integrations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: geo-types 0.7.13 and geojson 1.0.0
+        run: |
+          cargo generate-lockfile
+          cargo update -p geo-types --precise 0.7.13
+          cargo update -p geojson --precise 1.0.0
+          cargo tree --all-features -e normal --depth 1 | grep -E 'geo-types|geojson'
+      - run: cargo test --release --all-features --test adapters -- --nocapture
+      - run: cargo test --release --all-features --doc
+
   # The encoders must write the same strings as the JavaScript package, and
   # the decoder agree with the JavaScript reference decoder, on random input
   # as well as on the vectors. No npm install: the package has no
