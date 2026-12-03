@@ -6,8 +6,10 @@ check) and on damaged copies of their strings, under random decoder options,
 both of its codecs and the pure module must give the same strings, the same
 values and the same error codes: decode, decode_line, canonical with and
 without a target, and the canonical encoder. The default and 'speed'
-encoders are compared too: they're a port of the JavaScript ones, so their
-strings match, though no other implementation has to match them.
+encoders aren't normative, so their strings aren't compared with
+JavaScript's (vectors/encode-informative.json is the parity check); they
+must decode to the canonical string's geometry, and their canonical
+string must be it.
 
 Skipped without node on the PATH or outside the source tree.
 """
@@ -144,6 +146,18 @@ class AgainstJavaScript(unittest.TestCase):
             else:
                 self.assertEqual(a, b, '%s %s' % (label, req.get('options')))
 
+    def other_encoder(self, fn, g, favor, kw, size):
+        """The default or 'speed' encoder: it takes what the canonical one
+        takes, and its string decodes to the same geometry."""
+        o = outcome(fn, g, favor=favor, **kw)
+        self.assertEqual(sorted(o), sorted(size), (g, favor, kw))
+        if 'ok' in o:
+            self.assertEqual(_pure.canonical(o['ok']), size['ok'], (g, favor, kw))
+            self.assertEqual(diff(_pure.decode(o['ok']), _pure.decode(size['ok'])), '', (g, favor, kw))
+        else:
+            self.assertEqual(o, size)
+        return o
+
     def strings(self, r, s, requests, mine, line):
         """s and its damaged copies through every decoder, and canonical."""
         for t in [s] + damaged(r, s):
@@ -174,18 +188,12 @@ class AgainstJavaScript(unittest.TestCase):
                 requests.append({'f': 'encode', 'codec': codec, 'g': g,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
-            plain = None
             for favor in (None, 'speed'):
-                o = outcome(_pure.encode, g, favor=favor, **kw)
-                requests.append({'f': 'encode', 'codec': 'fast', 'g': g,
-                                 'options': js_encode_options(dict(kw, favor=favor))})
-                mine.append(o)
-                if favor is None:
-                    plain = o
+                o = self.other_encoder(_pure.encode, g, favor, kw, size)
+                if 'ok' in o and o['ok'] != size['ok'] and favor is None:
+                    self.strings(r, o['ok'], requests, mine, False)
             if 'ok' in size:
                 self.strings(r, size['ok'], requests, mine, False)
-                if 'ok' in plain and plain['ok'] != size['ok']:
-                    self.strings(r, plain['ok'], requests, mine, False)
         self.compare(requests, mine)
 
     def test_random_lines(self):
@@ -197,13 +205,16 @@ class AgainstJavaScript(unittest.TestCase):
             pts = [[p[1], p[0]] + list(p[2:]) for p in rand_path(r, r.choice((0, 1, 2, 17, 18, 19, 64, 65, 120)),
                                                                dims, 90, r.random() < 0.2)]
             kw = rand_encode_options(r)
-            for favor in ('size', None, 'speed'):
-                o = outcome(_pure.encode_line, pts, favor=favor, **kw)
-                for codec in (('fast', 'ref') if favor == 'size' else ('fast',)):
-                    requests.append({'f': 'encodeLine', 'codec': codec, 'g': pts,
-                                     'options': js_encode_options(dict(kw, favor=favor))})
-                    mine.append(o)
-                if 'ok' in o and favor != 'speed':
+            size = outcome(_pure.encode_line, pts, favor='size', **kw)
+            for codec in ('fast', 'ref'):
+                requests.append({'f': 'encodeLine', 'codec': codec, 'g': pts,
+                                 'options': js_encode_options(dict(kw, favor='size'))})
+                mine.append(size)
+            if 'ok' in size:
+                self.strings(r, size['ok'], requests, mine, True)
+            for favor in (None, 'speed'):
+                o = self.other_encoder(_pure.encode_line, pts, favor, kw, size)
+                if 'ok' in o and o['ok'] != size['ok'] and favor is None:
                     self.strings(r, o['ok'], requests, mine, True)
         self.compare(requests, mine)
 
