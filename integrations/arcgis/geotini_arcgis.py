@@ -77,7 +77,8 @@ def load():
             installed = None
     if vendored is None and installed is None:
         raise ImportError('geotini is neither installed nor next to the toolbox in geotini_arcgis_vendor/')
-    if installed is not None and (vendored is None or _version(installed.__version__) >= _version(vendored.__version__)):
+    newer = vendored is None or _version(installed.__version__) >= _version(vendored.__version__) if installed else False
+    if newer:
         return installed, 'installed'
     return vendored, 'vendored'
 

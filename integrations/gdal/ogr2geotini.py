@@ -46,8 +46,8 @@ def authority(srs):
     return None
 
 
-def write(source, out, layer=None, where=None, precision=5, z_precision=None, m_precision=None, checksum='none', favor='default',
-          crs='EPSG:4326', keep_crs=False, drop_m=False):
+def write(source, out, layer=None, where=None, precision=5, z_precision=None, m_precision=None, checksum='none',
+          favor='default', crs='EPSG:4326', keep_crs=False, drop_m=False):
     """Writes out; returns (features written, features without a geometry)."""
     from osgeo import gdal, ogr, osr
     gdal.UseExceptions()
@@ -117,8 +117,8 @@ def main(argv=None):
     p.add_argument('--keep-crs', action='store_true')
     p.add_argument('--drop-m', action='store_true')
     a = p.parse_args(argv)
-    n, skipped = write(a.source, a.out, a.layer, a.where, a.precision, a.z_precision, a.m_precision, a.checksum, a.favor,
-                       a.crs, a.keep_crs, a.drop_m)
+    n, skipped = write(a.source, a.out, a.layer, a.where, a.precision, a.z_precision, a.m_precision, a.checksum,
+                       a.favor, a.crs, a.keep_crs, a.drop_m)
     print('%d strings written to %s%s' % (n, a.out, ', %d features without a geometry left out' % skipped
                                           if skipped else ''))
 
