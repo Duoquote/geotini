@@ -9,24 +9,26 @@ use core::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Error {
-    /// The string is empty, a read goes past its end (or into the checksum),
-    /// or a checksummed string has fewer than 9 characters.
+    /// The string is empty, a read goes past its end (or into the check), a
+    /// string with a check is too short to hold it, or a count is larger than
+    /// the rest of the string can hold (the bounds rule).
     Truncated,
     /// A character outside the base64url alphabet.
     BadCharacter,
-    /// A header reserved for a later version of the format.
+    /// Something reserved for a later version of the format: a reserved
+    /// header, type 7, the check field `11`, or `hasM` without `hasZ`.
     UnsupportedVersion,
-    /// `hasM` without `hasZ`, or a precision above 7 without `wide`.
+    /// A precision above 7 without `wide`.
     BadHeader,
-    /// A longer form where the format requires the shortest one.
+    /// A second spelling of something that has one: a longer form where the
+    /// format requires the shortest, an option the string doesn't use, or an
+    /// open path that ends on its first point.
     NonCanonical,
-    /// The CRC-32C doesn't match, or its padding bits aren't 0.
+    /// The check doesn't match, the full check's padding bits aren't 0, or a
+    /// check was required and the string has none.
     Checksum,
-    /// A split predictor mode (2, 3 or 5) in a wide string.
-    BadMode,
-    /// A count with more than 23 leading zeros, or one the rest of the string
-    /// can't hold (the bounds rule). Also returned by the encoder for a path
-    /// of more than 134,217,719 points.
+    /// A count with more than 23 leading zeros. Also returned by the encoder
+    /// for a path of more than 134,217,719 points.
     CountTooLarge,
     /// A value outside its range.
     OutOfRange,
@@ -38,6 +40,13 @@ pub enum Error {
     TrailingData,
     /// A line was asked for and the string holds another type.
     WrongType,
+    /// The string is longer than [`DecodeOptions::max_length`], or holds
+    /// more than [`DecodeOptions::max_positions`]. It says nothing about the
+    /// string, which may be valid.
+    ///
+    /// [`DecodeOptions::max_length`]: crate::DecodeOptions::max_length
+    /// [`DecodeOptions::max_positions`]: crate::DecodeOptions::max_positions
+    LimitExceeded,
     /// Encoding: a precision outside 0 to 15.
     InvalidPrecision,
     /// Encoding: a coordinate that isn't a finite number.
@@ -48,6 +57,12 @@ pub enum Error {
     DimensionMismatch,
     /// Batch input: offsets that aren't increasing or point past the data.
     InvalidOffsets,
+    /// An option outside its values: [`Favor::Speed`] as the target of
+    /// [`canonical_with`], which always writes with the canonical encoder.
+    ///
+    /// [`Favor::Speed`]: crate::Favor::Speed
+    /// [`canonical_with`]: crate::canonical_with
+    InvalidOption,
 }
 
 impl Error {
@@ -60,18 +75,19 @@ impl Error {
             Error::BadHeader => "BAD_HEADER",
             Error::NonCanonical => "NON_CANONICAL",
             Error::Checksum => "CHECKSUM",
-            Error::BadMode => "BAD_MODE",
             Error::CountTooLarge => "COUNT_TOO_LARGE",
             Error::OutOfRange => "OUT_OF_RANGE",
             Error::EmptyClosedPath => "EMPTY_CLOSED_PATH",
             Error::TooDeep => "TOO_DEEP",
             Error::TrailingData => "TRAILING_DATA",
             Error::WrongType => "WRONG_TYPE",
+            Error::LimitExceeded => "LIMIT_EXCEEDED",
             Error::InvalidPrecision => "INVALID_PRECISION",
             Error::InvalidCoordinate => "INVALID_COORDINATE",
             Error::CoordinateTooLarge => "COORDINATE_TOO_LARGE",
             Error::DimensionMismatch => "DIMENSION_MISMATCH",
             Error::InvalidOffsets => "INVALID_OFFSETS",
+            Error::InvalidOption => "INVALID_OPTION",
         }
     }
 
@@ -84,6 +100,7 @@ impl Error {
                 | Error::CoordinateTooLarge
                 | Error::DimensionMismatch
                 | Error::InvalidOffsets
+                | Error::InvalidOption
         )
     }
 }
@@ -95,20 +112,21 @@ impl fmt::Display for Error {
             Error::BadCharacter => "a character outside base64url",
             Error::UnsupportedVersion => "a later version of the format",
             Error::BadHeader => "an invalid header",
-            Error::NonCanonical => "a field not in its shortest form",
-            Error::Checksum => "the checksum doesn't match",
-            Error::BadMode => "a split predictor in a wide string",
-            Error::CountTooLarge => "a count larger than the string can hold",
+            Error::NonCanonical => "a second spelling of something that has one",
+            Error::Checksum => "the check doesn't match, or a required check is missing",
+            Error::CountTooLarge => "a count larger than the format can hold",
             Error::OutOfRange => "a value out of range",
             Error::EmptyClosedPath => "a closed path with no points",
             Error::TooDeep => "collections nested more than 32 deep",
             Error::TrailingData => "data after the geometry",
             Error::WrongType => "not a LineString",
+            Error::LimitExceeded => "longer, or holding more, than the decoder's limits allow",
             Error::InvalidPrecision => "precision must be 0 to 15",
             Error::InvalidCoordinate => "a coordinate that isn't a finite number",
             Error::CoordinateTooLarge => "a coordinate past 2^50 after rounding",
             Error::DimensionMismatch => "positions with different numbers of values",
             Error::InvalidOffsets => "offsets out of order or out of bounds",
+            Error::InvalidOption => "an option outside its values",
         };
         write!(f, "{} ({})", what, self.code())
     }

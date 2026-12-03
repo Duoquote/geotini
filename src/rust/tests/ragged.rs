@@ -155,7 +155,7 @@ fn round_trips_with_empty_geometries_in_every_dimension() {
             let arr = RaggedRef::new(col.ty, col.dim, &col.coords, &slices).unwrap();
             for o in [
                 Options::default(),
-                Options::precision(6).with_z_precision(1).with_checksum(true),
+                Options::precision(6).with_z_precision(1).with_checksum(Checksum::Full),
             ] {
                 let (text, ends) = encode_ragged(&arr, &o).unwrap();
                 let mut strings = Vec::new();

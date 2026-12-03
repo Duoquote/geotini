@@ -19,7 +19,9 @@ use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
-use codec::{Decoder, Dim, Encoder, Error, Favor, GeometryType, Info, Options, RaggedArray, RaggedRef};
+use codec::{
+    Checksum, DecodeOptions, Decoder, Dim, Encoder, Error, Favor, GeometryType, Info, Options, RaggedArray, RaggedRef,
+};
 
 mod geojson;
 
@@ -48,37 +50,49 @@ pub const GEOTINI_NUL_TERMINATED: usize = usize::MAX;
 pub const GEOTINI_NO_INDEX: usize = usize::MAX;
 /// As the geometry type of geotini_decode_ragged: take it from the strings.
 pub const GEOTINI_AUTO: i32 = -1;
+// cbindgen writes u64::MAX as a number, so this one is in after_includes
+// as UINT64_MAX, with its doc.
+/// cbindgen:ignore
+pub const GEOTINI_NO_LIMIT: u64 = u64::MAX;
+/// The default of geotini_decode_options.max_length: 2^24 characters.
+pub const GEOTINI_DEFAULT_MAX_LENGTH: u64 = 16_777_216;
+/// The default of geotini_decode_options.max_positions: 2^20.
+pub const GEOTINI_DEFAULT_MAX_POSITIONS: u64 = 1_048_576;
 
 /// The result of every function that can fail. The values are part of the
 /// ABI: they never change, and new ones are only ever added.
 ///
-/// 1 to 13 are the codes of SPEC.md section 14, the ones every geotini
+/// 1 to 14 are the codes of SPEC.md section 14, the ones every geotini
 /// implementation refuses a string with; geotini_error_name() gives the
-/// spec's spelling ("TRUNCATED" and so on). 100 and up are about encoder
-/// input, 200 and up about how the library was called.
+/// spec's spelling ("TRUNCATED" and so on). 7 isn't a code: it was BAD_MODE
+/// in drafts of the format, and it won't be reused. 100 and up are about
+/// encoder input, 200 and up about how the library was called.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum geotini_status {
     /// Success.
     GEOTINI_OK = 0,
-    /// The string is empty, a read goes past its end (or into the
-    /// checksum), or a checksummed string has fewer than 9 characters.
+    /// The string is empty, a read goes past its end (or into the check), a
+    /// string with a check is too short to hold it, or a count is larger
+    /// than the rest of the string can hold.
     GEOTINI_TRUNCATED = 1,
     /// A character outside the base64url alphabet, including any byte that
-    /// isn't ASCII. Checked before anything else.
+    /// isn't ASCII. Checked before anything else but max_length.
     GEOTINI_BAD_CHARACTER = 2,
-    /// A header reserved for a later version of the format.
+    /// Something reserved for a later version of the format: a reserved
+    /// header, type 7, the check field 11, or hasM without hasZ.
     GEOTINI_UNSUPPORTED_VERSION = 3,
-    /// hasM without hasZ, or a precision above 7 without the wide flag.
+    /// A precision above 7 without the wide flag.
     GEOTINI_BAD_HEADER = 4,
-    /// A longer form where the format requires the shortest one.
+    /// A second spelling of something that has one: a longer form where the
+    /// format requires the shortest, an option the string doesn't use, or an
+    /// open path that ends on its first point.
     GEOTINI_NON_CANONICAL = 5,
-    /// The CRC-32C doesn't match, or its padding bits aren't 0.
+    /// The check doesn't match, the full check's padding bits aren't 0, or a
+    /// check was required and the string has none.
     GEOTINI_CHECKSUM = 6,
-    /// A split predictor mode (2, 3 or 5) in a wide string.
-    GEOTINI_BAD_MODE = 7,
-    /// A count with more than 23 leading zeros, or one the rest of the
-    /// string can't hold. Encoding: a path of more than 134,217,719 points.
+    /// A count with more than 23 leading zeros. Encoding: a path of more
+    /// than 134,217,719 points.
     GEOTINI_COUNT_TOO_LARGE = 8,
     /// A value outside its range.
     GEOTINI_OUT_OF_RANGE = 9,
@@ -92,6 +106,10 @@ pub enum geotini_status {
     /// decoder also gives it for a string that doesn't fit the array's
     /// type.
     GEOTINI_WRONG_TYPE = 13,
+    /// The string is longer than max_length, or holds more than
+    /// max_positions (geotini_decode_options). It says nothing about the
+    /// string, which may be valid: with other limits it may decode.
+    GEOTINI_LIMIT_EXCEEDED = 14,
     /// Encoding: a precision outside 0 to 15.
     GEOTINI_INVALID_PRECISION = 100,
     /// Encoding: a coordinate that isn't a finite number.
@@ -108,7 +126,8 @@ pub enum geotini_status {
     /// A pointer argument is NULL where it can't be.
     GEOTINI_NULL_POINTER = 200,
     /// An argument outside its range: a geometry type, a dim, a favor, a
-    /// length too large for memory, or a misaligned pointer.
+    /// checksum, a decoder option, a length too large for memory, or a
+    /// misaligned pointer.
     GEOTINI_INVALID_ARGUMENT = 201,
     /// The GeoJSON text isn't valid JSON (or isn't UTF-8).
     GEOTINI_INVALID_JSON = 202,
@@ -132,18 +151,34 @@ pub enum geotini_geometry_type {
     GEOTINI_GEOMETRYCOLLECTION = 6,
 }
 
-/// Which of the three normative encoders to use (geotini_options.favor).
-/// All three write the same string as every other geotini implementation
-/// for the same input.
+/// Which encoder writes the string (geotini_options.favor). Every one writes
+/// a valid string that decodes to the same numbers; only
+/// GEOTINI_FAVOR_SIZE is normative.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum geotini_favor {
-    /// The default encoder.
+    /// The default encoder, the same as JavaScript's default. What it writes
+    /// can change between versions.
     GEOTINI_FAVOR_DEFAULT = 0,
-    /// Strings about 1% smaller, a slower encode.
+    /// The canonical encoder of SPEC.md section 16.4: for a geometry and its
+    /// settings, the one string every implementation writes. Strings about
+    /// 1% smaller than the default's, and a slower encode.
     GEOTINI_FAVOR_SIZE = 1,
-    /// A faster encode, strings 3 to 4% larger.
+    /// A faster encode, strings 3 to 4% larger. Not normative either.
     GEOTINI_FAVOR_SPEED = 2,
+}
+
+/// The check at the end of a string (geotini_options.checksum,
+/// geotini_info.checksum).
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum geotini_checksum {
+    /// No check.
+    GEOTINI_CHECKSUM_NONE = 0,
+    /// A whole CRC-32C, in 6 characters.
+    GEOTINI_CHECKSUM_FULL = 1,
+    /// The 12 high bits of a CRC-32C, in 2 characters.
+    GEOTINI_CHECKSUM_SHORT = 2,
 }
 
 // ---------------------------------------------------------------- structs
@@ -160,10 +195,35 @@ pub struct geotini_options {
     pub z_precision: i32,
     /// Decimals for M, 0 to 15, or GEOTINI_SAME_PRECISION (the default).
     pub m_precision: i32,
-    /// Nonzero appends a CRC-32C in 6 more characters. Default 0.
+    /// A geotini_checksum value: the check to append. Default
+    /// GEOTINI_CHECKSUM_NONE. 1 is the full check, as it always was.
     pub checksum: i32,
     /// A geotini_favor value. Default GEOTINI_FAVOR_DEFAULT.
     pub favor: i32,
+}
+
+/// What a decoder takes from its caller (SPEC.md sections 12 and 14). Fill
+/// it with geotini_decode_options_init() and change the fields you need; a
+/// NULL pointer means the defaults, which are also what the functions
+/// without options use. Its layout is fixed: options added later come with
+/// a new struct and new functions.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct geotini_decode_options {
+    /// 1 refuses a string without a check, of either kind, with
+    /// GEOTINI_CHECKSUM; 0 (the default) doesn't. A program that writes its
+    /// strings with a check should read them this way: the bits that say a
+    /// check follows can't be protected by it.
+    pub require_checksum: i32,
+    /// The most characters a string may have, or GEOTINI_NO_LIMIT. Default
+    /// GEOTINI_DEFAULT_MAX_LENGTH (2^24). Judged first of all.
+    pub max_length: u64,
+    /// The most a string may hold, or GEOTINI_NO_LIMIT. Default
+    /// GEOTINI_DEFAULT_MAX_POSITIONS (2^20). Each geometry, polygon and path
+    /// counts one, and each position one more, as SPEC.md section 14 says;
+    /// a string that holds too much is refused at the count that says so,
+    /// before anything is built for it.
+    pub max_positions: u64,
 }
 
 /// What a string's header says, from geotini_peek().
@@ -180,7 +240,7 @@ pub struct geotini_info {
     pub z_precision: i32,
     /// Decimals of M, or GEOTINI_SAME_PRECISION (-1) without M.
     pub m_precision: i32,
-    /// 1 if the string ends with a CRC-32C, else 0.
+    /// A geotini_checksum value: the check the string ends with.
     pub checksum: i32,
 }
 
@@ -278,18 +338,19 @@ fn status(e: Error) -> geotini_status {
         Error::BadHeader => GEOTINI_BAD_HEADER,
         Error::NonCanonical => GEOTINI_NON_CANONICAL,
         Error::Checksum => GEOTINI_CHECKSUM,
-        Error::BadMode => GEOTINI_BAD_MODE,
         Error::CountTooLarge => GEOTINI_COUNT_TOO_LARGE,
         Error::OutOfRange => GEOTINI_OUT_OF_RANGE,
         Error::EmptyClosedPath => GEOTINI_EMPTY_CLOSED_PATH,
         Error::TooDeep => GEOTINI_TOO_DEEP,
         Error::TrailingData => GEOTINI_TRAILING_DATA,
         Error::WrongType => GEOTINI_WRONG_TYPE,
+        Error::LimitExceeded => GEOTINI_LIMIT_EXCEEDED,
         Error::InvalidPrecision => GEOTINI_INVALID_PRECISION,
         Error::InvalidCoordinate => GEOTINI_INVALID_COORDINATE,
         Error::CoordinateTooLarge => GEOTINI_COORDINATE_TOO_LARGE,
         Error::DimensionMismatch => GEOTINI_DIMENSION_MISMATCH,
         Error::InvalidOffsets => GEOTINI_INVALID_OFFSETS,
+        Error::InvalidOption => GEOTINI_INVALID_ARGUMENT,
         // The crate's Error is non_exhaustive. A new variant gets its own
         // code here when the crate adds one; until then it's a bug.
         _ => GEOTINI_INTERNAL_ERROR,
@@ -315,14 +376,17 @@ const CODES: [(geotini_status, &CStr, &CStr); 24] = [
     (
         GEOTINI_NON_CANONICAL,
         c"NON_CANONICAL",
-        c"a field not in its shortest form",
+        c"a second spelling of something that has one",
     ),
-    (GEOTINI_CHECKSUM, c"CHECKSUM", c"the checksum doesn't match"),
-    (GEOTINI_BAD_MODE, c"BAD_MODE", c"a split predictor in a wide string"),
+    (
+        GEOTINI_CHECKSUM,
+        c"CHECKSUM",
+        c"the check doesn't match, or a required check is missing",
+    ),
     (
         GEOTINI_COUNT_TOO_LARGE,
         c"COUNT_TOO_LARGE",
-        c"a count larger than the string can hold",
+        c"a count larger than the format can hold",
     ),
     (GEOTINI_OUT_OF_RANGE, c"OUT_OF_RANGE", c"a value out of range"),
     (
@@ -333,6 +397,11 @@ const CODES: [(geotini_status, &CStr, &CStr); 24] = [
     (GEOTINI_TOO_DEEP, c"TOO_DEEP", c"collections nested more than 32 deep"),
     (GEOTINI_TRAILING_DATA, c"TRAILING_DATA", c"data after the geometry"),
     (GEOTINI_WRONG_TYPE, c"WRONG_TYPE", c"not the geometry type asked for"),
+    (
+        GEOTINI_LIMIT_EXCEEDED,
+        c"LIMIT_EXCEEDED",
+        c"longer, or holding more, than the decoder's limits allow",
+    ),
     (
         GEOTINI_INVALID_PRECISION,
         c"INVALID_PRECISION",
@@ -462,13 +531,54 @@ unsafe fn read_options(o: *const geotini_options) -> R<Options> {
         precision: precision(o.precision, false)?.unwrap_or(5),
         z_precision: precision(o.z_precision, true)?,
         m_precision: precision(o.m_precision, true)?,
-        checksum: o.checksum != 0,
+        checksum: match o.checksum {
+            0 => Checksum::None,
+            1 => Checksum::Full,
+            2 => Checksum::Short,
+            _ => return Err(GEOTINI_INVALID_ARGUMENT),
+        },
         favor: match o.favor {
             0 => Favor::Default,
             1 => Favor::Size,
             2 => Favor::Speed,
             _ => return Err(GEOTINI_INVALID_ARGUMENT),
         },
+    })
+}
+
+fn checksum_code(c: Checksum) -> i32 {
+    (match c {
+        Checksum::None => geotini_checksum::GEOTINI_CHECKSUM_NONE,
+        Checksum::Full => geotini_checksum::GEOTINI_CHECKSUM_FULL,
+        Checksum::Short => geotini_checksum::GEOTINI_CHECKSUM_SHORT,
+    }) as i32
+}
+
+const DEFAULT_DECODE_OPTIONS: geotini_decode_options = geotini_decode_options {
+    require_checksum: 0,
+    max_length: GEOTINI_DEFAULT_MAX_LENGTH,
+    max_positions: GEOTINI_DEFAULT_MAX_POSITIONS,
+};
+
+unsafe fn read_decode_options(o: *const geotini_decode_options) -> R<DecodeOptions> {
+    if o.is_null() {
+        return Ok(DecodeOptions::new());
+    }
+    if !o.is_aligned() {
+        return Err(GEOTINI_INVALID_ARGUMENT);
+    }
+    // SAFETY: a readable geotini_decode_options; every bit pattern is valid.
+    let o = unsafe { o.read() };
+    let limit = |v: u64| (v != GEOTINI_NO_LIMIT).then_some(v);
+    Ok(DecodeOptions {
+        require_checksum: match o.require_checksum {
+            0 => false,
+            1 => true,
+            _ => return Err(GEOTINI_INVALID_ARGUMENT),
+        },
+        // A length past what memory can hold is no limit.
+        max_length: limit(o.max_length).and_then(|v| usize::try_from(v).ok()),
+        max_positions: limit(o.max_positions),
     })
 }
 
@@ -540,10 +650,14 @@ fn with_encoder<T>(f: impl FnOnce(&mut Encoder) -> T) -> T {
     })
 }
 
-fn with_decoder<T>(f: impl FnOnce(&mut Decoder) -> T) -> T {
+/// This thread's decoder, with `o` for this call.
+fn with_decoder<T>(o: &DecodeOptions, f: impl FnOnce(&mut Decoder) -> T) -> T {
     DECODER.with(|d| match d.try_borrow_mut() {
-        Ok(mut d) => f(&mut d),
-        Err(_) => f(&mut Decoder::new()),
+        Ok(mut d) => {
+            d.set_options(*o);
+            f(&mut d)
+        }
+        Err(_) => f(&mut Decoder::with_options(*o)),
     })
 }
 
@@ -579,8 +693,8 @@ pub extern "C" fn geotini_error_message(code: i32) -> *const c_char {
 }
 
 /// Sets every field of *options to its default: precision 5, Z and M
-/// precision GEOTINI_SAME_PRECISION, no checksum, GEOTINI_FAVOR_DEFAULT.
-/// Does nothing if options is NULL.
+/// precision GEOTINI_SAME_PRECISION, GEOTINI_CHECKSUM_NONE,
+/// GEOTINI_FAVOR_DEFAULT. Does nothing if options is NULL.
 #[no_mangle]
 pub unsafe extern "C" fn geotini_options_init(options: *mut geotini_options) {
     let defaults = geotini_options {
@@ -592,6 +706,16 @@ pub unsafe extern "C" fn geotini_options_init(options: *mut geotini_options) {
     };
     // SAFETY: NULL or a writable geotini_options.
     unsafe { put_opt(options, defaults) }
+}
+
+/// Sets every field of *options to its default: no check required,
+/// max_length GEOTINI_DEFAULT_MAX_LENGTH (2^24 characters) and
+/// max_positions GEOTINI_DEFAULT_MAX_POSITIONS (2^20). Does nothing if
+/// options is NULL.
+#[no_mangle]
+pub unsafe extern "C" fn geotini_decode_options_init(options: *mut geotini_decode_options) {
+    // SAFETY: NULL or a writable geotini_decode_options.
+    unsafe { put_opt(options, DEFAULT_DECODE_OPTIONS) }
 }
 
 // ---------------------------------------------------------------- GeoJSON
@@ -645,6 +769,9 @@ pub unsafe extern "C" fn geotini_encode_geojson(
 /// double, so a JSON parser that rounds correctly gets exactly the doubles
 /// the format defines.
 ///
+/// It decodes with the default decoder options; geotini_decode_geojson_with()
+/// takes others.
+///
 /// On success, *out is the JSON, NUL-terminated, and *out_len its length
 /// (out_len may be NULL). Free *out with geotini_free_string(). On failure
 /// *out is NULL and the result is the string's refusal code.
@@ -652,6 +779,21 @@ pub unsafe extern "C" fn geotini_encode_geojson(
 pub unsafe extern "C" fn geotini_decode_geojson(
     s: *const c_char,
     s_len: usize,
+    out: *mut *mut c_char,
+    out_len: *mut usize,
+) -> geotini_status {
+    // SAFETY: the same arguments, and NULL options.
+    unsafe { geotini_decode_geojson_with(s, s_len, ptr::null(), out, out_len) }
+}
+
+/// Like geotini_decode_geojson(), with decoder options: a required check
+/// and the limits. options may be NULL for the defaults. A bad option is
+/// GEOTINI_INVALID_ARGUMENT, whatever the string.
+#[no_mangle]
+pub unsafe extern "C" fn geotini_decode_geojson_with(
+    s: *const c_char,
+    s_len: usize,
+    options: *const geotini_decode_options,
     out: *mut *mut c_char,
     out_len: *mut usize,
 ) -> geotini_status {
@@ -663,10 +805,72 @@ pub unsafe extern "C" fn geotini_decode_geojson(
             put_opt(out_len, 0);
         }
         // SAFETY: pointer rules of the header.
+        let o = unsafe { read_decode_options(options)? };
+        // SAFETY: pointer rules of the header.
         let text = geotini_text(unsafe { input_str(s, s_len)? })?;
-        let g = with_decoder(|d| d.decode(text)).map_err(status)?;
+        let g = with_decoder(&o, |d| d.decode(text)).map_err(status)?;
         let json = serde_json::to_string(&g).map_err(|_| GEOTINI_INTERNAL_ERROR)?;
         let (p, n) = give_string(json)?;
+        // SAFETY: as above.
+        unsafe {
+            out.write(p);
+            put_opt(out_len, n);
+        }
+        Ok(())
+    })
+}
+
+/// The canonical string for what a string decodes to (SPEC.md section
+/// 16.5): what the canonical encoder (GEOTINI_FAVOR_SIZE) writes for it.
+///
+/// s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED, read
+/// with the decoder options (NULL for the defaults). to is the settings to
+/// write at, or NULL:
+///
+/// - NULL: the string's own precisions and kind of check. A string is
+///   canonical when this gives the string back. Those settings are the
+///   sender's, though: one Point has a canonical string at each of the 16
+///   precisions and with each kind of check.
+/// - Not NULL: exactly the canonical encoder's string for the decoded
+///   geometry at to's precisions and check, and nothing but the geometry is
+///   taken from s. Use this for keys of strings from elsewhere: at settings
+///   you fix, one geometry has one string. to->favor must be
+///   GEOTINI_FAVOR_DEFAULT or GEOTINI_FAVOR_SIZE (both mean the canonical
+///   encoder); GEOTINI_FAVOR_SPEED is GEOTINI_INVALID_ARGUMENT. to is
+///   judged before the string is read. A geometry the target can't hold
+///   fails as geotini_encode_geojson() does.
+///
+/// On success, *out is the canonical string, NUL-terminated, and *out_len
+/// its length (out_len may be NULL). Free *out with geotini_free_string().
+/// On failure *out is NULL.
+#[no_mangle]
+pub unsafe extern "C" fn geotini_canonical(
+    s: *const c_char,
+    s_len: usize,
+    options: *const geotini_decode_options,
+    to: *const geotini_options,
+    out: *mut *mut c_char,
+    out_len: *mut usize,
+) -> geotini_status {
+    guard(|| {
+        out_ptr(out)?;
+        // SAFETY: checked above; out_len is NULL or writable.
+        unsafe {
+            out.write(ptr::null_mut());
+            put_opt(out_len, 0);
+        }
+        // SAFETY: pointer rules of the header.
+        let o = unsafe { read_decode_options(options)? };
+        let target = if to.is_null() {
+            None
+        } else {
+            // SAFETY: pointer rules of the header.
+            Some(unsafe { read_options(to)? })
+        };
+        // SAFETY: pointer rules of the header.
+        let text = geotini_text(unsafe { input_str(s, s_len)? })?;
+        let c = with_decoder(&o, |d| d.canonical(text, target.as_ref())).map_err(status)?;
+        let (p, n) = give_string(c)?;
         // SAFETY: as above.
         unsafe {
             out.write(p);
@@ -684,10 +888,8 @@ pub unsafe extern "C" fn geotini_decode_geojson(
 /// when it's 0. Z and M use options->z_precision and m_precision like
 /// geotini_encode_geojson().
 ///
-/// This is the format's encodeLine: for some short lines it writes a
-/// different (equally valid) string than encoding the same points as a
-/// LineString with geotini_encode_geojson(), exactly as every other
-/// implementation does.
+/// It writes the same string as geotini_encode_geojson() of the LineString
+/// with the same positions, at every setting.
 ///
 /// On success, *out is the string, NUL-terminated, and *out_len its length
 /// (out_len may be NULL). Free *out with geotini_free_string(). On failure
@@ -729,9 +931,24 @@ pub unsafe extern "C" fn geotini_encode_line(
 ///
 /// s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED. On
 /// success *out holds the line; free it with geotini_free_line(). On
-/// failure *out is zeroed (freeing it is still fine).
+/// failure *out is zeroed (freeing it is still fine). It decodes with the
+/// default decoder options; geotini_decode_line_with() takes others.
 #[no_mangle]
 pub unsafe extern "C" fn geotini_decode_line(s: *const c_char, s_len: usize, out: *mut geotini_line) -> geotini_status {
+    // SAFETY: the same arguments, and NULL options.
+    unsafe { geotini_decode_line_with(s, s_len, ptr::null(), out) }
+}
+
+/// Like geotini_decode_line(), with decoder options (NULL for the
+/// defaults). A line counts against max_positions like the LineString it
+/// is: its positions plus 2.
+#[no_mangle]
+pub unsafe extern "C" fn geotini_decode_line_with(
+    s: *const c_char,
+    s_len: usize,
+    options: *const geotini_decode_options,
+    out: *mut geotini_line,
+) -> geotini_status {
     guard(|| {
         out_ptr(out)?;
         let empty = geotini_line {
@@ -742,9 +959,11 @@ pub unsafe extern "C" fn geotini_decode_line(s: *const c_char, s_len: usize, out
         // SAFETY: checked above.
         unsafe { out.write(empty) };
         // SAFETY: pointer rules of the header.
+        let o = unsafe { read_decode_options(options)? };
+        // SAFETY: pointer rules of the header.
         let text = geotini_text(unsafe { input_str(s, s_len)? })?;
         let mut flat = Vec::new();
-        let (_, dim) = with_decoder(|d| d.decode_line_into(text, &mut flat)).map_err(status)?;
+        let (_, dim) = with_decoder(&o, |d| d.decode_line_into(text, &mut flat)).map_err(status)?;
         let (coords, len) = give(flat);
         let line = geotini_line {
             coords,
@@ -792,21 +1011,38 @@ pub unsafe extern "C" fn geotini_free_string(s: *mut c_char) {
 
 // ---------------------------------------------------------------- header
 
-/// Reads a string's header: its geometry type, dimension and precisions.
-/// The header and the checksum are checked; the rest of the string isn't,
-/// so a string that peeks fine can still be refused by a decoder.
+/// Reads a string's header: its geometry type, dimension, precisions and
+/// check. The header and the check are judged; the rest of the string
+/// isn't, so a string that peeks fine can still be refused by a decoder.
 ///
 /// s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED. On
-/// failure *out is zeroed.
+/// failure *out is zeroed. It reads with the default decoder options;
+/// geotini_peek_with() takes others.
 #[no_mangle]
 pub unsafe extern "C" fn geotini_peek(s: *const c_char, s_len: usize, out: *mut geotini_info) -> geotini_status {
+    // SAFETY: the same arguments, and NULL options.
+    unsafe { geotini_peek_with(s, s_len, ptr::null(), out) }
+}
+
+/// Like geotini_peek(), with decoder options (NULL for the defaults): a
+/// string longer than max_length, or without a check when one is
+/// required, is refused as a decoder refuses it.
+#[no_mangle]
+pub unsafe extern "C" fn geotini_peek_with(
+    s: *const c_char,
+    s_len: usize,
+    options: *const geotini_decode_options,
+    out: *mut geotini_info,
+) -> geotini_status {
     guard(|| {
         out_ptr(out)?;
         // SAFETY: checked above.
         unsafe { out.write(geotini_info::default()) };
         // SAFETY: pointer rules of the header.
+        let o = unsafe { read_decode_options(options)? };
+        // SAFETY: pointer rules of the header.
         let text = geotini_text(unsafe { input_str(s, s_len)? })?;
-        let info = with_decoder(|d| d.peek(text)).map_err(status)?;
+        let info = with_decoder(&o, |d| d.peek(text)).map_err(status)?;
         let p = |x: Option<u8>| x.map_or(GEOTINI_SAME_PRECISION, i32::from);
         let i = geotini_info {
             geometry_type: type_code(info.geometry_type),
@@ -814,7 +1050,7 @@ pub unsafe extern "C" fn geotini_peek(s: *const c_char, s_len: usize, out: *mut 
             precision: i32::from(info.precision),
             z_precision: p(info.z_precision),
             m_precision: p(info.m_precision),
-            checksum: i32::from(info.checksum),
+            checksum: checksum_code(info.checksum),
         };
         // SAFETY: as above.
         unsafe { out.write(i) };
@@ -1020,12 +1256,13 @@ fn infer(
     strings: &[&[u8]],
     ty: Option<GeometryType>,
     dim: Option<Dim>,
+    o: &DecodeOptions,
 ) -> Result<(GeometryType, Dim), (usize, geotini_status)> {
     if let (Some(t), Some(d)) = (ty, dim) {
         return Ok((t, d));
     }
     let (mut t, mut d) = (ty, dim);
-    with_decoder(|dec| {
+    with_decoder(o, |dec| {
         for (i, s) in strings.iter().enumerate() {
             let info: Info = geotini_text(s)
                 .and_then(|s| dec.peek(s).map_err(status))
@@ -1069,7 +1306,8 @@ fn infer(
 /// On success *out holds the array; free it with geotini_free_ragged(). On
 /// failure *out is zeroed, and *error_index (if error_index isn't NULL) is
 /// the string that failed, or GEOTINI_NO_INDEX when the error is about the
-/// arguments.
+/// arguments. It decodes with the default decoder options;
+/// geotini_decode_ragged_with() takes others.
 #[no_mangle]
 pub unsafe extern "C" fn geotini_decode_ragged(
     strings: *const *const c_char,
@@ -1080,9 +1318,29 @@ pub unsafe extern "C" fn geotini_decode_ragged(
     out: *mut geotini_ragged,
     error_index: *mut usize,
 ) -> geotini_status {
+    // SAFETY: the same arguments, and NULL options.
+    unsafe { geotini_decode_ragged_with(strings, lens, count, geometry_type, dim, ptr::null(), out, error_index) }
+}
+
+/// Like geotini_decode_ragged(), with decoder options (NULL for the
+/// defaults), which hold for each string on its own: max_positions limits
+/// what one string holds, not the array.
+#[no_mangle]
+pub unsafe extern "C" fn geotini_decode_ragged_with(
+    strings: *const *const c_char,
+    lens: *const usize,
+    count: usize,
+    geometry_type: i32,
+    dim: i32,
+    options: *const geotini_decode_options,
+    out: *mut geotini_ragged,
+    error_index: *mut usize,
+) -> geotini_status {
     guard(|| {
         // SAFETY: pointer rules of the header.
         unsafe { batch_start(out, empty_ragged(), error_index)? };
+        // SAFETY: pointer rules of the header.
+        let o = unsafe { read_decode_options(options)? };
         let ty = match geometry_type {
             GEOTINI_AUTO => None,
             t => Some(ragged_type(t)?),
@@ -1114,9 +1372,9 @@ pub unsafe extern "C" fn geotini_decode_ragged(
             unsafe { put_opt(error_index, i) };
             code
         };
-        let (t, d) = infer(&texts, ty, d).map_err(|(i, c)| fail(i, c))?;
+        let (t, d) = infer(&texts, ty, d, &o).map_err(|(i, c)| fail(i, c))?;
         let mut arr = RaggedArray::new(t, d).map_err(status)?;
-        with_decoder(|dec| {
+        with_decoder(&o, |dec| {
             for (i, s) in texts.iter().enumerate() {
                 let s = geotini_text(s).map_err(|c| fail(i, c))?;
                 dec.decode_ragged_push(s, &mut arr).map_err(|e| fail(i, status(e)))?;

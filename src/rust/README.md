@@ -1,6 +1,6 @@
 # geotini for Rust
 
-`geotini` encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. Points, lines, polygons with holes, the multi-geometries and collections all work, with optional Z and M values. It's the Rust implementation of the [geotini format](https://github.com/duoquote/geotini/blob/main/SPEC.md): it writes the same strings as the JavaScript package, byte for byte, and refuses the same broken strings with the same error codes.
+`geotini` encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. Points, lines, polygons with holes, the multi-geometries and collections all work, with optional Z and M values. It's the Rust implementation of the [geotini format](https://github.com/duoquote/geotini/blob/main/SPEC.md): it decodes every string to the same doubles as the JavaScript package, refuses the same broken strings with the same error codes, and its canonical encoder writes the same strings, byte for byte.
 
 ```toml
 [dependencies]
@@ -46,10 +46,37 @@ assert_eq!(decode_line(&s).unwrap(), vec![[38.5, -120.2], [40.7, -120.95], [43.2
 
 - `precision` is the number of decimals kept, 0 to 15. The default is 5, about a metre. Rounding is half away from zero, like Google's polyline algorithm, and decoding divides the integer by 10^precision, so the numbers are exactly the doubles the JavaScript package and polytini give.
 - `z_precision` and `m_precision` are the decimals for Z and M, and default to `precision`.
-- `checksum: true` adds a CRC-32C in 6 more characters, so a damaged copy gets refused.
-- `favor` picks the encoder: `Favor::Default`, `Favor::Size` for strings about 1% smaller and a slower encode, or `Favor::Speed`. All three are normative, so every implementation writes the same string for the same input.
+- `checksum` is `Checksum::None` (the default), `Checksum::Full` for a CRC-32C in 6 more characters, or `Checksum::Short` for its 12 high bits in 2. With the short check required, about 1 damaged string in 25,000 still got through in the test of SPEC.md section 12, and none with the full one. A check only protects when the decoder requires it (below). `true.into()` is the full check.
+- `favor` picks the encoder. `Favor::Size` is the canonical encoder of SPEC.md section 16.4: for a geometry and its settings it writes the one string every implementation writes. `Favor::Default` is a few times faster and its strings are about 1% longer, and `Favor::Speed` is faster still. Those two write what the JavaScript package's default and speed encoders write, but they aren't normative, and a later release may write other strings. Their strings decode the same everywhere.
+
+So when the string itself matters, as a key or for deduplication, use `Favor::Size`, or `canonical` for strings you got from somewhere else:
+
+```rust
+use geotini::{canonical, canonical_with, DecodeOptions, Options};
+
+// SPEC.md section 20.3: the default encoder's string, then the canonical one.
+assert_eq!(canonical("TKxjLqBqz8AWAhCAYVzz5RyEHA").unwrap(), "TKxjLqBqz8ABYgECRc8-ULQIUA");
+
+// At settings you fix, one geometry has one string.
+let key = canonical_with("4MDgMjBBSydNArK", &DecodeOptions::default(), Some(&Options::precision(6))).unwrap();
+assert_eq!(key, "HAZGCClk6a");
+```
+
+`canonical(s)` keeps the string's own precisions and kind of check, so a string is canonical when you get it back. With a target, nothing but the geometry comes from the string.
 
 Decoding is strict. A broken string gets an `Error`, and `error.code()` is the same name every implementation uses, such as `"TRUNCATED"`, `"CHECKSUM"` or `"NON_CANONICAL"` (SPEC.md section 14). Encoding fails only for input the format can't hold: a coordinate that isn't finite or is past 2^50 after rounding, positions with different numbers of values, or collections nested more than 32 deep.
+
+`DecodeOptions` is what a decoder takes from its caller: `require_checksum` refuses a string without a check, and `max_length` and `max_positions` limit how long a string may be and how much it may hold. The defaults are 2^24 characters and 2^20 positions, where every geometry, polygon and path counts one and every position one more. A string over a limit is `Error::LimitExceeded`, which says nothing about the string itself. `decode`, `decode_line` and the rest use the defaults; `decode_with`, `decode_line_with`, `decode_ragged_with`, `canonical_with` and `Decoder::with_options` take your own:
+
+```rust
+use geotini::{decode_with, DecodeOptions, Error};
+
+let strict = DecodeOptions::new().with_required_checksum(true).with_max_positions(Some(10_000));
+assert_eq!(decode_with("DZqSC6hPP", &strict), Err(Error::Checksum));
+assert!(decode_with("4MDgMjBBSydNArK", &strict).is_ok());
+```
+
+A string can hold up to 24 positions a character, so the limits are what keeps a short string from building something large. `DecodeOptions::unlimited()` is for strings you trust.
 
 ## Many geometries at once
 
@@ -72,7 +99,7 @@ let back = decode_ragged(&strings, GeometryType::Polygon, Dim::Xy).unwrap();
 assert_eq!(back.coords, coords);
 ```
 
-`Decoder::peek` reads only a string's header (type, dimension, precisions), which is enough to pick the array to decode into.
+`Decoder::peek` reads only a string's header (type, dimension, precisions, check), which is enough to pick the array to decode into.
 
 ## Features
 
@@ -82,32 +109,39 @@ assert_eq!(back.coords, coords);
 
 ## Speed
 
-These are from `cargo run --release --example speed` on an AMD Ryzen 7 5800X with Windows 11 and Rust 1.99, in nanoseconds per point, the median of 21 rounds. The JavaScript column is `benches/js_speed.mjs` on Node 25.2 with the same data, run right after. Other jobs were running on the machine at the time, so take them as rough.
+These are from `cargo run --release --example speed` on an AMD Ryzen 7 5800X with Windows 11 and Rust 1.99, in nanoseconds per point: the median of three runs, each the median of 21 rounds. The JavaScript columns are `benches/js_speed.mjs` on Node 25.2 with the same data, run right after. Other jobs were running on the machine at the time, so take them as rough.
 
-| Data | encode | JS encode | decode | JS decode | chars/point |
-|---|--:|--:|--:|--:|--:|
-| buildings (Polygon, 5 points) | 35.2 | 73.0 | 39.3 | 34.3 | 3.13 |
-| parcels (Polygon with 2 holes) | 48.0 | 65.7 | 14.5 | 13.2 | 2.19 |
-| MultiPolygon (20 x 31 points) | 27.9 | 32.8 | 13.4 | 10.7 | 2.52 |
-| tracks (LineString, 1000 points) | 25.7 | 28.0 | 9.8 | 9.7 | 1.55 |
-| tracks with Z (1000 points) | 179.2 | 1435.8 | 26.8 | 106.6 | 4.66 |
+| Data | encode | `Favor::Size` | JS encode | JS size | decode | JS decode | chars/point |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| buildings (Polygon, 5 points) | 37.2 | 220 | 71.7 | 498 | 39.8 | 30.1 | 3.13 |
+| parcels (Polygon with 2 holes) | 49.3 | 185 | 66.7 | 375 | 10.9 | 14.1 | 2.19 |
+| MultiPolygon (20 x 31 points) | 28.7 | 173 | 33.1 | 334 | 13.0 | 10.4 | 2.52 |
+| tracks (LineString, 1000 points) | 20.3 | 159 | 24.6 | 348 | 7.3 | 13.8 | 1.55 |
+| tracks with Z (1000 points) | 203 | 193 | 415 | 411 | 22.8 | 129.2 | 4.64 |
 
-Decoding into a `Geometry` is about as fast as the JavaScript decoder, and slower for small polygons, because every ring is its own `Vec`. The flat API skips that: `decode_ragged` takes 25.5 ns per point on the buildings, and `encode_ragged` 41.9. `Favor::Size` encodes in 97 to 186 ns per point here, against 123 to 1410 in JavaScript.
+The canonical encoder (`Favor::Size`) is 4 to 8 times slower than the default, because it costs all six predictors and every Rice parameter where the default guesses. It's still about twice as fast as the JavaScript one. Strings with Z always come from it, which is why the two encode columns are close there.
+
+Decoding into a `Geometry` is about as fast as the JavaScript decoder, and slower for small polygons, because every ring is its own `Vec`. The flat API skips that: `decode_ragged` takes 23.0 ns per point on the buildings, and `encode_ragged` 39.1.
+
+On the same strings, decoding takes 0.98 to 1.01 of the time it took before the format's last changes, and Z tracks 0.90. That's from paired runs of both versions on strings the old default encoder wrote.
 
 For single lines, against the [`polyline`](https://crates.io/crates/polyline) crate at precision 5:
 
 | Lines | encode_line | polyline encode | decode_line_into | polyline decode | chars/point (polyline) |
 |---|--:|--:|--:|--:|--:|
-| 2000 x 10 points | 50.4 | 30.0 | 14.3 | 18.0 | 2.52 (3.09) |
-| 200 x 100 points | 45.7 | 11.5 | 10.2 | 8.5 | 1.64 (2.44) |
-| 20 x 1000 points | 18.8 | 9.9 | 9.6 | 6.8 | 1.54 (2.37) |
-| 4 x 10000 points | 19.4 | 8.7 | 10.0 | 4.6 | 1.50 (2.34) |
+| 2000 x 10 points | 46.8 | 24.1 | 15.2 | 20.6 | 2.52 (3.09) |
+| 200 x 100 points | 39.2 | 13.7 | 9.2 | 7.6 | 1.64 (2.44) |
+| 20 x 1000 points | 22.6 | 8.5 | 8.6 | 4.8 | 1.54 (2.37) |
+| 4 x 10000 points | 16.8 | 9.6 | 7.3 | 4.4 | 1.50 (2.34) |
 
 polyline is faster, because it writes each number on its own. geotini spends that time picking a predictor and the Rice parameters for each block, and its strings come out 18 to 36% shorter.
 
 ## Tests
 
-Besides unit and property tests (proptest), the suite runs every case in [`vectors/`](https://github.com/duoquote/geotini/tree/main/vectors): 1,780 strings the encoders must write byte for byte, 1,710 strings with the exact doubles they decode to, and 1,775 strings with the code they must be refused with. `tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`): it encodes random geometries and lines with both this crate and `src/js`, compares the strings, and decodes valid and damaged strings with both, comparing numbers and error codes against the JavaScript reference decoder. CI runs it on 100,000 cases. `fuzz/` has cargo-fuzz targets for the decoder, the encoder and the flat-buffer API.
+Besides unit and property tests (proptest), the suite runs every case in [`vectors/`](https://github.com/duoquote/geotini/tree/main/vectors): 1,703 strings the canonical encoder must write byte for byte, 4,416 strings with the exact doubles they decode to and their canonical strings, and 3,267 strings with the code they must be refused with, each with its decoder options. The 1,448 cases of `encode-informative.json` check that the default and speed encoders still write what the JavaScript ones write.
+
+`tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`). It encodes random geometries and lines with this crate and both JavaScript codecs and compares the canonical strings. Then it decodes valid and damaged strings, with random decoder options, and compares the numbers, the error codes and the canonical strings, at the string's own settings and at a random target, with the JavaScript reference decoder. CI runs it on 100,000 cases. `tests/bombs.rs` counts what the worst strings of SPEC.md section 15 make the decoder reserve, and `fuzz/` has cargo-fuzz targets for the decoder, the encoder and the flat-buffer API.
+
 ## License
 
 MIT

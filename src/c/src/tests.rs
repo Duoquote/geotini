@@ -31,12 +31,38 @@ fn opts(v: &Value) -> geotini_options {
     o.precision = p("precision", 5);
     o.z_precision = p("zPrecision", GEOTINI_SAME_PRECISION);
     o.m_precision = p("mPrecision", GEOTINI_SAME_PRECISION);
-    o.checksum = i32::from(v.get("checksum").and_then(Value::as_bool).unwrap_or(false));
+    o.checksum = match v.get("checksum") {
+        None | Some(Value::Bool(false)) => 0,
+        Some(Value::Bool(true)) => 1,
+        Some(Value::String(c)) if c == "short" => 2,
+        Some(c) => panic!("checksum {c}"),
+    };
     o.favor = match v.get("favor").and_then(Value::as_str) {
         Some("size") => 1,
         Some("speed") => 2,
         _ => 0,
     };
+    o
+}
+
+/// The decoder options of a decode or invalid case.
+fn dopts(case: &Value) -> geotini_decode_options {
+    let mut o = geotini_decode_options {
+        require_checksum: 9,
+        max_length: 9,
+        max_positions: 9,
+    };
+    unsafe { geotini_decode_options_init(&mut o) };
+    if let Some(v) = case.get("options") {
+        for (k, x) in v.as_object().unwrap() {
+            match k.as_str() {
+                "checksum" => o.require_checksum = i32::from(x != &Value::Bool(false)),
+                "maxLength" => o.max_length = x.as_u64().unwrap(),
+                "maxPositions" => o.max_positions = x.as_u64().unwrap(),
+                _ => panic!("decoder option {k}"),
+            }
+        }
+    }
     o
 }
 
@@ -62,9 +88,13 @@ fn encode_json(json: &str, o: &geotini_options) -> Result<String, &'static str> 
 }
 
 fn decode_json(s: &str) -> Result<Value, &'static str> {
+    decode_json_with(s, ptr::null())
+}
+
+fn decode_json_with(s: &str, o: *const geotini_decode_options) -> Result<Value, &'static str> {
     let mut out = ptr::null_mut();
     let mut len = 0usize;
-    let r = unsafe { geotini_decode_geojson(s.as_ptr().cast(), s.len(), &mut out, &mut len) };
+    let r = unsafe { geotini_decode_geojson_with(s.as_ptr().cast(), s.len(), o, &mut out, &mut len) };
     if r != GEOTINI_OK {
         assert!(out.is_null());
         return Err(name(r));
@@ -76,12 +106,16 @@ fn decode_json(s: &str) -> Result<Value, &'static str> {
 }
 
 fn decode_line(s: &str) -> Result<(Vec<f64>, i32), &'static str> {
+    decode_line_with(s, ptr::null())
+}
+
+fn decode_line_with(s: &str, o: *const geotini_decode_options) -> Result<(Vec<f64>, i32), &'static str> {
     let mut line = geotini_line {
         coords: ptr::null_mut(),
         len: 0,
         dim: 0,
     };
-    let r = unsafe { geotini_decode_line(s.as_ptr().cast(), s.len(), &mut line) };
+    let r = unsafe { geotini_decode_line_with(s.as_ptr().cast(), s.len(), o, &mut line) };
     if r != GEOTINI_OK {
         assert!(line.coords.is_null() && line.len == 0);
         return Err(name(r));
@@ -95,6 +129,21 @@ fn decode_line(s: &str) -> Result<(Vec<f64>, i32), &'static str> {
     unsafe { geotini_free_line(&mut line) };
     assert!(line.coords.is_null());
     Ok((v, dim))
+}
+
+/// geotini_canonical(): the string, or the code's name.
+fn canonical(s: &str, o: *const geotini_decode_options, to: *const geotini_options) -> Result<String, &'static str> {
+    let mut out = ptr::null_mut();
+    let mut len = 0usize;
+    let r = unsafe { geotini_canonical(s.as_ptr().cast(), s.len(), o, to, &mut out, &mut len) };
+    if r != GEOTINI_OK {
+        assert!(out.is_null() && len == 0);
+        return Err(name(r));
+    }
+    let c = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_owned();
+    assert_eq!(c.len(), len);
+    unsafe { geotini_free_string(out) };
+    Ok(c)
 }
 
 /// Exact equality of numbers in two JSON values, bit for bit.
@@ -126,7 +175,8 @@ fn every_code_has_a_name_and_the_decode_codes_match_the_crate() {
         assert_eq!(name(c.0), c.1.to_str().unwrap());
     }
     assert_eq!(name(GEOTINI_OK), "OK");
-    for bad in [-1, 14, 99, 105, 204, 300, i32::MIN, i32::MAX] {
+    // 7 was BAD_MODE in drafts of the format, and stays unused.
+    for bad in [-1, 7, 15, 99, 105, 204, 300, i32::MIN, i32::MAX] {
         assert_eq!(
             unsafe { CStr::from_ptr(geotini_error_name(bad)) }.to_bytes(),
             b"UNKNOWN"
@@ -145,13 +195,13 @@ fn every_code_has_a_name_and_the_decode_codes_match_the_crate() {
         E::BadHeader,
         E::NonCanonical,
         E::Checksum,
-        E::BadMode,
         E::CountTooLarge,
         E::OutOfRange,
         E::EmptyClosedPath,
         E::TooDeep,
         E::TrailingData,
         E::WrongType,
+        E::LimitExceeded,
         E::InvalidPrecision,
         E::InvalidCoordinate,
         E::CoordinateTooLarge,
@@ -162,6 +212,8 @@ fn every_code_has_a_name_and_the_decode_codes_match_the_crate() {
         assert_eq!(name(s), e.code());
         assert_eq!((s as i32) < 100, e.is_decode_error(), "{e:?}");
     }
+    // A target of geotini_canonical() it can't write with is an argument.
+    assert_eq!(status(E::InvalidOption), GEOTINI_INVALID_ARGUMENT);
     // The ABI values, spelled out: these never change.
     let fixed = [
         (GEOTINI_OK, 0),
@@ -171,13 +223,13 @@ fn every_code_has_a_name_and_the_decode_codes_match_the_crate() {
         (GEOTINI_BAD_HEADER, 4),
         (GEOTINI_NON_CANONICAL, 5),
         (GEOTINI_CHECKSUM, 6),
-        (GEOTINI_BAD_MODE, 7),
         (GEOTINI_COUNT_TOO_LARGE, 8),
         (GEOTINI_OUT_OF_RANGE, 9),
         (GEOTINI_EMPTY_CLOSED_PATH, 10),
         (GEOTINI_TOO_DEEP, 11),
         (GEOTINI_TRAILING_DATA, 12),
         (GEOTINI_WRONG_TYPE, 13),
+        (GEOTINI_LIMIT_EXCEEDED, 14),
         (GEOTINI_INVALID_PRECISION, 100),
         (GEOTINI_INVALID_COORDINATE, 101),
         (GEOTINI_COORDINATE_TOO_LARGE, 102),
@@ -229,6 +281,8 @@ fn options_defaults_and_ranges() {
         (1, -2, "INVALID_PRECISION"),
         (1, 16, "INVALID_PRECISION"),
         (2, 99, "INVALID_PRECISION"),
+        (3, 3, "INVALID_ARGUMENT"),
+        (3, -1, "INVALID_ARGUMENT"),
         (4, 3, "INVALID_ARGUMENT"),
         (4, -1, "INVALID_ARGUMENT"),
     ] {
@@ -242,11 +296,13 @@ fn options_defaults_and_ranges() {
         ][field] = value;
         assert_eq!(encode_json(point, &b), Err(want), "field {field} = {value}");
     }
-    // Any nonzero checksum is on; NULL options are the defaults.
+    // 1 is the full check, 2 the short one; NULL options are the defaults.
     let mut c = o;
-    c.checksum = 7;
+    c.checksum = geotini_checksum::GEOTINI_CHECKSUM_FULL as i32;
     // The extended header (17 bits) and 6 checksum characters.
     assert_eq!(encode_json(point, &c).unwrap().len(), 18);
+    c.checksum = geotini_checksum::GEOTINI_CHECKSUM_SHORT as i32;
+    assert_eq!(encode_json(point, &c).unwrap().len(), 14);
     let mut out = ptr::null_mut();
     let r = unsafe {
         geotini_encode_geojson(
@@ -296,8 +352,14 @@ fn decode_vectors_through_the_c_api() {
     assert!(cases.len() > 1000);
     for (i, c) in cases.iter().enumerate() {
         let s = c["string"].as_str().unwrap();
+        let o = dopts(c);
+        let canon = match &c["canonical"] {
+            Value::Bool(true) => s,
+            v => v.as_str().unwrap(),
+        };
+        assert_eq!(canonical(s, &o, ptr::null()).as_deref(), Ok(canon), "case {i}");
         if c["kind"] == "line" {
-            let (flat, dim) = decode_line(s).unwrap_or_else(|e| panic!("case {i}: {e}"));
+            let (flat, dim) = decode_line_with(s, &o).unwrap_or_else(|e| panic!("case {i}: {e}"));
             let want: Vec<f64> = c["line"]
                 .as_array()
                 .unwrap()
@@ -313,7 +375,7 @@ fn decode_vectors_through_the_c_api() {
                 assert_eq!(c["line"][0].as_array().unwrap().len(), dim as usize, "case {i}");
             }
         } else {
-            let g = decode_json(s).unwrap_or_else(|e| panic!("case {i}: {e}"));
+            let g = decode_json_with(s, &o).unwrap_or_else(|e| panic!("case {i}: {e}"));
             assert!(same(&g, &c["geometry"]), "case {i}: {g} vs {}", c["geometry"]);
         }
     }
@@ -326,10 +388,12 @@ fn invalid_vectors_through_the_c_api() {
     for (i, c) in cases.iter().enumerate() {
         let s = c["string"].as_str().unwrap();
         let want = c["code"].as_str().unwrap();
+        let o = dopts(c);
         let got = if c["kind"] == "line" {
-            decode_line(s).err()
+            decode_line_with(s, &o).err()
         } else {
-            decode_json(s).err()
+            assert_eq!(canonical(s, &o, ptr::null()).err(), Some(want), "case {i} {s:?}");
+            decode_json_with(s, &o).err()
         };
         assert_eq!(got, Some(want), "case {i} {s:?}");
     }
@@ -431,6 +495,22 @@ fn peek() {
         GEOTINI_OK
     );
     assert_eq!((i.dim, i.precision, i.z_precision, i.checksum), (2, 6, -1, 1));
+    assert_eq!(
+        unsafe { geotini_peek(c"4MDgMjBBSydNArK".as_ptr(), NUL, &mut i) },
+        GEOTINI_OK
+    );
+    assert_eq!((i.dim, i.precision, i.checksum), (2, 6, 2));
+    // With a check required, a string without one is refused.
+    let mut o = DEFAULT_DECODE_OPTIONS;
+    o.require_checksum = 1;
+    assert_eq!(
+        unsafe { geotini_peek_with(c"DZqSC6hPP".as_ptr(), NUL, &o, &mut i) },
+        GEOTINI_CHECKSUM
+    );
+    assert_eq!(
+        unsafe { geotini_peek_with(c"4MDgMjBBSydNArK".as_ptr(), NUL, &o, &mut i) },
+        GEOTINI_OK
+    );
     assert_eq!(unsafe { geotini_peek(c"pA".as_ptr(), NUL, &mut i) }, GEOTINI_OK);
     assert_eq!(
         i.geometry_type,
@@ -505,11 +585,31 @@ struct Decoded {
 }
 
 fn decode_ragged(strings: &[&str], ty: i32, dim: i32) -> Result<Decoded, (geotini_status, usize)> {
+    decode_ragged_with(strings, ty, dim, ptr::null())
+}
+
+fn decode_ragged_with(
+    strings: &[&str],
+    ty: i32,
+    dim: i32,
+    o: *const geotini_decode_options,
+) -> Result<Decoded, (geotini_status, usize)> {
     let ptrs: Vec<*const c_char> = strings.iter().map(|s| s.as_ptr().cast()).collect();
     let lens: Vec<usize> = strings.iter().map(|s| s.len()).collect();
     let mut out = empty_ragged();
     let mut at = 0usize;
-    let r = unsafe { geotini_decode_ragged(ptrs.as_ptr(), lens.as_ptr(), strings.len(), ty, dim, &mut out, &mut at) };
+    let r = unsafe {
+        geotini_decode_ragged_with(
+            ptrs.as_ptr(),
+            lens.as_ptr(),
+            strings.len(),
+            ty,
+            dim,
+            o,
+            &mut out,
+            &mut at,
+        )
+    };
     if r != GEOTINI_OK {
         assert!(out.coords.is_null() && out.n_offsets == 0);
         return Err((r, at));
@@ -921,27 +1021,170 @@ fn counts_with_nothing_behind_them_allocate_little() {
             0,
         ),
     ];
+    let unlimited = geotini_decode_options {
+        require_checksum: 0,
+        max_length: GEOTINI_NO_LIMIT,
+        max_positions: GEOTINI_NO_LIMIT,
+    };
     for chars in [100_000, 1_000_000] {
-        let limit = chars + (4 << 20);
         for (what, steps, code, ty) in &cases {
             let s = forge(chars, steps);
-            let (r, bytes) = peak_bytes(|| decode_json(&s).map(|_| ()));
-            assert_eq!(r, Err(*code), "{what} ({chars})");
-            assert!(bytes <= limit, "{what} ({chars}): {bytes} bytes");
-            if *ty != 0 {
-                let (r, bytes) = peak_bytes(|| decode_ragged(&[s.as_str(); 4], *ty, 2).map(|_| ()));
-                assert_eq!(
-                    r.map_err(|(c, at)| (name(c), at)).err(),
-                    Some((*code, 0)),
-                    "{what} ({chars})"
-                );
-                assert!(bytes <= limit, "{what} ({chars}), ragged: {bytes} bytes");
-            }
-            if what.contains("path") {
-                let (r, bytes) = peak_bytes(|| decode_line(&s).map(|_| ()));
-                assert_eq!(r, Err(*code), "{what} ({chars}), line");
-                assert!(bytes <= limit, "{what} ({chars}), line: {bytes} bytes");
+            // With the defaults, a string that holds more than 2^20 is
+            // refused at the count that says so, before anything is built.
+            let small = *what == "32 collections" || (*what == "split path" && chars < 200_000);
+            for (o, code, limit) in [
+                (&unlimited, *code, chars + (4 << 20)),
+                (
+                    &DEFAULT_DECODE_OPTIONS,
+                    if small { *code } else { "LIMIT_EXCEEDED" },
+                    chars + (2 << 20),
+                ),
+            ] {
+                let (r, bytes) = peak_bytes(|| decode_json_with(&s, o).map(|_| ()));
+                assert_eq!(r, Err(code), "{what} ({chars})");
+                assert!(bytes <= limit, "{what} ({chars}): {bytes} bytes");
+                if *ty != 0 {
+                    let (r, bytes) = peak_bytes(|| decode_ragged_with(&[s.as_str(); 4], *ty, 2, o).map(|_| ()));
+                    assert_eq!(
+                        r.map_err(|(c, at)| (name(c), at)).err(),
+                        Some((code, 0)),
+                        "{what} ({chars})"
+                    );
+                    assert!(bytes <= limit, "{what} ({chars}), ragged: {bytes} bytes");
+                }
+                if what.contains("path") {
+                    let (r, bytes) = peak_bytes(|| decode_line_with(&s, o).map(|_| ()));
+                    assert_eq!(r, Err(code), "{what} ({chars}), line");
+                    assert!(bytes <= limit, "{what} ({chars}), line: {bytes} bytes");
+                }
             }
         }
     }
+}
+
+#[test]
+fn decode_options_defaults_and_ranges() {
+    let mut o = geotini_decode_options {
+        require_checksum: 9,
+        max_length: 9,
+        max_positions: 9,
+    };
+    unsafe { geotini_decode_options_init(&mut o) };
+    assert_eq!(
+        (o.require_checksum, o.max_length, o.max_positions),
+        (0, 1 << 24, 1 << 20)
+    );
+    unsafe { geotini_decode_options_init(ptr::null_mut()) };
+    // A bad option is refused before the string is looked at.
+    let mut bad = o;
+    bad.require_checksum = 2;
+    for s in ["", "A", "*"] {
+        assert_eq!(decode_json_with(s, &bad), Err("INVALID_ARGUMENT"));
+        assert_eq!(decode_line_with(s, &bad), Err("INVALID_ARGUMENT"));
+        assert_eq!(canonical(s, &bad, ptr::null()), Err("INVALID_ARGUMENT"));
+        assert_eq!(
+            decode_ragged_with(&[s], GEOTINI_AUTO, 0, &bad).err(),
+            Some((GEOTINI_INVALID_ARGUMENT, GEOTINI_NO_INDEX))
+        );
+    }
+    // maxLength first of all, but the empty string is TRUNCATED at any limit.
+    let mut l = o;
+    l.max_length = 0;
+    assert_eq!(decode_json_with("", &l), Err("TRUNCATED"));
+    assert_eq!(decode_json_with("*", &l), Err("LIMIT_EXCEEDED"));
+    l.max_length = 9;
+    assert!(decode_json_with("DZqSC6hPP", &l).is_ok());
+    l.max_length = 8;
+    assert_eq!(decode_json_with("DZqSC6hPP", &l), Err("LIMIT_EXCEEDED"));
+    // maxPositions: a LineString of n positions counts n + 2, as a line too.
+    let mut m = o;
+    m.max_positions = 5;
+    assert!(decode_json_with("JXO9tgHjZgAJOtsCSe-KJgFAo4", &m).is_ok());
+    assert!(decode_line_with("JXO9tgHjZgAJOtsCSe-KJgFAo4", &m).is_ok());
+    m.max_positions = 4;
+    assert_eq!(
+        decode_json_with("JXO9tgHjZgAJOtsCSe-KJgFAo4", &m),
+        Err("LIMIT_EXCEEDED")
+    );
+    assert_eq!(
+        decode_line_with("JXO9tgHjZgAJOtsCSe-KJgFAo4", &m),
+        Err("LIMIT_EXCEEDED")
+    );
+    m.max_positions = GEOTINI_NO_LIMIT;
+    assert!(decode_line_with("JXO9tgHjZgAJOtsCSe-KJgFAo4", &m).is_ok());
+    // A required check: either kind satisfies it.
+    let mut c = o;
+    c.require_checksum = 1;
+    assert_eq!(decode_json_with("A", &c), Err("CHECKSUM"));
+    assert!(decode_json_with("4MFgMjBBSydNAh6svhg", &c).is_ok());
+    assert!(decode_json_with("4MDgMjBBSydNArK", &c).is_ok());
+    // A misaligned options pointer.
+    let bytes = [0u64; 4];
+    let odd = unsafe { bytes.as_ptr().cast::<u8>().add(1) }.cast::<geotini_decode_options>();
+    assert_eq!(decode_json_with("A", odd), Err("INVALID_ARGUMENT"));
+}
+
+#[test]
+fn canonical_strings() {
+    // Not canonical (SPEC.md section 20.3, the default encoder's string).
+    let s = "TKxjLqBqz8AWAhCAYVzz5RyEHA";
+    assert_eq!(
+        canonical(s, ptr::null(), ptr::null()).as_deref(),
+        Ok("TKxjLqBqz8ABYgECRc8-ULQIUA")
+    );
+    let mut to = geotini_options {
+        precision: 0,
+        z_precision: 0,
+        m_precision: 0,
+        checksum: 0,
+        favor: 0,
+    };
+    unsafe { geotini_options_init(&mut to) };
+    to.precision = 6;
+    to.checksum = geotini_checksum::GEOTINI_CHECKSUM_SHORT as i32;
+    let at6 = canonical(s, ptr::null(), &to).unwrap();
+    let mut i = geotini_info::default();
+    let r = unsafe { geotini_peek(at6.as_ptr().cast(), at6.len(), &mut i) };
+    assert_eq!((r, i.precision, i.checksum), (GEOTINI_OK, 6, 2));
+    // Every string of the same geometry has the same one at a target.
+    assert_eq!(
+        canonical("TKxjLqBqz8ABYgECRc8-ULQIUA", ptr::null(), &to),
+        Ok(at6.clone())
+    );
+    assert_eq!(canonical(&at6, ptr::null(), &to), Ok(at6));
+    to.favor = geotini_favor::GEOTINI_FAVOR_SIZE as i32;
+    assert!(canonical(s, ptr::null(), &to).is_ok());
+    // The target is judged before the string.
+    to.favor = geotini_favor::GEOTINI_FAVOR_SPEED as i32;
+    assert_eq!(canonical(s, ptr::null(), &to), Err("INVALID_ARGUMENT"));
+    assert_eq!(canonical("*", ptr::null(), &to), Err("INVALID_ARGUMENT"));
+    to.favor = 0;
+    to.precision = 16;
+    assert_eq!(canonical("*", ptr::null(), &to), Err("INVALID_PRECISION"));
+    // A geometry the target can't hold.
+    to.precision = 15;
+    assert_eq!(
+        canonical("4LBbvrwgDd9eEA", ptr::null(), &to),
+        Err("COORDINATE_TOO_LARGE")
+    );
+    // Refusals are the decoder's.
+    assert_eq!(canonical("DZqSC6hP", ptr::null(), ptr::null()), Err("TRUNCATED"));
+    let mut out = ptr::null_mut();
+    assert_eq!(
+        unsafe { geotini_canonical(ptr::null(), 3, ptr::null(), ptr::null(), &mut out, ptr::null_mut()) },
+        GEOTINI_NULL_POINTER
+    );
+    assert_eq!(
+        unsafe {
+            geotini_canonical(
+                c"A".as_ptr(),
+                NUL,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        },
+        GEOTINI_NULL_POINTER
+    );
 }

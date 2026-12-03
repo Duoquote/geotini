@@ -84,11 +84,17 @@ pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Appends the 6 checksum characters for `body`.
-pub(crate) fn push_checksum(out: &mut String, start: usize) {
+/// Appends the check of everything in `out` from `start` (SPEC.md section
+/// 12): for `check` 1 the 12 high bits of the CRC-32C in 2 characters, for
+/// 2 all 32 bits and 4 zero bits in 6. Nothing for 0.
+pub(crate) fn push_check(out: &mut String, start: usize, check: u32) {
+    if check == 0 {
+        return;
+    }
     let c = crc32c(&out.as_bytes()[start..]);
     let chars = [c >> 26, c >> 20, c >> 14, c >> 8, c >> 2, c << 4];
-    for v in chars {
+    let n = if check == 1 { 2 } else { 6 };
+    for v in &chars[..n] {
         out.push(ALPHABET[(v & 63) as usize] as char);
     }
 }

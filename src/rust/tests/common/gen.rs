@@ -5,7 +5,7 @@
 //! the 32-bit and 2^50 limits, first points off the globe (wide strings),
 //! and Z and M.
 
-use geotini::{Coords, Dim, Favor, Geometry, Options, Position};
+use geotini::{Checksum, Coords, Dim, Favor, Geometry, Options, Position};
 use serde_json::{json, Value};
 
 pub struct Rng(pub u64);
@@ -49,7 +49,13 @@ pub fn options(r: &mut Rng) -> Options {
         precision,
         z_precision: r.chance(0.5).then(|| r.below(16) as u8),
         m_precision: r.chance(0.5).then(|| r.below(8) as u8),
-        checksum: r.chance(0.2),
+        checksum: r.pick(&[
+            Checksum::None,
+            Checksum::None,
+            Checksum::None,
+            Checksum::Short,
+            Checksum::Full,
+        ]),
         favor: r.pick(&[Favor::Default, Favor::Default, Favor::Size, Favor::Speed]),
     }
 }
@@ -269,8 +275,10 @@ pub fn options_json(o: &Options) -> Value {
     if let Some(m) = o.m_precision {
         v["mPrecision"] = json!(m);
     }
-    if o.checksum {
-        v["checksum"] = json!(true);
+    match o.checksum {
+        Checksum::Full => v["checksum"] = json!(true),
+        Checksum::Short => v["checksum"] = json!("short"),
+        Checksum::None => {}
     }
     match o.favor {
         Favor::Size => v["favor"] = json!("size"),

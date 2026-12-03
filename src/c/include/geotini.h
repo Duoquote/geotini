@@ -61,6 +61,9 @@
 // invalid options, offsets or arguments.
 #define GEOTINI_NO_INDEX SIZE_MAX
 
+// As max_length or max_positions in geotini_decode_options: no limit.
+#define GEOTINI_NO_LIMIT UINT64_MAX
+
 // The major version of the library, the same as geotini_version()'s.
 #define GEOTINI_VERSION_MAJOR 0
 
@@ -81,13 +84,20 @@
 // As the geometry type of geotini_decode_ragged: take it from the strings.
 #define GEOTINI_AUTO -1
 
+// The default of geotini_decode_options.max_length: 2^24 characters.
+#define GEOTINI_DEFAULT_MAX_LENGTH 16777216
+
+// The default of geotini_decode_options.max_positions: 2^20.
+#define GEOTINI_DEFAULT_MAX_POSITIONS 1048576
+
 // The result of every function that can fail. The values are part of the
 // ABI: they never change, and new ones are only ever added.
 //
-// 1 to 13 are the codes of SPEC.md section 14, the ones every geotini
+// 1 to 14 are the codes of SPEC.md section 14, the ones every geotini
 // implementation refuses a string with; geotini_error_name() gives the
-// spec's spelling ("TRUNCATED" and so on). 100 and up are about encoder
-// input, 200 and up about how the library was called.
+// spec's spelling ("TRUNCATED" and so on). 7 isn't a code: it was BAD_MODE
+// in drafts of the format, and it won't be reused. 100 and up are about
+// encoder input, 200 and up about how the library was called.
 enum geotini_status
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : int32_t
@@ -95,24 +105,27 @@ enum geotini_status
  {
     // Success.
     GEOTINI_OK = 0,
-    // The string is empty, a read goes past its end (or into the
-    // checksum), or a checksummed string has fewer than 9 characters.
+    // The string is empty, a read goes past its end (or into the check), a
+    // string with a check is too short to hold it, or a count is larger
+    // than the rest of the string can hold.
     GEOTINI_TRUNCATED = 1,
     // A character outside the base64url alphabet, including any byte that
-    // isn't ASCII. Checked before anything else.
+    // isn't ASCII. Checked before anything else but max_length.
     GEOTINI_BAD_CHARACTER = 2,
-    // A header reserved for a later version of the format.
+    // Something reserved for a later version of the format: a reserved
+    // header, type 7, the check field 11, or hasM without hasZ.
     GEOTINI_UNSUPPORTED_VERSION = 3,
-    // hasM without hasZ, or a precision above 7 without the wide flag.
+    // A precision above 7 without the wide flag.
     GEOTINI_BAD_HEADER = 4,
-    // A longer form where the format requires the shortest one.
+    // A second spelling of something that has one: a longer form where the
+    // format requires the shortest, an option the string doesn't use, or an
+    // open path that ends on its first point.
     GEOTINI_NON_CANONICAL = 5,
-    // The CRC-32C doesn't match, or its padding bits aren't 0.
+    // The check doesn't match, the full check's padding bits aren't 0, or a
+    // check was required and the string has none.
     GEOTINI_CHECKSUM = 6,
-    // A split predictor mode (2, 3 or 5) in a wide string.
-    GEOTINI_BAD_MODE = 7,
-    // A count with more than 23 leading zeros, or one the rest of the
-    // string can't hold. Encoding: a path of more than 134,217,719 points.
+    // A count with more than 23 leading zeros. Encoding: a path of more
+    // than 134,217,719 points.
     GEOTINI_COUNT_TOO_LARGE = 8,
     // A value outside its range.
     GEOTINI_OUT_OF_RANGE = 9,
@@ -126,6 +139,10 @@ enum geotini_status
     // decoder also gives it for a string that doesn't fit the array's
     // type.
     GEOTINI_WRONG_TYPE = 13,
+    // The string is longer than max_length, or holds more than
+    // max_positions (geotini_decode_options). It says nothing about the
+    // string, which may be valid: with other limits it may decode.
+    GEOTINI_LIMIT_EXCEEDED = 14,
     // Encoding: a precision outside 0 to 15.
     GEOTINI_INVALID_PRECISION = 100,
     // Encoding: a coordinate that isn't a finite number.
@@ -142,7 +159,8 @@ enum geotini_status
     // A pointer argument is NULL where it can't be.
     GEOTINI_NULL_POINTER = 200,
     // An argument outside its range: a geometry type, a dim, a favor, a
-    // length too large for memory, or a misaligned pointer.
+    // checksum, a decoder option, a length too large for memory, or a
+    // misaligned pointer.
     GEOTINI_INVALID_ARGUMENT = 201,
     // The GeoJSON text isn't valid JSON (or isn't UTF-8).
     GEOTINI_INVALID_JSON = 202,
@@ -182,19 +200,22 @@ typedef int32_t geotini_geometry_type;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
-// Which of the three normative encoders to use (geotini_options.favor).
-// All three write the same string as every other geotini implementation
-// for the same input.
+// Which encoder writes the string (geotini_options.favor). Every one writes
+// a valid string that decodes to the same numbers; only
+// GEOTINI_FAVOR_SIZE is normative.
 enum geotini_favor
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : int32_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
-    // The default encoder.
+    // The default encoder, the same as JavaScript's default. What it writes
+    // can change between versions.
     GEOTINI_FAVOR_DEFAULT = 0,
-    // Strings about 1% smaller, a slower encode.
+    // The canonical encoder of SPEC.md section 16.4: for a geometry and its
+    // settings, the one string every implementation writes. Strings about
+    // 1% smaller than the default's, and a slower encode.
     GEOTINI_FAVOR_SIZE = 1,
-    // A faster encode, strings 3 to 4% larger.
+    // A faster encode, strings 3 to 4% larger. Not normative either.
     GEOTINI_FAVOR_SPEED = 2,
 };
 #ifndef __cplusplus
@@ -202,6 +223,28 @@ enum geotini_favor
 typedef enum geotini_favor geotini_favor;
 #else
 typedef int32_t geotini_favor;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// The check at the end of a string (geotini_options.checksum,
+// geotini_info.checksum).
+enum geotini_checksum
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    // No check.
+    GEOTINI_CHECKSUM_NONE = 0,
+    // A whole CRC-32C, in 6 characters.
+    GEOTINI_CHECKSUM_FULL = 1,
+    // The 12 high bits of a CRC-32C, in 2 characters.
+    GEOTINI_CHECKSUM_SHORT = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum geotini_checksum geotini_checksum;
+#else
+typedef int32_t geotini_checksum;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -215,11 +258,34 @@ typedef struct geotini_options {
     int32_t z_precision;
     // Decimals for M, 0 to 15, or GEOTINI_SAME_PRECISION (the default).
     int32_t m_precision;
-    // Nonzero appends a CRC-32C in 6 more characters. Default 0.
+    // A geotini_checksum value: the check to append. Default
+    // GEOTINI_CHECKSUM_NONE. 1 is the full check, as it always was.
     int32_t checksum;
     // A geotini_favor value. Default GEOTINI_FAVOR_DEFAULT.
     int32_t favor;
 } geotini_options;
+
+// What a decoder takes from its caller (SPEC.md sections 12 and 14). Fill
+// it with geotini_decode_options_init() and change the fields you need; a
+// NULL pointer means the defaults, which are also what the functions
+// without options use. Its layout is fixed: options added later come with
+// a new struct and new functions.
+typedef struct geotini_decode_options {
+    // 1 refuses a string without a check, of either kind, with
+    // GEOTINI_CHECKSUM; 0 (the default) doesn't. A program that writes its
+    // strings with a check should read them this way: the bits that say a
+    // check follows can't be protected by it.
+    int32_t require_checksum;
+    // The most characters a string may have, or GEOTINI_NO_LIMIT. Default
+    // GEOTINI_DEFAULT_MAX_LENGTH (2^24). Judged first of all.
+    uint64_t max_length;
+    // The most a string may hold, or GEOTINI_NO_LIMIT. Default
+    // GEOTINI_DEFAULT_MAX_POSITIONS (2^20). Each geometry, polygon and path
+    // counts one, and each position one more, as SPEC.md section 14 says;
+    // a string that holds too much is refused at the count that says so,
+    // before anything is built for it.
+    uint64_t max_positions;
+} geotini_decode_options;
 
 // A decoded line, from geotini_decode_line(). Owned by the library: free it
 // with geotini_free_line().
@@ -245,7 +311,7 @@ typedef struct geotini_info {
     int32_t z_precision;
     // Decimals of M, or GEOTINI_SAME_PRECISION (-1) without M.
     int32_t m_precision;
-    // 1 if the string ends with a CRC-32C, else 0.
+    // A geotini_checksum value: the check the string ends with.
     int32_t checksum;
 } geotini_info;
 
@@ -324,9 +390,15 @@ const char *geotini_error_name(int32_t code);
 const char *geotini_error_message(int32_t code);
 
 // Sets every field of *options to its default: precision 5, Z and M
-// precision GEOTINI_SAME_PRECISION, no checksum, GEOTINI_FAVOR_DEFAULT.
-// Does nothing if options is NULL.
+// precision GEOTINI_SAME_PRECISION, GEOTINI_CHECKSUM_NONE,
+// GEOTINI_FAVOR_DEFAULT. Does nothing if options is NULL.
 void geotini_options_init(struct geotini_options *options);
+
+// Sets every field of *options to its default: no check required,
+// max_length GEOTINI_DEFAULT_MAX_LENGTH (2^24 characters) and
+// max_positions GEOTINI_DEFAULT_MAX_POSITIONS (2^20). Does nothing if
+// options is NULL.
+void geotini_decode_options_init(struct geotini_decode_options *options);
 
 // Encodes a GeoJSON geometry object, given as UTF-8 JSON text, in GeoJSON
 // order ([lng, lat], then z and m).
@@ -354,6 +426,9 @@ geotini_status geotini_encode_geojson(const char *json,
 // double, so a JSON parser that rounds correctly gets exactly the doubles
 // the format defines.
 //
+// It decodes with the default decoder options; geotini_decode_geojson_with()
+// takes others.
+//
 // On success, *out is the JSON, NUL-terminated, and *out_len its length
 // (out_len may be NULL). Free *out with geotini_free_string(). On failure
 // *out is NULL and the result is the string's refusal code.
@@ -362,16 +437,53 @@ geotini_status geotini_decode_geojson(const char *s,
                                       char **out,
                                       size_t *out_len);
 
+// Like geotini_decode_geojson(), with decoder options: a required check
+// and the limits. options may be NULL for the defaults. A bad option is
+// GEOTINI_INVALID_ARGUMENT, whatever the string.
+geotini_status geotini_decode_geojson_with(const char *s,
+                                           size_t s_len,
+                                           const struct geotini_decode_options *options,
+                                           char **out,
+                                           size_t *out_len);
+
+// The canonical string for what a string decodes to (SPEC.md section
+// 16.5): what the canonical encoder (GEOTINI_FAVOR_SIZE) writes for it.
+//
+// s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED, read
+// with the decoder options (NULL for the defaults). to is the settings to
+// write at, or NULL:
+//
+// - NULL: the string's own precisions and kind of check. A string is
+//   canonical when this gives the string back. Those settings are the
+//   sender's, though: one Point has a canonical string at each of the 16
+//   precisions and with each kind of check.
+// - Not NULL: exactly the canonical encoder's string for the decoded
+//   geometry at to's precisions and check, and nothing but the geometry is
+//   taken from s. Use this for keys of strings from elsewhere: at settings
+//   you fix, one geometry has one string. to->favor must be
+//   GEOTINI_FAVOR_DEFAULT or GEOTINI_FAVOR_SIZE (both mean the canonical
+//   encoder); GEOTINI_FAVOR_SPEED is GEOTINI_INVALID_ARGUMENT. to is
+//   judged before the string is read. A geometry the target can't hold
+//   fails as geotini_encode_geojson() does.
+//
+// On success, *out is the canonical string, NUL-terminated, and *out_len
+// its length (out_len may be NULL). Free *out with geotini_free_string().
+// On failure *out is NULL.
+geotini_status geotini_canonical(const char *s,
+                                 size_t s_len,
+                                 const struct geotini_decode_options *options,
+                                 const struct geotini_options *to,
+                                 char **out,
+                                 size_t *out_len);
+
 // Encodes one line, given as flat doubles in polyline order: lat, lng,
 // then z and m when dim is 3 or 4. coords_len is the number of doubles, a
 // multiple of dim (else GEOTINI_DIMENSION_MISMATCH); coords may be NULL
 // when it's 0. Z and M use options->z_precision and m_precision like
 // geotini_encode_geojson().
 //
-// This is the format's encodeLine: for some short lines it writes a
-// different (equally valid) string than encoding the same points as a
-// LineString with geotini_encode_geojson(), exactly as every other
-// implementation does.
+// It writes the same string as geotini_encode_geojson() of the LineString
+// with the same positions, at every setting.
 //
 // On success, *out is the string, NUL-terminated, and *out_len its length
 // (out_len may be NULL). Free *out with geotini_free_string(). On failure
@@ -389,10 +501,19 @@ geotini_status geotini_encode_line(const double *coords,
 //
 // s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED. On
 // success *out holds the line; free it with geotini_free_line(). On
-// failure *out is zeroed (freeing it is still fine).
+// failure *out is zeroed (freeing it is still fine). It decodes with the
+// default decoder options; geotini_decode_line_with() takes others.
 geotini_status geotini_decode_line(const char *s,
                                    size_t s_len,
                                    struct geotini_line *out);
+
+// Like geotini_decode_line(), with decoder options (NULL for the
+// defaults). A line counts against max_positions like the LineString it
+// is: its positions plus 2.
+geotini_status geotini_decode_line_with(const char *s,
+                                        size_t s_len,
+                                        const struct geotini_decode_options *options,
+                                        struct geotini_line *out);
 
 // Frees a line from geotini_decode_line() and zeroes *line. Does nothing
 // for NULL or a zeroed struct, so freeing twice is safe.
@@ -402,15 +523,24 @@ void geotini_free_line(struct geotini_line *line);
 // NULL.
 void geotini_free_string(char *s);
 
-// Reads a string's header: its geometry type, dimension and precisions.
-// The header and the checksum are checked; the rest of the string isn't,
-// so a string that peeks fine can still be refused by a decoder.
+// Reads a string's header: its geometry type, dimension, precisions and
+// check. The header and the check are judged; the rest of the string
+// isn't, so a string that peeks fine can still be refused by a decoder.
 //
 // s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED. On
-// failure *out is zeroed.
+// failure *out is zeroed. It reads with the default decoder options;
+// geotini_peek_with() takes others.
 geotini_status geotini_peek(const char *s,
                             size_t s_len,
                             struct geotini_info *out);
+
+// Like geotini_peek(), with decoder options (NULL for the defaults): a
+// string longer than max_length, or without a check when one is
+// required, is refused as a decoder refuses it.
+geotini_status geotini_peek_with(const char *s,
+                                 size_t s_len,
+                                 const struct geotini_decode_options *options,
+                                 struct geotini_info *out);
 
 // Encodes many geometries of one type from flat buffers, in GeoJSON order
 // (see geotini_ragged for the layout). One string per geometry, all in
@@ -483,7 +613,8 @@ void geotini_free_strings(struct geotini_strings *strings);
 // On success *out holds the array; free it with geotini_free_ragged(). On
 // failure *out is zeroed, and *error_index (if error_index isn't NULL) is
 // the string that failed, or GEOTINI_NO_INDEX when the error is about the
-// arguments.
+// arguments. It decodes with the default decoder options;
+// geotini_decode_ragged_with() takes others.
 geotini_status geotini_decode_ragged(const char *const *strings,
                                      const size_t *lens,
                                      size_t count,
@@ -491,6 +622,18 @@ geotini_status geotini_decode_ragged(const char *const *strings,
                                      int32_t dim,
                                      struct geotini_ragged *out,
                                      size_t *error_index);
+
+// Like geotini_decode_ragged(), with decoder options (NULL for the
+// defaults), which hold for each string on its own: max_positions limits
+// what one string holds, not the array.
+geotini_status geotini_decode_ragged_with(const char *const *strings,
+                                          const size_t *lens,
+                                          size_t count,
+                                          int32_t geometry_type,
+                                          int32_t dim,
+                                          const struct geotini_decode_options *options,
+                                          struct geotini_ragged *out,
+                                          size_t *error_index);
 
 // Frees an array from geotini_decode_ragged() and zeroes *ragged. Does
 // nothing for NULL or a zeroed struct.

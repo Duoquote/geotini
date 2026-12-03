@@ -46,8 +46,13 @@ int32_t status_of(const char *name);
 int32_t type_of(const char *name);
 
 /* Options from a vector case's "options" object (or a decode case's
- * precision fields when that's what it is given). */
+ * precision fields when that's what it is given). checksum is true for the
+ * full check and "short" for the short one. */
 geotini_options options_of(const cJSON *o);
+
+/* The decoder options of a decode or invalid case: the defaults, and what
+ * its "options" object sets (checksum, maxLength, maxPositions). */
+geotini_decode_options decode_options_of(const cJSON *c);
 
 /* True when two JSON values are equal, numbers compared bit for bit. */
 int same_json(const cJSON *a, const cJSON *b);
@@ -89,5 +94,11 @@ typedef struct {
 uint64_t rng_next(test_rng *r);
 /* A number in [0, n). */
 uint32_t rng_below(test_rng *r, uint32_t n);
+
+/* JSON text for v with every number written to 17 significant digits, so it
+ * reads back as the same double. cJSON_PrintUnformatted() writes
+ * 0.49999999999999994 as 0.5, since its round-trip test allows an epsilon.
+ * Free it with cJSON_free(). */
+char *print_exact(const cJSON *v);
 
 #endif

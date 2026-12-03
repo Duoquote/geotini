@@ -5,7 +5,7 @@
 //! so a database can switch from one to the other. src/postgres/README.md
 //! describes it.
 
-use codec::{Dim, Error, Favor, Geometry, Options};
+use codec::{Checksum, DecodeOptions, Dim, Error, Favor, Geometry, Options};
 use pgrx::callconv::{Arg, ArgAbi, BoxRet, FcInfo};
 use pgrx::datum::Datum;
 use pgrx::nullable::Nullable;
@@ -29,20 +29,20 @@ fn describe(code: &str) -> &'static str {
         "BAD_CHARACTER" => "a character outside base64url",
         "UNSUPPORTED_VERSION" => "a later version of the format",
         "BAD_HEADER" => "an invalid header",
-        "NON_CANONICAL" => "a field not in its shortest form",
-        "CHECKSUM" => "the checksum doesn't match",
-        "BAD_MODE" => "a split predictor in a wide string",
-        "COUNT_TOO_LARGE" => "a count larger than the string can hold",
+        "NON_CANONICAL" => "a second spelling of something that has one",
+        "CHECKSUM" => "the check doesn't match, or a required check is missing",
+        "COUNT_TOO_LARGE" => "a count larger than the format can hold",
         "OUT_OF_RANGE" => "a value out of range",
         "EMPTY_CLOSED_PATH" => "a closed path with no points",
         "TOO_DEEP" => "collections nested more than 32 deep",
         "TRAILING_DATA" => "data after the geometry",
         "WRONG_TYPE" => "not a LineString",
+        "LIMIT_EXCEEDED" => "longer, or holding more, than max_length or max_positions allow",
         "INVALID_PRECISION" => "precision must be 0 to 15, or -1 for the main precision",
         "INVALID_COORDINATE" => "a coordinate that isn't a finite number",
         "COORDINATE_TOO_LARGE" => "a coordinate past 2^50 after rounding",
         "DIMENSION_MISMATCH" => "positions with different numbers of values",
-        "INVALID_OPTION" => "favor must be 'default', 'size' or 'speed'",
+        "INVALID_OPTION" => "checksum must be 'none', 'short' or 'full', favor 'default', 'size' or 'speed', and a limit -1 or more",
         "INVALID_GEOJSON" => "not a GeoJSON geometry object",
         "INVALID_WKB" => "not valid WKB",
         "UNSUPPORTED_GEOMETRY" => "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint",
@@ -52,8 +52,9 @@ fn describe(code: &str) -> &'static str {
 }
 
 /// Raises `geotini: CODE`, with the code alone in DETAIL. Refused strings
-/// get SQLSTATE 22P02 (invalid_text_representation), input an encoder can't
-/// take gets 22023 (invalid_parameter_value).
+/// get SQLSTATE 22P02 (invalid_text_representation); input an encoder can't
+/// take, and options that aren't one of their values, get 22023
+/// (invalid_parameter_value).
 fn raise(code: &str) -> ! {
     let state = match code {
         "INVALID_PRECISION"
@@ -93,11 +94,15 @@ fn decode_error(e: Error) -> ! {
 
 // ---------------------------------------------------------------- options
 
+/// The encoder options, checked in the PL/pgSQL version's order: precision,
+/// favor, the Z and M precisions, then the check. `checksum` is 'none',
+/// 'short' or 'full', and 'false' and 'true' are JavaScript's spellings of
+/// 'none' and 'full'.
 fn options(
     precision: i32,
     z_precision: i32,
     m_precision: i32,
-    checksum: bool,
+    checksum: &str,
     favor: &str,
 ) -> Options {
     let p = |v: i32| -> Option<u8> {
@@ -116,13 +121,37 @@ fn options(
         "speed" => Favor::Speed,
         _ => raise("INVALID_OPTION"),
     };
+    let (z_precision, m_precision) = (p(z_precision), p(m_precision));
+    let checksum = match checksum {
+        "none" | "false" => Checksum::None,
+        "short" => Checksum::Short,
+        "full" | "true" => Checksum::Full,
+        _ => raise("INVALID_OPTION"),
+    };
     Options {
         precision: precision as u8,
-        z_precision: p(z_precision),
-        m_precision: p(m_precision),
+        z_precision,
+        m_precision,
         checksum,
         favor,
     }
+}
+
+/// The decoder options (SPEC.md section 14): a required check, and the two
+/// limits, where -1 is no limit and anything below it INVALID_OPTION.
+fn decode_options(checksum: bool, max_length: i64, max_positions: i64) -> DecodeOptions {
+    let limit = |v: i64| -> Option<u64> {
+        match v {
+            -1 => None,
+            0.. => Some(v as u64),
+            _ => raise("INVALID_OPTION"),
+        }
+    };
+    let (length, positions) = (limit(max_length), limit(max_positions));
+    DecodeOptions::new()
+        .with_required_checksum(checksum)
+        .with_max_length(length.map(|v| usize::try_from(v).unwrap_or(usize::MAX)))
+        .with_max_positions(positions)
 }
 
 fn encode_geometry(g: &Geometry, o: &Options) -> String {
@@ -261,7 +290,7 @@ fn geotini_encode_jsonb(
     precision: default!(i32, 5),
     z_precision: default!(i32, -1),
     m_precision: default!(i32, -1),
-    checksum: default!(bool, false),
+    checksum: default!(&str, "'none'"),
     favor: default!(&str, "'default'"),
 ) -> String {
     let o = options(precision, z_precision, m_precision, checksum, favor);
@@ -276,7 +305,7 @@ fn geotini_encode_text(
     precision: default!(i32, 5),
     z_precision: default!(i32, -1),
     m_precision: default!(i32, -1),
-    checksum: default!(bool, false),
+    checksum: default!(&str, "'none'"),
     favor: default!(&str, "'default'"),
 ) -> String {
     let o = options(precision, z_precision, m_precision, checksum, favor);
@@ -293,7 +322,7 @@ fn geotini_encode_wkb(
     precision: default!(i32, 5),
     z_precision: default!(i32, -1),
     m_precision: default!(i32, -1),
-    checksum: default!(bool, false),
+    checksum: default!(&str, "'none'"),
     favor: default!(&str, "'default'"),
 ) -> String {
     let o = options(precision, z_precision, m_precision, checksum, favor);
@@ -308,7 +337,7 @@ fn geotini_encode_line(
     precision: default!(i32, 5),
     z_precision: default!(i32, -1),
     m_precision: default!(i32, -1),
-    checksum: default!(bool, false),
+    checksum: default!(&str, "'none'"),
     favor: default!(&str, "'default'"),
 ) -> String {
     let o = options(precision, z_precision, m_precision, checksum, favor);
@@ -324,30 +353,50 @@ fn geotini_encode_line(
     s
 }
 
-fn decode_json(s: &str) -> Result<String, Error> {
-    let g = codec::decode(s)?;
+fn decode_json(s: &str, o: &DecodeOptions) -> Result<String, Error> {
+    let g = codec::decode_with(s, o)?;
     let mut out = String::with_capacity(s.len() * 4);
     json::write_geometry(&g, &mut out);
     Ok(out)
 }
 
-/// Decodes a string to GeoJSON.
+/// Decodes a string to GeoJSON. `checksum` refuses a string without a
+/// check; `max_length` and `max_positions` are the limits, -1 for none.
 #[pg_extern(immutable, strict, parallel_safe)]
-fn geotini_decode(s: &str) -> JsonbText {
-    JsonbText(decode_json(s).unwrap_or_else(|e| decode_error(e)))
+fn geotini_decode(
+    s: &str,
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> JsonbText {
+    let o = decode_options(checksum, max_length, max_positions);
+    JsonbText(decode_json(s, &o).unwrap_or_else(|e| decode_error(e)))
 }
 
-/// Like geotini_decode, but NULL for a string that isn't valid.
+/// Like geotini_decode, but NULL for a string it refuses. Options that
+/// aren't one of their values still raise.
 #[pg_extern(immutable, strict, parallel_safe)]
-fn geotini_try_decode(s: &str) -> Option<JsonbText> {
-    decode_json(s).ok().map(JsonbText)
+fn geotini_try_decode(
+    s: &str,
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Option<JsonbText> {
+    let o = decode_options(checksum, max_length, max_positions);
+    decode_json(s, &o).ok().map(JsonbText)
 }
 
 /// Decodes a LineString to `[lat, lng(, z(, m))]` rows.
 #[pg_extern(immutable, strict, parallel_safe)]
-fn geotini_decode_line(s: &str) -> Float8Rows {
+fn geotini_decode_line(
+    s: &str,
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Float8Rows {
+    let o = decode_options(checksum, max_length, max_positions);
     let mut data = Vec::new();
-    let (_, dim) = codec::Decoder::new()
+    let (_, dim) = codec::Decoder::with_options(o)
         .decode_line_into(s, &mut data)
         .unwrap_or_else(|e| decode_error(e));
     Float8Rows {
@@ -358,13 +407,70 @@ fn geotini_decode_line(s: &str) -> Float8Rows {
 
 /// Decodes a string to big-endian EWKB, with the SRID when it's above 0.
 #[pg_extern(immutable, strict, parallel_safe)]
-fn geotini_decode_wkb(s: &str, srid: default!(i32, 0)) -> Vec<u8> {
-    let mut d = codec::Decoder::new();
+fn geotini_decode_wkb(
+    s: &str,
+    srid: default!(i32, 0),
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Vec<u8> {
+    let o = decode_options(checksum, max_length, max_positions);
+    let mut d = codec::Decoder::with_options(o);
     let g = d.decode(s).unwrap_or_else(|e| decode_error(e));
     let dim = d.peek(s).map(|i| i.dim).unwrap_or(Dim::Xy);
     let mut out = Vec::with_capacity(s.len() * 6 + 16);
     wkb::write(&g, dim, srid, &mut out);
     out
+}
+
+/// The canonical string, refusals as a decoder's: what the target can't
+/// hold (COORDINATE_TOO_LARGE) is the encoder's input error, 22023.
+fn canonical_of(s: &str, o: &DecodeOptions, to: Option<&Options>) -> String {
+    codec::canonical_with(s, o, to).unwrap_or_else(|e| match e {
+        Error::CoordinateTooLarge => encode_error(e),
+        _ => decode_error(e),
+    })
+}
+
+/// The canonical string (SPEC.md section 16.5) for what `s` decodes to, at
+/// its own precisions and kind of check: `s` is canonical when this gives
+/// `s` back.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_canonical")]
+fn geotini_canonical_own(
+    s: &str,
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> String {
+    let o = decode_options(checksum, max_length, max_positions);
+    canonical_of(s, &o, None)
+}
+
+/// The canonical string for what `s` decodes to at a target: what
+/// geotini_encode writes with these options and favor 'size'. Nothing but
+/// the geometry comes from `s`. The decoder's options are checked first,
+/// then the target's, then `s` is read.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_canonical")]
+#[allow(clippy::too_many_arguments)]
+fn geotini_canonical_to(
+    s: &str,
+    to_precision: i32,
+    to_z_precision: default!(i32, -1),
+    to_m_precision: default!(i32, -1),
+    to_checksum: default!(&str, "'none'"),
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> String {
+    let o = decode_options(checksum, max_length, max_positions);
+    let to = options(
+        to_precision,
+        to_z_precision,
+        to_m_precision,
+        to_checksum,
+        "size",
+    );
+    canonical_of(s, &o, Some(&to))
 }
 
 // ---------------------------------------------------------------- tests
@@ -390,10 +496,60 @@ mod tests {
         .unwrap();
         assert_eq!(s, "JXO9tgHjZgAJOtsCSe-KJgFAo4");
         let s: String = one(
-            "SELECT geotini.geotini_encode('{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}', 6, checksum => true)",
+            "SELECT geotini.geotini_encode('{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}', 6, checksum => 'full')",
         )
         .unwrap();
         assert_eq!(s, "4MFgMjBBSydNAh6svhg");
+        let s: String = one(
+            "SELECT geotini.geotini_encode('{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}', 6, checksum => 'short')",
+        )
+        .unwrap();
+        assert_eq!(s, "4MDgMjBBSydNArK");
+        // SPEC.md section 20.3: the default encoder's string, and the
+        // canonical one.
+        let poly = "{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0.001,0],[0.001,0.001],[0,0.001],[0,0]],[[0.0002,0.0002],[0.0004,0.0002],[0.0004,0.0004],[0.0002,0.0002]]]}";
+        let s: String = one(&format!("SELECT geotini.geotini_encode('{poly}'::jsonb)")).unwrap();
+        assert_eq!(s, "TKxjLqBqz8AWAhCAYVzz5RyEHA");
+        let s: String = one(&format!(
+            "SELECT geotini.geotini_encode('{poly}'::jsonb, favor => 'size')"
+        ))
+        .unwrap();
+        assert_eq!(s, "TKxjLqBqz8ABYgECRc8-ULQIUA");
+    }
+
+    #[pg_test]
+    fn canonical_strings() {
+        let s: String =
+            one("SELECT geotini.geotini_canonical('TKxjLqBqz8AWAhCAYVzz5RyEHA')").unwrap();
+        assert_eq!(s, "TKxjLqBqz8ABYgECRc8-ULQIUA");
+        let s: String = one("SELECT geotini.geotini_canonical('4MDgMjBBSydNArK')").unwrap();
+        assert_eq!(s, "4MDgMjBBSydNArK");
+        let s: String = one("SELECT geotini.geotini_canonical('4MDgMjBBSydNArK', 6)").unwrap();
+        assert_eq!(s, "HAZGCClk6a");
+        let s: String =
+            one("SELECT geotini.geotini_canonical('4MDgMjBBSydNArK', 6, to_checksum => 'full')")
+                .unwrap();
+        assert_eq!(s, "4MFgMjBBSydNAh6svhg");
+        let s: String = one("SELECT geotini.geotini_canonical('HAZGCClk6a', 5)").unwrap();
+        assert_eq!(s, "DZqSC6hPP");
+    }
+
+    #[pg_test]
+    fn decoder_options() {
+        let ok: bool =
+            one("SELECT geotini.geotini_decode('IQ', max_positions => 2) IS NOT NULL").unwrap();
+        assert!(ok);
+        let ok: bool =
+            one("SELECT geotini.geotini_try_decode('IQ', max_positions => 1) IS NULL").unwrap();
+        assert!(ok);
+        let ok: bool = one(
+            "SELECT geotini.geotini_decode('IQ', max_length => -1, max_positions => -1) IS NOT NULL",
+        )
+        .unwrap();
+        assert!(ok);
+        let ok: bool =
+            one("SELECT geotini.geotini_decode('4MDgMjBBSydNArK', true) IS NOT NULL").unwrap();
+        assert!(ok);
     }
 
     #[pg_test]
@@ -422,6 +578,40 @@ mod tests {
         let detail: String =
             one("SELECT public.geotini_test_detail('SELECT geotini.geotini_decode_line(''DZqSC6hPP'')')").unwrap();
         assert_eq!(detail, "22P02 geotini: WRONG_TYPE WRONG_TYPE");
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_decode(''IQ'', max_positions => 1)')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22P02 geotini: LIMIT_EXCEEDED LIMIT_EXCEEDED");
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_decode(''DZqSC6hPP'', true)')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22P02 geotini: CHECKSUM CHECKSUM");
+        // Options are judged before the string.
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_try_decode(''*'', max_length => -2)')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22023 geotini: INVALID_OPTION INVALID_OPTION");
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_encode(''{}''::jsonb, checksum => ''yes'')')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22023 geotini: INVALID_OPTION INVALID_OPTION");
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_canonical(''D2QXD4XuAA'', 15)')",
+        )
+        .unwrap();
+        assert_eq!(
+            detail,
+            "22023 geotini: COORDINATE_TOO_LARGE COORDINATE_TOO_LARGE"
+        );
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_canonical(''*'', 16, max_length => -2)')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22023 geotini: INVALID_OPTION INVALID_OPTION");
     }
 
     #[pg_test]

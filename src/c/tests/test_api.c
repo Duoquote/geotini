@@ -1,6 +1,7 @@
-/* The API's edges: versions and codes, options, NULL pointers, lengths,
- * NUL-terminated strings, outputs reset on failure, freeing twice, and the
- * batch functions with empty geometries mixed into Z columns. */
+/* The API's edges: versions and codes, options, decoder options and
+ * limits, canonical strings, NULL pointers, lengths, NUL-terminated
+ * strings, outputs reset on failure, freeing twice, and the batch functions
+ * with empty geometries mixed into Z columns. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,11 +37,14 @@ static void versions_and_codes(void) {
 
     /* The spec's names, at their fixed values. */
     {
+        /* 7 was BAD_MODE in drafts of the format, and stays unused. */
         static const char *spec[] = {"OK",          "TRUNCATED", "BAD_CHARACTER",   "UNSUPPORTED_VERSION",
-                                     "BAD_HEADER",  "NON_CANONICAL", "CHECKSUM",    "BAD_MODE",
+                                     "BAD_HEADER",  "NON_CANONICAL", "CHECKSUM",    "UNKNOWN",
                                      "COUNT_TOO_LARGE", "OUT_OF_RANGE", "EMPTY_CLOSED_PATH", "TOO_DEEP",
-                                     "TRAILING_DATA", "WRONG_TYPE"};
-        for (c = 0; c <= 13; c++) CHECK(strcmp(geotini_error_name(c), spec[c]) == 0, "code %d", (int)c);
+                                     "TRAILING_DATA", "WRONG_TYPE", "LIMIT_EXCEEDED"};
+        for (c = 0; c <= 14; c++) CHECK(strcmp(geotini_error_name(c), spec[c]) == 0, "code %d", (int)c);
+        CHECK(status_of("LIMIT_EXCEEDED") == 14, "LIMIT_EXCEEDED");
+        CHECK(strcmp(geotini_error_name(15), "UNKNOWN") == 0, "code 15");
     }
     CHECK(strcmp(geotini_error_name(GEOTINI_INVALID_PRECISION), "INVALID_PRECISION") == 0, "100");
     CHECK(strcmp(geotini_error_name(GEOTINI_INVALID_OFFSETS), "INVALID_OFFSETS") == 0, "104");
@@ -80,11 +84,16 @@ static void options(void) {
     CHECK_STATUS(enc("{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}", &o, buf, sizeof buf), GEOTINI_OK,
                  "p6");
     CHECK(strcmp(buf, "HAZGCClk6a") == 0, "p6: %s", buf);
-    o.checksum = 1;
+    o.checksum = GEOTINI_CHECKSUM_FULL;
+    CHECK(o.checksum == 1, "1 is the full check");
     CHECK_STATUS(enc("{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}", &o, buf, sizeof buf), GEOTINI_OK,
                  "checksum");
     CHECK(strcmp(buf, "4MFgMjBBSydNAh6svhg") == 0, "checksum: %s", buf);
-    o.checksum = 0;
+    o.checksum = GEOTINI_CHECKSUM_SHORT;
+    CHECK_STATUS(enc("{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}", &o, buf, sizeof buf), GEOTINI_OK,
+                 "short check");
+    CHECK(strcmp(buf, "4MDgMjBBSydNArK") == 0, "short check: %s", buf);
+    o.checksum = GEOTINI_CHECKSUM_NONE;
     o.z_precision = 1;
     CHECK_STATUS(enc("{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008,34.5]}", &o, buf, sizeof buf),
                  GEOTINI_OK, "z");
@@ -101,6 +110,10 @@ static void options(void) {
     CHECK_STATUS(enc(POINT, &bad, buf, sizeof buf), GEOTINI_INVALID_PRECISION, "m precision -2");
     bad = o, bad.favor = 3;
     CHECK_STATUS(enc(POINT, &bad, buf, sizeof buf), GEOTINI_INVALID_ARGUMENT, "favor 3");
+    bad = o, bad.checksum = 3;
+    CHECK_STATUS(enc(POINT, &bad, buf, sizeof buf), GEOTINI_INVALID_ARGUMENT, "checksum 3");
+    bad = o, bad.checksum = -1;
+    CHECK_STATUS(enc(POINT, &bad, buf, sizeof buf), GEOTINI_INVALID_ARGUMENT, "checksum -1");
     bad = o, bad.favor = GEOTINI_FAVOR_SIZE;
     CHECK_STATUS(enc(POINT, &bad, buf, sizeof buf), GEOTINI_OK, "favor size");
 }
@@ -249,6 +262,10 @@ static void lines(void) {
     CHECK_STATUS(geotini_peek("8", 1, &info), GEOTINI_UNSUPPORTED_VERSION, "peek 8");
     CHECK(info.dim == 0 && info.precision == 0, "peek zeroed on failure");
     CHECK_STATUS(geotini_peek("4MFgMjBBSydNAh6svhh", GEOTINI_NUL_TERMINATED, &info), GEOTINI_CHECKSUM, "peek CRC");
+    CHECK_STATUS(geotini_peek("4MFgMjBBSydNAh6svhg", GEOTINI_NUL_TERMINATED, &info), GEOTINI_OK, "peek full");
+    CHECK(info.checksum == GEOTINI_CHECKSUM_FULL, "peek full: %d", (int)info.checksum);
+    CHECK_STATUS(geotini_peek("4MDgMjBBSydNArK", GEOTINI_NUL_TERMINATED, &info), GEOTINI_OK, "peek short");
+    CHECK(info.checksum == GEOTINI_CHECKSUM_SHORT, "peek short: %d", (int)info.checksum);
     CHECK_STATUS(geotini_peek("IQ", 2, NULL), GEOTINI_NULL_POINTER, "peek NULL out");
 }
 
@@ -464,6 +481,108 @@ static void ragged_edges(void) {
     geotini_free_ragged(NULL);
 }
 
+/* Decodes s to JSON with options; returns the status. */
+static int32_t dec_with(const char *s, const geotini_decode_options *o) {
+    char *out = NULL;
+    int32_t r = geotini_decode_geojson_with(s, GEOTINI_NUL_TERMINATED, o, &out, NULL);
+    CHECK((r == GEOTINI_OK) == (out != NULL), "decode %s: output and status disagree", s);
+    geotini_free_string(out);
+    return r;
+}
+
+static void decode_options(void) {
+    geotini_decode_options o, bad;
+    geotini_line line;
+    geotini_info info;
+    const char *google = "JXO9tgHjZgAJOtsCSe-KJgFAo4";
+    memset(&o, 0x7f, sizeof o);
+    geotini_decode_options_init(&o);
+    CHECK(o.require_checksum == 0 && o.max_length == GEOTINI_DEFAULT_MAX_LENGTH &&
+              o.max_positions == GEOTINI_DEFAULT_MAX_POSITIONS && GEOTINI_DEFAULT_MAX_LENGTH == 16777216 &&
+              GEOTINI_DEFAULT_MAX_POSITIONS == 1048576,
+          "decoder defaults");
+    geotini_decode_options_init(NULL);
+    CHECK_STATUS(dec_with(google, &o), GEOTINI_OK, "defaults");
+    CHECK_STATUS(dec_with(google, NULL), GEOTINI_OK, "NULL options");
+    /* A bad option comes before the string is looked at. */
+    bad = o, bad.require_checksum = 2;
+    CHECK_STATUS(dec_with("", &bad), GEOTINI_INVALID_ARGUMENT, "require_checksum 2");
+    CHECK_STATUS(geotini_decode_line_with("*", 1, &bad, &line), GEOTINI_INVALID_ARGUMENT, "line, bad option");
+    CHECK_STATUS(geotini_peek_with("*", 1, &bad, &info), GEOTINI_INVALID_ARGUMENT, "peek, bad option");
+    /* maxLength first of all; the empty string is TRUNCATED at any limit. */
+    bad = o, bad.max_length = 0;
+    CHECK_STATUS(dec_with("", &bad), GEOTINI_TRUNCATED, "empty at max_length 0");
+    CHECK_STATUS(dec_with("*", &bad), GEOTINI_LIMIT_EXCEEDED, "max_length 0");
+    bad.max_length = 26;
+    CHECK_STATUS(dec_with(google, &bad), GEOTINI_OK, "max_length 26");
+    bad.max_length = 25;
+    CHECK_STATUS(dec_with(google, &bad), GEOTINI_LIMIT_EXCEEDED, "max_length 25");
+    CHECK_STATUS(geotini_peek_with(google, GEOTINI_NUL_TERMINATED, &bad, &info), GEOTINI_LIMIT_EXCEEDED,
+                 "peek, max_length 25");
+    /* maxPositions: 3 positions and the line itself, and the geometry. */
+    bad = o, bad.max_positions = 5;
+    CHECK_STATUS(dec_with(google, &bad), GEOTINI_OK, "max_positions 5");
+    CHECK_STATUS(geotini_decode_line_with(google, GEOTINI_NUL_TERMINATED, &bad, &line), GEOTINI_OK, "line, 5");
+    CHECK(line.len == 6, "line: %zu values", line.len);
+    geotini_free_line(&line);
+    bad.max_positions = 4;
+    CHECK_STATUS(dec_with(google, &bad), GEOTINI_LIMIT_EXCEEDED, "max_positions 4");
+    CHECK_STATUS(geotini_decode_line_with(google, GEOTINI_NUL_TERMINATED, &bad, &line), GEOTINI_LIMIT_EXCEEDED,
+                 "line, 4");
+    CHECK(line.coords == NULL && line.len == 0, "line zeroed");
+    bad.max_positions = GEOTINI_NO_LIMIT;
+    bad.max_length = GEOTINI_NO_LIMIT;
+    CHECK_STATUS(dec_with(google, &bad), GEOTINI_OK, "no limits");
+    /* A required check: a string without one is CHECKSUM, either kind does. */
+    bad = o, bad.require_checksum = 1;
+    CHECK_STATUS(dec_with("DZqSC6hPP", &bad), GEOTINI_CHECKSUM, "required check, none");
+    CHECK_STATUS(dec_with("4MFgMjBBSydNAh6svhg", &bad), GEOTINI_OK, "required check, full");
+    CHECK_STATUS(dec_with("4MDgMjBBSydNArK", &bad), GEOTINI_OK, "required check, short");
+    CHECK_STATUS(geotini_peek_with("DZqSC6hPP", 9, &bad, &info), GEOTINI_CHECKSUM, "peek, required check");
+}
+
+/* geotini_canonical(): the status, and the string in buf (or ""). */
+static int32_t canon(const char *s, const geotini_options *to, char *buf, size_t cap) {
+    char *out = NULL;
+    size_t len = 0;
+    int32_t r = geotini_canonical(s, GEOTINI_NUL_TERMINATED, NULL, to, &out, &len);
+    buf[0] = '\0';
+    if (r == GEOTINI_OK) {
+        CHECK(out != NULL && strlen(out) == len, "canonical: length");
+        if (len < cap) memcpy(buf, out, len + 1);
+    } else {
+        CHECK(out == NULL && len == 0, "canonical: output set on failure");
+    }
+    geotini_free_string(out);
+    return r;
+}
+
+static void canonical(void) {
+    char buf[128], key[128];
+    geotini_options to;
+    char *out = NULL;
+    /* SPEC.md section 20.3: the default encoder's string, then the canonical one. */
+    CHECK_STATUS(canon("TKxjLqBqz8AWAhCAYVzz5RyEHA", NULL, buf, sizeof buf), GEOTINI_OK, "canonical");
+    CHECK(strcmp(buf, "TKxjLqBqz8ABYgECRc8-ULQIUA") == 0, "canonical: %s", buf);
+    CHECK_STATUS(canon(buf, NULL, key, sizeof key), GEOTINI_OK, "canonical of canonical");
+    CHECK(strcmp(buf, key) == 0, "canonical of canonical: %s", key);
+    /* At a target: the same key from both strings. */
+    geotini_options_init(&to);
+    to.precision = 7;
+    to.checksum = GEOTINI_CHECKSUM_FULL;
+    CHECK_STATUS(canon("TKxjLqBqz8AWAhCAYVzz5RyEHA", &to, key, sizeof key), GEOTINI_OK, "to p7");
+    CHECK_STATUS(canon("TKxjLqBqz8ABYgECRc8-ULQIUA", &to, buf, sizeof buf), GEOTINI_OK, "to p7, again");
+    CHECK(strcmp(buf, key) == 0 && strlen(key) > 26, "to p7: %s and %s", buf, key);
+    to.favor = GEOTINI_FAVOR_SPEED;
+    CHECK_STATUS(canon("*", &to, buf, sizeof buf), GEOTINI_INVALID_ARGUMENT, "to favor speed");
+    to.favor = GEOTINI_FAVOR_DEFAULT, to.precision = 16;
+    CHECK_STATUS(canon("*", &to, buf, sizeof buf), GEOTINI_INVALID_PRECISION, "to precision 16");
+    CHECK_STATUS(canon("DZqSC6hP", NULL, buf, sizeof buf), GEOTINI_TRUNCATED, "cut");
+    CHECK_STATUS(geotini_canonical("A", 1, NULL, NULL, NULL, NULL), GEOTINI_NULL_POINTER, "NULL out");
+    CHECK_STATUS(geotini_canonical(NULL, 1, NULL, NULL, &out, NULL), GEOTINI_NULL_POINTER, "NULL string");
+    CHECK(out == NULL, "out reset");
+}
+
 int main(void) {
     versions_and_codes();
     options();
@@ -471,5 +590,7 @@ int main(void) {
     lines();
     ragged_round_trips();
     ragged_edges();
+    decode_options();
+    canonical();
     return test_finish("api");
 }
