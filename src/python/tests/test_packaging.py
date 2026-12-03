@@ -92,8 +92,9 @@ class Packaging(unittest.TestCase):
         project = tomllib.loads(_read('pyproject.toml'))['project']
         self.assertNotIn('dependencies', project)
         extras = project['optional-dependencies']
-        self.assertEqual(sorted(extras), ['django', 'duckdb', 'gdal', 'geoarrow', 'geopandas', 'polars', 'shapely'])
-        for name in ('shapely', 'geopandas', 'polars', 'geoarrow', 'duckdb', 'django'):
+        self.assertEqual(sorted(extras), ['django', 'duckdb', 'gdal', 'geoarrow', 'geopandas', 'mongodb', 'polars', 'redis',
+                                          'shapely'])
+        for name in ('shapely', 'geopandas', 'polars', 'geoarrow', 'duckdb', 'django', 'mongodb', 'redis'):
             self.assertTrue(os.path.exists(os.path.join(ROOT, 'geotini', name + '.py')), name)
         self.assertTrue(os.path.exists(os.path.join(ROOT, 'geotini', 'ogr.py')))
 

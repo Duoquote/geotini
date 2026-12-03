@@ -235,6 +235,49 @@ addGeoJson(map.data, strings);   // any geometry type, through the Data layer
 
 `toPaths` covers a LineString, MultiLineString or Polygon, and `toPolygons` a MultiPolygon, one `paths` array per polygon. Paths come out as `{ lat, lng }` literals, or as LatLng objects with `{ LatLng: google.maps.LatLng }`. Google's polygon paths don't repeat the first point at the end, so `toPaths` drops the closing point and `encodePolygon` adds it back, unless the path already ends with its first point. `decodePath` and `encodePath` work like `google.maps.geometry.encoding`'s, for a LineString. `addGeoJson` and `encodeData` go through a `google.maps.Data` layer for every other type.
 
+## Databases
+
+Two more imports keep geometries in databases that don't know the format, MongoDB and Redis. Like the map adapters, they import nothing: you pass a client, or they build plain objects for your driver. Each is about 31 KB gzipped, with the codec it imports. [integrations/](https://github.com/Duoquote/geotini/tree/main/integrations) has the details, the storage measured on real data, and recipes for BigQuery and Snowflake.
+
+### MongoDB
+
+```js
+import { toDocument, fromDocument, key, indexSpec, geoIntersects, near } from '@duoquote/geotini/mongodb';
+
+await parcels.createIndex(indexSpec());                          // { geom_index: '2dsphere' }
+await parcels.createIndex({ geom: 1 }, { unique: true });        // one document per geometry
+await parcels.insertOne({ name, ...toDocument(geometry, { precision: 6 }) });
+const docs = await parcels.find(geoIntersects(viewport)).toArray();
+const g = fromDocument(docs[0], { maxPositions: 100_000 });
+await parcels.find(near([14.42, 50.08], { maxDistance: 500 })).toArray();
+```
+
+MongoDB's 2dsphere index only reads GeoJSON, so `toDocument` gives two fields: `geom`, the canonical string at the settings you pass, and `geom_index`, a small GeoJSON geometry for the index. `index` picks it: `'bbox'` (the default) is the geometry's box as a polygon, `'centroid'` a Point, `'geometry'` the whole geometry in 2D with open rings closed, and `false` none. `field` and `indexField` rename the two. The box is built for MongoDB's sphere: it holds the geometry's great-circle edges, crosses the antimeridian where the geometry does, turns into a cap round a pole, and is cut into slices when it's near half the sphere. A geometry with no positions gets `null`, which no geo query finds, and a position that isn't a longitude and latitude throws a RangeError.
+
+The string is always the canonical one (`favor: 'size'`), at `precision`, `zPrecision`, `mPrecision` and `checksum` as given, and a geotini string passed in is written again at those settings, so a unique index on `geom` keeps one document per geometry. `key(input, options)` gives that string alone, for lookups. A string passed in is read with `options.decode`, `decode`'s options.
+
+`fromDocument` decodes `geom` (a dotted `field` works) with `decode`'s options, and gives null when the document has none. `geoWithin`, `geoIntersects` and `near` build filters on the index field from a GeoJSON geometry, a Feature or a geotini string. On a box they're a first pass: check the geometries they return yourself, and use `'geometry'` where `$geoWithin` must find everything. `strict: true` reads a Polygon by its winding, for one larger than a hemisphere. `indexGeometry(geometry, index)` gives the index field's geometry on its own.
+
+Z and M stay in the string; the index field is 2D.
+
+### Redis
+
+```js
+import { createStore, cacheKey, cached } from '@duoquote/geotini/redis';
+
+const parcels = createStore(client, { prefix: 'parcel:', geoKey: 'parcels:geo', precision: 6 });
+await parcels.set('p1', geometry);    // SET parcel:p1 and GEOADD parcels:geo, in one MULTI
+await parcels.get('p1');              // the geometry, or null
+await parcels.search({ lng: 14.42, lat: 50.08, radius: 2, unit: 'km', withGeometry: true });
+const area = await cached(client, str, (g) => String(turf.area(g)), { to: { precision: 6 }, ttl: 3600 });
+```
+
+`client` is a node-redis client (4 and newer) or an ioredis one (5 and newer). A store keeps each geometry as its canonical string in a key of its own (`prefix + id`) or, with `hash`, in fields of one hash, and its centroid in the GEO set `geoKey` (`prefix + 'geo'` unless given, `false` for none). `set` writes both in one MULTI, and `delete` removes both. `getString` and `getMany` read the string, or several geometries with one MGET or HMGET. `search` runs GEOSEARCH (Redis 6.2 and newer) from `{ lng, lat }` or a `member`, by `radius` or a `width` by `height` box, and gives `[{ id, distance }]`, nearest first. `decode` on a store holds `decode`'s options for every string it reads.
+
+The centroid is the same as MongoDB's `'centroid'`, with the latitude kept within the ±85.05112878 degrees Redis takes. `geoPoint(geometry)` gives it, and `set(id, geometry, { point })` takes your own.
+
+`cacheKey(input, { to })` is the cache key for a geometry: `prefix` ('geotini:cache:') and the canonical string at `to`, the settings your application fixes. `to` is required, since a key at each string's own settings would give one geometry several keys. `cached` reads the key, and otherwise stores `compute(geometry)` there, with `ttl` seconds when given. Values are strings.
+
 ## Tests
 
 ```sh

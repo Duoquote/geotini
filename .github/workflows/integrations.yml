@@ -1,0 +1,154 @@
+# CI for the database and warehouse integrations in integrations/: the
+# MongoDB and Redis adapters of the JavaScript and Python packages against
+# real servers (service containers), and the BigQuery and Snowflake UDFs,
+# built and run in a stand-in for their JavaScript environments. Each job
+# tests the oldest versions the docs give and the newest.
+#
+# The adapters' tests that need no server are in the packages' own suites
+# (src/js/test, src/python/tests), which js.yml and python.yml run.
+name: integrations
+
+on:
+  push:
+    paths: ['integrations/**', 'src/js/src/**', 'src/python/geotini/**', 'src/python/tests/test_mongodb.py',
+            'src/python/tests/test_redis.py', 'src/python/tests/adapters.py', 'src/python/tests/helpers.py',
+            'vectors/**', '.github/workflows/integrations.yml']
+  pull_request:
+    paths: ['integrations/**', 'src/js/src/**', 'src/python/geotini/**', 'src/python/tests/test_mongodb.py',
+            'src/python/tests/test_redis.py', 'src/python/tests/adapters.py', 'src/python/tests/helpers.py',
+            'vectors/**', '.github/workflows/integrations.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mongodb:
+    name: mongodb (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'MongoDB 7.0, driver 6.0, pymongo 4.0', image: 'mongo:7.0', driver: '6.0.0', pymongo: 'pymongo==4.0.2', python: '3.9' }
+          - { name: 'MongoDB newest, drivers newest', image: 'mongo:latest', driver: '', pymongo: 'pymongo', python: '3.13' }
+    services:
+      mongodb:
+        image: ${{ matrix.image }}
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      GEOTINI_MONGODB_URL: mongodb://127.0.0.1:27017
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: integrations/package-lock.json
+      - name: npm ci, then the driver version under test
+        working-directory: integrations
+        run: |
+          npm ci
+          if [ -n "${{ matrix.driver }}" ]; then npm install --no-save "mongodb@${{ matrix.driver }}"; fi
+      - name: '@duoquote/geotini/mongodb through the Node driver'
+        working-directory: integrations
+        run: node --test --test-reporter=spec mongodb/test.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -q "${{ matrix.pymongo }}" && python -m pip list | grep -i pymongo
+      - name: geotini.mongodb through pymongo
+        working-directory: src/python
+        run: python -m unittest -v tests.test_mongodb
+      - name: The Python index geometries match the JavaScript ones on every vector
+        run: |
+          node integrations/scripts/index-geometries.mjs > "$RUNNER_TEMP/index.json"
+          python integrations/mongodb/test_parity.py "$RUNNER_TEMP/index.json"
+
+  redis:
+    name: redis (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'Redis 6.2, node-redis 4.0, ioredis 5.0, redis-py 4.0', image: 'redis:6.2', node: 'redis@4.0.0 ioredis@5.0.0', py: 'redis==4.0.0', python: '3.9' }
+          - { name: 'Redis 7.4, node-redis 5.0', image: 'redis:7.4', node: 'redis@5.0.0', py: 'redis', python: '3.13' }
+          - { name: 'Redis newest, clients newest', image: 'redis:latest', node: '', py: 'redis', python: '3.13' }
+          - { name: 'Valkey newest, clients newest', image: 'valkey/valkey:latest', node: '', py: 'redis', python: '3.13' }
+    services:
+      redis:
+        image: ${{ matrix.image }}
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping || valkey-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      GEOTINI_REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: integrations/package-lock.json
+      - name: npm ci, then the client versions under test
+        working-directory: integrations
+        run: |
+          npm ci
+          if [ -n "${{ matrix.node }}" ]; then npm install --no-save ${{ matrix.node }}; fi
+      - name: '@duoquote/geotini/redis through node-redis and ioredis'
+        working-directory: integrations
+        run: node --test --test-reporter=spec redis/test.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -q "${{ matrix.py }}" && python -m pip list | grep -i redis
+      - name: geotini.redis through redis-py
+        working-directory: src/python
+        run: python -m unittest -v tests.test_redis
+
+  # BigQuery and Snowflake can't run here. The functions are built, their
+  # SQL parsed back, and every function body run in a bare V8 context the
+  # way each service calls it; the Python UDFs run with only the built zip
+  # on the path, on the oldest and newest Python Snowflake offers.
+  udf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: integrations/package-lock.json
+      - run: npm ci
+        working-directory: integrations
+      - name: The functions in a stand-in for the UDF environments
+        working-directory: integrations
+        run: node --test --test-reporter=spec udf/test.mjs
+      - name: Build the files a user takes
+        working-directory: integrations
+        run: node udf/build.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.9'
+      - name: Snowflake's Python UDFs on 3.9
+        run: python -I integrations/udf/test_python.py integrations/dist
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Snowflake's Python UDFs on 3.13
+        run: python -I integrations/udf/test_python.py integrations/dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: geotini-udf
+          path: |
+            integrations/dist/bigquery
+            integrations/dist/snowflake

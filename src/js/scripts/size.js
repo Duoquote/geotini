@@ -46,6 +46,9 @@ export const entries = [
   { name: '/deckgl', code: from('deckgl', '*'), budget: 13800 },
   { name: '/turf', code: from('turf', '*'), budget: 28050 },
   { name: '/google', code: from('google', '*'), budget: 28600 },
+  // The database adapters, with the whole codec and geoindex.js (31,250 and 30,961 when set).
+  { name: '/mongodb', code: from('mongodb', '*'), budget: 32200 },
+  { name: '/redis', code: from('redis', '*'), budget: 31900 },
 ];
 
 export async function measure(e) {

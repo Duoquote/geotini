@@ -5,9 +5,11 @@ import subprocess
 import sys
 import unittest
 
-HEAVY = ('numpy', 'shapely', 'pandas', 'geopandas', 'polars', 'pyarrow', 'geoarrow', 'duckdb', 'django',
+HEAVY = ('numpy', 'shapely', 'pandas', 'geopandas', 'polars', 'pyarrow', 'geoarrow', 'duckdb', 'django', 'pymongo',
+         'bson', 'redis',
          'osgeo', 'geotini.shapely', 'geotini.geopandas', 'geotini.polars', 'geotini.geoarrow', 'geotini.duckdb',
-         'geotini.ogr', 'geotini.django', 'geotini._arrays', 'geotini._wkb', 'geotini._wkbcol')
+         'geotini.ogr', 'geotini.django', 'geotini.mongodb', 'geotini.redis', 'geotini._geoindex', 'geotini._arrays',
+         'geotini._wkb', 'geotini._wkbcol')
 
 CODE = '''
 import sys
