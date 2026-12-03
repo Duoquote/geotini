@@ -490,6 +490,11 @@ impl Canon<'_> {
                     }
                     i += BLOCK;
                 }
+                // Bits only add up, and a tie goes to the lower mode, so a
+                // mode that has reached the best so far can't win.
+                if c >= best {
+                    continue 'modes;
+                }
             }
             if c < best {
                 best = c;

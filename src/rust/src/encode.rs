@@ -20,7 +20,7 @@ use crate::tables::*;
 use crate::text::push_check;
 use crate::{Error, Favor, Options};
 
-/// Rounding offset: `(v Â± H) | 0` rounds half away from zero for |v| < 2^31.
+/// Rounding offset: `(v + H) | 0` or `(v - H) | 0` rounds half away from zero for |v| < 2^31.
 const H: f64 = 0.499_999_999_999_999_94;
 const SEVENTH: f64 = 1.0 / 7.0;
 const SLOPE_MIN: f64 = 0.08;

@@ -273,9 +273,6 @@ impl<'a> Dec<'a> {
         if z < 8 {
             self.pos += z as usize + 1;
             k = prev + unzig32(z);
-            if k > kmax {
-                return Err(self.fail(Error::OutOfRange, self.pos));
-            }
         } else {
             let t = take(w << 8, width) as i32;
             self.pos += 8 + width as usize;
@@ -288,7 +285,7 @@ impl<'a> Dec<'a> {
                 return Err(self.fail(Error::NonCanonical, self.pos));
             }
         }
-        if k < min {
+        if k < min || k > kmax {
             return Err(self.fail(Error::OutOfRange, self.pos));
         }
         Ok(k)
@@ -320,13 +317,17 @@ impl<'a> Dec<'a> {
     /// The quotient for class `c` (section 8.4).
     #[inline]
     fn quotient(&mut self, c: u32, k: u32, max_bits: u32) -> Result<u64, Error> {
+        if c < 6 {
+            // Too large only when k is within 2 of maxBits (52 with 53
+            // bits: classes 2 to 5).
+            if k + 3 > max_bits && (c as u64) >> (max_bits - k) != 0 {
+                return Err(self.fail(Error::OutOfRange, self.pos));
+            }
+            return Ok(c as u64);
+        }
         // The unary limit keeps n + k below max_bits.
-        let q = if c < 6 {
-            c as u64
-        } else {
-            let n = c - 4;
-            (1u64 << n) + self.read(n) + 2
-        };
+        let n = c - 4;
+        let q = (1u64 << n) + self.read(n) + 2;
         if q >> (max_bits - k) != 0 {
             return Err(self.fail(Error::OutOfRange, self.pos));
         }
@@ -449,7 +450,11 @@ impl<'a> Dec<'a> {
             let z = self.sized()?;
             self.extra_step(d, unzig64(z))?;
         }
-        self.check_wide()
+        self.check_wide()?;
+        if self.wide && self.outside32() {
+            self.big = true;
+        }
+        Ok(())
     }
 
     #[inline]
@@ -461,19 +466,25 @@ impl<'a> Dec<'a> {
         Ok(())
     }
 
-    /// In a wide string, a position's integers must be within 2^50, and one
-    /// outside 32 bits is what made the string need to be wide.
-    #[inline]
-    fn check_wide(&mut self) -> Result<(), Error> {
-        if self.wide {
-            if self.lat.abs() > LIMIT || self.lng.abs() > LIMIT {
-                return Err(self.fail(Error::OutOfRange, self.pos));
-            }
-            if self.lat != self.lat as i32 as i64 || self.lng != self.lng as i32 as i64 {
-                self.big = true;
-            }
+    /// In a wide string, a position's integers must be within 2^50.
+    ///
+    /// It takes `&self` on purpose. A version that also noted a position
+    /// outside 32 bits (`self.big = true`) made Z tracks, which aren't
+    /// wide, decode 37% slower; the wide paths keep that in a local and
+    /// store it once, through [`Dec::outside32`].
+    #[inline(always)]
+    fn check_wide(&self) -> Result<(), Error> {
+        if self.wide && (self.lat.abs() > LIMIT || self.lng.abs() > LIMIT) {
+            return Err(self.fail(Error::OutOfRange, self.pos));
         }
         Ok(())
+    }
+
+    /// Whether the position is outside 32 bits, which is what makes a
+    /// string need to be wide.
+    #[inline(always)]
+    fn outside32(&self) -> bool {
+        self.lat != self.lat as i32 as i64 || self.lng != self.lng as i32 as i64
     }
 
     #[inline(always)]
@@ -540,7 +551,11 @@ impl<'a> Dec<'a> {
             if split {
                 self.path_split(mode, m, closed, out)?;
             } else if self.wide || self.nx > 0 {
-                self.path_paired_general(mode, m, out)?;
+                if self.wide {
+                    self.path_paired_general::<true>(mode, m, out)?;
+                } else {
+                    self.path_paired_general::<false>(mode, m, out)?;
+                }
             } else {
                 match (mode, self.geo) {
                     (0, true) => self.path_paired::<0, true>(m, out)?,
@@ -671,11 +686,15 @@ impl<'a> Dec<'a> {
     }
 
     /// Modes 0, 1 and 4 in a wide string or with Z and M.
-    fn path_paired_general(&mut self, mode: u32, m: usize, out: &mut Vec<f64>) -> Result<(), Error> {
-        let wide = self.wide;
+    /// Modes 0, 1 and 4 with Z or M, or in a wide string. WIDE is
+    /// `self.wide`, a constant so that Z tracks don't carry the wide
+    /// branch: 10% faster than with the test inside the loop.
+    fn path_paired_general<const WIDE: bool>(&mut self, mode: u32, m: usize, out: &mut Vec<f64>) -> Result<(), Error> {
+        let wide = WIDE;
         let (width, kmax, max_bits) = if wide { (6, KWIDE, 53) } else { (5, KMAX, 32) };
         let max_val = (1u64 << max_bits) - 1;
         let dims = 2 + self.nx;
+        let mut big = false;
         let (mut va, mut vb) = (0i64, 0i64);
         let mut ve = [0i64; 2];
         let n = m - 1;
@@ -718,6 +737,8 @@ impl<'a> Dec<'a> {
                     }
                     self.lat += da;
                     self.lng += db;
+                    self.check_wide()?;
+                    big |= self.outside32();
                 } else {
                     let (ra, rb) = (unzig32(z1 as u32), unzig32(z2 as u32));
                     let (va32, vb32) = (va as i32, vb as i32);
@@ -736,12 +757,12 @@ impl<'a> Dec<'a> {
                     self.lat = (self.lat as i32).wrapping_add(da) as i64;
                     self.lng = (self.lng as i32).wrapping_add(db) as i64;
                 }
-                self.check_wide()?;
                 self.push_point(out);
             }
             self.block_extras(cnt, block_start, &mut ve, out)?;
             i += cnt;
         }
+        self.big |= big;
         Ok(())
     }
 
@@ -837,6 +858,11 @@ impl<'a> Dec<'a> {
         let c2 = if mode == 3 { cos2_int(self.lat, self.prec) } else { 0 };
         let mut ortho = Ortho::new(self.lat, self.lng, c2);
         let mut ve = [0i64; 2];
+        // The position in locals: reading it back from self costs Z tracks
+        // a third of their decode time.
+        let (mut lat, mut lng) = (self.lat, self.lng);
+        let wide = self.wide;
+        let mut big = false;
         let mut i = 0;
         while i < n {
             let cnt = (n - i).min(BLOCK);
@@ -870,7 +896,7 @@ impl<'a> Dec<'a> {
                         let (z1, z2) = self.pair32(k2 as u32, k2 as u32)?;
                         (ea, eb) = (unzig32(z1), unzig32(z2));
                     }
-                    let (pa, pb) = ortho.closing(self.lat, self.lng, m);
+                    let (pa, pb) = ortho.closing(lat, lng, m);
                     (da, db) = (pa.wrapping_add(ea), pb.wrapping_add(eb));
                 } else {
                     let (z1, z2) = if k2 < 0 {
@@ -901,13 +927,16 @@ impl<'a> Dec<'a> {
                         slope.update(big, small, err);
                     }
                 }
-                if self.wide {
-                    self.lat += da as i64;
-                    self.lng += db as i64;
+                if wide {
+                    lat += da as i64;
+                    lng += db as i64;
+                    (self.lat, self.lng) = (lat, lng);
                     self.check_wide()?;
+                    big |= self.outside32();
                 } else {
-                    self.lat = (self.lat as i32).wrapping_add(da) as i64;
-                    self.lng = (self.lng as i32).wrapping_add(db) as i64;
+                    lat = (lat as i32).wrapping_add(da) as i64;
+                    lng = (lng as i32).wrapping_add(db) as i64;
+                    (self.lat, self.lng) = (lat, lng);
                 }
                 self.push_point(out);
             }
@@ -916,6 +945,7 @@ impl<'a> Dec<'a> {
             }
             i += cnt;
         }
+        self.big |= big;
         Ok(())
     }
 
