@@ -1,0 +1,13 @@
+{
+  "name": "geotini-integrations",
+  "private": true,
+  "description": "Tests, builds and measurements for the geotini database and warehouse integrations. Not published.",
+  "type": "module",
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "ioredis": "^6.1.1",
+    "mongodb": "^7.9.1",
+    "redis": "^6.4.0"
+  }
+}
