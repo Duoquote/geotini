@@ -6,7 +6,6 @@
 // canonical, encode, encodeLine; codec 'fast' (src/geotini.js) or 'ref'
 // (src/reference.js). A result is { ok: value }, { code } for a
 // GeotiniError, or { err: name } for any other error.
-import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const src = process.argv[2];
@@ -21,7 +20,11 @@ const limits = (o) => {
   return out;
 };
 
-const requests = JSON.parse(readFileSync(0, 'utf8'));
+// Read stdin as a stream: readFileSync(0) on a pipe fails on macOS with
+// EAGAIN or EFAULT when the writer is slower than the read.
+const chunks = [];
+for await (const c of process.stdin) chunks.push(c);
+const requests = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 const results = requests.map(({ f, codec, s, g, options }) => {
   const lib = codec === 'ref' ? ref : fast;
   try {

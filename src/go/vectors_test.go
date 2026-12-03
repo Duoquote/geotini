@@ -412,7 +412,7 @@ func TestVectorsInvalid(t *testing.T) {
 		if !errors.As(err, &gerr) || gerr.Code.String() != c.Code {
 			t.Errorf("case %d %s %q (%s) %+v: got %v, want %s", i, c.Kind, c.String, c.Why, c.Options, err, c.Code)
 		}
-		if headerCodes[c.Code] || c.Options != nil && c.Options.MaxLength != nil && c.Code == "LIMIT_EXCEEDED" {
+		if !raceEnabled && (headerCodes[c.Code] || c.Options != nil && c.Options.MaxLength != nil && c.Code == "LIMIT_EXCEEDED") {
 			if n := testing.AllocsPerRun(2, func() { _ = decode() }); n != 0 {
 				t.Errorf("case %d %q (%s): the refusal allocates %v times", i, c.String, c.Code, n)
 			}
