@@ -1036,11 +1036,11 @@ A decoder of values refuses with the codes of section 14 and by its rule: the co
 
 Every other code is given exactly where section 14 gives it.
 
+Because the code is that of the first rule broken, a refusal other than `TRUNCATED` and `TRAILING_DATA` keeps its code when bytes are appended to a value whose header doesn't say a check follows, as long as the longer value is within `maxLength`. The same holds for a string and appended characters.
+
 **The bounds rule** of section 15 is unchanged. `bitsLeft` is the number of bits left after a count, up to the end of the value or the start of its check, padding included, and the comparisons and the allocation rule are the same ones. A value expands by at most 32 positions per byte, which is the 4 per bit of a string.
 
 **The limits.** `maxLength` is the most bytes a value may have. As for a string it's checked first of all, before a byte is looked at, and the empty value is `TRUNCATED` at any limit. `maxPositions` counts exactly as section 14 says. The defaults are the same numbers, `2^24` bytes and `2^20` positions. The JavaScript decoders take no value of more than 201,326,592 bytes (`3 * 2^26`) whatever the caller asks, and refuse a longer one with `LIMIT_EXCEEDED`. That's as many bits as their `2^28` characters.
-
-It follows from that rule, for a value as for a string: where the header doesn't say a check follows, a refusal other than `TRUNCATED` and `TRAILING_DATA` keeps its code when bytes are appended, unless the longer value is over `maxLength`.
 
 **A line.** A caller can ask a decoder of values for a line, as section 18 has it for strings: `[lat, lng]` points from a LineString, and `WRONG_TYPE` for any other type, at the same place in section 3.
 
@@ -1087,7 +1087,7 @@ The two are inverses: a valid string turned into a value and back is the same st
 
 Only `B` tells them apart, and only reading the geometry gives `B`. So a conversion costs a decode. An implementation needn't build the geometry on the way, as long as it refuses exactly what a decoder refuses, with the same codes. A program that often needs both forms of the same geometries is better off keeping both.
 
-A limit on length counts the form that's read: characters when a string is converted, bytes when a value is. Nothing limits what comes out. A value of 20 bytes converted at `maxLength` 20 gives a string of up to 27 characters, and a decoder of strings with the same limit refuses that string.
+A limit on length counts the form that's read: characters when a string is converted, bytes when a value is. Nothing limits what comes out. A value of 20 bytes converted at `maxLength` 20 gives a string of up to 28 characters, and a decoder of strings with the same limit refuses that string.
 
 In JavaScript these are `toBytes(str, options)` and `fromBytes(bytes, options)`.
 
@@ -1124,7 +1124,7 @@ A value has `ceil(B / 8)` bytes where its string has `ceil(B / 6)` characters, a
 
 A Point at precision 5 is 7 bytes for 9 characters, which is why Points gain least: 54 bits fill 9 characters exactly and leave 2 bits of a byte unused.
 
-**Under compression there's nothing to gain.** A compressor finds the 6 bits in each character by itself. Each set above was written as one column, the strings joined by newlines and the values each behind its length, and compressed. With gzip at level 9 the column of values came out between 0.6% smaller and 1.8% larger than the column of strings. With brotli at quality 11 it was between 0.3% smaller and 3.5% larger. So the binary form is for bytes that are stored or sent as they are: a database column, a key in a key-value store, a field of a binary message. Over HTTP with compression, or in a compressed file, strings are as small, and they go into JSON and URLs unchanged.
+**Under compression there's nothing to gain.** A compressor finds the 6 bits in each character by itself. Each set above was written as one column, the strings joined by newlines and the values each behind its length, and compressed. With gzip at level 9 the column of values came out between 0.6% smaller and 1.8% larger than the column of strings. With brotli at quality 11 it was between 0.3% smaller and 3.5% larger, and on three more sets of a few very long geometries 7 to 19% larger. So the binary form is for bytes that are stored or sent as they are: a database column, a key in a key-value store, a field of a binary message. Over HTTP with compression, or in a compressed file, strings are as small, and they go into JSON and URLs unchanged.
 
 ### 23.9 Conformance values
 
