@@ -6,7 +6,7 @@
  * same binary values. Its
  * encoder is the canonical encoder of SPEC.md section 16.4, the one the
  * main entry calls `favor: 'size'`, and the two write the same strings.
- * About 11 KB gzipped against 29.
+ * About 11 KB gzipped against 32.
  *
  * ```js
  * import { decode } from '@duoquote/geotini/reference';

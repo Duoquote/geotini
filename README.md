@@ -97,6 +97,8 @@ polytini encodes and decodes Google's polyline format: one line, no structure, a
 
 [SPEC.md](SPEC.md) describes the format completely, with worked examples bit by bit: how to decode a string, the one canonical encoder, and which strings a decoder must refuse. It's a release candidate. No further change is planned, and it's frozen for good when the JavaScript package reaches 1.0. [vectors/](vectors) has the conformance suite every implementation must pass: about 9,400 cases of strings to decode, invalid strings with their error codes, and inputs with the canonical string for each. [reimpl/](reimpl) is a decoder in Python that was written from the spec alone, and passes them.
 
+Section 23 of the spec has a binary form as well: the same bits stored 8 to a byte, for a `bytea` or `BLOB` column or anywhere else bytes go in as they are. A value is three quarters the size of its string (a Point is 7 bytes for 9 characters), and each one turns into the other exactly. Under gzip or brotli there's nothing to gain from it, so it's for storage that isn't compressed. It's optional for an implementation, and so far only the JavaScript package has it, as `encodeBytes` and `decodeBytes`. The vectors have about 6,000 more cases for it.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
