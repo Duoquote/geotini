@@ -206,7 +206,11 @@ class Leaks(unittest.TestCase):
     def test_python_objects(self):
         tracemalloc.start()
         try:
-            for _ in range(20):
+            # Warm up long enough for caches and free lists to fill: after 20
+            # rounds the baseline still grew by 15 to 70 KB over the next 400
+            # rounds without any leak, then stopped. A leaked object per call
+            # still shows as hundreds of KB below.
+            for _ in range(400):
                 one_round(self.strings, self.line_string)
             gc.collect()
             before = tracemalloc.get_traced_memory()[0]
