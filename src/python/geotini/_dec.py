@@ -1262,8 +1262,10 @@ def fast_decode(s, line, require=False, left=None):
 
 _INF = float('inf')
 # The longest string the default max_positions needn't count: nothing holds
-# more than 24 positions to a character.
+# more than 24 positions to a character. decode and decode_line have it as
+# a literal, 43690, so that the shortest strings load no global for it.
 _FREE = DEFAULT_MAX_POSITIONS // 24
+assert _FREE == 43690
 
 
 def _limit(name, v, default):
@@ -1328,7 +1330,7 @@ def decode(s, *, checksum=False, max_length=None, max_positions=None):
         raise TypeError('Expected a str, got %s' % type(s).__name__)
     if checksum is False and max_length is None and max_positions is None:
         n = len(s)
-        if n <= _FREE:
+        if n <= 43690:
             try:
                 if n <= 11 and 'A' <= s[:1] <= 'H':
                     return _point(s)
@@ -1375,7 +1377,7 @@ def decode_line(s, *, checksum=False, max_length=None, max_positions=None):
     if not isinstance(s, str):
         raise TypeError('Expected a str, got %s' % type(s).__name__)
     if checksum is False and max_length is None and max_positions is None:
-        if len(s) <= _FREE:
+        if len(s) <= 43690:
             try:
                 return fast_decode(s, True)
             except Exception:
