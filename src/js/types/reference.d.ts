@@ -14,9 +14,9 @@
  *
  * @module
  */
-import type { Geometry, Feature, Position, EncodeOptions, DecodeOptions } from './index.d.ts';
+import type { Geometry, Feature, Position, EncodeOptions, DecodeOptions, CanonicalOptions } from './index.d.ts';
 
-export type { Geometry, Feature, Position, EncodeOptions, DecodeOptions, GeotiniErrorCode, Point, MultiPoint, LineString, MultiLineString, Polygon, MultiPolygon, GeometryCollection } from './index.d.ts';
+export type { Geometry, Feature, Position, EncodeOptions, DecodeOptions, CanonicalOptions, CanonicalTarget, GeotiniErrorCode, Point, MultiPoint, LineString, MultiLineString, Polygon, MultiPolygon, GeometryCollection } from './index.d.ts';
 import type * as core from './index.d.ts';
 
 /** The same error class as the main entry's: both codecs throw it, with the same codes. */
@@ -85,8 +85,13 @@ export function encodeLine(points: readonly (readonly number[])[], options?: num
 export function decodeLine(str: string, options?: DecodeOptions): Position[];
 /** Decodes a string and returns its header fields and coding choices with its geometry. Takes `decode`'s options. */
 export function inspect(str: string, options?: DecodeOptions): Inspection;
-/** The canonical string for the geometry a string decodes to, at its precisions and with its kind of check. Takes `decode`'s options. */
-export function canonical(str: string, options?: DecodeOptions): string;
+/**
+ * The canonical string for the geometry a string decodes to. With `to`, at
+ * those settings, which is `encode(decode(str, options), to)`. Without it,
+ * at the string's own precisions and with its kind of check. Takes
+ * `decode`'s options for the string that comes in.
+ */
+export function canonical(str: string, options?: CanonicalOptions): string;
 
 /** The 64 characters, in value order. */
 export const ALPHABET: string;

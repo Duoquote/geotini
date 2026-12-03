@@ -747,11 +747,30 @@ export function inspect(str, options) {
   return rec;
 }
 
-// The canonical string for what str decodes to, at str's own precisions and
-// with its kind of checksum. str is canonical when this returns str itself.
+// The canonical string for what str decodes to.
+//
+// Without a target that's at str's own precisions and with its kind of
+// check, and str is canonical when this returns str itself. Those settings
+// are the sender's: the same geometry has another canonical string at each
+// precision and with each kind of check.
+//
+// With options.to, a precision or the options of encode, nothing is taken
+// from str but its geometry, and the result is encode(decode(str, options),
+// to). That's the string to use as a key for strings from elsewhere: at a
+// target the application fixes, one geometry has one string.
 export function canonical(str, options) {
-  const h = inspect(str, options);
-  return encode(h.geometry, { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum });
+  if (typeof str !== 'string') throw new TypeError('Expected a string');
+  const to = options == null ? null : options.to;
+  if (to == null) {
+    const h = inspect(str, options);
+    return encode(h.geometry, { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum });
+  }
+  const target = typeof to === 'object' ? { precision: to.precision, zPrecision: to.zPrecision, mPrecision: to.mPrecision, checksum: to.checksum, favor: to.favor } : to;
+  // The target is judged first, by encoding nothing at it, so that a wrong
+  // one is the caller's RangeError whatever the string is.
+  decodeOptions(options);
+  encode({ type: 'Point', coordinates: [] }, target);
+  return encode(decode(str, options), target);
 }
 
 // ---------------------------------------------------------------- encoding

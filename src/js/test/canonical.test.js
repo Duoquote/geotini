@@ -134,6 +134,94 @@ test('canonical() keeps the precisions and the kind of check of its string, and 
   ok(threw, 'canonical(5) is a TypeError');
 });
 
+// canonical(str) keeps what its string says about itself, so one geometry
+// has a canonical string at every precision and with every kind of check:
+// 48 for a Point, 768 with Z, 12,288 with Z and M. A key for strings from
+// elsewhere needs a target the application fixes: canonical(str, { to }).
+const CODECS = [['Fast', Fast], ['Ref', Ref]];
+const thrown = (fn) => { try { fn(); return 'nothing'; } catch (e) { return e.code ?? e.name; } };
+
+test('one geometry has many canonical strings, and one at a target: canonical(str, { to })', () => {
+  for (const [coordinates, count] of [[[], 48], [[0, 0], 48], [[0, 0, 0], 768], [[0, 0, 0, 0], 12288]]) {
+    const g = { type: 'Point', coordinates }, own = new Set(), at5 = new Set(), atTarget = new Set(), target = { precision: 7, zPrecision: 2, mPrecision: 0, checksum: 'short' };
+    const dims = coordinates.length;
+    for (let p = 0; p <= 15; p++) for (let zp = 0; zp <= (dims > 2 ? 15 : 0); zp++) for (let mp = 0; mp <= (dims > 3 ? 15 : 0); mp++) for (const checksum of [false, 'short', true]) {
+      const s = Fast.encode(g, { precision: p, zPrecision: zp, mPrecision: mp, checksum, favor: 'size' });
+      ok(Fast.canonical(s) === s, `${s} is canonical`);
+      exact(Fast.decode(s), g, s);
+      own.add(s);
+      at5.add(Fast.canonical(s, { to: 5 }));
+      atTarget.add(Fast.canonical(s, { to: target }));
+      if (own.size % 97 === 1) ok(Ref.canonical(s, { to: target }) === Fast.canonical(s, { to: target }) && Ref.canonical(s, { to: 5 }) === Fast.canonical(s, { to: 5 }), `the codecs disagree on ${s}`);
+    }
+    ok(own.size === count, `${JSON.stringify(coordinates)}: ${own.size} canonical strings`);
+    ok(at5.size === 1 && [...at5][0] === Fast.encode(g, { precision: 5, favor: 'size' }), `${JSON.stringify(coordinates)}: ${at5.size} strings at precision 5`);
+    ok(atTarget.size === 1 && [...atTarget][0] === Fast.encode(g, { ...target, favor: 'size' }), `${JSON.stringify(coordinates)}: ${atTarget.size} strings at the target`);
+  }
+});
+
+test('canonical(str, { to }) is encode(decode(str), { ...to, favor: "size" }) on both codecs, and takes nothing else from the string', () => {
+  const targets = [5, 0, 7, 9, {}, { precision: 6 }, { precision: 6, checksum: true }, { checksum: 'short' }, { precision: 3, zPrecision: 1, mPrecision: 0 }, { precision: 8, zPrecision: 0 }, { zPrecision: 2, favor: 'size' }, { precision: 5, zPrecision: null, mPrecision: undefined, checksum: false }];
+  let n = 0, checked = 0;
+  for (const { geometry, precision, options } of corpus()) {
+    if (n++ % 7 || JSON.stringify(geometry).length > 4000) continue;
+    const o = { precision, ...options };
+    for (const checksum of [false, true]) {
+      const s = Fast.encode(geometry, { ...o, checksum }), g = Fast.decode(s);
+      for (const to of targets) {
+        let want;
+        try { want = Fast.encode(g, typeof to === 'number' ? { precision: to, favor: 'size' } : { ...to, favor: 'size' }); } catch (e) {
+          // projected metres don't fit at 9 decimals: then canonical says what encode says
+          ok(e instanceof RangeError && thrown(() => Fast.canonical(s, { to })) === 'RangeError' && thrown(() => Ref.canonical(s, { to })) === 'RangeError', `${s} at ${JSON.stringify(to)}: ${e}`);
+          continue;
+        }
+        ok(Fast.canonical(s, { to }) === want, `Fast.canonical(${s}, { to: ${JSON.stringify(to)} })`);
+        ok(Ref.canonical(s, { to }) === want, `Ref.canonical(${s}, { to: ${JSON.stringify(to)} })`);
+        ok(Ref.encode(g, to) === want, `Ref.encode at ${JSON.stringify(to)}`);
+        // its own canonical string at the same target, from any spelling of the geometry
+        ok(Fast.canonical(want, { to }) === want, `canonical(${want}, { to: ${JSON.stringify(to)} }) isn't a fixed point`);
+        ok(Fast.canonical(Fast.encode(geometry, { ...o, favor: 'speed' }), { to }) === want, 'another spelling, another string at the target');
+        checked++;
+      }
+      // no target, or none given: the string's own settings, as before
+      for (const none of [undefined, {}, { to: undefined }, { to: null }]) for (const [name, mod] of CODECS) ok(mod.canonical(s, none) === Fast.encode(geometry, { ...o, checksum, favor: 'size' }), `${name}.canonical(${s}, ${JSON.stringify(none)})`);
+    }
+  }
+  ok(checked > 1000, `${checked} strings and targets`);
+  // an encode after it is at encode's own defaults again
+  const p = { type: 'Point', coordinates: [1.123456789, 2] };
+  Fast.canonical(Fast.encode(p, 9), { to: { precision: 9, checksum: true } });
+  ok(Fast.encode(p) === Fast.encode(p, { precision: 5, checksum: false }) && Fast.encodeLine([[2, 1]]) === Fast.encodeLine([[2, 1]], 5), 'the target of one call stays for the next');
+});
+
+test('canonical(str, options): the input can be required to carry a check and is held to the caps, the target is judged first', () => {
+  const g = { type: 'LineString', coordinates: [[1, 2], [3, 4], [5, 7]] };
+  const plain = Fast.encode(g), checked = Fast.encode(g, { checksum: true }), short = Fast.encode(g, { checksum: 'short' });
+  for (const [name, mod] of CODECS) {
+    // checksum is about the string that comes in, as in decode; to.checksum is about the one that goes out
+    ok(thrown(() => mod.canonical(plain, { checksum: true })) === 'CHECKSUM' && thrown(() => mod.canonical(plain, { checksum: true, to: 5 })) === 'CHECKSUM', `${name}: a required check that isn't there`);
+    ok(mod.canonical(checked, { checksum: true }) === Fast.encode(g, { checksum: true, favor: 'size' }), `${name}: its own check kept without a target`);
+    ok(mod.canonical(checked, { checksum: true, to: 5 }) === Fast.encode(g, { favor: 'size' }), `${name}: no check at a target that asks for none`);
+    ok(mod.canonical(short, { checksum: 'short', to: { checksum: true } }) === Fast.encode(g, { checksum: true, favor: 'size' }), `${name}: the target's check`);
+    ok(mod.canonical(plain, { to: { checksum: 'short' } }) === Fast.encode(g, { checksum: 'short', favor: 'size' }), `${name}: a check added`);
+    // the caps of decode
+    ok(thrown(() => mod.canonical(plain, { maxPositions: 4, to: 5 })) === 'LIMIT_EXCEEDED' && mod.canonical(plain, { maxPositions: 5, to: 5 }) === mod.canonical(plain, { to: 5 }), `${name}: maxPositions`);
+    ok(thrown(() => mod.canonical(plain, { maxLength: plain.length - 1, to: 5 })) === 'LIMIT_EXCEEDED', `${name}: maxLength`);
+    // A target that can't be is the caller's mistake whatever the string is.
+    for (const to of [16, -1, 1.5, '5', true, 5n, { precision: 99 }, { zPrecision: -1 }, { mPrecision: 2.5 }, { checksum: 'none' }, { checksum: 1 }, { favor: 'speed' }, { favor: 'fast' }]) {
+      for (const s of [plain, '!!!', '', 'A'.repeat(50)]) ok(thrown(() => mod.canonical(s, { to })) === 'RangeError', `${name}.canonical(${JSON.stringify(s)}, { to: ${typeof to === 'bigint' ? '5n' : JSON.stringify(to)} }): ${thrown(() => mod.canonical(s, { to }))}`);
+    }
+    // and the options of decode come before it
+    ok(thrown(() => mod.canonical(plain, { checksum: 'none', to: 5 })) === 'RangeError' && thrown(() => mod.canonical(plain, { maxLength: -1, to: 5 })) === 'RangeError' && thrown(() => mod.canonical(plain, 5)) === 'TypeError', `${name}: the options of decode`);
+    ok(thrown(() => mod.canonical(5, { to: 99 })) === 'TypeError', `${name}: not a string`);
+    // a string that's refused keeps its code at a good target
+    for (const s of ['', 'B', '8A', '!!!']) ok(thrown(() => mod.canonical(s, { to: 6 })) === thrown(() => mod.decode(s)), `${name}.canonical(${JSON.stringify(s)}, { to: 6 })`);
+    // a target the geometry doesn't fit is what encode says about it
+    const far = Fast.encode({ type: 'Point', coordinates: [180, 90] });
+    ok(thrown(() => mod.canonical(far, { to: 15 })) === 'RangeError' && thrown(() => mod.encode({ type: 'Point', coordinates: [180, 90] }, 15)) === 'RangeError', `${name}: a coordinate too large for the target`);
+  }
+});
+
 test('one string per line: encodeLine(points) and encode(LineString) agree at every setting', () => {
   const r = rng(0x11e5);
   let n = 0;

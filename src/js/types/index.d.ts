@@ -3,8 +3,8 @@
  * Encode and decode whole GeoJSON geometries as short, URL-safe strings:
  * points, lines, polygons with holes, the multi-geometries and collections,
  * with optional Z and M. Lossless at the precision you pick (5 decimals by
- * default), and the format is in SPEC.md. `canonical` gives the one string
- * that stands for a geometry, for cache keys and comparisons.
+ * default), and the format is in SPEC.md. `canonical` gives the string that
+ * stands for a geometry at settings you fix, for cache keys and comparisons.
  *
  * ```js
  * import { encode, decode } from '@duoquote/geotini';
@@ -127,10 +127,10 @@ export interface EncodeOptions {
 }
 
 /**
- * Options for `decode` and `decodeLine`: an object, or nothing. An option
- * that's given must be one of its values, or the call throws a RangeError.
- * Options of `encode` in the same object are ignored, so one object can go
- * to both.
+ * Options for `decode`, `decodeLine` and `canonical`: an object, or nothing.
+ * An option that's given must be one of its values, or the call throws a
+ * RangeError. Options of `encode` in the same object are ignored, so one
+ * object can go to both.
  */
 export interface DecodeOptions {
   /**
@@ -255,20 +255,35 @@ export function decodeLine(str: string, options?: DecodeOptions): Position[];
 
 /**
  * The canonical string for the geometry a string decodes to: what
- * `favor: 'size'` writes for it, at the string's own precisions and with
- * its kind of check. Many strings can decode to the same geometry; exactly
- * one of them is canonical, and two canonical strings are equal exactly
- * when their geometries are. Use it for cache keys, sets and comparisons.
+ * `favor: 'size'` writes for it.
+ *
+ * With `to`, the string is written at those settings and takes nothing
+ * from `str` but its geometry: it's `encode(decode(str, options), { ...to,
+ * favor: 'size' })`. At settings your application fixes, one geometry has
+ * one string, whatever precision, check and coding choices it arrived
+ * with. That's the key to use for strings from elsewhere, in a cache, a
+ * set or an allow-list.
+ *
+ * Without `to`, the string keeps its own precisions and its own kind of
+ * check, and `canonical(str) === str` says whether `str` is canonical
+ * already. That isn't one string per geometry: the same Point has a
+ * canonical string at each of the 16 precisions and with each of the 3
+ * kinds of check, 48 in all, and whoever wrote the string picked one.
  *
  * ```js
- * const key = canonical(str);     // the same key for every spelling
- * canonical(str) === str;         // whether str is canonical already
+ * const key = canonical(str, { to: 6 });                          // precision 6, no check
+ * canonical(str, { checksum: true, to: { precision: 6 } });       // and the string must come with a check
+ * canonical(str) === str;                                         // whether str is canonical at its own settings
  * ```
  *
- * Throws what `decode` throws for a string that isn't valid, and takes its
- * options: with `checksum: true` a string without a check is refused.
+ * It takes the options of `decode` for the string that comes in, and
+ * throws what `decode` throws for it. A target that isn't one (a precision
+ * of 16, `favor: 'speed'`) is a RangeError before the string is looked at,
+ * and a geometry that doesn't fit the target is the RangeError of `encode`.
+ * Canonical encoding takes 5 to 17 times as long as the default encoder,
+ * so for strings from elsewhere keep `maxPositions` low.
  */
-export function canonical(str: string, options?: DecodeOptions): string;
+export function canonical(str: string, options?: CanonicalOptions): string;
 
 /**
  * Why a string was refused. The codes are stable, the same in every

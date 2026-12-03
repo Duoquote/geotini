@@ -2762,20 +2762,36 @@ export function encodeLine(points, options) {
   return canonEncode(points, prec, OP_ZP < 0 ? prec : OP_ZP, OP_MP < 0 ? prec : OP_MP, check, true);
 }
 
-// The canonical string for what str decodes to, at str's own precisions and
-// with its kind of check: what favor: 'size' writes for it. A string is
-// canonical when this returns the string itself, and two canonical strings
-// are equal exactly when their geometries are (SPEC.md section 16.5).
+// The canonical string for what str decodes to: what favor: 'size' writes
+// for it (SPEC.md section 16.5).
+//
+// Without a target that's at str's own precisions and with its kind of
+// check. A string is canonical when this returns the string itself, and two
+// canonical strings with the same precisions and the same kind of check are
+// equal exactly when their geometries are. The precisions and the check are
+// the sender's, though: one Point has a canonical string at each of the 16
+// precisions and with each kind of check.
+//
+// With options.to, a precision or the options of encode, the string is
+// written at those and nothing is taken from str but its geometry: exactly
+// encode(decode(str, options), { ...to, favor: 'size' }). At a target the
+// application fixes, one geometry has one string.
+//
+// The target is judged before the string is read, so that a wrong one is
+// the caller's RangeError whatever the string is.
 export function canonical(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
   try {
-    const need = options !== undefined && decodeOptions(options);
+    let need = false, to;
+    if (options !== undefined) { need = decodeOptions(options); if (options !== null) to = options.to; }
+    if (to != null) { parseOpts(to); if (OP_FV === 'speed') throw new RangeError("canonical writes with favor 'size'"); }
     if (str.length > CAPL) throw over(0);
     const type = decodeHeader(str, str.length, 0, need), d = DD, prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
     let g;
     if (str.length > CAPP / 24) { LEFT = CAPP; g = bodyCounted(d, type, 0, POW[prec], prec); } else g = decodeBody(d, type, 0, POW[prec], prec);
     checkEnded(d);
     if (OUT === null) setupEncoder();
+    if (to != null) return canonEncode(g, OP_P, OP_ZP < 0 ? OP_P : OP_ZP, OP_MP < 0 ? OP_P : OP_MP, OP_CS, false);
     return canonEncode(g, prec, zp, mp, check, false);
   } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }

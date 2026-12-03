@@ -1,6 +1,6 @@
 // Compiles against the published types through the package's own name, the
 // way an app resolves them: `npx tsc -p test/types`.
-import { encode, decode, encodeLine, decodeLine, canonical, GeotiniError, type Geometry, type GeotiniErrorCode, type Polygon, type DecodeOptions } from '@duoquote/geotini';
+import { encode, decode, encodeLine, decodeLine, canonical, GeotiniError, type Geometry, type GeotiniErrorCode, type Polygon, type DecodeOptions, type CanonicalOptions, type CanonicalTarget } from '@duoquote/geotini';
 import * as ref from '@duoquote/geotini/reference';
 import { toFeature, toFeatureCollection, fromFeature, fromFeatureCollection } from '@duoquote/geotini/turf';
 import { geotiniData, geotiniSource, addGeotiniLayer, setGeotiniData } from '@duoquote/geotini/maplibre';
@@ -32,6 +32,19 @@ const key: string = canonical(s);
 key.length;
 decode(short, { checksum: 'short' }).type;
 canonical(s, { checksum: true }).length;
+// the limits of a decoder, on decode, decodeLine and canonical
+const caps: DecodeOptions = { maxLength: 4096, maxPositions: 1000, checksum: true };
+decode(s, caps).type + decodeLine(encodeLine([[1, 2]]), { maxPositions: Infinity }).length + canonical(s, { maxLength: 1e6 }).length;
+// @ts-expect-error a limit is a number
+decode(s, { maxPositions: '1000' });
+// canonical at settings the caller fixes: a precision, or the options of encode without favor
+const target: CanonicalTarget = { precision: 6, zPrecision: 1, mPrecision: 0, checksum: 'short' };
+const how: CanonicalOptions = { checksum: true, maxPositions: 5000, to: target };
+canonical(s, how).length + canonical(s, { to: 6 }).length + canonical(s, { to: {} }).length;
+// @ts-expect-error the target has no favor: canonical is favor 'size'
+canonical(s, { to: { favor: 'speed' } });
+// @ts-expect-error the target is a precision or an object
+canonical(s, { to: '6' });
 // @ts-expect-error checksum is a boolean or 'short'
 encode(poly, { checksum: 'long' });
 // @ts-expect-error BAD_MODE is not a code any more
@@ -47,6 +60,7 @@ ref.encode(g, { favor: 'size' });
 // @ts-expect-error the reference encoder has no favor: 'speed'
 ref.encode(g, { favor: 'speed' });
 ref.inspect(s, { checksum: true }).precision + ref.canonical(s, { checksum: 'short' }).length;
+ref.decode(s, { maxLength: 100, maxPositions: 10 }).type + ref.decodeLine(s, caps).length + ref.inspect(s, caps).precision + ref.canonical(s, how).length + ref.crc32c('xyz', 2);
 const seen = ref.inspect(s);
 ref.encode(seen.geometry, { precision: seen.precision, checksum: seen.checksum, choices: seen.choices, force: { wide: false } });
 const modes: number[] = seen.choices.modes;
