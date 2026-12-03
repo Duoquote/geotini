@@ -1,0 +1,42 @@
+# geotini for DuckDB: a native extension over the Rust crate in src/rust,
+# on DuckDB's C API v2 through duckdb-neo, the way DuckDB's Rust extension
+# template (duckdb/extension-template-rs) builds one. `cargo build
+# --release` gives the library; scripts/build.py appends the metadata
+# footer that makes it geotini.duckdb_extension. README.md has the rest.
+[package]
+name = "geotini-duckdb"
+version = "0.1.0"
+edition = "2021"
+# duckdb-neo needs 1.88.
+rust-version = "1.88"
+description = "geotini for DuckDB: compact base64url text for GeoJSON geometries, as a native extension."
+license = "MIT"
+repository = "https://github.com/duoquote/geotini"
+homepage = "https://github.com/duoquote/geotini/tree/main/src/duckdb"
+publish = false
+
+[lib]
+# The library is named after the extension: LOAD geotini.
+name = "geotini"
+crate-type = ["cdylib"]
+test = true
+doctest = false
+
+[dependencies]
+# Renamed because the library above takes its name.
+codec = { package = "geotini", path = "../rust" }
+# The C API v2 is pinned to one DuckDB release: 0.20001.0 is DuckDB 2.0.1.
+# A new DuckDB release means a new duckdb-neo and a new build (README.md,
+# "DuckDB versions").
+duckdb-neo = { version = "=0.20001.0", features = ["build-extension"] }
+# float_roundtrip: every JSON number parses to the nearest double, as
+# JSON.parse does. Without it serde_json can be one ulp off.
+serde_json = { version = "1.0.100", features = ["float_roundtrip"] }
+
+[profile.release]
+# duckdb-neo turns a panic in a callback into an error, which needs
+# unwinding.
+panic = "unwind"
+lto = "fat"
+codegen-units = 1
+strip = true
