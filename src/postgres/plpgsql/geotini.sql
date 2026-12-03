@@ -1228,24 +1228,26 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT lpad(to_hex(n), 8, '0') $$;
 -- parallel workers on older PostgreSQL).
 --
 -- needcheck refuses a string without a check (SPEC.md section 12); maxlen
--- and maxpos are the limits of SPEC.md section 14, already checked and
--- with "no limit" made a number.
+-- and maxpos are the limits of SPEC.md section 14, -1 for none. A limit
+-- below -1 is the caller's error, raised before the string is looked at.
+-- This implementation takes no string of more than 2^28 characters.
 --
 -- kind 0 writes GeoJSON text to txt. kind 1 decodes a LineString to
 -- [lat, lng] rows in line. kind 2 writes big-endian EWKB, as hex, to txt,
 -- with srid when it's above 0. kind 3 gives the geometry as the canonical
--- encoder takes it: the program prog (see geotini._canon_q) and the
--- integers ia (latitudes), ib (longitudes), ie0 and ie1 (Z and M), with
--- the header's precisions and check, and ndims, the values of a position
--- (0 when the string has none).
+-- encoder takes it: in prog the program (see geotini._canon_q), then the
+-- precision, the Z and M precisions, the check (0, 1 short, 2 full) and the
+-- values of a position (0 when the string has none); in ints the integers
+-- of each position, latitude, longitude, Z and M. Each column of the
+-- result costs every call, so there are no more than these: 13 of them
+-- made decoding a Point 0.6 microseconds slower.
 CREATE OR REPLACE FUNCTION geotini._decode(s text, kind integer, srid integer, needcheck boolean, maxlen bigint, maxpos bigint,
-  OUT txt text, OUT line float8[], OUT code text, OUT prog integer[], OUT ia bigint[], OUT ib bigint[], OUT ie0 bigint[],
-  OUT ie1 bigint[], OUT prec integer, OUT zp integer, OUT mp integer, OUT chk integer, OUT ndims integer)
+  OUT txt text, OUT line float8[], OUT code text, OUT prog integer[], OUT ints bigint[])
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
   len bigint := length(s);
   w bigint[]; nbits bigint; pos bigint := 0; r bigint[]; v bigint;
-  typ integer; wide boolean := false; open boolean := false; hz boolean := false; hm boolean := false;
+  typ integer; prec integer; zp integer := 0; mp integer := 0; chk integer := 0; wide boolean := false; open boolean := false; hz boolean := false; hm boolean := false;
   zpred integer := 0; mpred integer := 0; nx integer := 0;
   f float8; fz float8 := 1; fm float8 := 1; ef boolean;
   kmax integer; maxbits integer; maxval bigint; width integer;
@@ -1257,7 +1259,7 @@ DECLARE
   b0 integer; s2 integer; s3 integer; opts integer; tail integer; ln float8[]; row integer; cap integer; rows integer;
   -- what the string holds so far (SPEC.md section 14), its steps, and what
   -- the end checks of section 13 ask
-  counted bigint := 0; steps bigint := 0; gsteps bigint; needwide boolean; openring boolean := false;
+  counted bigint := 0; cnton boolean; steps bigint := 0; gsteps bigint; needwide boolean := false; openring boolean := false;
   np integer := 0; ng integer := 0;
   -- a block's points, and the first point of the path
   bla bigint[] := array_fill(0::bigint, ARRAY[16], ARRAY[0]); blb bigint[] := array_fill(0::bigint, ARRAY[16], ARRAY[0]);
@@ -1273,13 +1275,20 @@ DECLARE
   ll integer; aa bigint; bb bigint; nn bigint; tt bigint; off bigint; mx bigint; fi bigint; ke integer; rv bigint; dv bigint; pt text;
   grp integer; pidx integer; ngroups integer;
 BEGIN
+  IF maxlen < 0 OR maxpos < 0 OR maxlen > 268435456 THEN
+    IF maxlen < -1 OR maxpos < -1 THEN PERFORM geotini._raise('INVALID_OPTION', false); END IF;
+    IF maxlen = -1 OR maxlen > 268435456 THEN maxlen := 268435456; END IF;
+    IF maxpos = -1 THEN maxpos := 9223372036854775807; END IF;
+  END IF;
   -- maxLength first of all, before the characters are looked at.
   IF len > maxlen THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
   IF len = 0 THEN code := 'TRUNCATED'; RETURN; END IF;
   w := geotini._words(s);
   IF w IS NULL THEN code := 'BAD_CHARACTER'; RETURN; END IF;
   nbits := len * 6;
-  chk := 0; zp := 0; mp := 0;
+  -- Nothing holds more than 24 a character (4 a bit), so a string this
+  -- short can't pass max_positions and isn't counted, as in JavaScript.
+  cnton := len * 24 > maxpos;
 
   -- The header (SPEC.md section 3). A string has at least 6 bits here.
   b0 := geotini._rd(w, 0, 4);
@@ -1301,6 +1310,7 @@ BEGIN
     IF len < 3 THEN code := 'TRUNCATED'; RETURN; END IF;
     typ := geotini._rd(w, 4, 3); prec := geotini._rd(w, 7, 4); opts := geotini._rd(w, 11, 6); pos := 17;
     wide := (opts & 32) <> 0; open := (opts & 16) <> 0; hz := (opts & 8) <> 0; hm := (opts & 4) <> 0; chk := opts & 3;
+    needwide := prec > 7;
     IF chk = 3 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
     IF needcheck AND chk = 0 THEN code := 'CHECKSUM'; RETURN; END IF;
     IF chk > 0 THEN
@@ -1338,8 +1348,7 @@ BEGIN
   kmax := CASE WHEN wide THEN 52 ELSE 24 END; maxbits := CASE WHEN wide THEN 53 ELSE 32 END;
   maxval := (1::bigint << maxbits) - 1; width := CASE WHEN wide THEN 6 ELSE 5 END;
   k1 := geotini._ki(prec);
-  needwide := prec > 7;
-  IF kind = 3 THEN prog := '{}'; ia := '{}'; ib := '{}'; ie0 := '{}'; ie1 := '{}'; END IF;
+  IF kind = 3 THEN prog := '{}'; ints := '{}'; END IF;
   t := typ;
 
   -- One geometry per pass; a collection pushes its member count.
@@ -1347,8 +1356,10 @@ BEGIN
   LOOP
     -- A geometry begins: the string's own, or a member whose type was just
     -- read and isn't 7. It counts before anything of it is read.
-    counted := counted + 1;
-    IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+    IF cnton THEN
+      counted := counted + 1;
+      IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+    END IF;
     IF t = 6 THEN
       IF sl >= 32 THEN code := 'TOO_DEEP'; RETURN; END IF;
       r := geotini._rcount(w, pos, nbits);
@@ -1420,8 +1431,10 @@ BEGIN
         IF t IN (2, 5) THEN
           -- A polygon counts where it begins, then its rings: 1 bit for a
           -- single ring, else a count.
-          counted := counted + 1;
-          IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+          IF cnton THEN
+            counted := counted + 1;
+            IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+          END IF;
           IF pos + 1 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
           v := geotini._rd(w, pos, 1); pos := pos + 1;
           IF v = 1 THEN nr := 1;
@@ -1447,8 +1460,10 @@ BEGIN
           -- One path (SPEC.md section 6); a Point is a path of one position.
           IF t = 0 THEN
             closed := 0; m := 1;
-            counted := counted + 1;
-            IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+            IF cnton THEN
+              counted := counted + 1;
+              IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+            END IF;
           ELSE
             IF pkind = 0 OR (pkind = 1 AND open) THEN
               IF pos + 1 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
@@ -1467,8 +1482,10 @@ BEGIN
               code := 'TRUNCATED'; RETURN;
             END IF;
             -- The path counts now, before anything is reserved for it.
-            counted := counted + CASE WHEN m = 0 THEN 1 ELSE 1 + m + closed END;
-            IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+            IF cnton THEN
+              counted := counted + CASE WHEN m = 0 THEN 1 ELSE 1 + m + closed END;
+              IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+            END IF;
             IF kind = 0 AND pidx > 1 THEN o := o || ','::text; END IF;
             IF kind = 1 THEN
               -- Rows for the whole line only when one value a bit could
@@ -1563,7 +1580,7 @@ BEGIN
             o := o || (CASE WHEN t = 3 THEN geotini._wkbhead(1, nx, 0) ELSE '' END || geotini._xnum(lng, f) || geotini._xnum(lat, f)
               || CASE WHEN nx > 0 THEN geotini._xnum(ex0, fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(ex1, fm) ELSE '' END);
           ELSE
-            np := np + 1; ia[np] := lat; ib[np] := lng; ie0[np] := ex0; ie1[np] := ex1;
+            ints[np + 1] := lat; ints[np + 2] := lng; ints[np + 3] := ex0; ints[np + 4] := ex1; np := np + 4;
           END IF;
           CONTINUE WHEN t = 0;
 
@@ -1792,8 +1809,9 @@ BEGIN
                 o := o || (CASE WHEN t = 3 THEN geotini._wkbhead(1, nx, 0) ELSE '' END || geotini._xnum(blb[j], f) || geotini._xnum(bla[j], f)
                   || CASE WHEN nx > 0 THEN geotini._xnum(be0[j], fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(be1[j], fm) ELSE '' END);
               ELSE
-                np := np + 1; ia[np] := bla[j]; ib[np] := blb[j];
-                ie0[np] := CASE WHEN nx > 0 THEN be0[j] ELSE 0 END; ie1[np] := CASE WHEN nx > 1 THEN be1[j] ELSE 0 END;
+                ints[np + 1] := bla[j]; ints[np + 2] := blb[j];
+                ints[np + 3] := CASE WHEN nx > 0 THEN be0[j] ELSE 0 END; ints[np + 4] := CASE WHEN nx > 1 THEN be1[j] ELSE 0 END;
+                np := np + 4;
               END IF;
             END LOOP;
             i := i + 16;
@@ -1818,7 +1836,7 @@ BEGIN
               o := o || (geotini._xnum(p0b, f) || geotini._xnum(p0a, f)
                 || CASE WHEN nx > 0 THEN geotini._xnum(p0e0, fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(p0e1, fm) ELSE '' END);
             ELSE
-              np := np + 1; ia[np] := p0a; ib[np] := p0b; ie0[np] := p0e0; ie1[np] := p0e1;
+              ints[np + 1] := p0a; ints[np + 2] := p0b; ints[np + 3] := p0e0; ints[np + 4] := p0e1; np := np + 4;
             END IF;
           END IF;
           IF kind = 0 THEN o := o || ('[' || array_to_string(pts, ',') || ']'); END IF;
@@ -1847,15 +1865,15 @@ BEGIN
 
   -- Options the string didn't need are another spelling of it (SPEC.md
   -- section 13), then at most 5 bits of zero padding may follow.
-  IF wide AND NOT needwide THEN code := 'NON_CANONICAL'; RETURN; END IF;
-  IF open AND NOT openring THEN code := 'NON_CANONICAL'; RETURN; END IF;
-  IF hz AND NOT started THEN code := 'NON_CANONICAL'; RETURN; END IF;
-  IF steps = 0 AND (zpred = 1 OR mpred = 1) THEN code := 'NON_CANONICAL'; RETURN; END IF;
+  -- One test for the four: they give the same code.
+  IF (wide AND NOT needwide) OR (open AND NOT openring) OR (hz AND NOT started) OR (steps = 0 AND (zpred = 1 OR mpred = 1)) THEN
+    code := 'NON_CANONICAL'; RETURN;
+  END IF;
   IF nbits - pos > 5 THEN code := 'TRAILING_DATA'; RETURN; END IF;
   IF nbits > pos AND geotini._rd(w, pos, (nbits - pos)::integer) <> 0 THEN code := 'TRAILING_DATA'; RETURN; END IF;
   IF kind = 1 THEN line := coalesce(ln, '{}');
-  ELSIF kind <> 3 THEN txt := array_to_string(o, ''); END IF;
-  ndims := CASE WHEN started THEN 2 + nx ELSE 0 END;
+  ELSIF kind <> 3 THEN txt := array_to_string(o, '');
+  ELSE prog := prog || ARRAY[prec, zp, mp, chk, CASE WHEN started THEN 2 + nx ELSE 0 END]; END IF;
 END $$;
 
 -- ---------------------------------------------------------------- input: GeoJSON
@@ -2306,8 +2324,7 @@ COMMENT ON FUNCTION geotini.geotini_encode_line(float8[], integer, integer, inte
 CREATE OR REPLACE FUNCTION geotini.geotini_decode(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 0, 0, checksum, geotini._limit(max_length, 268435456),
-  geotini._limit(max_positions, 9223372036854775807));
+DECLARE r record := geotini._decode(s, 0, 0, checksum, max_length, max_positions);
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.txt::jsonb;
@@ -2318,8 +2335,7 @@ COMMENT ON FUNCTION geotini.geotini_decode(text, boolean, bigint, bigint) IS
 CREATE OR REPLACE FUNCTION geotini.geotini_try_decode(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 0, 0, checksum, geotini._limit(max_length, 268435456),
-  geotini._limit(max_positions, 9223372036854775807));
+DECLARE r record := geotini._decode(s, 0, 0, checksum, max_length, max_positions);
 BEGIN
   RETURN r.txt::jsonb;
 END $$;
@@ -2329,8 +2345,7 @@ COMMENT ON FUNCTION geotini.geotini_try_decode(text, boolean, bigint, bigint) IS
 CREATE OR REPLACE FUNCTION geotini.geotini_decode_line(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 1, 0, checksum, geotini._limit(max_length, 268435456),
-  geotini._limit(max_positions, 9223372036854775807));
+DECLARE r record := geotini._decode(s, 1, 0, checksum, max_length, max_positions);
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.line;
@@ -2341,8 +2356,7 @@ COMMENT ON FUNCTION geotini.geotini_decode_line(text, boolean, bigint, bigint) I
 CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb(s text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 2, srid, checksum, geotini._limit(max_length, 268435456),
-  geotini._limit(max_positions, 9223372036854775807));
+DECLARE r record := geotini._decode(s, 2, srid, checksum, max_length, max_positions);
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN decode(r.txt, 'hex');
@@ -2355,11 +2369,15 @@ COMMENT ON FUNCTION geotini.geotini_decode_wkb(text, integer, boolean, bigint, b
 CREATE OR REPLACE FUNCTION geotini.geotini_canonical(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 3, 0, checksum, geotini._limit(max_length, 268435456),
-  geotini._limit(max_positions, 9223372036854775807));
+DECLARE r record := geotini._decode(s, 3, 0, checksum, max_length, max_positions);
+  n integer; qa bigint[]; qb bigint[]; qz bigint[]; qm bigint[];
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
-  RETURN geotini._canon_q(r.prog, r.ia, r.ib, r.ie0, r.ie1, r.ndims, r.prec, r.zp, r.mp, r.chk);
+  n := array_length(r.prog, 1);
+  SELECT coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 1), '{}'), coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 2), '{}'),
+         coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 3), '{}'), coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 0), '{}')
+    INTO qa, qb, qz, qm FROM unnest(r.ints) WITH ORDINALITY u(v, o);
+  RETURN geotini._canon_q(r.prog[1:n - 5], qa, qb, qz, qm, r.prog[n], r.prog[n - 4], r.prog[n - 3], r.prog[n - 2], r.prog[n - 1]);
 END $$;
 COMMENT ON FUNCTION geotini.geotini_canonical(text, boolean, bigint, bigint) IS
   'The canonical string for what s decodes to, at its own precisions and kind of check. s is canonical when this returns s.';
@@ -2375,16 +2393,19 @@ LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE
   ml bigint := geotini._limit(max_length, 268435456); mpos bigint := geotini._limit(max_positions, 9223372036854775807);
   c integer := geotini._options(to_precision, to_z_precision, to_m_precision, 'size', to_checksum);
-  r record; f float8; fz float8; fm float8; xs float8[]; ys float8[]; zs float8[]; ms float8[];
+  r record; n integer; f float8; fz float8; fm float8; xs float8[]; ys float8[]; zs float8[]; ms float8[];
 BEGIN
   r := geotini._decode(s, 3, 0, checksum, ml, mpos);
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   -- The doubles the string decodes to, then encoded at the target.
-  f := geotini._powf(r.prec); fz := geotini._powf(r.zp); fm := geotini._powf(r.mp);
-  SELECT coalesce(array_agg(b::float8 / f ORDER BY o), '{}'), coalesce(array_agg(a::float8 / f ORDER BY o), '{}'),
-         coalesce(array_agg(z::float8 / fz ORDER BY o), '{}'), coalesce(array_agg(m::float8 / fm ORDER BY o), '{}')
-    INTO xs, ys, zs, ms FROM unnest(r.ia, r.ib, r.ie0, r.ie1) WITH ORDINALITY u(a, b, z, m, o);
-  RETURN geotini._canon(r.prog, xs, ys, zs, ms, r.ndims, to_precision,
+  n := array_length(r.prog, 1);
+  f := geotini._powf(r.prog[n - 4]); fz := geotini._powf(r.prog[n - 3]); fm := geotini._powf(r.prog[n - 2]);
+  SELECT coalesce(array_agg(v::float8 / f ORDER BY o) FILTER (WHERE o % 4 = 2), '{}'),
+         coalesce(array_agg(v::float8 / f ORDER BY o) FILTER (WHERE o % 4 = 1), '{}'),
+         coalesce(array_agg(v::float8 / fz ORDER BY o) FILTER (WHERE o % 4 = 3), '{}'),
+         coalesce(array_agg(v::float8 / fm ORDER BY o) FILTER (WHERE o % 4 = 0), '{}')
+    INTO xs, ys, zs, ms FROM unnest(r.ints) WITH ORDINALITY u(v, o);
+  RETURN geotini._canon(r.prog[1:n - 5], xs, ys, zs, ms, r.prog[n], to_precision,
     CASE WHEN to_z_precision < 0 THEN to_precision ELSE to_z_precision END,
     CASE WHEN to_m_precision < 0 THEN to_precision ELSE to_m_precision END, c);
 END $$;
