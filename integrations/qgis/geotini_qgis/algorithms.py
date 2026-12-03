@@ -38,7 +38,7 @@ from .loader import GeotiniError, _wkb, geotini
 
 DEFAULT_MAX_LENGTH = 16777216
 # The WKB the decode algorithm keeps between its two passes, so a layer is
-# decoded once when it fits. 100,000 buildings take about 20 MB.
+# decoded once when it fits. 100,000 buildings count as about 28 MB.
 CACHE_BYTES = 256 * 1024 * 1024
 DEFAULT_MAX_POSITIONS = 1048576
 
@@ -85,7 +85,7 @@ class EncodeAlgorithm(_Base, QgsProcessingFeatureBasedAlgorithm):
                 'Curves are turned into straight segments unless that\'s unchecked, in which case they stop the '
                 'algorithm. A NULL geometry gives a NULL string.\n\n'
                 '"Encoder: size" writes the canonical string, the same one every geotini implementation writes, '
-                'which is the one to compare or deduplicate; it takes 2 to 3 times as long.')
+                'which is the one to compare or deduplicate; it takes longer to write.')
 
     def createInstance(self):  # noqa: N802
         return EncodeAlgorithm()

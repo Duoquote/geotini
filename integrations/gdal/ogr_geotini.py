@@ -57,7 +57,7 @@ HEADER = '#geotini'
 HEADER_KEYS = ('crs', 'checksum')
 ERROR_FIELD = 'geotini_error'
 # What a layer keeps of its decoded strings between the type scan and the
-# reads (_Reader), in MB: 1,000,000 buildings take about 120.
+# reads (_Reader), in MB: 100,000 buildings count as about 35.
 CACHE_BYTES = int(os.environ.get('GEOTINI_OGR_CACHE_MB', '256')) * 1024 * 1024
 TYPES = ('Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon', 'GeometryCollection')
 _MULTI = {'Point': 'MultiPoint', 'LineString': 'MultiLineString', 'Polygon': 'MultiPolygon'}
