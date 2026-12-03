@@ -3,12 +3,14 @@
 -- random geometries and damaged strings. Run after setup.sql. Fails
 -- (raises) on the first difference.
 --
--- For every random geometry and random options: the same string from
--- jsonb, from WKB and (for lines) from float8[] rows, or the same error
--- code; then the same jsonb text, the same WKB bytes and the same rows when
--- decoding it. For every damaged string: the same decoded value, or the
--- same error code, from geotini_decode, geotini_decode_line and
--- geotini_decode_wkb.
+-- For every random geometry and random options: the same canonical string
+-- (favor 'size') from jsonb, from WKB and (for lines) from float8[] rows,
+-- or the same error code. With favor 'default' or 'speed' the two may write
+-- other strings, which aren't normative: each must have that canonical
+-- string. Then for the string and damaged copies of it, with random
+-- decoder options: the same decoded value, or the same error code, from
+-- geotini_decode, geotini_try_decode, geotini_decode_line,
+-- geotini_decode_wkb and geotini_canonical.
 --
 -- psql variables: seed (default 0.5), geometries (default 1500), damage
 -- (damaged strings per geometry, default 8).
@@ -146,9 +148,9 @@ SET geotini_test.damage = :'damage';
 
 DO $$
 DECLARE
-  i integer; t integer; d integer; p integer; zp integer; mp integer; cs boolean; fv text; far boolean;
+  i integer; t integer; d integer; p integer; zp integer; mp integer; cs text; fv text; far boolean;
   g jsonb; rows float8[]; s text; r record; k integer; dmg text; strings integer := 0; damaged integer := 0;
-  lines integer := 0; errors integer := 0; q text; args text;
+  lines integer := 0; errors integer := 0; q text; args text; dargs text; other text;
 BEGIN
   FOR i IN 1 .. current_setting('geotini_test.geometries')::integer LOOP
     t := floor(random() * 7)::integer;
@@ -156,13 +158,13 @@ BEGIN
     p := CASE WHEN random() < 0.6 THEN 5 + floor(random() * 3)::integer WHEN random() < 0.95 THEN floor(random() * 13)::integer ELSE 13 + floor(random() * 3)::integer END;
     zp := CASE WHEN random() < 0.5 THEN -1 ELSE floor(random() * 13)::integer END;
     mp := CASE WHEN random() < 0.5 THEN -1 ELSE floor(random() * 13)::integer END;
-    cs := random() < 0.15;
+    cs := CASE WHEN random() < 0.85 THEN 'none' WHEN random() < 0.5 THEN 'short' ELSE 'full' END;
     fv := (ARRAY['default', 'size', 'speed'])[1 + floor(random() * 3)::integer];
     far := random() < 0.05;
     g := geotini_test.rnd_geojson(t, d, 10::float8 ^ (-least(p, 9)), far, 0);
-    args := format('%s, %s, %s, %L, %L', p, zp, mp, cs, fv);
+    args := format('%s, %s, %s, %L, %L', p, zp, mp, cs, 'size');
 
-    -- Encode from jsonb and from WKB.
+    -- Encode from jsonb and from WKB, the canonical string.
     q := format('SELECT %%I.geotini_encode(%L::jsonb, %s)', g, args);
     r := geotini_test.both(q);
     IF r.native IS DISTINCT FROM r.plpgsql THEN
@@ -189,14 +191,28 @@ BEGIN
       END IF;
       lines := lines + 1;
     END IF;
+    -- The other encoders: any valid string with the same canonical string.
+    IF fv <> 'size' THEN
+      FOREACH q IN ARRAY ARRAY['geotini', 'geotini_pl'] LOOP
+        other := geotini_test.result_of(format('SELECT %I.geotini_encode(%L::jsonb, %s, %s, %s, %L, %L)', q, g, p, zp, mp, cs, fv));
+        IF geotini_test.result_of(format('SELECT %I.geotini_canonical(%L)', q, other)) IS DISTINCT FROM s THEN
+          RAISE EXCEPTION '% favor % wrote % for % (%), whose canonical string isn''t %', q, fv, other, g, args, s;
+        END IF;
+      END LOOP;
+    END IF;
 
-    -- The string, then damaged copies of it, through every decoder.
+    -- The string, then damaged copies of it, through every decoder, with
+    -- the defaults or a required check and limits near what it holds.
     FOR k IN 0 .. current_setting('geotini_test.damage')::integer LOOP
       dmg := CASE WHEN k = 0 THEN s ELSE geotini_test.damage(s) END;
       IF k > 0 THEN damaged := damaged + 1; END IF;
-      FOREACH q IN ARRAY ARRAY['SELECT %%I.geotini_decode(%L)::text', 'SELECT %%I.geotini_try_decode(%L)::text',
-          'SELECT %%I.geotini_decode_line(%L)::text', 'SELECT encode(%%I.geotini_decode_wkb(%L, 4326), ''hex'')'] LOOP
-        r := geotini_test.both(format(q, dmg));
+      dargs := CASE WHEN random() < 0.6 THEN 'false, 16777216, 1048576'
+        ELSE format('%s, %s, %s', random() < 0.3, CASE WHEN random() < 0.3 THEN greatest(0, length(dmg) - 2 + floor(random() * 4)::integer) ELSE -1 END,
+          floor(random() * CASE WHEN random() < 0.5 THEN 8 ELSE 400 END)::integer) END;
+      FOREACH q IN ARRAY ARRAY['SELECT %%I.geotini_decode(%L, %s)::text', 'SELECT %%I.geotini_try_decode(%L, %s)::text',
+          'SELECT %%I.geotini_decode_line(%L, %s)::text', 'SELECT encode(%%I.geotini_decode_wkb(%L, 4326, %s), ''hex'')',
+          'SELECT %%I.geotini_canonical(%L, %s)'] LOOP
+        r := geotini_test.both(format(q, dmg, dargs));
         IF r.native IS DISTINCT FROM r.plpgsql THEN
           RAISE EXCEPTION 'decoders differ on % (from %): % native % plpgsql %', dmg, s, q, left(r.native, 500), left(r.plpgsql, 500);
         END IF;

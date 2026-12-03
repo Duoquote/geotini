@@ -83,7 +83,10 @@ jobs:
 
   # The PL/pgSQL implementation on every PostgreSQL from 12, its floor, in
   # the official images, and with PostGIS on the oldest and newest
-  # combinations.
+  # combinations: the vectors, the options, limits and bombs of limits.sql,
+  # the comparison with the JavaScript package (Node writes the cases from
+  # src/js, which has no dependencies to install), and the PostGIS round
+  # trips.
   plpgsql:
     strategy:
       fail-fast: false
@@ -103,5 +106,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Vectors on ${{ matrix.image }}
-        run: IMAGES='${{ matrix.image }}' sh src/postgres/test/plpgsql-docker.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Tests on ${{ matrix.image }}
+        run: IMAGES='${{ matrix.image }}' GEOMETRIES=1500 sh src/postgres/test/plpgsql-docker.sh
