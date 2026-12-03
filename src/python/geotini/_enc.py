@@ -1953,6 +1953,9 @@ def _zig(v):
     return (v << 1) if v >= 0 else -(v << 1) - 1
 
 
+_bit_length = int.bit_length
+
+
 def _best_k(v, pk, k_max, far, kind):
     """The parameter of a block of values after pk, and its bits: (k, bits).
 
@@ -1968,9 +1971,7 @@ def _best_k(v, pk, k_max, far, kind):
     of the others, as in the JavaScript canonical encoder.
     """
     n = len(v)
-    s = 0
-    for x in v:
-        s += x.bit_length()
+    s = sum(map(_bit_length, v))
     best = INF
     bk = 0
     if s == 0:
@@ -2186,6 +2187,40 @@ class _Canon(object):
                     p1(ra)
                     p2(rb)
                 return True
+            if self.small:
+                # Every step under 2^30: no value leaves 32 bits, so nothing
+                # wraps, and the loops skip the wrapping.
+                if mode == 0:
+                    for i in range(at + 1, at + m):
+                        ra = a[i] - a[i - 1]
+                        rb = b[i] - b[i - 1]
+                        p1((ra << 1) ^ (ra >> 31))
+                        p2((rb << 1) ^ (rb >> 31))
+                elif mode == 1:
+                    for i in range(at + 1, at + m):
+                        da = a[i] - a[i - 1]
+                        db = b[i] - b[i - 1]
+                        ra = da - va
+                        rb = db - vb
+                        va = da
+                        vb = db
+                        p1((ra << 1) ^ (ra >> 31))
+                        p2((rb << 1) ^ (rb >> 31))
+                else:
+                    for i in range(at + 1, at + m):
+                        da = a[i] - a[i - 1]
+                        db = b[i] - b[i - 1]
+                        ra = da - va
+                        rb = db - vb
+                        if i == at + 1:
+                            va = da
+                            vb = db
+                        else:
+                            va = (va + da) >> 1
+                            vb = (vb + db) >> 1
+                        p1((ra << 1) ^ (ra >> 31))
+                        p2((rb << 1) ^ (rb >> 31))
+                return True
             for i in range(at + 1, at + m):
                 da = ((a[i] - a[i - 1] + B32) & M32) - B32
                 db = ((b[i] - b[i - 1] + B32) & M32) - B32
@@ -2359,25 +2394,29 @@ class _Canon(object):
         for t in range(start, stop):
             if paths[t][3] > 1:
                 steps = True
+        self.rcache = {}
         if not steps:
             return 0
         best = INF
         bm = 0
-        r1 = []
-        r2 = []
         for md in range(6):
             split = md == 2 or md == 3 or md == 5
             c = MODE_LEN[md]
             ck1 = self.k1
             ck2 = self.k2
+            # The values of each path, kept for put_path if this mode wins.
+            cache = {}
             for t in range(start, stop):
                 p = paths[t]
                 n = p[3] - 1
                 if n < 1:
                     continue
+                r1 = []
+                r2 = []
                 if not self.resid(p, md, r1, r2):
                     c = INF
                     break
+                cache[t] = (r1, r2)
                 closing = md == 3 and p[2] == 1 and p[3] >= 4
                 for i in range(0, n, BLOCK):
                     bk1, bk2, bits = self.block(split, closing, n, i, n - i if n - i < BLOCK else BLOCK, ck1, ck2, r1, r2)
@@ -2391,6 +2430,7 @@ class _Canon(object):
             if c < best:
                 best = c
                 bm = md
+                self.rcache = cache
         return bm
 
     def put_sized(self, z):
@@ -2434,8 +2474,9 @@ class _Canon(object):
             self.put_sized(_zig(v - self.xv[d]))
             self.xv[d] = v
 
-    def put_path(self, p, mode):
+    def put_path(self, t, mode):
         e = self.e
+        p = self.paths[t]
         kind, at, closed, m = p
         if kind == 0 or (kind == 1 and self.open):
             e.put(1, closed)
@@ -2446,10 +2487,8 @@ class _Canon(object):
         n = m - 1
         split = mode == 2 or mode == 3 or mode == 5
         closing = mode == 3 and closed == 1 and m >= 4
-        r1 = []
-        r2 = []
         if n > 0:
-            self.resid(p, mode, r1, r2)
+            r1, r2 = self.rcache[t]
         ve = [0, 0]
         width = self.width
         for i in range(0, n, BLOCK):
@@ -2530,7 +2569,7 @@ class _Canon(object):
             if typ == 4:
                 e.put_count(stop - start)
             for t in range(start, stop):
-                self.put_path(self.paths[t], md)
+                self.put_path(t, md)
             return
         if typ == 5:
             e.put_count(len(polys))
@@ -2541,7 +2580,7 @@ class _Canon(object):
                 e.put(1, 0)
                 e.put_count(rings)
             for _ in range(rings):
-                self.put_path(self.paths[t], md)
+                self.put_path(t, md)
                 t += 1
 
     def encode(self, g, check, is_line):
@@ -2562,6 +2601,7 @@ class _Canon(object):
         self.nx = nx = self.dims - 2 if self.dims > 2 else 0
         self.k_max = KWIDE if wide else KMAX
         self.width = 6 if wide else 5
+        self.small = not wide and len(ca) > 0 and max(ca) - min(ca) < 0x40000000 and max(cb) - min(cb) < 0x40000000
         self.far = 8 + self.width
         # An extra coordinate takes second differences when their bit lengths
         # add up to less.
