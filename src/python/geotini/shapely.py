@@ -126,7 +126,7 @@ def decode_array(strings, checksum=False, max_length=None, max_positions=None, m
         try:
             coords, offsets = _arrays.decode_ragged(sub, name, dim, opts)
         except Exception:
-            _arrays.first_error(sub, where[idx], opts)
+            _arrays.first_error(vals, where, opts)
             raise
         bad = _arrays.degenerate(name, coords, offsets)
         if bad is not None:

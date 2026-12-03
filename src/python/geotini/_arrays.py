@@ -199,7 +199,7 @@ def degenerate(name, coords, offsets):
     return bad if bad.any() else None
 
 
-def decode_wkb(strings, opts):
+def decode_wkb(strings, opts, where=None):
     """A list of str as a list of ISO WKB bytes, little-endian.
 
     With Shapely 2 and the compiled module, each ragged group goes through
@@ -208,9 +208,12 @@ def decode_wkb(strings, opts):
     writes the same bytes: strings with M (GEOS before 3.12 has none),
     collections, and geometries GEOS would change (degenerate() above), so
     WKB keeps an open ring open. Without Shapely or the compiled module,
-    everything goes that way.
+    everything goes that way. An error's index is where[i] for strings[i]
+    (i without where).
     """
     from geotini import _wkb
+    if where is None:
+        where = np.arange(len(strings))
     out = [None] * len(strings)
     shp = shapely_wkb()
     ragged, scalar = groups(strings, () if shp is not None else TYPES)
@@ -219,11 +222,11 @@ def decode_wkb(strings, opts):
         if dim == 4:
             scalar.append(idx)
             continue
-        sub = [strings[i] for i in idx]
+        sub = [strings[i] for i in idx.tolist()]
         try:
             coords, offsets = decode_ragged(sub, name, dim, opts)
         except Exception:
-            first_error(sub, idx, opts)
+            first_error(strings, where, opts)
             raise
         bad = degenerate(name, coords, offsets)
         if bad is not None:
@@ -234,6 +237,10 @@ def decode_wkb(strings, opts):
             if not len(idx):
                 continue
             coords, offsets = decode_ragged([strings[i] for i in idx.tolist()], name, dim, opts)
+        if name != 'Point' and not len(coords):
+            # All empty: from_ragged_array fails on that (Shapely 2.2).
+            scalar.append(idx)
+            continue
         geoms = shp.from_ragged_array(shp.GeometryType(SHAPELY_TYPE[name]), coords, offsets or None)
         try:
             wkb = shp.to_wkb(geoms, flavor='iso', output_dimension=dim, byte_order=1)
@@ -251,12 +258,7 @@ def decode_wkb(strings, opts):
         try:
             out[i] = dumps(dec(strings[i], **opts))
         except Exception as e:
-            if not hasattr(e, 'index'):
-                try:
-                    e.index = i
-                except Exception:  # pragma: no cover
-                    pass
-            raise
+            raise index_error(e, where[i])
     return out
 
 
@@ -270,3 +272,138 @@ def shapely_wkb():
     if not hasattr(shapely, 'from_ragged_array'):
         return None
     return shapely
+
+
+LEVELS = {'Point': 0, 'LineString': 1, 'MultiPoint': 1, 'Polygon': 2, 'MultiLineString': 2, 'MultiPolygon': 3}
+
+
+def dicts_from_ragged(name, coords, offsets):
+    """The GeoJSON dicts of a ragged group, in pure Python: the slow way,
+    for when there's no compiled module. coords is (n, dim)."""
+    rows = coords.tolist()
+    if name == 'Point':
+        return [{'type': name, 'coordinates': [] if r[0] != r[0] else r} for r in rows]
+    offs = [o.tolist() for o in offsets]
+
+    def nest(level, a, b):
+        # Items a to b at offsets level `level` (0 is the innermost).
+        o = offs[level]
+        if level == 0:
+            return [rows[o[i]:o[i + 1]] for i in range(a, b)]
+        return [nest(level - 1, o[i], o[i + 1]) for i in range(a, b)]
+
+    top = len(offs) - 1
+    o = offs[top]
+    if top == 0:
+        return [{'type': name, 'coordinates': rows[o[i]:o[i + 1]]} for i in range(len(o) - 1)]
+    return [{'type': name, 'coordinates': nest(top - 1, o[i], o[i + 1])} for i in range(len(o) - 1)]
+
+
+def ragged_from_dicts(geoms, name, dim):
+    """GeoJSON dicts of one type (or its single version, for a Multi type)
+    as a ragged group: (coords (n, dim), offsets innermost first). The pure
+    twin of decode_ragged's output."""
+    coords = []
+    offs = [[0] for _ in range(LEVELS[name])]
+    multi = name.startswith('Multi')
+    single = name[5:] if multi else name
+    nan = [float('nan')] * dim
+
+    def path(pts):
+        for p in pts:
+            if len(p) != dim:
+                raise ValueError('every position must have %d values' % dim)
+            coords.append(p)
+        offs[0].append(len(coords))
+
+    for g in geoms:
+        c = g['coordinates']
+        t = g['type']
+        if multi and t == single:
+            c = [c]
+        elif t != name:
+            raise ValueError('a %s in a column of %s' % (t, name))
+        if name == 'Point':
+            if len(c) and len(c) != dim:
+                raise ValueError('every position must have %d values' % dim)
+            coords.append(c if len(c) else nan)
+        elif name in ('LineString', 'MultiPoint'):
+            if name == 'MultiPoint' and any(not len(p) for p in c):
+                raise ValueError('a MultiPoint with an empty Point has no ragged layout')
+            path(c)
+        elif name in ('Polygon', 'MultiLineString'):
+            for part in c:
+                path(part)
+            offs[1].append(len(offs[0]) - 1)
+        else:
+            for poly in c:
+                for ring in poly:
+                    path(ring)
+                offs[1].append(len(offs[0]) - 1)
+            offs[2].append(len(offs[1]) - 1)
+    arr = np.array(coords, dtype=np.float64).reshape(-1, dim)
+    return arr, tuple(np.asarray(o, dtype=np.int64) for o in offs)
+
+
+def index_error(e, i):
+    """e with an `index` attribute, unless it has one."""
+    if not hasattr(e, 'index'):
+        try:
+            e.index = int(i)
+        except Exception:  # pragma: no cover
+            pass
+    return e
+
+
+def encode_dicts(geoms, opts, where):
+    """geotini.encode over GeoJSON dicts; an error's index is where[i]."""
+    enc = geotini.encode
+    out = []
+    for g, i in zip(geoms, where):
+        try:
+            out.append(enc(g, **opts))
+        except Exception as e:
+            raise index_error(e, i)
+    return out
+
+
+def encode_wkb(wkbs, opts, m='keep'):
+    """A list of WKB (bytes, or None for missing) as a list of geotini strings.
+
+    With the compiled module and a Shapely that holds M (2.1, GEOS 3.12),
+    the WKB is read by shapely.from_wkb and encoded through ragged arrays.
+    Everything else, and a column GEOS refuses (a ring that isn't closed or
+    has fewer than 4 positions), is read by the pure WKB reader, which
+    keeps every geometry exactly as the WKB has it.
+    """
+    from geotini import _wkb
+    out = [None] * len(wkbs)
+    vals, where = split(wkbs)
+    if not vals:
+        return out
+    if compiled() is not None and shapely_wkb() is not None:
+        from geotini import shapely as gs
+        geoms = None
+        if gs.HAS_M:
+            try:
+                geoms = gs.shapely.from_wkb(np.array(vals, dtype=object))
+            except Exception:
+                geoms = None
+        if geoms is not None and not gs.shapely.is_missing(geoms).any():
+            try:
+                strings = gs.encode_array(geoms, m=m, **opts)
+            except Exception as e:
+                if hasattr(e, 'index'):
+                    e.index = int(where[e.index])
+                raise
+            for i, s in zip(where.tolist(), strings.tolist()):
+                out[i] = s
+            return out
+    enc = geotini.encode
+    loads = _wkb.geojson
+    for k, i in enumerate(where.tolist()):
+        try:
+            out[i] = enc(loads(vals[k], m), **opts)
+        except Exception as e:
+            raise index_error(e, i)
+    return out
