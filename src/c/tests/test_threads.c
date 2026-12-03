@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
             }
             e->line_len = n;
         } else {
-            e->json = cJSON_PrintUnformatted(input);
+            e->json = print_exact(input);
         }
     }
 

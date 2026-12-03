@@ -96,10 +96,98 @@ geotini_options options_of(const cJSON *o) {
     opts.precision = int_field(o, "precision", 5);
     opts.z_precision = int_field(o, "zPrecision", GEOTINI_SAME_PRECISION);
     opts.m_precision = int_field(o, "mPrecision", GEOTINI_SAME_PRECISION);
-    opts.checksum = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "checksum")) ? 1 : 0;
+    {
+        const cJSON *cs = cJSON_GetObjectItemCaseSensitive(o, "checksum");
+        if (cJSON_IsTrue(cs)) opts.checksum = GEOTINI_CHECKSUM_FULL;
+        if (cJSON_IsString(cs) && strcmp(cs->valuestring, "short") == 0) opts.checksum = GEOTINI_CHECKSUM_SHORT;
+    }
     if (cJSON_IsString(favor) && strcmp(favor->valuestring, "size") == 0) opts.favor = GEOTINI_FAVOR_SIZE;
     if (cJSON_IsString(favor) && strcmp(favor->valuestring, "speed") == 0) opts.favor = GEOTINI_FAVOR_SPEED;
     return opts;
+}
+
+typedef struct {
+    char *p;
+    size_t len, cap;
+} text_buf;
+
+static void put(text_buf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        b->cap = (b->len + n + 1) * 2;
+        b->p = (char *)realloc(b->p, b->cap);
+        if (b->p == NULL) {
+            fprintf(stderr, "out of memory\n");
+            exit(2);
+        }
+    }
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+    b->p[b->len] = '\0';
+}
+
+static void put_str(text_buf *b, const char *s) {
+    put(b, s, strlen(s));
+}
+
+static void put_json_string(text_buf *b, const char *s) {
+    cJSON *item = cJSON_CreateStringReference(s);
+    char *q = cJSON_PrintUnformatted(item);
+    put_str(b, q);
+    cJSON_free(q);
+    cJSON_Delete(item);
+}
+
+static void put_exact(text_buf *b, const cJSON *v) {
+    char num[40];
+    const cJSON *c;
+    if (cJSON_IsNumber(v)) {
+        snprintf(num, sizeof num, "%.17g", v->valuedouble);
+        put_str(b, num);
+    } else if (cJSON_IsArray(v) || cJSON_IsObject(v)) {
+        int obj = cJSON_IsObject(v), first = 1;
+        put_str(b, obj ? "{" : "[");
+        cJSON_ArrayForEach(c, v) {
+            if (!first) put_str(b, ",");
+            first = 0;
+            if (obj) {
+                put_json_string(b, c->string);
+                put_str(b, ":");
+            }
+            put_exact(b, c);
+        }
+        put_str(b, obj ? "}" : "]");
+    } else {
+        char *q = cJSON_PrintUnformatted(v);
+        put_str(b, q);
+        cJSON_free(q);
+    }
+}
+
+char *print_exact(const cJSON *v) {
+    text_buf b = {NULL, 0, 0};
+    put_exact(&b, v);
+    return b.p;
+}
+
+geotini_decode_options decode_options_of(const cJSON *c) {
+    geotini_decode_options o;
+    const cJSON *opts = cJSON_GetObjectItemCaseSensitive(c, "options");
+    const cJSON *v;
+    geotini_decode_options_init(&o);
+    if (opts == NULL) return o;
+    cJSON_ArrayForEach(v, opts) {
+        if (strcmp(v->string, "checksum") == 0) {
+            o.require_checksum = cJSON_IsTrue(v) || cJSON_IsString(v) ? 1 : 0;
+        } else if (strcmp(v->string, "maxLength") == 0) {
+            o.max_length = (uint64_t)v->valuedouble;
+        } else if (strcmp(v->string, "maxPositions") == 0) {
+            o.max_positions = (uint64_t)v->valuedouble;
+        } else {
+            fprintf(stderr, "unknown decoder option %s\n", v->string);
+            exit(2);
+        }
+    }
+    return o;
 }
 
 int same_doubles(const double *a, const double *b, size_t n) {
