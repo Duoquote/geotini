@@ -11,47 +11,67 @@ import (
 // Rounding must not use a fused multiply-add (SPEC.md section 17). These
 // values are ones where it changes the result: x * 10^p, rounded to a
 // double, plus 0.49999999999999994 truncates to one integer, and the same
-// sum without rounding the product truncates to the one below. The strings
-// are the JavaScript encoder's. On arm64, ppc64le, s390x and riscv64 they
-// failed before quantize converted its products explicitly.
+// sum without rounding the product truncates to the one below. q is the
+// right integer, and the strings are the canonical encoder's, from the
+// JavaScript package. On arm64, ppc64le, s390x and riscv64 they failed
+// before the encoders converted their products explicitly.
 var halfway = []struct {
 	x                float64
 	prec             int
+	q                int64
 	point, line, sum string
 }{
-	{48.05, 1, "4CBj3Ww", "4iAbj3WwAE6CAMjo", "4iEbj3WwAE6CAMjoMFinXA"},
-	{26.549999999999997, 1, "4CBj3QC", "4iAbj3QCAE6CAZPw", "4iEbj3QCAE6CAZPwpWxCpA"},
-	{107.13499999999999, 2, "4EBjKOBU", "4kAbjKOBUAGcgCABjzTA", "4kEbjKOBUAGcgCABjzTA-hqabw"},
-	{99.38499999999999, 2, "4EBjKNpG", "4kAbjKNpGAGcgCABjlNA", "4kEbjKNpGAGcgCABjlNAlc1hHw"},
-	{-47.841499999999996, 3, "4GBqBvgQ-", "4mAbqBvgQ-AEv0ABAB8_EcA", "4mEbqBvgQ-AEv0ABAB8_EcA09CdEg"},
-	{-137.67849999999999, 3, "4GBqBvKVR", "4mAbqBvKVRAEv0ABAAfPngu", "4mEbqBvKVRAEv0ABAAfPnguhlYC3w"},
-	{40.84195, 4, "4IBkiL9WIRg", "4oAbkiL9WIRgDDcQAAIALh7Y8U", "4oEbkiL9WIRgDDcQAAIALh7Y8UWfoAKQ"},
-	{58.152649999999994, 4, "4IBkiL9rQrA", "4oAbkiL9rQrADDcQAAIAFw_y0Z", "4oEbkiL9rQrADDcQAAIAFw_y0Z26NL3Q"},
-	{5.765264999999999, 5, "Cxl1A3muP", "I2xl1A3muPAHAY1AAAAEAI0-wOgg", "4qEbYy6gbzXHgEthqAAACFhp9mB09a7opA"},
-	{-117.25986499999999, 5, "Cxl1AIrLd", "I2xl1AIrLdAHjDUAAAEABDT9lGZI", "4qEbYy6gEVlugDxhqAAACAAhp-yjMkjGP46w"},
-	{33.0035355, 6, "GOThwDwVuQ", "M2OThwDwVuQAIgdCQAAAIEADQj-YD76g", "4sEbHJw4B4K3IAGMPQkAAAACIehH_eYD4vHoj5Q"},
-	{166.94234649999999, 6, "GOThwLI_gFA", "N2OThwLI_gFAEh6EgAAAAQADQj_Voqnu", "4sE7HJw4FkfwCgCQ9CQAAAAIABoR_q0VT3qD1ESQ"},
-	{-107.76872094999999, 7, "wylsW_1R5-lU", "sblLYt_qjz9KoBQDiWgAAADAgADEs_wzqmAU", "4uEblLYt_qjz9KoBjmJaAAAAAgBmJZ_eGdU-UF_t8Q"},
-	{-114.60465844999999, 7, "wylsW_031Ew4", "sblLYt_pvqJhwCgHEtAAAAGBAAGJZ_6Q8sQ4", "4uEblLYt_pvqJhwDHMS0AAAABABmJZ_npDyDAoVZQ7A"},
+	{48.05, 1, 481, "4CB28gE", "4iAb28gEE4IAK7g", "4iEb28gEE4IAK7gSBLQ2g"},
+	{26.549999999999997, 1, 266, "4CB28Tw", "4iAb28TwJwQAXBA", "4iEb28TwJwQAXBAiHuwuw"},
+	{107.13499999999999, 2, 10714, "4EBZZLVc", "4kAbZZLVcAGcgCABjzTA", "4kEbZZLVcAGcgCABjzTAc3BrEQ"},
+	{99.38499999999999, 2, 9939, "4EBZZK9O", "4kAbZZK9OAGcgCABjlNA", "4kEbZZK9OAGcgCABjlNAnMhahw"},
+	{-47.841499999999996, 3, -47842, "4GBHUx2wu", "4mAbHUx2wuAEv0ABAB8_EcA", "4mEbHUx2wuAEv0ABAB8_EcA25dkkw"},
+	{-137.67849999999999, 3, -137679, "4GBHUxg1B", "4mAbHUxg1BAEv0ABAAfPngu", "4mEbHUxg1BAEv0ABAAfPngugd7F5Q"},
+	{40.84195, 4, 408420, "4IB4-yB8IE", "4oAb4-yB8IEAGG4gAAQAXD2x4o", "4oEb4-yB8IEAGG4gAAQAXD2x4ooW37dg"},
+	{58.152649999999994, 4, 581527, "4IB4-yCbvbA", "4oAb4-yCbvbADDcQAAIAFw_y0Z", "4oEb4-yCbvbADDcQAAIAFw_y0ZNRMrkw"},
+	{5.765264999999999, 5, 576527, "Cxl1A3muP", "I2xl1A3muPAIOGoAAAQGGn5gd4", "4qEbYy6gbzXHgEHDUAAAIDDT8wO8cNhFbQ"},
+	{-117.25986499999999, 5, -11725987, "Cxl1AIrLd", "I2xl1AIrLdAIOGoAAAQAMNP7KMxg", "4qEbYy6gEVlugEHDUAAAIAGGn9lGYwV3dMkg"},
+	{33.0035355, 6, 33003536, "GOThwDwVuQ", "M2OThwDwVuQAJvoSAAAAQA9CP-YD_Y", "4sEbHJw4B4K3IAE30JAAAAIAehH_MB_sLbhHTw"},
+	{166.94234649999999, 6, 166942347, "GOThwLI_gFA", "M2OThwLI_gFAE30JAAAAIAD0I_1aKno", "4sEbHJw4FkfwCgCb6EgAAAEAB6Ef6tFT0RDGqpw"},
+	{-107.76872094999999, 7, -1077687210, "w9KzUgMW5rVY", "sb6VmpAYtzWqwBY2JaAAAAAgAWJZ_4Z1T_", "4uEb6VmpAYtzWqwBY2JaAAAAAgAWJZ_4Z1T_DLZGqA"},
+	{-114.60465844999999, 7, -1146046585, "w9KzUgMGmmIc", "sb6VmpAYNNMQ4BY2JaAAAAAgALEs_vSHkIA", "4uEb6VmpAYNNMQ4BY2JaAAAAAgALEs_vSHkIA6NBuuw"},
 }
 
 func TestHalfwayRounding(t *testing.T) {
 	for _, c := range halfway {
-		p, err := Encode(Point{Coordinates: Position{c.x, 0}}, Options{Precision: c.prec})
-		if err != nil || p != c.point {
+		want := float64(c.q) / pow10[c.prec]
+		size := Options{Precision: c.prec, Favor: FavorSize}
+		if p, err := Encode(Point{Coordinates: Position{c.x, 0}}, size); err != nil || p != c.point {
 			t.Errorf("Point %v at %d: %q (%v), want %q", c.x, c.prec, p, err, c.point)
 		}
 		line := [][2]float64{{0, c.x}, {0.5, c.x}, {0, 0}, {0, c.x}}
-		if s, err := EncodeLine(line, Options{Precision: c.prec}); err != nil || s != c.line {
+		if s, err := EncodeLine(line, size); err != nil || s != c.line {
 			t.Errorf("line %v at %d: %q (%v), want %q", c.x, c.prec, s, err, c.line)
 		}
-		// With a checksum the line goes through the geometry path.
-		if s, err := EncodeLine(line, Options{Precision: c.prec, Checksum: true}); err != nil || s != c.sum {
-			t.Errorf("checksummed line %v at %d: %q (%v), want %q", c.x, c.prec, s, err, c.sum)
+		size.Checksum = ChecksumFull
+		if s, err := EncodeLine(line, size); err != nil || s != c.sum {
+			t.Errorf("line with the full check %v at %d: %q (%v), want %q", c.x, c.prec, s, err, c.sum)
 		}
-		got, err := DecodeLine(c.line)
-		if want := quantized(c.x, c.prec); err != nil || got[0][1] != want {
-			t.Errorf("decode %q: %v (%v), want %v", c.line, got, err, want)
+		// Every encoder, through every path the fast ones take, rounds the
+		// same way.
+		for _, f := range []Favor{FavorDefault, FavorSpeed, FavorSize} {
+			for _, check := range []Checksum{ChecksumNone, ChecksumShort, ChecksumFull} {
+				opts := Options{Precision: c.prec, Favor: f, Checksum: check}
+				p, err := Encode(Point{Coordinates: Position{c.x, 0}}, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if g, err := Decode(p); err != nil || g.(Point).Coordinates[0] != want {
+					t.Errorf("Point %v at %d, %+v: %q decodes to %v (%v), want %v", c.x, c.prec, opts, p, g, err, want)
+				}
+				s, err := EncodeLine(line, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := DecodeLine(s); err != nil || got[0][1] != want || got[3][1] != want {
+					t.Errorf("line %v at %d, %+v: %q decodes to %v (%v), want %v", c.x, c.prec, opts, s, got, err, want)
+				}
+			}
 		}
 	}
 }

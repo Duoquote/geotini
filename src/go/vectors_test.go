@@ -13,16 +13,35 @@ import (
 // The conformance suite in ../../vectors, the same files every
 // implementation must pass.
 
+// vectorOptions are the options of a case: an encoder's, or a decoder's
+// (checksum required, maxLength, maxPositions).
 type vectorOptions struct {
-	Precision  int    `json:"precision"`
-	ZPrecision *int   `json:"zPrecision"`
-	MPrecision *int   `json:"mPrecision"`
-	Checksum   bool   `json:"checksum"`
-	Favor      string `json:"favor"`
+	Precision    int             `json:"precision"`
+	ZPrecision   *int            `json:"zPrecision"`
+	MPrecision   *int            `json:"mPrecision"`
+	Checksum     json.RawMessage `json:"checksum"`
+	Favor        string          `json:"favor"`
+	MaxLength    *int            `json:"maxLength"`
+	MaxPositions *int            `json:"maxPositions"`
+}
+
+// check reads checksum: true is the full check, "short" the short one,
+// false or nothing none.
+func (o vectorOptions) check(t testing.TB) Checksum {
+	switch string(o.Checksum) {
+	case "", "false", "null":
+		return ChecksumNone
+	case "true":
+		return ChecksumFull
+	case `"short"`:
+		return ChecksumShort
+	}
+	t.Fatalf("unknown checksum %s", o.Checksum)
+	return 0
 }
 
 func (o vectorOptions) options(t testing.TB) Options {
-	opts := Options{Precision: o.Precision, ZPrecision: o.ZPrecision, MPrecision: o.MPrecision, Checksum: o.Checksum}
+	opts := Options{Precision: o.Precision, ZPrecision: o.ZPrecision, MPrecision: o.MPrecision, Checksum: o.check(t)}
 	switch o.Favor {
 	case "":
 	case "size":
@@ -33,6 +52,13 @@ func (o vectorOptions) options(t testing.TB) Options {
 		t.Fatalf("unknown favor %q", o.Favor)
 	}
 	return opts
+}
+
+func (o *vectorOptions) decodeOptions(t testing.TB) DecodeOptions {
+	if o == nil {
+		return DecodeOptions{}
+	}
+	return DecodeOptions{RequireChecksum: o.check(t) != ChecksumNone, MaxLength: o.MaxLength, MaxPositions: o.MaxPositions}
 }
 
 type encodeCase struct {
@@ -51,13 +77,29 @@ type decodeCase struct {
 	Geometry   json.RawMessage `json:"geometry"`
 	Line       [][]float64     `json:"line"`
 	Integers   json.RawMessage `json:"integers"`
+	Canonical  json.RawMessage `json:"canonical"`
+	Options    *vectorOptions  `json:"options"`
+}
+
+// canonical is the canonical string of the case: its own when canonical is
+// true.
+func (c decodeCase) canonical(t testing.TB) string {
+	if string(c.Canonical) == "true" {
+		return c.String
+	}
+	var s string
+	if err := json.Unmarshal(c.Canonical, &s); err != nil || s == "" {
+		t.Fatalf("%q: canonical %s", c.String, c.Canonical)
+	}
+	return s
 }
 
 type invalidCase struct {
-	Kind   string `json:"kind"`
-	String string `json:"string"`
-	Code   string `json:"code"`
-	Why    string `json:"why"`
+	Kind    string         `json:"kind"`
+	String  string         `json:"string"`
+	Code    string         `json:"code"`
+	Why     string         `json:"why"`
+	Options *vectorOptions `json:"options"`
 }
 
 func loadVectors[T any](t testing.TB, name string) []T {
@@ -78,18 +120,33 @@ func loadVectors[T any](t testing.TB, name string) []T {
 	return file.Cases
 }
 
-func encodeVector(t testing.TB, c encodeCase) (string, error) {
-	opts := c.Options.options(t)
+// input is the geometry of an encode case: a line as a LineString, with
+// its [lat, lng] points turned into GeoJSON order.
+func (c encodeCase) input(t testing.TB) (Geometry, []Position) {
 	if c.Kind == "line" {
 		var pts []Position
 		if err := json.Unmarshal(c.Input, &pts); err != nil {
 			t.Fatalf("line input: %v", err)
 		}
-		return EncodeLinePositions(pts, opts)
+		geo := make([]Position, len(pts))
+		for i, p := range pts {
+			q := append(Position(nil), p...)
+			q[0], q[1] = p[1], p[0]
+			geo[i] = q
+		}
+		return LineString{Coordinates: geo}, pts
 	}
 	g, err := UnmarshalGeometry(c.Input)
 	if err != nil {
 		t.Fatalf("geometry input %s: %v", c.Input, err)
+	}
+	return g, nil
+}
+
+func encodeVector(t testing.TB, c encodeCase, opts Options) (string, error) {
+	g, pts := c.input(t)
+	if pts != nil {
+		return EncodeLinePositions(pts, opts)
 	}
 	return Encode(g, opts)
 }
@@ -98,11 +155,21 @@ func TestVectorsEncode(t *testing.T) {
 	cases := loadVectors[encodeCase](t, "encode.json")
 	fails := 0
 	for i, c := range cases {
-		got, err := encodeVector(t, c)
+		if c.Options.Favor != "size" {
+			t.Fatalf("case %d: favor %q in encode.json", i, c.Options.Favor)
+		}
+		got, err := encodeVector(t, c, c.Options.options(t))
 		if err != nil || got != c.String {
 			fails++
 			if fails <= 20 {
 				t.Errorf("case %d %s %+v: got %q (%v), want %q", i, c.Kind, c.Options, got, err, c.String)
+			}
+			continue
+		}
+		// A line and the LineString with the same positions are one string.
+		if g, pts := c.input(t); pts != nil {
+			if s, err := Encode(g, c.Options.options(t)); err != nil || s != c.String {
+				t.Errorf("case %d: Encode of the line's LineString gives %q (%v), want %q", i, s, err, c.String)
 			}
 		}
 	}
@@ -110,6 +177,63 @@ func TestVectorsEncode(t *testing.T) {
 		t.Errorf("%d of %d encode cases failed", fails, len(cases))
 	}
 	t.Logf("%d encode cases", len(cases))
+}
+
+// TestVectorsOtherEncoders writes every input of encode.json with the
+// default and the speed encoder too. They aren't normative: what they must
+// do is write a valid string that decodes to the canonical string's numbers,
+// and the same string for a line through EncodeLine and Encode.
+func TestVectorsOtherEncoders(t *testing.T) {
+	for i, c := range loadVectors[encodeCase](t, "encode.json") {
+		want, err := Decode(c.String)
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		for _, f := range []Favor{FavorDefault, FavorSpeed} {
+			opts := c.Options.options(t)
+			opts.Favor = f
+			s, err := encodeVector(t, c, opts)
+			if err != nil {
+				t.Errorf("case %d favor %d: %v", i, f, err)
+				continue
+			}
+			got, err := Decode(s)
+			if err != nil || !sameGeometry(got, want) {
+				t.Errorf("case %d favor %d: %q decodes to %v (%v), not as %q", i, f, s, got, err, c.String)
+			}
+			if g, pts := c.input(t); pts != nil {
+				if s2, err := Encode(g, opts); err != nil || s2 != s {
+					t.Errorf("case %d favor %d: EncodeLine %q, Encode %q (%v)", i, f, s, s2, err)
+				}
+			}
+		}
+	}
+}
+
+// TestVectorsInformative compares the default and speed encoders with what
+// the JavaScript ones write today. That isn't a requirement (SPEC.md
+// section 16.6), so a difference is only reported; every string must still
+// decode to the same numbers as the JavaScript one.
+func TestVectorsInformative(t *testing.T) {
+	cases := loadVectors[encodeCase](t, "encode-informative.json")
+	same := 0
+	for i, c := range cases {
+		got, err := encodeVector(t, c, c.Options.options(t))
+		if err != nil {
+			t.Errorf("case %d: %v", i, err)
+			continue
+		}
+		if got == c.String {
+			same++
+			continue
+		}
+		a, err1 := Decode(got)
+		b, err2 := Decode(c.String)
+		if err1 != nil || err2 != nil || !sameGeometry(a, b) {
+			t.Errorf("case %d %+v: %q (%v) and JavaScript's %q (%v) differ", i, c.Options, got, err1, c.String, err2)
+		}
+	}
+	t.Logf("%d of %d strings the same as the JavaScript encoders'", same, len(cases))
 }
 
 // sameFloats compares two numbers bit for bit, so -0 and 0 differ.
@@ -196,9 +320,18 @@ func sameGeometry(a, b Geometry) bool {
 
 func TestVectorsDecode(t *testing.T) {
 	cases := loadVectors[decodeCase](t, "decode.json")
+	withOptions := 0
 	for i, c := range cases {
+		o := c.Options.decodeOptions(t)
+		if c.Options != nil {
+			withOptions++
+		}
+		// The canonical string, read with the case's options.
+		if s, err := o.Canonical(c.String); err != nil || s != c.canonical(t) {
+			t.Errorf("case %d %q: Canonical gives %q (%v), want %q", i, c.String, s, err, c.canonical(t))
+		}
 		if c.Kind == "line" {
-			got, err := DecodeLinePositions(c.String)
+			got, err := o.DecodeLinePositions(c.String)
 			want := make([]Position, len(c.Line))
 			for j, p := range c.Line {
 				want[j] = p
@@ -215,7 +348,7 @@ func TestVectorsDecode(t *testing.T) {
 				continue
 			}
 			// DecodeLine gives the same latitude and longitude.
-			two, err := DecodeLine(c.String)
+			two, err := o.DecodeLine(c.String)
 			if err != nil || len(two) != len(want) {
 				t.Errorf("case %d DecodeLine %q: %v", i, c.String, err)
 				continue
@@ -239,34 +372,53 @@ func TestVectorsDecode(t *testing.T) {
 		if div := c.divideIntegers(ints); !sameGeometry(div, want) {
 			t.Errorf("case %d %q: integers %s divide differently from %s", i, c.String, c.Integers, c.Geometry)
 		}
-		got, err := Decode(c.String)
+		got, err := o.Decode(c.String)
 		if err != nil || !sameGeometry(got, want) {
 			gj, _ := json.Marshal(got)
 			t.Errorf("case %d %q: got %s (%v), want %s", i, c.String, gj, err, c.Geometry)
 		}
 	}
-	t.Logf("%d decode cases", len(cases))
+	t.Logf("%d decode cases, %d with options", len(cases), withOptions)
 }
+
+// headerCodes are refused before anything is decoded, so without
+// allocating.
+var headerCodes = map[string]bool{"BAD_CHARACTER": true, "BAD_HEADER": true, "CHECKSUM": true, "WRONG_TYPE": true}
 
 func TestVectorsInvalid(t *testing.T) {
 	cases := loadVectors[invalidCase](t, "invalid.json")
+	withOptions, limited := 0, 0
 	for i, c := range cases {
-		var err error
-		if c.Kind == "line" {
-			_, err = DecodeLine(c.String)
-			_, err2 := DecodeLinePositions(c.String)
-			if fmt.Sprint(err) != fmt.Sprint(err2) {
-				t.Errorf("case %d: DecodeLine and DecodeLinePositions disagree: %v, %v", i, err, err2)
-			}
-		} else {
-			_, err = Decode(c.String)
+		o := c.Options.decodeOptions(t)
+		if c.Options != nil {
+			withOptions++
 		}
+		if c.Code == "LIMIT_EXCEEDED" {
+			limited++
+		}
+		decode := func() error { _, err := o.Decode(c.String); return err }
+		if c.Kind == "line" {
+			decode = func() error { _, err := o.DecodeLine(c.String); return err }
+			_, err1 := o.DecodeLine(c.String)
+			_, err2 := o.DecodeLinePositions(c.String)
+			if fmt.Sprint(err1) != fmt.Sprint(err2) {
+				t.Errorf("case %d: DecodeLine and DecodeLinePositions disagree: %v, %v", i, err1, err2)
+			}
+		} else if _, err := o.Canonical(c.String); err == nil || err.Error() != decode().Error() {
+			t.Errorf("case %d %q: Canonical %v, Decode %v", i, c.String, err, decode())
+		}
+		err := decode()
 		var gerr Error
 		if !errors.As(err, &gerr) || gerr.Code.String() != c.Code {
-			t.Errorf("case %d %s %q (%s): got %v, want %s", i, c.Kind, c.String, c.Why, err, c.Code)
+			t.Errorf("case %d %s %q (%s) %+v: got %v, want %s", i, c.Kind, c.String, c.Why, c.Options, err, c.Code)
+		}
+		if headerCodes[c.Code] || c.Options != nil && c.Options.MaxLength != nil && c.Code == "LIMIT_EXCEEDED" {
+			if n := testing.AllocsPerRun(2, func() { _ = decode() }); n != 0 {
+				t.Errorf("case %d %q (%s): the refusal allocates %v times", i, c.String, c.Code, n)
+			}
 		}
 	}
-	t.Logf("%d invalid cases", len(cases))
+	t.Logf("%d invalid cases, %d with options, %d LIMIT_EXCEEDED", len(cases), withOptions, limited)
 }
 
 // dividePath divides each integer by 10^precision of its axis, as a decoder

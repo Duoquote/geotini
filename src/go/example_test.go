@@ -25,7 +25,7 @@ func ExampleEncode_zAndChecksum() {
 		{13.4051, 52.5203, 35.1},
 		{13.4056, 52.5207, 35.8},
 	}}
-	s, err := geotini.Encode(track, geotini.Options{Precision: 6, ZPrecision: geotini.Prec(1), Checksum: true})
+	s, err := geotini.Encode(track, geotini.Options{Precision: 6, ZPrecision: geotini.Prec(1), Checksum: geotini.ChecksumFull})
 	if err != nil {
 		panic(err)
 	}
@@ -38,7 +38,7 @@ func ExampleEncode_zAndChecksum() {
 }
 
 func ExampleDecode() {
-	g, err := geotini.Decode("TKxjLqBqz8AWAhCAYVzz5RyEHA")
+	g, err := geotini.Decode("TKxjLqBqz8ABYgECRc8-ULQIUA")
 	if err != nil {
 		panic(err)
 	}
@@ -86,4 +86,44 @@ func ExampleUnmarshalGeometry() {
 	s, _ := geotini.Encode(g, geotini.Options{Precision: 5})
 	fmt.Printf("%s %s\n", g.GeoJSONType(), s)
 	// Output: MultiPoint gUzHfA1yYgAJLDUBDUA
+}
+
+func ExampleDecodeOptions() {
+	// A program that writes its strings with a check reads them requiring
+	// one, and bounds what a string from outside may hold.
+	o := geotini.DecodeOptions{RequireChecksum: true, MaxPositions: geotini.Limit(10000)}
+	_, err := o.Decode("HAZGCClk6a") // the Point below without its check
+	fmt.Println(err)
+	g, err := o.Decode("4MDgMjBBSydNArK")
+	fmt.Println(g, err)
+	// Output:
+	// geotini: CHECKSUM: the check does not match, or a required check is missing
+	// {[13.404954 52.520008]} <nil>
+}
+
+func ExampleCanonical() {
+	// The default encoder's string for SPEC.md's polygon with a hole, and
+	// the canonical one.
+	s, err := geotini.Canonical("TKxjLqBqz8AWAhCAYVzz5RyEHA")
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(s)
+	// Output: TKxjLqBqz8ABYgECRc8-ULQIUA
+}
+
+func ExampleCanonicalTo() {
+	// One Point, written by two programs at different settings.
+	p := geotini.Point{Coordinates: geotini.Position{13.4, 52.5}}
+	a, _ := geotini.Encode(p, geotini.Options{Precision: 5})
+	b, _ := geotini.Encode(p, geotini.Options{Precision: 7, Checksum: geotini.ChecksumShort})
+	fmt.Println(a, b)
+	// A key at the settings this program fixes is the same for both.
+	key := geotini.Options{Precision: 6}
+	ka, _ := geotini.CanonicalTo(a, key)
+	kb, _ := geotini.CanonicalTo(b, key)
+	fmt.Println(ka, kb)
+	// Output:
+	// DZpTg6hHg 4ODT97HAG-UdAAkN
+	// HAX34CljtA HAX34CljtA
 }

@@ -78,40 +78,51 @@ func (r *reader) count() (int, Code) {
 	return int(w>>uint(64-n)) - 8, 0
 }
 
-// bounded reads a container count and applies the bounds rule.
+// bounded reads a container count and applies the bounds rule (SPEC.md
+// section 15): every part takes at least 4 bits, so a count the bits left
+// can't hold is a string cut short.
 func (r *reader) bounded() (int, Code) {
 	n, c := r.count()
 	if c != 0 {
 		return 0, c
 	}
-	if n*4 > r.end-r.pos {
-		return 0, CodeCountTooLarge
+	if int64(n)*4 > int64(r.end-r.pos) {
+		return 0, CodeTruncated
 	}
 	return n, 0
 }
 
-// param reads a Rice parameter (SPEC.md section 8.1).
+// param reads a Rice parameter (SPEC.md section 8.1). The long form's codes
+// kMax+1 and kMax+2 are the parameters -1 and -2.
 func (r *reader) param(prev, width, kMax, minT int) (int, Code) {
 	w := r.peek()
 	z := bits.LeadingZeros64(w)
-	var k int
 	if z < 8 {
 		if r.pos+z+1 > r.end {
 			return 0, CodeTruncated
 		}
 		r.pos += z + 1
-		k = prev + (z>>1 ^ -(z & 1))
-	} else {
-		if r.pos+8+width > r.end {
-			return 0, CodeTruncated
+		k := prev + (z>>1 ^ -(z & 1))
+		if k < minT || k > kMax {
+			return 0, CodeOutOfRange
 		}
-		r.pos += 8 + width
-		k = int(w << 8 >> uint(64-width))
-		if d := k - prev; d < 0 && -2*d-1 < 8 || d >= 0 && 2*d < 8 {
-			return 0, CodeNonCanonical
-		}
+		return k, 0
 	}
-	if k < minT || k > kMax {
+	if r.pos+8+width > r.end {
+		return 0, CodeTruncated
+	}
+	r.pos += 8 + width
+	k := int(w << 8 >> uint(64-width))
+	if k > kMax+2 {
+		return 0, CodeOutOfRange
+	}
+	if k > kMax {
+		k = kMax - k
+	}
+	if d := k - prev; d < 0 && -2*d-1 < 8 || d >= 0 && 2*d < 8 {
+		return 0, CodeNonCanonical
+	}
+	if k < minT {
 		return 0, CodeOutOfRange
 	}
 	return k, 0

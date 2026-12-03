@@ -11,7 +11,9 @@ import (
 
 // Decompression bombs (SPEC.md section 15): forged counts are refused before
 // anything is allocated, and the largest real expansion is 24 points per
-// character.
+// character. A count the rest of the string can't hold is TRUNCATED, the
+// same accident as a field that runs off the end; COUNT_TOO_LARGE is only a
+// count with more than 23 leading zeros.
 
 // forge builds a string from bit fields: pairs of (bit count, value).
 func forge(fields ...uint64) string {
@@ -48,21 +50,21 @@ func TestBombCounts(t *testing.T) {
 		code Code
 	}{
 		// LineString p5, delta, open, 134,217,719 points, then a few bytes.
-		{"line count", forge(4, 2, 2, 0, 1, 0, uint64(cb), cv, 64, 0), CodeCountTooLarge},
+		{"line count", forge(4, 2, 2, 0, 1, 0, uint64(cb), cv, 64, 0), CodeTruncated},
 		// The same count as a MultiLineString's number of lines.
-		{"container count", forge(5, 18, 2, 0, uint64(cb), cv, 64, 0), CodeCountTooLarge},
+		{"container count", forge(5, 18, 2, 0, uint64(cb), cv, 64, 0), CodeTruncated},
 		// MultiPolygon with 134 million polygons.
-		{"polygons", forge(4, 6, 2, 0, uint64(cb), cv, 64, 0), CodeCountTooLarge},
+		{"polygons", forge(4, 6, 2, 0, uint64(cb), cv, 64, 0), CodeTruncated},
 		// A Polygon whose ring count is huge.
-		{"rings", forge(4, 4, 2, 0, 1, 0, uint64(cb), cv, 64, 0), CodeCountTooLarge},
+		{"rings", forge(4, 4, 2, 0, 1, 0, uint64(cb), cv, 64, 0), CodeTruncated},
 		// A GeometryCollection of 134 million members.
-		{"members", forge(5, 20, uint64(cb), cv, 64, 0), CodeCountTooLarge},
+		{"members", forge(5, 20, uint64(cb), cv, 64, 0), CodeTruncated},
 		// 24 leading zeros in a count.
 		{"count zeros", forge(4, 2, 2, 0, 1, 0, 30, 0, 30, 1), CodeCountTooLarge},
 		// 8 + 4 * bitsLeft points: one past the bounds rule.
-		{"just past the bound", forge(4, 2, 2, 0, 1, 0, 10, 8+4*12+8, 12, 0), CodeCountTooLarge},
+		{"just past the bound", forge(4, 2, 2, 0, 1, 0, 10, 8+4*12+8, 12, 0), CodeTruncated},
 		// A split mode allows one point per bit left.
-		{"split mode bound", forge(4, 2, 2, 2, 1, 0, 8, 8+30+8, 30, 0), CodeCountTooLarge},
+		{"split mode bound", forge(4, 2, 2, 2, 1, 0, 8, 8+30+8, 30, 0), CodeTruncated},
 	}
 	for _, c := range cases {
 		var err error
@@ -188,8 +190,8 @@ func adversarial(chars int) []adversarialCase {
 	// bounds rule in a paired mode, 100 in a split one.
 	points := func(pct int) {
 		n := 4 * total
-		for c := eg3(n); n > pct*left(c)/100+1; c = eg3(n) {
-			n = pct*left(c)/100 + 1
+		for c := eg3(n); int64(n) > int64(pct)*int64(left(c))/100+1; c = eg3(n) {
+			n = int(int64(pct)*int64(left(c))/100 + 1)
 		}
 		put(eg3(n))
 	}
@@ -229,6 +231,11 @@ func adversarial(chars int) []adversarialCase {
 			path(false)
 			put(strings.Repeat("0", 18) + "00000000 000011")
 		}), CodeNonCanonical},
+		{"wide path with Z and M", build(func() {
+			put("1110 001 0101 101100 0101 0 0101 0 00 0")
+			path(false)
+			put(strings.Repeat("0", 24) + "00000000 000011")
+		}), CodeNonCanonical},
 		{"MultiLineString", build(func() { put("10010 00"); container(); put("0"); path(false); put(fail) }), CodeNonCanonical},
 		{"MultiPolygon", build(func() {
 			put("0110 00")
@@ -239,7 +246,7 @@ func adversarial(chars int) []adversarialCase {
 			put(fail)
 		}), CodeNonCanonical},
 		// Just under the most the decoder sizes exactly: one part per 32
-		// bits left, one point per 2 bits left.
+		// bits left, one value per bit left, 2 values a point.
 		{"MultiPolygon at the exact-size limits", build(func() {
 			put("0110 00")
 			part(33)
@@ -247,6 +254,27 @@ func adversarial(chars int) []adversarialCase {
 			container()
 			points(49)
 			put(fail)
+		}), CodeNonCanonical},
+		// The same for points of 3 and 4 values, and just past it.
+		{"path with Z at the exact-size limit", build(func() {
+			put("1110 001 0101 101000 0101 0 00 0")
+			points(33)
+			put(strings.Repeat("0", 18) + "00000000 000011")
+		}), CodeNonCanonical},
+		{"path with Z past the exact-size limit", build(func() {
+			put("1110 001 0101 101000 0101 0 00 0")
+			points(34)
+			put(strings.Repeat("0", 18) + "00000000 000011")
+		}), CodeNonCanonical},
+		{"path with Z and M at the exact-size limit", build(func() {
+			put("1110 001 0101 101100 0101 0 0101 0 00 0")
+			points(24)
+			put(strings.Repeat("0", 24) + "00000000 000011")
+		}), CodeNonCanonical},
+		{"path with Z and M past the exact-size limit", build(func() {
+			put("1110 001 0101 101100 0101 0 0101 0 00 0")
+			points(26)
+			put(strings.Repeat("0", 24) + "00000000 000011")
 		}), CodeNonCanonical},
 		{"32 collections", build(func() { collections(); put("111") }), CodeUnsupportedVersion},
 		{"32 collections, MultiPolygon", build(func() {
@@ -263,12 +291,14 @@ func adversarial(chars int) []adversarialCase {
 
 func TestBombCountsWithNothingBehind(t *testing.T) {
 	// Before the slices grew with the data, a megabyte of 32 collections
-	// allocated 769 MB, and one of a single path 385 MB.
+	// allocated 769 MB, and one of a single path 385 MB. This is without a
+	// limit on positions; the default one refuses these strings at a count.
+	o := DecodeOptions{MaxPositions: Limit(NoLimit)}
 	for _, chars := range []int{10_000, 100_000, 1_000_000} {
 		for _, c := range adversarial(chars) {
-			fns := []func(string) error{func(s string) error { _, err := Decode(s); return err }}
+			fns := []func(string) error{func(s string) error { _, err := o.Decode(s); return err }}
 			if strings.Contains(c.name, "path") {
-				fns = append(fns, func(s string) error { _, err := DecodeLine(s); return err })
+				fns = append(fns, func(s string) error { _, err := o.DecodeLine(s); return err })
 			}
 			for _, fn := range fns {
 				var err error
@@ -284,10 +314,14 @@ func TestBombCountsWithNothingBehind(t *testing.T) {
 				}
 				// The decoder's copy of the string, and the first part of
 				// a path and of each count: a few megabytes at most. At the
-				// exact-size limits, 16 bytes a point for half a point a bit.
+				// exact-size limits, 8 bytes a value for a value a bit.
 				limit := uint64(2*chars) + 4<<20
-				if strings.Contains(c.name, "limits") {
+				if strings.Contains(c.name, " at the exact-size limit") {
 					limit += uint64(52 * chars)
+					// It did size the path exactly.
+					if chars == 1_000_000 && n < uint64(40*chars) {
+						t.Errorf("%s (%d): allocated only %d bytes", c.name, chars, n)
+					}
 				}
 				if n > limit {
 					t.Errorf("%s (%d): allocated %d bytes, limit %d", c.name, chars, n, limit)
@@ -297,5 +331,50 @@ func TestBombCountsWithNothingBehind(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestBombDefaultLimits: with the default maxPositions, a string that holds
+// more than 2^20 is refused at the count that says so, before the work and
+// before anything is reserved for the path, and a string longer than 2^24
+// characters before anything is read. The strings that hold less are
+// refused as they are without a limit.
+func TestBombDefaultLimits(t *testing.T) {
+	for _, chars := range []int{100_000, 1_000_000} {
+		for _, c := range adversarial(chars) {
+			for _, fn := range []func(string) error{
+				func(s string) error { _, err := Decode(s); return err },
+				func(s string) error { _, err := Canonical(s); return err },
+			} {
+				var err error
+				n := allocBytes(func() { err = fn(c.s) })
+				var gerr Error
+				if !errors.As(err, &gerr) || gerr.Code != CodeLimitExceeded && gerr.Code != c.code {
+					t.Errorf("%s (%d): %v, want LIMIT_EXCEEDED or %s", c.name, chars, err, c.code)
+				}
+				if chars == 1_000_000 && strings.Contains(c.name, "path") && gerr.Code != CodeLimitExceeded {
+					t.Errorf("%s (%d): %v, want LIMIT_EXCEEDED", c.name, chars, err)
+				}
+				// The parts of a MultiPolygon at one per 32 bits left are
+				// reserved before any polygon counts.
+				limit := uint64(2*chars) + 2<<20
+				if strings.Contains(c.name, "MultiPolygon at") {
+					limit += uint64(6 * chars)
+				}
+				if gerr.Code != CodeLimitExceeded && strings.Contains(c.name, " at the exact-size limit") {
+					limit += uint64(52 * chars) // within the limit: sized exactly
+				}
+				if n > limit {
+					t.Errorf("%s (%d): allocated %d bytes, limit %d", c.name, chars, n, limit)
+				}
+			}
+		}
+	}
+	long := strings.Repeat("A", DefaultMaxLength+1)
+	if _, err := Decode(long); !errors.Is(err, ErrLimitExceeded) {
+		t.Errorf("2^24 + 1 characters: %v", err)
+	}
+	if n := testing.AllocsPerRun(10, func() { _, _ = Decode(long) }); n != 0 {
+		t.Errorf("2^24 + 1 characters: %v allocations", n)
 	}
 }

@@ -57,16 +57,23 @@ func (w *bitWriter) putCount(n int) bool {
 	return true
 }
 
-// putParam writes a Rice parameter k after prev (SPEC.md section 8.1).
+// putParam writes a Rice parameter k after prev (SPEC.md section 8.1). In
+// the long form, -1 and -2 are the codes just above kMax: 25 and 26 in 5
+// bits, 53 and 54 in 6.
 func (w *bitWriter) putParam(k, prev, width int) {
 	dz := 2 * (k - prev)
 	if k < prev {
 		dz = 2*(prev-k) - 1
 	}
-	if dz < 8 {
+	switch {
+	case dz < 8:
 		w.put(dz+1, 1)
-	} else {
+	case k >= 0:
 		w.put(8+width, uint64(k))
+	case width == 6:
+		w.put(8+width, uint64(kMaxWide-k))
+	default:
+		w.put(8+width, uint64(kMaxNarrow-k))
 	}
 }
 
@@ -217,15 +224,20 @@ func (w *bitWriter) text(dst []byte) []byte {
 	return dst[:start+chars]
 }
 
-// appendChecksum adds the CRC-32C of text as 6 characters (SPEC.md section
-// 12).
-func appendChecksum(text []byte) []byte {
+// appendChecksum adds the check of text (SPEC.md section 12): the 12 most
+// significant bits of its CRC-32C in 2 characters for ChecksumShort, all 32
+// in 6 for ChecksumFull.
+func appendChecksum(text []byte, kind Checksum) []byte {
 	crc := ^uint32(0)
 	for _, c := range text {
 		crc = crcTab[byte(crc)^c] ^ crc>>8
 	}
 	c := ^crc
-	return append(text, alphabet[c>>26], alphabet[c>>20&63], alphabet[c>>14&63], alphabet[c>>8&63], alphabet[c>>2&63], alphabet[c<<4&63])
+	text = append(text, alphabet[c>>26], alphabet[c>>20&63])
+	if kind == ChecksumShort {
+		return text
+	}
+	return append(text, alphabet[c>>14&63], alphabet[c>>8&63], alphabet[c>>2&63], alphabet[c<<4&63])
 }
 
 // jsToInt32 is JavaScript's ToInt32: truncate, then wrap modulo 2^32. NaN
