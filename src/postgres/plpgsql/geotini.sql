@@ -55,10 +55,13 @@ COMMENT ON SCHEMA geotini IS 'geotini: compact base64url text for GeoJSON geomet
 -- the decoders no options. CREATE OR REPLACE can't change a function's
 -- arguments, so those versions are dropped here, PostGIS overloads
 -- included, or a call would match both. The old internal functions go too.
+-- The schema is found through geotini._version(), so that a copy of this
+-- file with the schema renamed (test/differential.sh) leaves this one be.
 DO $upgrade$
 DECLARE f regprocedure;
 BEGIN
-  FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = to_regnamespace('geotini')
+  FOR f IN SELECT p.oid::regprocedure FROM pg_proc p
+      WHERE p.pronamespace = (SELECT pronamespace FROM pg_proc WHERE oid = to_regprocedure('geotini._version()'))
       AND ((p.proname IN ('geotini_encode', 'geotini_encode_wkb', 'geotini_encode_line') AND p.pronargs = 6
             AND p.proargtypes[4] = 'boolean'::regtype)
         OR (p.proname IN ('geotini_decode', 'geotini_try_decode', 'geotini_decode_line') AND p.pronargs = 1)
