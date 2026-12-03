@@ -155,7 +155,7 @@ fn lines_round_trip_and_match_linestrings() {
             Err(Error::CoordinateTooLarge) => continue,
             Err(e) => panic!("case {i}: {e}"),
         };
-        if !o.checksum {
+        if o.checksum == Checksum::None {
             let back = decode_line(&s).unwrap_or_else(|e| panic!("case {i}: {s}: {e}"));
             assert_eq!(back.len(), latlng.len());
             for (a, b) in back.iter().zip(&latlng) {
@@ -198,7 +198,7 @@ fn every_type_empty_and_minimal() {
     for g in &cases {
         for prec in [0u8, 5, 7, 8, 13] {
             for favor in [Favor::Default, Favor::Size, Favor::Speed] {
-                for checksum in [false, true] {
+                for checksum in [Checksum::None, Checksum::Short, Checksum::Full] {
                     let o = Options {
                         precision: prec,
                         favor,
@@ -257,10 +257,9 @@ fn encode_into_appends() {
     assert_eq!(out, "x=DZqSC6hPP");
 }
 
-/// cos2Int follows SPEC.md section 9.4 exactly, with no 32-bit wrap, so ortho
-/// rings starting hundreds of millions of units from the equator round trip
-/// at precision 0. The JavaScript encoder wrapped for |lat0| between about
-/// 7.55e8 and 1.51e9 units, and its strings there didn't round trip.
+/// cos2Int follows SPEC.md section 9.4 exactly: a ring that starts off the
+/// globe is planar (4096), with no 32-bit wrap, so ortho rings starting
+/// hundreds of millions of units from the equator round trip at precision 0.
 #[test]
 fn precision_0_far_rings() {
     // Rotated rectangles with sides of thousands of units, so the frame's
@@ -314,16 +313,20 @@ fn types_are_send_and_sync() {
     sync::<Error>();
 }
 
-/// Found by fuzzing: an empty LineString whose header declares Z decodes to
-/// an empty sequence that equals the one without Z, and re-encodes as one.
+/// An empty LineString whose header declares Z was a second spelling of the
+/// empty LineString, and is refused now (SPEC.md section 13). An empty
+/// sequence of any dimension encodes without Z, compares equal to the 2D
+/// one, and round trips.
 #[test]
 fn empty_sequences_compare_equal_whatever_their_dimension() {
-    let g = decode("43xoQ").unwrap();
-    let info = Decoder::new().peek("43xoQ").unwrap();
-    assert_eq!(info.dim, Dim::Xyz);
-    let s = encode(&g, &info.options()).unwrap();
-    assert_eq!(s, "43AI");
-    assert_eq!(decode(&s).unwrap(), g);
+    assert_eq!(decode("43xoQ"), Err(Error::NonCanonical));
+    for dim in [Dim::Xy, Dim::Xyz, Dim::Xyzm] {
+        let g = Geometry::LineString(Coords::new(dim));
+        let s = encode(&g, &Options::default().with_z_precision(3)).unwrap();
+        assert_eq!(s, "IQ");
+        assert_eq!(decode(&s).unwrap(), g);
+        assert_eq!(Decoder::new().peek(&s).unwrap().dim, Dim::Xy);
+    }
 }
 
 /// A line with Z and M keeps their own precisions, as encode does: the

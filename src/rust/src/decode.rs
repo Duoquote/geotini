@@ -10,7 +10,7 @@
 use crate::geometry::{Coords, Dim, Geometry, GeometryType, Position};
 use crate::tables::*;
 use crate::text::{crc32c, decode_bits, DECODE};
-use crate::Error;
+use crate::{Checksum, DecodeOptions, Error};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -26,7 +26,7 @@ pub(crate) struct Header {
     pub prec: u8,
     pub zp: Option<u8>,
     pub mp: Option<u8>,
-    pub checksum: bool,
+    pub check: Checksum,
 }
 
 pub(crate) struct Dec<'a> {
@@ -49,6 +49,20 @@ pub(crate) struct Dec<'a> {
     k2: i32,
     /// Output order: `[lng, lat]` when true, `[lat, lng]` for lines.
     geo: bool,
+    /// What the end checks of SPEC.md section 13 ask about: the six option
+    /// bits of an extended header (0 for a short one), the steps of every
+    /// path so far, whether a ring was open, and whether a wide string
+    /// needed to be wide. `steps` also tells whether a geometry's mode
+    /// predicted anything (section 4).
+    opts: u32,
+    steps: u64,
+    opened: bool,
+    big: bool,
+    /// maxPositions (SPEC.md section 14): whether this string is counted,
+    /// and what's left. A string of at most maxPositions / 24 characters
+    /// can't hold more, so it isn't counted.
+    counted: bool,
+    left: u64,
 }
 
 /// The most elements a container count reserves up front. The bounds rule
@@ -190,7 +204,7 @@ impl<'a> Dec<'a> {
     pub(crate) fn container_count(&mut self) -> Result<u64, Error> {
         let n = self.count()?;
         if (n as i64) * 4 > self.left() {
-            return Err(self.fail(Error::CountTooLarge, self.pos));
+            return Err(Error::Truncated);
         }
         Ok(n)
     }
@@ -206,10 +220,48 @@ impl<'a> Dec<'a> {
             _ => (5, 4),
         };
         self.pos += len;
-        if self.wide && matches!(m, 2 | 3 | 5) {
-            return Err(self.fail(Error::BadMode, self.pos));
-        }
         Ok(m)
+    }
+
+    /// Counts `n` against maxPositions. A count past the end of the string
+    /// is never reached by a decoder that reads one bit at a time: that one
+    /// stopped at TRUNCATED first.
+    #[inline(always)]
+    fn hold(&mut self, n: u64) -> Result<(), Error> {
+        if self.counted {
+            return self.hold_counted(n);
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hold_counted(&mut self, n: u64) -> Result<(), Error> {
+        if self.pos > self.end {
+            return Err(Error::Truncated);
+        }
+        if n > self.left {
+            return Err(Error::LimitExceeded);
+        }
+        self.left -= n;
+        Ok(())
+    }
+
+    /// Where a geometry begins: the string's own one, or a collection member
+    /// once its type is known.
+    #[inline]
+    pub(crate) fn begin(&mut self) -> Result<(), Error> {
+        self.hold(1)
+    }
+
+    /// A mode that predicted nothing must be 0 (SPEC.md section 4): checked
+    /// once the geometry has been read, `steps` being the count before it.
+    #[inline]
+    pub(crate) fn mode_used(&self, mode: u32, steps: u64) -> Result<(), Error> {
+        if mode != 0 && self.steps == steps {
+            return Err(self.fail(Error::NonCanonical, self.pos));
+        }
+        Ok(())
     }
 
     /// A Rice parameter (section 8.1).
@@ -221,14 +273,22 @@ impl<'a> Dec<'a> {
         if z < 8 {
             self.pos += z as usize + 1;
             k = prev + unzig32(z);
+            if k > kmax {
+                return Err(self.fail(Error::OutOfRange, self.pos));
+            }
         } else {
-            k = take(w << 8, width) as i32;
+            let t = take(w << 8, width) as i32;
             self.pos += 8 + width as usize;
+            // kMax + 1 and kMax + 2 are the negative parameters -1 and -2.
+            if t > kmax + 2 {
+                return Err(self.fail(Error::OutOfRange, self.pos));
+            }
+            k = if t > kmax { kmax - t } else { t };
             if zig32(k - prev) < 8 {
                 return Err(self.fail(Error::NonCanonical, self.pos));
             }
         }
-        if k < min || k > kmax {
+        if k < min {
             return Err(self.fail(Error::OutOfRange, self.pos));
         }
         Ok(k)
@@ -260,12 +320,13 @@ impl<'a> Dec<'a> {
     /// The quotient for class `c` (section 8.4).
     #[inline]
     fn quotient(&mut self, c: u32, k: u32, max_bits: u32) -> Result<u64, Error> {
-        if c < 6 {
-            return Ok(c as u64);
-        }
         // The unary limit keeps n + k below max_bits.
-        let n = c - 4;
-        let q = (1u64 << n) + self.read(n) + 2;
+        let q = if c < 6 {
+            c as u64
+        } else {
+            let n = c - 4;
+            (1u64 << n) + self.read(n) + 2
+        };
         if q >> (max_bits - k) != 0 {
             return Err(self.fail(Error::OutOfRange, self.pos));
         }
@@ -357,6 +418,11 @@ impl<'a> Dec<'a> {
             if self.wide {
                 self.lat = unzig64(self.sized()?);
                 self.lng = unzig64(self.sized()?);
+                // Off the globe, it has no code in an ordinary string.
+                let f = POW_I[self.prec];
+                if self.lat.abs() > 90 * f || self.lng.abs() > 180 * f {
+                    self.big = true;
+                }
             } else {
                 self.anchor()?;
             }
@@ -395,10 +461,17 @@ impl<'a> Dec<'a> {
         Ok(())
     }
 
+    /// In a wide string, a position's integers must be within 2^50, and one
+    /// outside 32 bits is what made the string need to be wide.
     #[inline]
-    fn check_wide(&self) -> Result<(), Error> {
-        if self.wide && (self.lat.abs() > LIMIT || self.lng.abs() > LIMIT) {
-            return Err(self.fail(Error::OutOfRange, self.pos));
+    fn check_wide(&mut self) -> Result<(), Error> {
+        if self.wide {
+            if self.lat.abs() > LIMIT || self.lng.abs() > LIMIT {
+                return Err(self.fail(Error::OutOfRange, self.pos));
+            }
+            if self.lat != self.lat as i32 as i64 || self.lng != self.lng as i32 as i64 {
+                self.big = true;
+            }
         }
         Ok(())
     }
@@ -421,32 +494,49 @@ impl<'a> Dec<'a> {
     /// A path (section 6), appended to `out`. Returns the number of
     /// positions written, the closing copy included.
     pub(crate) fn path(&mut self, mode: u32, kind: Kind, out: &mut Vec<f64>) -> Result<usize, Error> {
-        let closed = match kind {
-            Kind::Line => self.bit(),
-            Kind::Ring => !self.open || self.bit(),
-            Kind::Points => false,
+        // open: the path has a closed bit and it's 0, so it can't end on its
+        // first point (SPEC.md section 6).
+        let (closed, open) = match kind {
+            Kind::Line => {
+                let c = self.bit();
+                (c, !c)
+            }
+            Kind::Ring if self.open => {
+                let c = self.bit();
+                if !c {
+                    self.opened = true;
+                }
+                (c, !c)
+            }
+            Kind::Ring => (true, false),
+            Kind::Points => (false, false),
         };
         let m = self.count()?;
         if m == 0 {
             if closed {
                 return Err(self.fail(Error::EmptyClosedPath, self.pos));
             }
+            self.hold(1)?;
             return Ok(0);
         }
         let split = matches!(mode, 2 | 3 | 5);
         let left = self.left();
         if (m - 1) as i64 > if split { left } else { 4 * left } {
-            return Err(self.fail(Error::CountTooLarge, self.pos));
+            return Err(Error::Truncated);
         }
+        self.hold(1 + m + closed as u64)?;
+        self.steps += m - 1;
         let m = m as usize;
         let dims = 2 + self.nx;
         let first = out.len();
         // Bounded by the bounds rule, but a forged count can still be large,
         // so reserve a part and let the vector grow if the points are real.
+        // That's within SPEC.md section 15 for every dimension.
         out.reserve((m + closed as usize).min(RESERVE_POINTS) * dims);
         self.position()?;
         self.push_point(out);
         if m > 1 {
+            let (lat0, lng0, xv0) = (self.lat, self.lng, self.xv);
             if split {
                 self.path_split(mode, m, closed, out)?;
             } else if self.wide || self.nx > 0 {
@@ -460,6 +550,9 @@ impl<'a> Dec<'a> {
                     (1, false) => self.path_paired::<1, false>(m, out)?,
                     (_, false) => self.path_paired::<4, false>(m, out)?,
                 }
+            }
+            if open && self.lat == lat0 && self.lng == lng0 && self.xv[..self.nx] == xv0[..self.nx] {
+                return Err(self.fail(Error::NonCanonical, self.pos));
             }
         }
         if closed {
@@ -695,7 +788,7 @@ impl<'a> Dec<'a> {
             ua >>= 1;
             ub >>= 1;
         }
-        let c2 = cos2_int(lat0, self.prec.min(7));
+        let c2 = cos2_int(lat0 as i64, self.prec);
         let va = (c2.wrapping_mul(ub).wrapping_add(2048) >> 12).wrapping_neg();
         let vb = ua;
         let swv = abs32(vb) >= abs32(va);
@@ -731,23 +824,19 @@ impl<'a> Dec<'a> {
         Ok(())
     }
 
-    /// Modes 2, 3 and 5 (ordinary strings only), Z and M included.
+    /// Modes 2, 3 and 5, Z and M included. Their steps are 32-bit in every
+    /// string; a wide string only adds them to the position exactly.
     fn path_split(&mut self, mode: u32, m: usize, closed: bool, out: &mut Vec<f64>) -> Result<(), Error> {
-        if mode == 3 && closed && m == 4 && self.nx == 0 {
+        if mode == 3 && closed && m == 4 && self.nx == 0 && !self.wide {
             return self.path_ortho4(out);
         }
         let n = m - 1;
         let dims = 2 + self.nx;
         let closing_k2 = mode == 3 && closed && m >= 4;
         let mut slope = Slope::new();
-        let c2 = if mode == 3 {
-            cos2_int(self.lat as i32, self.prec.min(7))
-        } else {
-            0
-        };
-        let mut ortho = Ortho::new(self.lat as i32, self.lng as i32, c2);
+        let c2 = if mode == 3 { cos2_int(self.lat, self.prec) } else { 0 };
+        let mut ortho = Ortho::new(self.lat, self.lng, c2);
         let mut ve = [0i64; 2];
-        let (mut lat, mut lng) = (self.lat as i32, self.lng as i32);
         let mut i = 0;
         while i < n {
             let cnt = (n - i).min(BLOCK);
@@ -781,7 +870,7 @@ impl<'a> Dec<'a> {
                         let (z1, z2) = self.pair32(k2 as u32, k2 as u32)?;
                         (ea, eb) = (unzig32(z1), unzig32(z2));
                     }
-                    let (pa, pb) = ortho.closing(lat, lng, m);
+                    let (pa, pb) = ortho.closing(self.lat, self.lng, m);
                     (da, db) = (pa.wrapping_add(ea), pb.wrapping_add(eb));
                 } else {
                     let (z1, z2) = if k2 < 0 {
@@ -812,10 +901,14 @@ impl<'a> Dec<'a> {
                         slope.update(big, small, err);
                     }
                 }
-                lat = lat.wrapping_add(da);
-                lng = lng.wrapping_add(db);
-                self.lat = lat as i64;
-                self.lng = lng as i64;
+                if self.wide {
+                    self.lat += da as i64;
+                    self.lng += db as i64;
+                    self.check_wide()?;
+                } else {
+                    self.lat = (self.lat as i32).wrapping_add(da) as i64;
+                    self.lng = (self.lng as i32).wrapping_add(db) as i64;
+                }
                 self.push_point(out);
             }
             if self.nx > 0 {
@@ -828,16 +921,22 @@ impl<'a> Dec<'a> {
 
     // ------------------------------------------------------------ structure
 
+    /// A polygon's ring count. The polygon counts one against maxPositions
+    /// before the bit that says whether a count follows.
+    fn ring_count(&mut self) -> Result<u64, Error> {
+        self.hold(1)?;
+        if self.bit() {
+            return Ok(1);
+        }
+        let n = self.container_count()?;
+        if n == 1 {
+            return Err(self.fail(Error::NonCanonical, self.pos));
+        }
+        Ok(n)
+    }
+
     pub(crate) fn rings(&mut self, mode: u32, out: &mut Vec<Coords>) -> Result<(), Error> {
-        let n = if self.bit() {
-            1
-        } else {
-            let n = self.container_count()?;
-            if n == 1 {
-                return Err(self.fail(Error::NonCanonical, self.pos));
-            }
-            n
-        };
+        let n = self.ring_count()?;
         out.reserve(reserve(n));
         for _ in 0..n {
             out.push(self.coords(mode, Kind::Ring)?);
@@ -863,6 +962,7 @@ impl<'a> Dec<'a> {
         if !self.bit() {
             return Ok(None);
         }
+        self.hold(1)?;
         self.position()?;
         let mut v = [0.0; 4];
         v[0] = self.lng as f64 / self.f;
@@ -873,6 +973,7 @@ impl<'a> Dec<'a> {
         Ok(Position::from_slice(&v[..2 + self.nx]))
     }
 
+    /// The body of a geometry of type `ty`, which has been counted already.
     pub(crate) fn body(&mut self, ty: u32, depth: u32) -> Result<Geometry, Error> {
         match ty {
             0 => Ok(Geometry::Point(self.point()?)),
@@ -887,13 +988,15 @@ impl<'a> Dec<'a> {
                     if t == 7 {
                         return Err(self.fail(Error::UnsupportedVersion, self.pos));
                     }
+                    self.begin()?;
                     members.push(self.body(t, depth + 1)?);
                 }
                 Ok(Geometry::GeometryCollection(members))
             }
             _ => {
                 let mode = self.mode()?;
-                Ok(match ty {
+                let steps = self.steps;
+                let g = match ty {
                     1 => Geometry::LineString(self.coords(mode, Kind::Line)?),
                     3 => Geometry::MultiPoint(self.coords(mode, Kind::Points)?),
                     2 => {
@@ -919,14 +1022,28 @@ impl<'a> Dec<'a> {
                         }
                         Geometry::MultiPolygon(polys)
                     }
-                })
+                };
+                self.mode_used(mode, steps)?;
+                Ok(g)
             }
         }
     }
 
+    /// The end of the string (SPEC.md section 13): an option the string
+    /// didn't need is a second spelling of it, then at most 5 zero bits.
     pub(crate) fn finish(&self) -> Result<(), Error> {
         if self.pos > self.end {
             return Err(Error::Truncated);
+        }
+        if self.opts != 0 {
+            let pred = self.xpred[0] || self.xpred[1];
+            if (self.wide && !self.big)
+                || (self.open && !self.opened)
+                || (self.nx > 0 && !self.started)
+                || (pred && self.steps == 0)
+            {
+                return Err(Error::NonCanonical);
+            }
         }
         let left = self.end - self.pos;
         if left > 5 || take(self.peek(self.pos), left as u32) != 0 {
@@ -946,15 +1063,7 @@ impl<'a> Dec<'a> {
         coords: &mut Vec<f64>,
         rings: &mut Vec<i64>,
     ) -> Result<(), Error> {
-        let n = if self.bit() {
-            1
-        } else {
-            let n = self.container_count()?;
-            if n == 1 {
-                return Err(self.fail(Error::NonCanonical, self.pos));
-            }
-            n
-        };
+        let n = self.ring_count()?;
         for _ in 0..n {
             self.path(mode, Kind::Ring, coords)?;
             rings.push((coords.len() / dims) as i64);
@@ -969,6 +1078,7 @@ impl<'a> Dec<'a> {
             coords.extend(core::iter::repeat(f64::NAN).take(nan_empty));
             return Ok(());
         }
+        self.hold(1)?;
         self.position()?;
         self.push_point(coords);
         Ok(())
@@ -978,15 +1088,15 @@ impl<'a> Dec<'a> {
 // ---------------------------------------------------------------- split-mode predictors
 
 /// Modes 2 and 5 (section 9.3).
-struct Slope {
-    sw: bool,
-    s: i32,
-    g: i32,
-    pm: i32,
+pub(crate) struct Slope {
+    pub sw: bool,
+    pub s: i32,
+    pub g: i32,
+    pub pm: i32,
 }
 
 impl Slope {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Slope {
             sw: true,
             s: 0,
@@ -994,14 +1104,14 @@ impl Slope {
             pm: 0,
         }
     }
-    fn step1(&mut self, da: i32, db: i32) {
+    pub(crate) fn step1(&mut self, da: i32, db: i32) {
         self.sw = abs32(db) >= abs32(da);
         let (big, small) = if self.sw { (db, da) } else { (da, db) };
         self.s = div_slope(small, big);
         self.pm = big;
         self.g = if big != 0 { big >> 31 } else { 0 };
     }
-    fn update(&mut self, big: i32, small: i32, err: i32) {
+    pub(crate) fn update(&mut self, big: i32, small: i32, err: i32) {
         self.pm = big;
         if abs32(small) > abs32(big) {
             self.sw = !self.sw;
@@ -1021,9 +1131,9 @@ impl Slope {
 }
 
 /// Mode 3 (section 9.4).
-struct Ortho {
-    lat0: i32,
-    lng0: i32,
+pub(crate) struct Ortho {
+    lat0: i64,
+    lng0: i64,
     c2: i32,
     swu: bool,
     su: i32,
@@ -1036,9 +1146,21 @@ struct Ortho {
 }
 
 /// `4096 cos²(lat)` from the table, exactly as SPEC.md section 9.4 defines it.
-pub(crate) fn cos2_int(lat0: i32, prec: usize) -> i32 {
-    let a = abs32(lat0);
-    let u = ((a * 256) / (90 * POW_I[prec])).min(256) as usize;
+///
+/// A path that doesn't start on the globe gets 4096: its coordinates are
+/// taken as planar.
+pub(crate) fn cos2_int(lat0: i64, prec: usize) -> i32 {
+    let a = lat0.unsigned_abs();
+    let d = 90 * POW_I[prec] as u64;
+    if a > d {
+        return 4096;
+    }
+    // From here a <= d, and a * 256 needs 128 bits only past precision 12.
+    let u = if prec <= 12 {
+        (a * 256 / d) as usize
+    } else {
+        (a as u128 * 256 / d as u128) as usize
+    };
     let (i, rem) = (u >> 4, (u & 15) as i32);
     if i >= 16 {
         return 16;
@@ -1047,7 +1169,7 @@ pub(crate) fn cos2_int(lat0: i32, prec: usize) -> i32 {
 }
 
 impl Ortho {
-    fn new(lat0: i32, lng0: i32, c2: i32) -> Self {
+    pub(crate) fn new(lat0: i64, lng0: i64, c2: i32) -> Self {
         Ortho {
             lat0,
             lng0,
@@ -1084,21 +1206,23 @@ impl Ortho {
             self.sv = div_slope(vb, va);
         }
     }
-    fn step1(&mut self, da: i32, db: i32) {
+    pub(crate) fn step1(&mut self, da: i32, db: i32) {
         self.da1 = da;
         self.db1 = db;
         self.set_frame(da, db);
         self.max_l1 = abs32(da) + abs32(db);
         self.next_v = true;
     }
-    fn axis(&self) -> (bool, i32) {
+    pub(crate) fn axis(&self) -> (bool, i32) {
         if self.next_v {
             (self.swv, self.sv)
         } else {
             (self.swu, self.su)
         }
     }
-    fn closing(&self, lat: i32, lng: i32, m: usize) -> (i32, i32) {
+    /// The closing corner's prediction from the current position: what's
+    /// left to the first point, exact and then wrapped to 32 bits.
+    pub(crate) fn closing(&self, lat: i64, lng: i64, m: usize) -> (i32, i32) {
         if m == 4 {
             return (self.da1.wrapping_neg(), self.db1.wrapping_neg());
         }
@@ -1113,13 +1237,13 @@ impl Ortho {
         if denom <= 0 {
             return (0, 0);
         }
-        let ra = self.lat0.wrapping_sub(lat) as i64;
-        let rb = self.lng0.wrapping_sub(lng) as i64;
+        let ra = (self.lat0 - lat) as i32 as i64;
+        let rb = (self.lng0 - lng) as i32 as i64;
         let num = ra * pa + rb * wb;
         // |num * pa| < 2^53, so this equals JavaScript's double division.
         (((num * pa) / denom) as i32, ((num * pb) / denom) as i32)
     }
-    fn update(&mut self, da: i32, db: i32, err: i32) {
+    pub(crate) fn update(&mut self, da: i32, db: i32, err: i32) {
         let (osw, os) = if self.next_v {
             (self.swu, self.su)
         } else {
@@ -1144,13 +1268,24 @@ impl Ortho {
 
 // ---------------------------------------------------------------- entry points
 
-/// Reads the header of `s` into a fresh decoder over `buf`. `line` asks for
-/// a LineString (decodeLine).
-pub(crate) fn start<'b>(s: &[u8], buf: &'b mut Vec<u8>, line: bool) -> Result<(Dec<'b>, Header), Error> {
+/// Reads the header of `s` into a fresh decoder over `buf`, in the order of
+/// SPEC.md section 3, after the caller's limit on length. `line` asks for a
+/// LineString (decodeLine).
+pub(crate) fn start<'b>(
+    s: &[u8],
+    buf: &'b mut Vec<u8>,
+    line: bool,
+    o: &DecodeOptions,
+) -> Result<(Dec<'b>, Header), Error> {
+    // maxLength comes first of all, before the characters are looked at.
+    if o.max_length.is_some_and(|m| s.len() > m) {
+        return Err(Error::LimitExceeded);
+    }
     if s.is_empty() {
         return Err(Error::Truncated);
     }
     decode_bits(s, buf)?;
+    let need = o.require_checksum;
     let mut d = Dec {
         buf: &buf[..],
         pos: 0,
@@ -1170,11 +1305,17 @@ pub(crate) fn start<'b>(s: &[u8], buf: &'b mut Vec<u8>, line: bool) -> Result<(D
         k1: 0,
         k2: 0,
         geo: !line,
+        opts: 0,
+        steps: 0,
+        opened: false,
+        big: false,
+        counted: false,
+        left: 0,
     };
     let h = d.peek(0);
     let ty: u32;
     let prec: usize;
-    let mut opts = 0u64;
+    let mut opts = 0u32;
     if h >> 63 == 0 {
         ty = [0, 1, 2, 5][(h >> 61 & 3) as usize];
         prec = 5 + (h >> 60 & 1) as usize;
@@ -1202,48 +1343,68 @@ pub(crate) fn start<'b>(s: &[u8], buf: &'b mut Vec<u8>, line: bool) -> Result<(D
         if h >> 60 == 15 {
             return Err(d.fail(Error::UnsupportedVersion, 4));
         }
-        ty = (h >> 57 & 7) as u32;
-        if ty == 7 {
-            return Err(d.fail(Error::UnsupportedVersion, 7));
-        }
-        prec = (h >> 53 & 15) as usize;
-        opts = h >> 47 & 63;
-        d.pos = 17;
-        if d.pos > d.end {
+        // The extended header: all 13 bits before any is judged, and the
+        // check before the rest, so damage anywhere else in it is CHECKSUM.
+        if s.len() < 3 {
             return Err(Error::Truncated);
         }
-        if opts & 1 != 0 {
+        ty = (h >> 57 & 7) as u32;
+        prec = (h >> 53 & 15) as usize;
+        opts = (h >> 47 & 63) as u32;
+        d.pos = 17;
+        let check = opts & 3;
+        if check == 3 {
             return Err(Error::UnsupportedVersion);
+        }
+        if check != 0 {
+            let tail = if check == 2 { 6 } else { 2 };
+            if s.len() < 3 + tail {
+                return Err(Error::Truncated);
+            }
+            let body = s.len() - tail;
+            let mut bits = 0u64;
+            for &c in &s[body..] {
+                bits = bits << 6 | DECODE[c as usize] as u64;
+            }
+            let crc = crc32c(&s[..body]) as u64;
+            let ok = if check == 2 {
+                bits >> 4 == crc && bits & 15 == 0
+            } else {
+                bits == crc >> 20
+            };
+            if !ok {
+                return Err(Error::Checksum);
+            }
+            d.end = body * 6;
+        } else if need {
+            return Err(Error::Checksum);
+        }
+        if ty == 7 || opts & 12 == 4 {
+            return Err(Error::UnsupportedVersion);
+        }
+        if prec > 7 {
+            if opts & 32 == 0 {
+                return Err(Error::BadHeader);
+            }
+            d.big = true;
         }
         if opts == 0 && (5..=7).contains(&prec) {
             return Err(Error::NonCanonical);
         }
-        if opts & 12 == 4 {
-            return Err(Error::BadHeader);
+        // These types can't hold a ring.
+        if opts & 16 != 0 && matches!(ty, 0 | 1 | 3 | 4) {
+            return Err(Error::NonCanonical);
         }
-        if prec > 7 && opts & 32 == 0 {
-            return Err(Error::BadHeader);
-        }
+    }
+    if need && opts & 3 == 0 {
+        return Err(Error::Checksum);
     }
     if line && ty != 1 {
         return Err(Error::WrongType);
     }
     d.wide = opts & 32 != 0;
     d.open = opts & 16 != 0;
-    if opts & 2 != 0 {
-        if s.len() < 9 {
-            return Err(Error::Truncated);
-        }
-        let body = s.len() - 6;
-        let mut tail = 0u64;
-        for &c in &s[body..] {
-            tail = tail << 6 | DECODE[c as usize] as u64;
-        }
-        if tail >> 4 != crc32c(&s[..body]) as u64 || tail & 15 != 0 {
-            return Err(Error::Checksum);
-        }
-        d.end = body * 6;
-    }
+    d.opts = opts;
     let nx = (opts >> 3 & 1) as usize + (opts >> 2 & 1) as usize;
     let mut xp = [None; 2];
     for i in 0..nx {
@@ -1256,37 +1417,67 @@ pub(crate) fn start<'b>(s: &[u8], buf: &'b mut Vec<u8>, line: bool) -> Result<(D
     d.prec = prec;
     d.f = POW[prec];
     d.k1 = KI[prec];
+    // Nothing holds more than 4 positions a bit, 24 a character, so a string
+    // of at most maxPositions / 24 characters isn't counted.
+    if let Some(max) = o.max_positions {
+        if (s.len() as u64).saturating_mul(24) > max {
+            d.counted = true;
+            d.left = max;
+        }
+    }
     let header = Header {
         ty,
         prec: prec as u8,
         zp: xp[0],
         mp: xp[1],
-        checksum: opts & 2 != 0,
+        check: match opts & 3 {
+            0 => Checksum::None,
+            1 => Checksum::Short,
+            _ => Checksum::Full,
+        },
     };
     Ok((d, header))
 }
 
 /// Decodes a geometry.
-pub(crate) fn decode_geometry(s: &[u8], buf: &mut Vec<u8>) -> Result<Geometry, Error> {
-    let (mut d, h) = start(s, buf, false)?;
+pub(crate) fn decode_geometry(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions) -> Result<Geometry, Error> {
+    let (mut d, h) = start(s, buf, false, o)?;
+    d.begin()?;
     let g = d.body(h.ty, 0)?;
     d.finish()?;
     Ok(g)
 }
 
+/// Decodes a geometry and gives its header too, for canonical().
+pub(crate) fn decode_with_header(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions) -> Result<(Geometry, Header), Error> {
+    let (mut d, h) = start(s, buf, false, o)?;
+    d.begin()?;
+    let g = d.body(h.ty, 0)?;
+    d.finish()?;
+    Ok((g, h))
+}
+
 /// Decodes a LineString into `out` as `[lat, lng(, z(, m))]`, appended.
-/// Returns the number of positions.
-pub(crate) fn decode_line(s: &[u8], buf: &mut Vec<u8>, out: &mut Vec<f64>) -> Result<(usize, Dim), Error> {
-    let (mut d, _) = start(s, buf, true)?;
+/// Returns the number of positions. It counts against maxPositions like
+/// the LineString it is.
+pub(crate) fn decode_line(
+    s: &[u8],
+    buf: &mut Vec<u8>,
+    out: &mut Vec<f64>,
+    o: &DecodeOptions,
+) -> Result<(usize, Dim), Error> {
+    let (mut d, _) = start(s, buf, true, o)?;
+    d.begin()?;
     let mode = d.mode()?;
     let n = d.path(mode, Kind::Line, out)?;
+    d.mode_used(mode, 0)?;
     d.finish()?;
     Ok((n, d.dim()))
 }
 
 /// Reads only the header.
-pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>) -> Result<crate::Info, Error> {
-    let (d, h) = start(s, buf, false)?;
+pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions) -> Result<crate::Info, Error> {
+    let (d, h) = start(s, buf, false, o)?;
     if d.pos > d.end {
         return Err(Error::Truncated);
     }
@@ -1296,7 +1487,7 @@ pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>) -> Result<crate::Info, Er
         precision: h.prec,
         z_precision: h.zp,
         m_precision: h.mp,
-        checksum: h.checksum,
+        checksum: h.check,
     })
 }
 
@@ -1304,12 +1495,15 @@ pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>) -> Result<crate::Info, Er
 mod tests {
     use super::*;
 
-    /// cos2Int as the JavaScript codec computes it since the fix: the double
-    /// quotient, capped at 256 before truncating.
-    fn js_cos2(lat0: i32, prec: usize) -> i32 {
+    /// cos2Int as the JavaScript codec computes it: 4096 off the globe, and
+    /// otherwise the double quotient a / (d / 256), floored.
+    fn js_cos2(lat0: i64, prec: usize) -> i32 {
         let a = (lat0 as f64).abs();
-        let x = a * 256.0 / (90.0 * 10f64.powi(prec as i32));
-        let u = if x < 256.0 { x as i32 } else { 256 };
+        let d = 90.0 * 10f64.powi(prec as i32);
+        if a > d {
+            return 4096;
+        }
+        let u = (a / (d / 256.0)).floor() as i32;
         let i = (u >> 4) as usize;
         if i >= 16 {
             return 16;
@@ -1317,34 +1511,32 @@ mod tests {
         (COS2[i] * (16 - (u & 15)) + COS2[i + 1] * (u & 15) + 8) >> 4
     }
 
-    /// Mode 3 exists only in ordinary strings, so lat0 is any i32. The exact
-    /// integer floor and the capped double quotient agree everywhere: a
-    /// quotient below 256 is at least 1 / (90 * 10^7) from the next integer,
-    /// far more than its rounding error. Checked at every step of u, around
-    /// the old wrap at 754,974,720 and at the ends of the range.
+    /// The exact integer floor and the double quotient agree: checked at
+    /// every step of u, around the edge of the globe and at the ends of the
+    /// range, at every precision (wide strings reach 2^50 at any of them).
     #[test]
-    fn cos2_int_matches_the_capped_double_rule() {
-        for prec in 0..=7usize {
+    fn cos2_int_matches_the_double_rule() {
+        for prec in 0..=15usize {
             let d = 90 * POW_I[prec];
-            let mut lats: Vec<i64> = vec![0, 1, i32::MAX as i64, i32::MIN as i64, i32::MIN as i64 + 1];
+            let mut lats: Vec<i64> = vec![0, 1, i32::MAX as i64, i32::MIN as i64, LIMIT, -LIMIT, LIMIT - 1];
             for k in 0..=260i64 {
-                let edge = (k * d + 255) / 256; // smallest a with a * 256 >= k * d
+                let edge = (k as u128 * d as u128).div_ceil(256) as i64; // smallest a with a * 256 >= k * d
                 lats.extend((edge - 3..=edge + 3).filter(|&a| a >= 0));
             }
-            lats.extend(754_974_700..=754_974_740);
+            lats.extend(d - 3..=d + 3);
             let mut r: u64 = 0x9e37_79b9_7f4a_7c15 ^ prec as u64;
             for _ in 0..200_000 {
                 r ^= r << 13;
                 r ^= r >> 7;
                 r ^= r << 17;
                 lats.push((r as u32) as i32 as i64);
+                lats.push((r >> 13) as i64 % LIMIT);
             }
             for a in lats {
+                if a.abs() > LIMIT {
+                    continue;
+                }
                 for lat in [a, -a] {
-                    if lat < i32::MIN as i64 || lat > i32::MAX as i64 {
-                        continue;
-                    }
-                    let lat = lat as i32;
                     assert_eq!(cos2_int(lat, prec), js_cos2(lat, prec), "lat0 {lat} precision {prec}");
                 }
             }
@@ -1354,10 +1546,10 @@ mod tests {
     /// Every i32 at every ordinary precision. About a minute in release.
     #[test]
     #[ignore = "slow; run with --ignored"]
-    fn cos2_int_matches_the_capped_double_rule_everywhere() {
+    fn cos2_int_matches_the_double_rule_everywhere() {
         for prec in 0..=7usize {
             for lat in i32::MIN..=i32::MAX {
-                if cos2_int(lat, prec) != js_cos2(lat, prec) {
+                if cos2_int(lat as i64, prec) != js_cos2(lat as i64, prec) {
                     panic!("lat0 {lat} precision {prec}");
                 }
             }

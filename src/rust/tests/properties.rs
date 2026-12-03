@@ -20,10 +20,10 @@ fn favor() -> impl Strategy<Value = Favor> {
 }
 
 fn options() -> impl Strategy<Value = Options> {
-    (0u8..=12, favor(), any::<bool>()).prop_map(|(precision, favor, checksum)| Options {
+    (0u8..=12, favor(), 0u8..3).prop_map(|(precision, favor, c)| Options {
         precision,
         favor,
-        checksum,
+        checksum: [Checksum::None, Checksum::Short, Checksum::Full][c as usize],
         ..Options::default()
     })
 }

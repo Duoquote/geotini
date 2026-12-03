@@ -4,7 +4,7 @@
 
 pub mod gen;
 
-use geotini::{Coords, Dim, Favor, Geometry, Options, Position};
+use geotini::{Checksum, Coords, DecodeOptions, Dim, Favor, Geometry, Options, Position};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -23,13 +23,42 @@ pub fn options(v: &Value) -> Options {
         precision: p("precision").unwrap_or(5),
         z_precision: p("zPrecision"),
         m_precision: p("mPrecision"),
-        checksum: v.get("checksum").and_then(Value::as_bool).unwrap_or(false),
+        checksum: checksum(v.get("checksum")),
         favor: match v.get("favor").and_then(Value::as_str) {
             Some("size") => Favor::Size,
             Some("speed") => Favor::Speed,
-            _ => Favor::Default,
+            None => Favor::Default,
+            Some(f) => panic!("favor {f}"),
         },
     }
+}
+
+/// `checksum` of the vectors: absent or false, true for the full check,
+/// "short" for the short one.
+pub fn checksum(v: Option<&Value>) -> Checksum {
+    match v {
+        None | Some(Value::Bool(false)) => Checksum::None,
+        Some(Value::Bool(true)) => Checksum::Full,
+        Some(Value::String(s)) if s == "short" => Checksum::Short,
+        Some(other) => panic!("checksum {other}"),
+    }
+}
+
+/// The decoder options of a decode or invalid case: the defaults, and what
+/// its `options` set.
+pub fn decode_options(case: &Value) -> DecodeOptions {
+    let mut o = DecodeOptions::new();
+    if let Some(v) = case.get("options") {
+        for (k, x) in v.as_object().unwrap() {
+            match k.as_str() {
+                "checksum" => o.require_checksum = checksum(Some(x)) != Checksum::None,
+                "maxLength" => o.max_length = Some(x.as_u64().unwrap() as usize),
+                "maxPositions" => o.max_positions = Some(x.as_u64().unwrap()),
+                _ => panic!("decoder option {k}"),
+            }
+        }
+    }
+    o
 }
 
 fn num(v: &Value) -> f64 {
