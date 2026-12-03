@@ -61,11 +61,11 @@ Geotini started as a companion to [polytini](https://github.com/Duoquote/polytin
   - `x >>> n` is a logical right shift of the 32-bit pattern of `x`.
   - `x << n` keeps the low 32 bits, as a signed `int32`. It's used with `n = 1` and `n = 12`.
   - `zig32(v) = ((v << 1) ^ (v >> 31)) >>> 0`, unsigned; `unzig32(z) = i32((z >>> 1) ^ -(z & 1))`, signed.
-  - `div32(a, b)` divides signed 32-bit `a` by signed 32-bit `b`, truncating toward zero, then applies `i32`. `div32(a, 0) = 0`, and `div32(-2^31, -1) = -2^31` (the quotient `2^31` wraps).
+  - `div32(a, b)` divides signed 32-bit `a` by signed 32-bit `b`, truncating toward zero, then applies `i32`. This document only calls it with `|b| >= 512` (section 9.2) or with `b = c2`, which is 16 to 4096 (section 9.4). So a divisor of 0 and the quotient `2^31` of `div32(-2^31, -1)` never come up, and what a decoder does with them isn't part of the format. Where integer division traps on them, an implementation can guard with `div32(a, 0) = 0` and `div32(-2^31, -1) = -2^31`.
 - **Everything else is exact.** A `+`, `-`, `*`, comparison or `|x|` written without one of the operations above is plain integer arithmetic on the mathematical values. In particular:
   - `|x|` is the mathematical absolute value: `|-2^31| = 2^31`, never wrapped. In C, Go, Rust and Java, `abs` of the smallest `int32` wraps, so widen first.
   - `|da| + |db|` (section 9.4) can be `2^32`; it isn't a 32-bit sum.
-  - The closing corner of section 9.4 needs products up to `2^48`. 64-bit integers hold everything in this document, and so do IEEE-754 doubles, which are exact for integers up to `2^53`.
+  - The closing corner of section 9.4 needs products below `2^49`, and the costs of the canonical encoder (section 16.4) are sums that pass `2^32`. 64-bit integers hold everything in this document, and so do IEEE-754 doubles, which are exact for integers up to `2^53`.
 
 ---
 
@@ -208,9 +208,10 @@ Set `started` to true. In an ordinary string, the latitude integer `lat` in `[-9
 
 The offsets are whole degrees: `offA = -startLat * f` and `offB = -startLng * f`, with `(startLat, startLng)` = `(-10, -10)`, `(29, -5)`, `(-65, -125)`, `(-15, -10)`, `(23, -10)`, `(-65, -140)`, `(-15, -30)`, `(19, -10)` for precisions 0 to 7. They're part of the format. They were chosen from city populations and real geometries. Where the short codes span most of the range they take in nearly every populated place. Where they span little of it (precisions 1, 4 and 7) they take in the band from North Africa and the Middle East to central Europe.
 
-- **Encode** `val`, with `max = 90f` or `180f`: `u = val + off`; if `u < 0`, `u += N`; if `u >= N`, `u -= N`. If `u < T`, write `u` in `b` bits; otherwise write `u + T` in `b + 1` bits.
-- **Decode**: read `v` in `b` bits. If `v < T`, `u = v`. Otherwise read one more bit `bit` and set `u = 2v + bit - T`; this is always below `N`, because truncated binary maps the codes one to one onto `0` to `N - 1`, but a decoder may still refuse `u >= N` with `OUT_OF_RANGE` as a guard. Then `val = u - off`; if `val > max`, `val -= N`; if `val < -max`, `val += N`.
+- **Encode** `val`, with `max = 90f` or `180f`: `u = val + off`; if `u < 0`, `u += N`. If `u < T`, write `u` in `b` bits; otherwise write `u + T` in `b + 1` bits.
+- **Decode**: read `v` in `b` bits. If `v < T`, `u = v`. Otherwise read one more bit `bit` and set `u = 2v + bit - T`. Then `val = u - off`; if `val > max`, `val -= N`.
 - Latitude comes first, then longitude. Every integer position on the globe has exactly one code.
+- Three guards never fire, and an implementation can have them or leave them out; none is a rule of the format, because no value and no string reaches one. A writer's `u = val + off` is never `N` or more, and a decoder's `val = u - off` is never below `-max`: every offset in the table is at most `max`. A decoder's `u` is always below `N`: truncated binary maps the codes one to one onto `0` to `N - 1`. The guards would be `u -= N` for the writer, and for the decoder `val += N` and refusing `u >= N` with `OUT_OF_RANGE`.
 
 In a wide string, the first position is two sized numbers (section 10): `zig(lat)`, then `zig(lng)`.
 
@@ -392,7 +393,7 @@ For each step `idx = 0` to `n - 1`:
     - `pA = sw ? (s >> 4) : 256`, `pB = sw ? 256 : (s >> 4)`.
     - `wB = (c2s * pB + 128) >> 8`, `denom = pA * pA + wB * pB` (at least 256). These are small: `|s|` is at most 4097, so `|c2s * pB|` is below `2^17` and nothing wraps.
     - `remA = i32(lat0 - lat)`, `remB = i32(lng0 - lng)`, from the current position: the exact differences, wrapped to 32 bits. In an ordinary string they can pass 32 bits before the wrap, and in a wide string too.
-    - With exact integers (`|num * pA|` is at most `2^48`): `num = remA * pA + remB * wB`, `pda = i32(trunc(num * pA / denom))`, `pdb = i32(trunc(num * pB / denom))`. `trunc` rounds toward zero.
+    - With exact integers (`|num * pA|` and `|num * pB|` are at most `2^31 * 513 * 257`, which is below `2^49`): `num = remA * pA + remB * wB`, `pda = i32(trunc(num * pA / denom))`, `pdb = i32(trunc(num * pB / denom))`. `trunc` rounds toward zero.
   - `da = i32(pda + ea)`, `db = i32(pdb + eb)`.
 - **Every other step**, coded with `(k1, k2)` (or `z1` alone and `z2 = 0` when `k2 = -1`):
   - `sw = nextV ? swV : swU`, `s = nextV ? sV : sU`.
@@ -539,7 +540,7 @@ The defaults are `2^24` characters (16,777,216) and `2^20` positions (1,048,576)
 
 **Encoders** don't use these codes. What an encoder refuses is in section 16.2.
 
-`vectors/invalid.json` holds refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. `src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000` decodes 1,000,000 random, mutated and cut strings in random order through `decode` and `decodeLine`, with valid long and short strings decoded in between, and builds 40,000 more field by field (a header, a first position, a Rice parameter anywhere in its range, then runs of zeros around each class limit), each cut at every length. The two JavaScript decoders give the same geometry or the same code on every one, and refusals other than `TRUNCATED` and `TRAILING_DATA` keep their code with characters appended.
+`vectors/invalid.json` holds refused strings with their codes, and both JavaScript decoders and the Python one in `reimpl/` give the same code on every one. `src/js/test/fuzz.test.js` with `GEOTINI_FUZZ=1000000` decodes 1,000,000 random, mutated and cut strings in random order through `decode` and `decodeLine`, with valid long and short strings decoded in between, and builds 40,000 more field by field (a header, a first position, a Rice parameter anywhere in its range, then runs of zeros around each class limit), each cut at every length. The two JavaScript decoders give the same geometry or the same code on every one, with the default limits and with a `maxPositions` drawn for each string. In strings whose header doesn't say a check follows, refusals other than `TRUNCATED` and `TRAILING_DATA` keep their code with characters appended. A check is the last characters of a string, so appending to a string with one changes what's verified: `7qEXQME3Q` is `UNSUPPORTED_VERSION` and `7qEXQME3QA` is `CHECKSUM`.
 
 ---
 
@@ -604,7 +605,7 @@ Three things about a string are left to its encoder, and every choice gives a va
 - the Rice parameters of each block (section 8), among those the block's values allow;
 - the predictor bit of each extra coordinate, in a string that has a step.
 
-Nothing else is. A valid string is its geometry, its header options (the precisions and the kind of check) and these choices: written again from the three, bit for bit the same string comes out. `vectors/decode.json` and the property tests of the JavaScript package check that on every valid string they have. One run damaged valid strings 4,000,000 times; 1,050,438 of the results still decoded, 559,646 of them not canonical, and every one came out the same when written again.
+Nothing else is. A valid string is its geometry, its header options (the precisions and the kind of check) and these choices: written again from the three, bit for bit the same string comes out. `vectors/decode.json` and the property tests of the JavaScript package check that on every valid string they have. `src/js/test/canonical.test.js` with `GEOTINI_FUZZ=4000000` damages valid strings 4,000,000 times: about a quarter of the results still decode, about half of those aren't canonical, and every one comes out the same when written again.
 
 ### 16.4 The canonical encoder
 
@@ -617,6 +618,8 @@ It's a greedy encoder: it takes the cheapest mode for each geometry in turn and 
 - A parameter `k` after the carried `prev`: `pbits(k, prev, far) = zig(k - prev) + 1` if `zig(k - prev) < 8`, else `far`, where `far = 8 + width` (13, or 14 for the paired modes of a wide string and for extra coordinates).
 - A Rice-T6 value `z` with parameter `k`: with `q = floor(z / 2^k)`, `rbits(z, k) = q + 1 + k` if `q < 6`, else `2 * (bitlen(q - 2) - 1) + 5 + k`.
 - A mode: 2, 2, 2, 3, 4 and 4 bits for modes 0 to 5.
+
+The cost of a mode is a sum over every block of a geometry. For a geometry of tens of millions of points it passes `2^32`: in a mode that doesn't suit the data, one value can cost 67 bits in an ordinary string and 109 in a wide one. Keep the sums in 64-bit integers or in doubles. A sum that wrapped would pick another mode, and the string would be another string.
 
 **The parameter of a block** is the candidate with the lowest cost, and the smallest candidate among those with the lowest cost. The candidates and their costs depend on what the parameter codes:
 
@@ -674,8 +677,9 @@ For wide strings and strings with `Z` or `M`, the JavaScript encoders all use th
 ## 17. Quantization and dequantization
 
 - **Encode**: for a coordinate `x` (an IEEE-754 double) and precision `p`, compute the double product `v = x * 10^p` (one correctly rounded multiplication; `10^p` is exact for these `p`), then round `v` to the nearest integer, half away from zero: `q = sign(v) * floor(|v| + 1/2)`, taken exactly. A zero is written as 0, never as a negative zero.
-- **Rounding exactly.** `floor(|v| + 0.5)` computed in doubles is wrong: `0.49999999999999994 + 0.5` rounds to 1. Use a rounding function that's exact on doubles (JavaScript `Math.round` on `|v|`, C `round`, Rust `f64::round`), or add the largest double below one half instead: `floor(|v| + 0.49999999999999994)` gives the right integer for every `|v| < 2^52`, and from `2^52` on `v` is an integer already. Half to even (Python's `round`, C#'s default) and half up for negative numbers (Java's `Math.round`) are different rules.
+- **Rounding exactly.** `floor(|v| + 0.5)` computed in doubles is wrong: `0.49999999999999994 + 0.5` rounds to 1. Use a rounding function that's exact on doubles (JavaScript `Math.round` on `|v|`, C `round`, Rust `f64::round`), or add the largest double below one half instead: `floor(|v| + 0.49999999999999994)` gives the right integer for every `|v| < 2^52`, and from `2^52` on `v` is an integer already. Half to even is a different rule: Python's `round`, C#'s default, and PostgreSQL's `round(double precision)` on most platforms, which gives 2 for 2.5 where its `round(numeric)` gives 3. So is half up for negative numbers (Java's `Math.round`).
 - **No fused multiply-add**: the product `v` must be rounded to a double before anything is added to it. A compiler that contracts `x * 10^p + 0.49999999999999994` into one fused multiply-add skips that rounding and gets a different integer for products within an ulp of .5 (48.05 at precision 1 becomes 480 instead of 481). Go may fuse on arm64, ppc64le, s390x and riscv64 unless the product is converted explicitly (`float64(x * f) + h`). C and C++ need `-ffp-contract=off` or the equivalent. JavaScript, Python and Rust never fuse on their own. The same applies to every other multiply followed by an add or subtract in this spec.
+- **No extended precision**: the product and the division below are IEEE-754 double operations, each rounded to a double before it's used. On 32-bit x86 the x87 unit keeps intermediate results with a 64-bit mantissa (C's `FLT_EVAL_METHOD` is 2 there). The product then isn't rounded before the half is added, and of the coordinates that have one decimal more than the precision and end in 5, 43 to 49% round the other way (48.05 at precision 1 becomes 480 again). The quotient of a decode, rounded twice, is a neighbouring double for about 1 integer in 4,000 at precisions 6 and 7. Compile for SSE2 (`-msse2 -mfpmath=sse`; x86-64 does by default), or store every result in a `double` variable and build with `-ffloat-store`. These numbers come from an emulation of the x87 arithmetic, not from such hardware.
 - **Decode**: divide, `q / 10^p`, as one correctly rounded IEEE-754 division. Never multiply by a reciprocal. A zero integer gives `+0`: a decoder never returns `-0`. The doubles are then exactly what `@duoquote/polytini` gives for `decode(encode(points, p), p)`, compared with `Object.is`.
 
 **What's lossless.** The integers are what a string holds. Decoding a string and encoding the result at the same precisions gives back the same integers, for every integer within `[-2^50, 2^50]`: the division and the multiplication together err by at most a quarter of a unit there. A coordinate with at most `p` decimals survives encoding and decoding exactly as long as its integer is within that range, which limits the coordinates a precision can hold:
@@ -707,6 +711,15 @@ The format doesn't care what the two axes mean. "Latitude" is the second GeoJSON
 - Coordinates aren't checked against the globe. A string can hold a latitude of 500.
 - Coordinates are rounded to the precision. Two positions that round to the same integers become equal, so a ring whose last position rounds onto its first becomes closed.
 
+**Against WKB and PostGIS.** The seven types are the ones WKB and GeoJSON share, and most geometries pass between them unchanged. Where they don't:
+
+- A position with `M` and no `Z` (XYM) has no form in version 1: `hasM` without `hasZ` is reserved (section 19). A writer refuses it, or writes a `Z` it made up and says so in its documentation. The PostgreSQL extension in this repository refuses it.
+- An empty geometry doesn't keep its dimensions. `POINT Z EMPTY` and `LINESTRING ZM EMPTY` come back as `POINT EMPTY` and `LINESTRING EMPTY`, because a string without a position has neither `hasZ` nor `hasM` (section 16.1).
+- The SRID isn't stored. Keep it next to the string.
+- A MultiPoint can't hold an empty point: its points are the positions of one path (section 4), and a position always has values. A writer refuses such a MultiPoint.
+- A string can hold parts with nothing in them: a ring of no positions (`Polygon [[]]` as GeoJSON) and a polygon of no rings in a MultiPolygon (`MultiPolygon [[]]`). Other formats and the libraries that read them differ on these, and some refuse them. Check for empty parts before passing a geometry on.
+- Curves, surfaces, triangles and the other WKB types aren't among the seven and can't be written.
+
 ---
 
 ## 19. Versioning and extensibility
@@ -720,6 +733,15 @@ This is format version 1. Its common headers spend no bits on a version number. 
 5. `hasM = 1` with `hasZ = 0`, for positions with `M` and no `Z`.
 
 Hook 4 is the `check` field itself and is judged first. Hook 5, and hook 3 when it's the header's type, are judged after the check has passed (section 3).
+
+What a later version takes on with each of them:
+
+- Hooks 1, 2 and 4 are judged from the first three characters alone. A version 1 decoder answers `UNSUPPORTED_VERSION` whatever base64url characters follow, so the layout behind them is free.
+- Hook 5, and hook 3 as the header's type, are in an extended header whose `check` field a version 1 decoder acts on first. A later string that uses one of them with `check = 01` or `10` must end in the version 1 check, the same CRC over the same characters in the same place. Otherwise a version 1 decoder calls it `CHECKSUM`, which reads as damage and not as a newer string. With `check = 00` such a string is `UNSUPPORTED_VERSION`, except for a caller that requires a check, who gets `CHECKSUM`.
+- Hook 3 as the type of a collection member is reached only after everything before it has decoded as version 1, in a string whose check, if it has one, has passed.
+- The mode code has no spare value. `00`, `01`, `10`, `110`, `1110` and `1111` are modes 0 to 5, so a seventh mode needs hook 1 or hook 4.
+- No version 1 string starts with `-` or `_`, which is handy on a command line. Both characters belong to hook 1, and a later layout that uses them gives that up.
+- Only these five hooks are reserved. Whatever else a version 1 decoder refuses, it refuses with another code, and to it such a string is damaged or written wrongly. A later version shouldn't give those strings a meaning.
 
 Package versions are separate from the format version: each implementation has its own (see RELEASING.md).
 
@@ -896,4 +918,4 @@ A geotini string is input like any other. What a decoder of untrusted strings sh
 - **Equal strings, equal geometries.** Two different valid strings can decode to the same geometry, through their coding choices and through their settings: one Point has 48 canonical strings, at 16 precisions and with 3 kinds of check. Compare, deduplicate, cache or allow-list on the canonical string at settings you fix (section 16.5), never on whatever string arrived, and not on its canonical string at its own settings, which the sender chose. Canonical strings compare the geometry at a precision; two inputs that round to the same integers are the same string.
 - **Coordinates aren't validated.** A valid string can hold positions off the globe, rings that aren't closed or that cross themselves, and empty parts (section 18). Check what your application needs after decoding.
 - **Numbers** that come out are always finite doubles, never NaN or infinity, and at most `2^50 / 10^p` in size.
-- **Strings are plain ASCII** in the base64url alphabet, safe in URLs, JSON and file names without escaping. They can contain any sequence of those characters, including ones that read as words.
+- **Strings are plain ASCII** in the base64url alphabet, safe in URLs and JSON without escaping. As file names they need one caution: the alphabet has both cases, so on a file system that ignores case (the default on Windows and macOS) two different strings can be the same name. They can contain any sequence of those characters, including ones that read as words.
