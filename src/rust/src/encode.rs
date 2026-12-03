@@ -1,7 +1,7 @@
 //! The default and `Favor::Speed` encoders: a port of the fast codec in
 //! src/js/src/geotini.js, choice for choice, for ordinary strings without Z
 //! or M. They aren't normative (SPEC.md section 16.6); they're kept because
-//! they're 3 to 8 times faster than the canonical encoder, and they write
+//! they're 4 to 8 times faster than the canonical encoder, and they write
 //! what the JavaScript ones write (vectors/encode-informative.json). Every
 //! other string, and every string of `Favor::Size`, comes from the canonical
 //! encoder in canon.rs.
