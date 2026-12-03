@@ -84,7 +84,7 @@ for (const [name, client] of clients) {
     assert.deepEqual((await store.search({ lng: 14.42, lat: 50.08, width: 400, height: 200, unit: 'km', count: 1 })).map((r) => r.id), ['building']);
     // The Fiji point is the centroid across the antimeridian, not near 0
     // degrees, and a search from the other side finds it. (GEOSEARCH from
-    // exactly 180 finds nothing, in Redis 6.2 to 8.12; -180 works.)
+    // exactly 180 found nothing in Redis 6.2 and 8.12; -180 works.)
     assert.deepEqual((await store.search({ lng: 179.99, lat: -16.5, radius: 200, unit: 'km' })).map((r) => r.id), ['fiji']);
     await store.delete('bridge');
     assert.equal(await store.get('bridge'), null);

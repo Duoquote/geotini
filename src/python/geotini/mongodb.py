@@ -14,9 +14,8 @@ box as a polygon ('bbox', the default), its centroid ('centroid'), or the
 whole geometry in 2D ('geometry') when queries must be exact.
 
 Nothing here imports pymongo: the functions build documents, index keys and
-query filters as dicts for any driver, Motor and PyMongo's async client
-included. The extra (pip install geotini[mongodb]) installs pymongo 4.0 or
-newer for convenience.
+query filters as dicts for any driver. The extra (pip install
+geotini[mongodb]) installs pymongo 4.0 or newer for convenience.
 
 The string field holds the canonical string (favor='size') at the settings
 given, so one geometry is always the same text: a unique index on it keeps
