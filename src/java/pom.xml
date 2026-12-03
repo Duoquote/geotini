@@ -164,6 +164,15 @@
   </build>
 
   <profiles>
+    <!-- geotini-jts inside GeoTools, tests only. GeoTools 34 and newer need
+         Java 17, so this stays out of the default build, which tests the
+         jars on Java 8: ./mvnw -Pgeotools -pl geotools -am verify -->
+    <profile>
+      <id>geotools</id>
+      <modules>
+        <module>geotools</module>
+      </modules>
+    </profile>
     <!-- Publishing to Maven Central through the Sonatype Central Portal.
          Only release-java.yml uses it: mvn -Prelease deploy. It needs a
          Central Portal token in settings.xml (server id "central") and a

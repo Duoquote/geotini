@@ -13,7 +13,7 @@
  *
  * @module
  */
-import type { EncodeOptions } from './index.d.ts';
+import type { EncodeOptions, DecodeOptions } from './index.d.ts';
 import type { FeatureOptions } from './turf.d.ts';
 
 
@@ -35,8 +35,8 @@ export interface LatLngObject {
 export type PathPoint = LatLngObject | LatLngLiteral | readonly number[];
 /** An array, or an MVCArray (anything with getArray()). */
 export type ArrayLike<T> = readonly T[] | { getArray(): T[] };
-/** With `LatLng` (google.maps.LatLng), the decoders make LatLng objects instead of literals. */
-export interface PathOptions<T = LatLngLiteral> {
+/** With `LatLng` (google.maps.LatLng), the decoders make LatLng objects instead of literals. Decode's options go here too. */
+export interface PathOptions<T = LatLngLiteral> extends DecodeOptions {
   /** A LatLng class, such as `google.maps.LatLng`, to get LatLng objects instead of literals. */
   LatLng?: new (lat: number, lng: number) => T;
 }

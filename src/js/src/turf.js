@@ -44,14 +44,21 @@ const list = (encoded) => {
   return encoded;
 };
 
-/** A Feature with the decoded geometry. Options: `properties`, `id` and `bbox` (true to add one). */
-export const toFeature = (str, options) => feature(decode(str), options, 0);
+// The options go to decode as they are. It reads checksum, maxLength and
+// maxPositions and ignores the rest, so one object serves both.
+
+/**
+ * A Feature with the decoded geometry. Options: `properties`, `id` and
+ * `bbox` (true to add one), and decode's `checksum`, `maxLength` and
+ * `maxPositions`.
+ */
+export const toFeature = (str, options) => feature(decode(str, options), options, 0);
 
 /**
  * A FeatureCollection, one Feature per string. `properties` and `id` may be
- * arrays, one entry per string.
+ * arrays, one entry per string. The decoder options hold for each string.
  */
-export const toFeatureCollection = (encoded, options) => ({ type: 'FeatureCollection', features: list(encoded).map((s, i) => feature(decode(s), options, i)) });
+export const toFeatureCollection = (encoded, options) => ({ type: 'FeatureCollection', features: list(encoded).map((s, i) => feature(decode(s, options), options, i)) });
 
 const geometryOf = (g) => {
   if (g?.type == 'Feature') {

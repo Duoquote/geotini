@@ -24,9 +24,9 @@ const LINES = { LineString: 0, MultiLineString: 1 }, POLYS = { Polygon: 1, Multi
 /**
  * Leaflet's latlngs for a line or polygon string: LatLng arrays, nested the
  * way L.Polyline (LineString, MultiLineString) and L.Polygon (Polygon with
- * holes, MultiPolygon) take them.
+ * holes, MultiPolygon) take them. Options are decode's.
  */
-export const toLatLngs = (str) => latLngs(decode(str), { ...LINES, ...POLYS }, 'a line or polygon');
+export const toLatLngs = (str, options) => latLngs(decode(str, options), { ...LINES, ...POLYS }, 'a line or polygon');
 
 function latLngs(g, kinds, what) {
   const depth = kinds[g.type];
@@ -35,9 +35,13 @@ function latLngs(g, kinds, what) {
   return walk(g.coordinates, depth);
 }
 
-/** An L.GeoJSON layer for one string or many, any geometry type. `options` are L.GeoJSON's, plus `properties` and `id` for the Features. */
+/**
+ * An L.GeoJSON layer for one string or many, any geometry type. `options`
+ * are L.GeoJSON's, plus `properties` and `id` for the Features and decode's
+ * `checksum`, `maxLength` and `maxPositions`.
+ */
 export function toLayer(L, encoded, options) {
-  const data = typeof encoded == 'string' ? decode(encoded) : toFeatureCollection(encoded, options);
+  const data = typeof encoded == 'string' ? decode(encoded, options) : toFeatureCollection(encoded, options);
   return new L.GeoJSON(data, options);
 }
 
@@ -61,11 +65,13 @@ export function fromLayer(layer, options) {
 /**
  * Adds L.Polyline.fromGeotini, L.Polygon.fromGeotini, L.GeoJSON.fromGeotini
  * and layer.toGeotini() to the Leaflet you pass, and the factory L.geotini
- * where L can take new properties (Leaflet 1.9). Returns L.
+ * where L can take new properties (Leaflet 1.9). Returns L. The layer
+ * options of each fromGeotini also take decode's `checksum`, `maxLength` and
+ * `maxPositions`; Leaflet keeps them in layer.options and doesn't use them.
  */
 export function install(L) {
-  L.Polyline.fromGeotini = (s, o) => new L.Polyline(latLngs(decode(s), LINES, 'a LineString or MultiLineString'), o);
-  L.Polygon.fromGeotini = (s, o) => new L.Polygon(latLngs(decode(s), POLYS, 'a Polygon or MultiPolygon'), o);
+  L.Polyline.fromGeotini = (s, o) => new L.Polyline(latLngs(decode(s, o), LINES, 'a LineString or MultiLineString'), o);
+  L.Polygon.fromGeotini = (s, o) => new L.Polygon(latLngs(decode(s, o), POLYS, 'a Polygon or MultiPolygon'), o);
   L.GeoJSON.fromGeotini = (s, o) => toLayer(L, s, o);
   L.Layer.prototype.toGeotini = function (o) {
     return fromLayer(this, o);

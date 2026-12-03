@@ -12,7 +12,7 @@ The first release of the `geotini` crate: an encoder and decoder for the geotini
 - `Error` with the stable codes of SPEC.md section 14 (`Error::code()` gives `"TRUNCATED"` and so on), and codes of its own for input the format can't hold and for an invalid option.
 - `Encoder` and `Decoder`, which keep their buffers between calls, with `encode_into`, `encode_line_into` and `decode_line_into` for writing into a caller's buffer. `Decoder::peek` reads the header alone.
 - A columnar API over flat buffers: `RaggedRef` and `RaggedArray` in the layout of GeoArrow and Shapely's `to_ragged_array`, with `encode_ragged`, `decode_ragged`, `Encoder::encode_ragged_into`, `Encoder::encode_lines_into` and `Decoder::decode_ragged_push`.
-- Optional features: `serde` (a `Geometry` as a GeoJSON geometry object), `geo-types` and `geojson` (conversions both ways).
+- Optional features: `serde` (a `Geometry` as a GeoJSON geometry object), `geo-types` and `geojson` (conversions both ways). `decode_geo_types` and `decode_geojson` take your `DecodeOptions`, `encode_geo_types` and `encode_geojson` go back, and the `_all` versions say which item failed. `decode_geo_types` refuses Z, M and empty points with `DimensionMismatch` and `WrongType`, and `decode_geo_types_xy` drops Z and M instead. Tested on every vector, with geo-types 0.7.13 and geojson 1.0.0 as well as the latest.
 - No `unsafe` code, and no panics on any string: the tests run every conformance vector, compare with the JavaScript package on random input, and fuzz the decoder, the encoder and the batch API.
 
 Fixed before the release:

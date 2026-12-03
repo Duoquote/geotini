@@ -211,29 +211,29 @@ Encoding rounds `x * 10^precision`, computed in float8, half away from zero, as 
 
 ## Speed
 
-Microseconds per position, from `test/bench.sh` on PostgreSQL 18.7 and PostGIS 3.7, on a Ryzen 7 5800X in Docker (WSL2), one query at a time with parallel workers off. Each is the fastest of 7 runs over 20,000 points, 2,000 LineStrings of 200 positions and 1,000 Polygons of 100, all at precision 6. "geometry" means from or to a PostGIS geometry, through the PostGIS functions above; "jsonb" means from or to GeoJSON as jsonb.
+Microseconds per position, from `test/bench.sh` on PostgreSQL 18.7 and PostGIS 3.7, on a Ryzen 7 5800X in Docker (WSL2), one query at a time with parallel workers off. Each is the fastest of 7 runs over 20,000 points, 2,000 LineStrings of 200 positions and 1,000 Polygons of 100, all at precision 6. The native, PostGIS and `text::jsonb` rows are the median of three such sessions of `bench.sh`, with the native extension built from the format v1 crate; on more than half the cells the three were within 7% of each other, and on every cell within 16%. "geometry" means from or to a PostGIS geometry, through the PostGIS functions above; "jsonb" means from or to GeoJSON as jsonb.
 
 | | Points | Lines | Polygons |
 |---|--:|--:|--:|
-| Encode, native, geometry | 0.38 | 0.034 | 0.048 |
-| Encode, native, jsonb | 0.92 | 0.31 | 0.34 |
+| Encode, native, geometry | 0.38 | 0.036 | 0.046 |
+| Encode, native, jsonb | 0.94 | 0.30 | 0.33 |
 | Encode, PL/pgSQL, WKB | 57 | 27 | 33 |
 | Encode, PL/pgSQL, jsonb | 57 | 25 | 27 |
-| `ST_AsGeoJSON(geom, 6)` | 0.21 | 0.080 | 0.079 |
-| Decode, native, geometry | 0.33 | 0.043 | 0.048 |
-| Decode, native, jsonb | 1.06 | 0.41 | 0.40 |
+| `ST_AsGeoJSON(geom, 6)` | 0.20 | 0.075 | 0.079 |
+| Decode, native, geometry | 0.35 | 0.037 | 0.045 |
+| Decode, native, jsonb | 1.13 | 0.40 | 0.41 |
 | Decode, PL/pgSQL, WKB | 19 | 4.5 | 5.1 |
 | Decode, PL/pgSQL, jsonb | 21 | 4.8 | 5.4 |
-| `ST_GeomFromGeoJSON(text)` | 1.30 | 0.58 | 0.63 |
-| `text::jsonb` of the GeoJSON | 0.55 | 0.25 | 0.28 |
+| `ST_GeomFromGeoJSON(text)` | 1.31 | 0.58 | 0.59 |
+| `text::jsonb` of the GeoJSON | 0.62 | 0.27 | 0.30 |
 
-So for lines and polygons, the native extension turns a geometry into geotini 1.6 to 2.4 times as fast as `ST_AsGeoJSON` writes GeoJSON, and reads it back about 13 times as fast as `ST_GeomFromGeoJSON`. Single points are slower to encode than `ST_AsGeoJSON`, because each call has a fixed cost. The jsonb functions are slower than the geometry ones, since building and walking jsonb costs more than the encoding itself. A table of 1,000 such Polygons encodes in about 5 ms.
+So for lines and polygons, the native extension turns a geometry into geotini 1.7 to 2.1 times as fast as `ST_AsGeoJSON` writes GeoJSON, and reads it back 13 to 16 times as fast as `ST_GeomFromGeoJSON`. Single points are slower to encode than `ST_AsGeoJSON`, because each call has a fixed cost. The jsonb functions are slower than the geometry ones, since building and walking jsonb costs more than the encoding itself. A table of 1,000 such Polygons encodes in about 5 ms. Against the numbers from before format v1, the native rows moved by 7% or less either way, apart from decoding lines into geometries, which got 14% faster. That's inside the spread of the sessions, so the limits and checks v1 added don't show at this scale.
 
 The PL/pgSQL rows were measured after the format change, on the same machine and data, without PostGIS in the timed query: "WKB" is `geotini_encode_wkb` of the stored EWKB and `geotini_decode_wkb`. Decoding is the fastest of 9 runs; encoding the fastest of 3 over the first 2,000 points, 100 lines and 50 polygons.
 
 The PL/pgSQL version is a lot slower: on lines, about 25 microseconds per position to encode and 5 to decode, so 5 ms to encode a 200-position line. It has only the canonical encoder, which costs all six modes for every geometry and picks each block's Rice parameter by its exact bits. Before the format change it had JavaScript's faster default encoder too, at 8 to 10 microseconds per position; its old `'size'` setting took 31 on lines and 49 on polygons. Each geometry also costs about 20 microseconds on top, which is why single points are the slowest. Decoding takes as long as before on lines, and about 1.5 microseconds more per geometry for the limits and the checks of SPEC.md section 13, which shows on single points (9%). It's fine for encoding what a request returns, or for a backfill that runs once, but for millions of geometries on a managed service it may be quicker to encode in the application with one of the other packages.
 
-Bytes per position stored, for the same data:
+Bytes per position stored, for the same data, with the strings `geotini_encode(g, 6)` writes (the default encoder). They came out the same as before format v1, to the digits shown:
 
 | | geotini | GeoJSON text | PostGIS EWKB |
 |---|--:|--:|--:|

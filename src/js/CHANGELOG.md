@@ -12,7 +12,7 @@ The first release of `@duoquote/geotini`: an encoder and decoder for the geotini
 - `maxLength` and `maxPositions` on `decode`, `decodeLine` and `canonical` limit how long a string may be and how much it may hold. The defaults are 2^24 characters and 2^20 positions.
 - `GeotiniError` with a stable `code` for every refusal rule, the same codes as SPEC.md section 14 and every other implementation.
 - `@duoquote/geotini/reference`: the plain, bit-by-bit codec, which decodes the same strings to the same numbers and refuses the same ones with the same codes. Its encoder is the canonical one, and it has `inspect(str)` for a string's header fields and coding choices.
-- Adapters, each its own import, none importing its library: `/leaflet`, `/maplibre`, `/mapbox`, `/openlayers`, `/deckgl`, `/turf` and `/google`.
+- Adapters, each its own import, none importing its library: `/leaflet`, `/maplibre`, `/mapbox`, `/openlayers`, `/deckgl`, `/turf` and `/google`. Every function of theirs that reads strings takes `decode`'s options (`checksum`, `maxLength`, `maxPositions`) in the options object it already has; the OpenLayers format takes them in its constructor as `decode`.
 
 ### The format freeze
 

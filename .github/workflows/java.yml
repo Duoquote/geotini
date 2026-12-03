@@ -96,6 +96,26 @@ jobs:
       - name: Same canonical strings, numbers and codes as src/js on 100,000 random cases
         run: ./mvnw -pl core test -Dtest=JsDifferentialTest -Dgeotini.js.cases=100000 -Dgeotini.js.seed=${{ github.run_number }}
 
+  # geotini-jts inside GeoTools, on the first release with the org.geotools.api
+  # packages and the latest one. GeoTools comes from the OSGeo repository
+  # and needs Java 17 from 34 on, so this isn't part of the Java 8 build.
+  geotools:
+    name: geotools (${{ matrix.geotools }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        geotools: ['30.5', '35.2']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      # The tests print the GeoTools and JTS versions they ran on.
+      - run: ./mvnw -Pgeotools -pl geotools -am verify -Dgeotools.version=${{ matrix.geotools }}
+
   fuzz:
     runs-on: ubuntu-latest
     steps:

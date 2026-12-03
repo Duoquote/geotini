@@ -1,6 +1,6 @@
 // /openlayers against the real ol/format/GeoJSON: vectors in and out, with
 // and without a projection, and features.
-import { test, exact, ok, throws } from './lib.js';
+import { test, exact, ok, throws, decoderOptions } from './lib.js';
 import GeoJSON from 'ol/format/GeoJSON.js';
 import Feature from 'ol/Feature.js';
 import { decode, encode } from '../src/geotini.js';
@@ -53,4 +53,17 @@ test('openlayers: projections go through ol, and features as arrays', () => {
   ok(format.readFeatures(strings[0]).length === 1, 'one string, one feature');
   ok(new Geotini().readFeatures({ type: 'FeatureCollection', features: [] }).length === 0, 'GeoJSON still reads');
   throws(() => format.writeFeature(new Feature()), (e) => e instanceof TypeError, 'no geometry');
+});
+
+test('openlayers: decoder options in the constructor reach decode on every read', () => {
+  const poly = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] };
+  const plain = encode(poly), checked = encode(poly, { checksum: true });
+  decoderOptions((s, o) => new Geotini({ decode: o }).readGeometry(s), plain, checked, 'readGeometry');
+  decoderOptions((s, o) => new Geotini({ decode: o }).readFeature(s), plain, checked, 'readFeature');
+  decoderOptions((s, o) => new Geotini({ decode: o }).readFeatures([s, s]), plain, checked, 'readFeatures');
+  // encode's checksum writes a check; decode's requires one. They don't mix.
+  const both = new Geotini({ checksum: true, decode: { checksum: true, maxPositions: 100 } });
+  exact(decode(both.writeFeature(both.readFeature(checked)), { checksum: true }), poly, 'both checks');
+  ok(new Geotini({ checksum: true }).readFeature(plain).getGeometry(), "encode's checksum doesn't require a check");
+  ok(new Geotini().decodeOptions === undefined, 'no decode options by default');
 });

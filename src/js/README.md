@@ -80,7 +80,7 @@ decode(big, { maxPositions: Infinity });               // no limit
 
 With the defaults one call builds at most about 95 MB on Node and Deno and 115 MB on Bun, whatever the string is. I picked them so that real geometries don't meet them. The largest geometry in the datasets we measure with has 11,573 positions and the longest line 100,000, a tenth of the default. A real geometry takes 1 to 6 characters a position, so one of a million positions is 1 to 7 million characters, under half the default length. For strings from strangers the defaults are still generous, so set both to what your application expects. A string longer than 2^28 characters is refused whatever `maxLength` says, because the decoder keeps bit positions in 32-bit integers.
 
-The adapters below decode with the default limits and don't take these options yet. To read with other limits, call `decode` yourself and give the map library the GeoJSON.
+The adapters below take the same options wherever they decode, `checksum` included (see [Adapters](#adapters)).
 
 ## Canonical strings
 
@@ -142,6 +142,20 @@ Decoding a geometry took 0.15 to 0.16 of the time `JSON.parse` takes for the sam
 
 Each adapter is its own import and doesn't load its map library: you pass the library in, or the functions call methods on the objects you give them. So none of them adds a dependency, and a bundle that doesn't import an adapter doesn't contain it.
 
+Every function that reads strings takes `decode`'s options, `checksum`, `maxLength` and `maxPositions`, in the options object it already has, and they hold for each string. OpenLayers is the exception: there they go in the format's constructor under `decode`. For strings that come from users or from a URL, set them:
+
+```js
+const limits = { checksum: true, maxLength: 4096, maxPositions: 10_000 };
+L.GeoJSON.fromGeotini(str, { ...limits, style: { color: '#c00' } });   // Leaflet
+addGeotiniLayer(map, 'shared', str, { ...limits, layer: { type: 'line' } });  // MapLibre, Mapbox
+new Geotini({ precision: 6, decode: limits });                            // OpenLayers
+binaryPaths(strings, { ...limits, z: true });                            // deck.gl
+toFeature(str, { ...limits, bbox: true });                               // Turf
+toPaths(str, { ...limits, LatLng: google.maps.LatLng });                 // Google Maps
+```
+
+A string over a limit throws a `GeotiniError` with `LIMIT_EXCEEDED`, and one without a check under `checksum: true` throws with `CHECKSUM`, as `decode` does. The options the adapter has for itself (`properties`, `layer`, `z`, Leaflet's style options and so on) sit in the same object, and `decode` ignores them.
+
 ### Leaflet
 
 ```js
@@ -155,7 +169,7 @@ L.Polyline.fromGeotini(str).addTo(map);                     // LineString or Mul
 const back = layer.toGeotini(6);                            // any layer with toGeoJSON()
 ```
 
-Without `install`, the same things are `toLayer(L, str)`, `toLatLngs(str)` and `fromLayer(layer, options)`. A group of several layers encodes as one GeometryCollection string. It reads coordinates with `toGeoJSON(false)`, so Leaflet doesn't round them to 6 decimals first. Leaflet has no M values, so they're left out, and no empty parts: Leaflet 1.9's `toGeoJSON()` throws on a MultiPolygon with an empty polygon in it. Leaflet 1.9 and the Leaflet 2 betas both work; on Leaflet 2 there's no lower-case `L.geotini` factory, because its namespace can't take new properties.
+Without `install`, the same things are `toLayer(L, str)`, `toLatLngs(str)` and `fromLayer(layer, options)`. A group of several layers encodes as one GeometryCollection string. It reads coordinates with `toGeoJSON(false)`, so Leaflet doesn't round them to 6 decimals first. Leaflet has no M values, so they're left out, and no empty parts: Leaflet 1.9's `toGeoJSON()` throws on a MultiPolygon with an empty polygon in it. Decoder options go with the layer options, `L.Polygon.fromGeotini(str, { color: '#c00', maxPositions: 10_000 })`, and Leaflet keeps them in `layer.options` without using them. Leaflet 1.9 and the Leaflet 2 betas both work; on Leaflet 2 there's no lower-case `L.geotini` factory, because its namespace can't take new properties.
 
 ### MapLibre GL and Mapbox GL
 
@@ -183,7 +197,7 @@ source.addFeature(feature);
 const back = format.writeFeature(feature);
 ```
 
-The format is a subclass of ol's GeoJSON format, so projections and every geometry type work the way they do there. It takes the GeoJSON class from you instead of importing ol. Strings hold geometry only, so properties are left out when writing, and `writeFeatures` writes one GeometryCollection string, even for one feature. ol has no empty geometries: an empty Point, LineString, Polygon or MultiPoint reads as no geometry, and drops out of a collection.
+The format is a subclass of ol's GeoJSON format, so projections and every geometry type work the way they do there. It takes the GeoJSON class from you instead of importing ol. Strings hold geometry only, so properties are left out when writing, and `writeFeatures` writes one GeometryCollection string, even for one feature. ol has no empty geometries: an empty Point, LineString, Polygon or MultiPoint reads as no geometry, and drops out of a collection. Decoder options go in the constructor as `decode: { checksum, maxLength, maxPositions }`, apart from encode's options, because `checksum` there means to write a check, and here to require one.
 
 ### deck.gl
 

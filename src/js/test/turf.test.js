@@ -1,6 +1,6 @@
 // /turf and /maplibre and /mapbox: Features and sources from the vectors,
 // against real Turf functions, the MapLibre style validator and a mock map.
-import { test, exact, ok, throws } from './lib.js';
+import { test, exact, ok, throws, decoderOptions } from './lib.js';
 import * as turf from '@turf/turf';
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
 import { decode, encode } from '../src/geotini.js';
@@ -76,5 +76,20 @@ test('maplibre and mapbox: sources and layers pass the style validator, and the 
     ok(errors.length === 0, 'style errors: ' + errors.map((e) => e.message).join('; '));
     ok(lib.setGeotiniData(map, 'a', [line]) === 'set' && data.features.length === 1, 'setData');
     throws(() => lib.setGeotiniData(map, 'missing', line), (e) => e instanceof TypeError, 'no source');
+  }
+});
+
+test('turf, maplibre and mapbox: decoder options reach decode for each string', () => {
+  const poly = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] };
+  const plain = encode(poly), checked = encode(poly, { checksum: true });
+  decoderOptions(toFeature, plain, checked, 'toFeature');
+  decoderOptions((s, o) => toFeatureCollection([s, s], o), plain, checked, 'toFeatureCollection');
+  ok(toFeature(checked, { checksum: true, bbox: true, id: 3 }).bbox.length === 4, 'feature options next to them');
+  for (const [name, lib] of [['maplibre', maplibre], ['mapbox', mapbox]]) {
+    const map = { addSource() {}, addLayer() {}, getSource: () => ({ setData: () => 'set' }) };
+    decoderOptions(lib.geotiniData, plain, checked, name + ' geotiniData');
+    decoderOptions(lib.geotiniSource, plain, checked, name + ' geotiniSource');
+    decoderOptions((s, o) => lib.addGeotiniLayer(map, 'a', [s], o), plain, checked, name + ' addGeotiniLayer');
+    decoderOptions((s, o) => lib.setGeotiniData(map, 'a', s, o), plain, checked, name + ' setGeotiniData');
   }
 });

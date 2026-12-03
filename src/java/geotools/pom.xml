@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.duoquote</groupId>
+    <artifactId>geotini-parent</artifactId>
+    <version>0.1.0</version>
+  </parent>
+
+  <!-- Tests that geotini-jts works inside GeoTools: features, a memory
+       DataStore, filters. Never published, and not in the default build,
+       because GeoTools 34 and newer need Java 17 and the default build tests
+       the jars on Java 8. Run it with: ./mvnw -Pgeotools -pl geotools -am verify
+       and pick the GeoTools with -Dgeotools.version=30.5 (default 35.2). -->
+  <artifactId>geotini-geotools-tests</artifactId>
+  <packaging>jar</packaging>
+  <name>geotini with GeoTools (tests only)</name>
+
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <geotools.version>35.2</geotools.version>
+    <maven.javadoc.skip>true</maven.javadoc.skip>
+    <maven.source.skip>true</maven.source.skip>
+    <maven.install.skip>true</maven.install.skip>
+    <maven.deploy.skip>true</maven.deploy.skip>
+    <maven.jar.skip>true</maven.jar.skip>
+    <gpg.skip>true</gpg.skip>
+  </properties>
+
+  <repositories>
+    <repository>
+      <id>osgeo</id>
+      <name>OSGeo Release Repository</name>
+      <url>https://repo.osgeo.org/repository/release/</url>
+      <snapshots><enabled>false</enabled></snapshots>
+      <releases><enabled>true</enabled></releases>
+    </repository>
+  </repositories>
+
+  <dependencies>
+    <!-- GeoTools first, so its own JTS wins: geotini-jts runs on the JTS that
+         GeoTools brings (1.19.0 in 30.x, 1.20.0 in 35.x). -->
+    <dependency>
+      <groupId>org.geotools</groupId>
+      <artifactId>gt-main</artifactId>
+      <version>${geotools.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.duoquote</groupId>
+      <artifactId>geotini-jts</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>

@@ -12,12 +12,12 @@
  *
  * @module
  */
-import type { Geometry } from './index.d.ts';
+import type { Geometry, DecodeOptions } from './index.d.ts';
 import type { FeatureOptions, GeoFeatureCollection } from './turf.d.ts';
 
 
-/** `z`: three values per vertex (`[lng, lat, z]`, 0 where a position has none). `float32`: Float32Array instead of Float64Array. */
-export interface ArrayOptions {
+/** `z`: three values per vertex (`[lng, lat, z]`, 0 where a position has none). `float32`: Float32Array instead of Float64Array. And decode's options, for each string. */
+export interface ArrayOptions extends DecodeOptions {
   /** Include the third value of each position as z. Default false: x and y only. */
   z?: boolean;
   /** Use a Float32Array instead of a Float64Array. */

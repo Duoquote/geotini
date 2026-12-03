@@ -30,6 +30,11 @@
 //! ([`RaggedRef`], [`RaggedArray`]), the layout of GeoArrow and of Shapely's
 //! `to_ragged_array`, and [`Encoder`] and [`Decoder`] keep their buffers
 //! between calls.
+//!
+//! With the `geo-types` and `geojson` features, [`decode_geo_types`] and
+//! [`decode_geojson`] decode straight to those crates' geometries with your
+//! [`DecodeOptions`], and [`encode_geo_types`] and [`encode_geojson`] go
+//! the other way. `serde` makes [`Geometry`] a GeoJSON geometry object.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 // The encoder mirrors the JavaScript one function for function, so it keeps
@@ -63,6 +68,15 @@ use std::cell::RefCell;
 pub use error::{BatchError, Error};
 pub use geometry::{Coords, Dim, Geometry, GeometryType, Position};
 pub use ragged::{offset_levels, RaggedArray, RaggedRef};
+
+// Functions, not modules named after the crates: a `geo_types` module here
+// would make `geo_types::...` ambiguous in code that has `use geotini::*`.
+#[cfg(feature = "geo-types")]
+pub use geo_types_impl::{
+    decode_geo_types, decode_geo_types_all, decode_geo_types_xy, encode_geo_types, encode_geo_types_all,
+};
+#[cfg(feature = "geojson")]
+pub use geojson_impl::{decode_geojson, decode_geojson_all, encode_geojson, encode_geojson_all};
 
 use source::{Item, Seq};
 

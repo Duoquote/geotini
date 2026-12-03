@@ -14,7 +14,7 @@ The first release of the Java library: `io.github.duoquote:geotini`, an encoder 
 - `GeotiniException`, unchecked, with a `Code` for every refusal rule, named as in SPEC.md section 14, and codes of its own for input the format can't hold.
 - `GeoJson.parse` and `GeoJson.write`, and `Geotini.encodeGeoJson` and `decodeToGeoJson`, with a small JSON reader inside the library.
 - `Encoder` and `Decoder`, which keep their buffers between calls. The static methods are thread-safe.
-- `geotini-jts`: `GeotiniJts.toJts`, `fromJts`, `encode` and `decode` for JTS 1.20 geometries, keeping Z, and M when there's Z, and `decode(s, options, factory)` with decoder options.
+- `geotini-jts`: `GeotiniJts.toJts`, `fromJts`, `encode` and `decode` for JTS 1.20 geometries, keeping Z, and M when there's Z, and `decode(s, options, factory)` with decoder options. It works with GeoTools as it is, since GeoTools geometries are JTS geometries; the README shows how, and `src/java/geotools` tests it on GeoTools 30.5 and 35.2. There's no separate GeoTools artifact.
 
 It passes every case in `vectors/`: the 1,703 canonical encoder strings byte for byte, the 4,416 decoded values bit for bit with their canonical strings, and the 3,267 refused strings with their codes, the 130 cases with decoder options included, on Java 8, 17 and 21.
 

@@ -14,7 +14,9 @@ import { toFeatureCollection } from './turf.js';
 /**
  * The FeatureCollection for one string or many, any geometry type. Options:
  * `properties` and `id` (one value for every Feature, or an array with one
- * per string) and `bbox`.
+ * per string), `bbox`, and decode's `checksum`, `maxLength` and
+ * `maxPositions`, which hold for each string. Every function here that
+ * takes strings takes these options too.
  */
 export const geotiniData = (encoded, options) => toFeatureCollection(encoded, options);
 

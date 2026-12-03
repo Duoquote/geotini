@@ -11,7 +11,7 @@
  *
  * @module
  */
-import type { Geometry, EncodeOptions } from './index.d.ts';
+import type { Geometry, EncodeOptions, DecodeOptions } from './index.d.ts';
 
 
 /** A GeoJSON Feature as Turf makes it. */
@@ -35,8 +35,12 @@ export interface GeoFeatureCollection<G extends Geometry = Geometry, P = Record<
   features: GeoFeature<G, P>[];
 }
 
-/** What goes on each Feature. With an array, entry i goes on the Feature of string i. */
-export interface FeatureOptions<P = Record<string, unknown>> {
+/**
+ * What goes on each Feature, with an array entry i on the Feature of string
+ * i, and decode's options (`checksum`, `maxLength`, `maxPositions`) for
+ * every string.
+ */
+export interface FeatureOptions<P = Record<string, unknown>> extends DecodeOptions {
   /** Properties for every Feature, or an array with one object per string. */
   properties?: P | P[];
   /** An id for every Feature, or an array with one per string. */

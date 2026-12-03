@@ -23,7 +23,7 @@ const list = (encoded) => {
   return encoded;
 };
 
-/** A FeatureCollection for GeoJsonLayer, one Feature per string. Options: `properties`, `id` and `bbox`. */
+/** A FeatureCollection for GeoJsonLayer, one Feature per string. Options: `properties`, `id`, `bbox` and decode's. */
 export const geotiniData = (encoded, options) => toFeatureCollection(encoded, options);
 
 // Every line and ring of a geometry, in order; points are skipped.
@@ -52,13 +52,14 @@ const Float = (o) => (o?.float32 ? Float32Array : Float64Array);
  * (each part of a MultiLineString, each ring of a polygon, as its outline),
  * `[lng, lat]` per vertex, or `[lng, lat, z]` with `{ z: true }`. Points are
  * skipped. `featureIds` has the index of the string each path came from.
- * Options: `z` and `float32` (Float32Array instead of Float64Array).
+ * Options: `z` and `float32` (Float32Array instead of Float64Array), and
+ * decode's `checksum`, `maxLength` and `maxPositions`, for each string.
  */
 export function binaryPaths(encoded, options) {
   const all = [], featureIds = [], size = sizeOf(options);
   list(encoded).forEach((s, i) => {
     const before = all.length;
-    paths(decode(s), all);
+    paths(decode(s, options), all);
     for (let k = before; k < all.length; k++) featureIds.push(i);
   });
   let n = 0;
@@ -85,7 +86,8 @@ export function binaryPaths(encoded, options) {
  * where each hole starts, and `featureId` the index of the string. A
  * MultiPolygon gives one entry per polygon. Lines and points are skipped.
  * For SolidPolygonLayer or PolygonLayer with `getPolygon: (d) => d` and
- * `positionFormat: 'XY'` (or 'XYZ' with `{ z: true }`). Options: `z`, `float32`.
+ * `positionFormat: 'XY'` (or 'XYZ' with `{ z: true }`). Options: `z`,
+ * `float32` and decode's, as for binaryPaths.
  */
 export function flatPolygons(encoded, options) {
   const out = [], size = sizeOf(options), F = Float(options);
@@ -112,7 +114,7 @@ export function flatPolygons(encoded, options) {
     else if (g.type == 'MultiPolygon') for (const p of g.coordinates) polygon(p, i);
     else if (g.type == 'GeometryCollection') for (const m of g.geometries) walk(m, i);
   };
-  list(encoded).forEach((s, i) => walk(decode(s), i));
+  list(encoded).forEach((s, i) => walk(decode(s, options), i));
   return out;
 }
 
