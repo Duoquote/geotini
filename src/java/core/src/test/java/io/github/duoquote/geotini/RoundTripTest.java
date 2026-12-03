@@ -81,6 +81,8 @@ class RoundTripTest {
         continue;
       }
       TestUtil.sameGeometry(expect(g, o), Geotini.decode(s), s);
+      // Whatever the encoder, the canonical string of its string is what favor "size" writes.
+      assertEquals(Geotini.encode(g, o.toBuilder().favor(Favor.SIZE).build()), Geotini.canonical(s), s);
       done++;
     }
     assertTrue(done > n * 3 / 4, done + " round trips, " + refused + " refused");
@@ -111,10 +113,13 @@ class RoundTripTest {
       TestUtil.sameLine(want.toArray(), got, s);
       FlatLine flat = Geotini.decodeLineFlat(s);
       assertEquals(got.length, flat.size());
-      // The same line through encode gives a string that decodes the same.
-      Geometry viaEncode = Geotini.decode(Geotini.encode(LineString.of(Coords.of(pts.length == 0 ? new double[0][] : pts)), o));
-      assertEquals(GeometryType.LINE_STRING, viaEncode.type());
-      TestUtil.sameCoords(expect(Coords.of(pts.length == 0 ? new double[0][] : pts), o), ((LineString) viaEncode).coords, s);
+      // One line, one string: through encode the same line gives the same
+      // string, at every setting (SPEC.md section 16.1).
+      assertEquals(s, Geotini.encode(LineString.of(Coords.of(pts.length == 0 ? new double[0][] : pts)), o), o.toString());
+      // Its canonical string holds the same line.
+      String c = Geotini.canonical(s);
+      TestUtil.sameLine(got, Geotini.decodeLine(c), s + " canonical");
+      if (o.favor() == Favor.SIZE) assertEquals(s, c);
     }
   }
 
@@ -147,7 +152,7 @@ class RoundTripTest {
     for (Geometry g : gs) {
       for (int p = 0; p < 16; p++) {
         for (Favor f : Favor.values()) {
-          for (boolean cs : new boolean[] {false, true}) {
+          for (Checksum cs : Checksum.values()) {
             Options o = Options.builder().precision(p).favor(f).checksum(cs).build();
             String s;
             try {
@@ -160,6 +165,12 @@ class RoundTripTest {
             }
             TestUtil.sameGeometry(expect(g, o), Geotini.decode(s), g + " " + o);
             assertEquals(g.isEmpty(), Geotini.decode(s).isEmpty());
+            // Every encoder's string has the canonical string as its canonical form.
+            assertEquals(Geotini.encode(g, o.toBuilder().favor(Favor.SIZE).build()), Geotini.canonical(s), g + " " + o);
+            // A string with a check of either kind satisfies a reader that requires one.
+            if (cs != Checksum.NONE) {
+              TestUtil.sameGeometry(expect(g, o), Geotini.decode(s, DecodeOptions.builder().requireChecksum(true).build()), g + " " + o);
+            }
           }
         }
       }

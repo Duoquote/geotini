@@ -4,20 +4,30 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.duoquote.geotini.GeotiniException.Code;
 import org.junit.jupiter.api.Test;
 
 /**
- * Decompression bombs and forged counts (SPEC.md section 15): every count is
- * checked against the rest of the string before anything is allocated, so a
- * short string can't make the decoder allocate much or run long.
+ * Decompression bombs and forged counts (SPEC.md sections 14 and 15): every
+ * count is checked against the rest of the string, and against
+ * maxPositions, before anything is allocated from it, so a short string
+ * can't make the decoder allocate much or run long.
  */
 class BombTest {
-  private static GeotiniException.Code code(String s, boolean line) {
+  /** No limits: what the bounds rule and the allocation rule hold alone. */
+  private static final DecodeOptions LIFTED =
+      DecodeOptions.builder().maxLength(DecodeOptions.NO_LIMIT).maxPositions(DecodeOptions.NO_LIMIT).build();
+
+  private static Code code(String s, boolean line, DecodeOptions o) {
     GeotiniException e = assertThrows(GeotiniException.class, () -> {
-      if (line) Geotini.decodeLine(s);
-      else Geotini.decode(s);
+      if (line) Geotini.decodeLine(s, o);
+      else Geotini.decode(s, o);
     });
     return e.code();
+  }
+
+  private static Code code(String s, boolean line) {
+    return code(s, line, DecodeOptions.DEFAULT);
   }
 
   /** Bits written by hand, after a header. */
@@ -25,11 +35,12 @@ class BombTest {
     BitWriter w = new BitWriter();
     w.putHeader(type, 5, 0, 0, false, 0, false);
     body.accept(w);
-    return w.text(false);
+    return w.text(Checksum.NONE);
   }
 
   @Test
   void forgedPointCount() {
+    // A count the rest of the string can't hold is a string cut short.
     for (int mode = 0; mode < 6; mode++) {
       final int md = mode;
       String s = bits(1, w -> {
@@ -39,8 +50,9 @@ class BombTest {
         w.put(32, 0);
       });
       long t = System.nanoTime();
-      assertEquals(GeotiniException.Code.COUNT_TOO_LARGE, code(s, false), "mode " + mode);
-      assertEquals(GeotiniException.Code.COUNT_TOO_LARGE, code(s, true), "mode " + mode);
+      assertEquals(Code.TRUNCATED, code(s, false), "mode " + mode);
+      assertEquals(Code.TRUNCATED, code(s, true), "mode " + mode);
+      assertEquals(Code.TRUNCATED, code(s, false, LIFTED), "mode " + mode);
       assertTrue(System.nanoTime() - t < 500_000_000L, "took too long");
     }
   }
@@ -53,7 +65,7 @@ class BombTest {
       w.put(24, 0);
       w.put(30, -1);
     });
-    assertEquals(GeotiniException.Code.COUNT_TOO_LARGE, code(s, false));
+    assertEquals(Code.COUNT_TOO_LARGE, code(s, false));
   }
 
   @Test
@@ -79,7 +91,7 @@ class BombTest {
       w.putCount(Tables.MAX_COUNT);
       w.put(32, 0);
     });
-    for (String s : new String[] {mls, mpoly, rings, gc}) assertEquals(GeotiniException.Code.COUNT_TOO_LARGE, code(s, false), s);
+    for (String s : new String[] {mls, mpoly, rings, gc}) assertEquals(Code.TRUNCATED, code(s, false), s);
   }
 
   @Test
@@ -91,7 +103,7 @@ class BombTest {
     assertEquals(g.toString(), Geotini.decode(s).toString());
     final Geometry deeper = GeometryCollection.of(g);
     GeotiniException e = assertThrows(GeotiniException.class, () -> Geotini.encode(deeper));
-    assertEquals(GeotiniException.Code.TOO_DEEP, e.code());
+    assertEquals(Code.TOO_DEEP, e.code());
     String tooDeep = bits(6, w -> {
       for (int i = 0; i < 32; i++) {
         w.putCount(1);
@@ -99,7 +111,11 @@ class BombTest {
       }
       w.putCount(0);
     });
-    assertEquals(GeotiniException.Code.TOO_DEEP, code(tooDeep, false));
+    assertEquals(Code.TOO_DEEP, code(tooDeep, false));
+    // A collection counts before its depth is judged: the 33rd is TOO_DEEP
+    // only if the limit allows 33 (SPEC.md section 14).
+    assertEquals(Code.TOO_DEEP, code(tooDeep, false, DecodeOptions.builder().maxPositions(33).build()));
+    assertEquals(Code.LIMIT_EXCEEDED, code(tooDeep, false, DecodeOptions.builder().maxPositions(32).build()));
   }
 
   @Test
@@ -125,13 +141,15 @@ class BombTest {
     long t = System.nanoTime();
     for (int i = 0; i < 20; i++) {
       String cut = "I" + s.substring(i);
-      try {
-        Geotini.decode(cut);
-      } catch (GeotiniException e) {
-        // expected for nearly every string
+      for (DecodeOptions o : new DecodeOptions[] {DecodeOptions.DEFAULT, LIFTED}) {
+        try {
+          Geotini.decode(cut, o);
+        } catch (GeotiniException e) {
+          // expected for nearly every string
+        }
       }
     }
-    assertTrue(System.nanoTime() - t < 5_000_000_000L, "20 strings of 2 MB took too long");
+    assertTrue(System.nanoTime() - t < 5_000_000_000L, "40 strings of 2 MB took too long");
   }
 
   @Test
@@ -145,7 +163,7 @@ class BombTest {
       w.putCount(4000);
       for (int i = 0; i < 1000; i++) w.put(1, 0);
     });
-    assertEquals(GeotiniException.Code.NON_CANONICAL, code(s, false));
+    assertEquals(Code.NON_CANONICAL, code(s, false));
   }
 
   /** Bits of a string of a given length, every count the largest the bounds rule lets through. */
@@ -191,6 +209,15 @@ class BombTest {
       return put(eg3(n));
     }
 
+    /** The largest point count m with v * m <= bitsLeft, plus extra. */
+    Forge sized(int v, int extra) {
+      long n = total;
+      while (n > left(eg3(n)) / v) n = left(eg3(n)) / v;
+      // A shorter count leaves more bits, so the largest may be a little higher.
+      while (n + 1 <= left(eg3(n + 1)) / v) n++;
+      return put(eg3(n + extra));
+    }
+
     Forge path(boolean split) {
       return points(split ? 100 : 400);
     }
@@ -224,32 +251,42 @@ class BombTest {
     }
   }
 
+  // After a path's count: a p5 first position of zero bits, then a block
+  // parameter in the long form the short one could write.
+  private static final String FAIL = "0000000000000000000000000000000000000000000000000 00000000 00011";
+  // The same with a Z and an M of length 0 after the position.
+  private static final String FAIL_Z = "0000000000000000000000000000000000000000000000000 000000 00000000 00011";
+  private static final String FAIL_ZM = "0000000000000000000000000000000000000000000000000 000000 000000 00000000 00011";
+  // Headers of a LineString at precision 5, mode 0, open: 2D, with Z, with Z and M.
+  private static final String LINE = "0010 00 0";
+  private static final String LINE_Z = "1110 001 0101 001000 0101 0 00 0";
+  private static final String LINE_ZM = "1110 001 0101 001100 0101 0 0101 0 00 0";
+
   @Test
   void countsWithNothingBehindThemAllocateLittle() {
     // A string can pass the bounds rule at every level at once: 32 nested
     // collections of 1.5 million members each fit in a megabyte, and so does
     // a path of 24 million points. With arrays sized from the counts, a
     // megabyte took 385 MB for one path and 589 MB for the collections with
-    // a MultiPolygon inside.
-    // After a path's count: a p5 first position of zero bits, then a block
-    // parameter in the long form the short one could write.
-    String fail = "0000000000000000000000000000000000000000000000000 00000000 00011";
-    GeotiniException.Code nc = GeotiniException.Code.NON_CANONICAL;
+    // a MultiPolygon inside. These run with the limits lifted, so the
+    // allocation rule holds them alone.
+    Code nc = Code.NON_CANONICAL;
     for (int chars : new int[] {10_000, 100_000, 1_000_000}) {
       Object[][] cases = {
-        {"path", new Forge(chars).put("0010 00 0").path(false).put(fail), nc},
-        {"split path", new Forge(chars).put("0010 10 0").path(true).put(fail), nc},
+        {"path", new Forge(chars).put(LINE).path(false).put(FAIL), nc},
+        {"split path", new Forge(chars).put("0010 10 0").path(true).put(FAIL), nc},
         {"wide path with Z", new Forge(chars).put("1110 001 0101 101000 0101 0 00 0").path(false)
             .put("000000000000000000 00000000 000011"), nc},
-        {"MultiLineString", new Forge(chars).put("10010 00").container().put("0").path(false).put(fail), nc},
-        {"MultiPolygon", new Forge(chars).put("0110 00").container().put("0").container().path(false).put(fail), nc},
+        {"path with Z and M", new Forge(chars).put(LINE_ZM).path(false).put(FAIL_ZM), nc},
+        {"MultiLineString", new Forge(chars).put("10010 00").container().put("0").path(false).put(FAIL), nc},
+        {"MultiPolygon", new Forge(chars).put("0110 00").container().put("0").container().path(false).put(FAIL), nc},
         // Just under the most the decoder sizes exactly: one part per 32 bits
-        // left, one point per 2 bits left.
+        // left, one value per bit left.
         {"MultiPolygon at the exact-size limits", new Forge(chars).put("0110 00").container(33).put("0").container()
-            .points(49).put(fail), nc},
-        {"32 collections", new Forge(chars).collections().put("111"), GeotiniException.Code.UNSUPPORTED_VERSION},
+            .points(49).put(FAIL), nc},
+        {"32 collections", new Forge(chars).collections().put("111"), Code.UNSUPPORTED_VERSION},
         {"32 collections, MultiPolygon", new Forge(chars).collections().put("101 00").container().put("0")
-            .container().path(false).put(fail), nc},
+            .container().path(false).put(FAIL), nc},
       };
       for (Object[] c : cases) {
         String name = (String) c[0];
@@ -257,7 +294,7 @@ class BombTest {
         for (boolean line : name.contains("path") ? new boolean[] {false, true} : new boolean[] {false}) {
           long a = allocated();
           long t = System.nanoTime();
-          GeotiniException.Code got = code(s, line);
+          Code got = code(s, line, LIFTED);
           long took = System.nanoTime() - t;
           long b = allocated();
           assertEquals(c[2], got, name + " (" + chars + ")");
@@ -269,7 +306,45 @@ class BombTest {
             assertTrue(b - a < limit, name + " (" + chars + "): " + (b - a) + " bytes allocated");
           }
           assertTrue(took < 500_000_000L, name + " (" + chars + "): " + took / 1e6 + " ms");
+          // With the default limits, a count past 2^20 positions is refused
+          // where it's read, with less still allocated.
+          if (chars == 1_000_000) {
+            Code want = name.equals("32 collections") ? Code.UNSUPPORTED_VERSION : Code.LIMIT_EXCEEDED;
+            a = allocated();
+            assertEquals(want, code(s, line), name + " at the default limits");
+            b = allocated();
+            if (a >= 0 && b >= 0) assertTrue(b - a < 2L * chars + (1 << 20), name + ": " + (b - a) + " bytes at the default limits");
+          }
         }
+      }
+    }
+  }
+
+  /**
+   * The allocation rule of SPEC.md section 15 by values per position: a path
+   * is sized exactly when v * m fits the bits left (v = 2, 3 with Z, 4 with Z
+   * and M), and to at most 65,536 positions when it doesn't. Before, it was
+   * 2m for every v, and a path with Z and M was sized at twice what the bits
+   * could back.
+   */
+  @Test
+  void pathsAreSizedByValuesPerBit() {
+    int chars = 200_000;
+    String[] headers = {LINE, LINE_Z, LINE_ZM};
+    String[] fails = {FAIL, FAIL_Z, FAIL_ZM};
+    for (int v = 2; v <= 4; v++) {
+      for (int extra : new int[] {0, 1}) {
+        Forge f = new Forge(chars).put(headers[v - 2]).sized(v, extra).put(fails[v - 2]);
+        String s = f.text();
+        long m = (long) 6 * chars / v;
+        long a = allocated();
+        assertEquals(Code.NON_CANONICAL, code(s, false, LIFTED), "v " + v + " extra " + extra);
+        long b = allocated();
+        if (a < 0 || b < 0) continue;
+        long exact = 8L * v * (m - 200);
+        long reserve = 8L * v * 65_536 + 3L * chars + (1 << 20);
+        if (extra == 0) assertTrue(b - a > exact, "v " + v + ": " + (b - a) + " bytes, a path of about " + m + " positions sized exactly");
+        else assertTrue(b - a < reserve, "v " + v + ": " + (b - a) + " bytes past v * m = bitsLeft");
       }
     }
   }

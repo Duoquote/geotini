@@ -10,13 +10,15 @@ import java.util.List;
  * allocations when encoding many geometries.
  *
  * <p>An {@code Encoder} is not thread-safe: use one per thread, or the static
- * methods of {@link Geotini}, which make a new one per call.
+ * methods of {@link Geotini}, which keep one per thread.
  *
- * <p>The strings are the normative ones of SPEC.md section 16, byte for byte
- * what the JavaScript implementation writes for the same input and options,
- * for each {@link Favor}. This class is a port of the JavaScript encoder
- * (by way of the Go one): its estimates use the same 32-bit integer and
- * double arithmetic, in the same order, so they make the same choices.
+ * <p>With {@link Favor#SIZE} it's the canonical encoder of SPEC.md section
+ * 16.4, byte for byte what every implementation writes for the same input
+ * and options. That encoder also writes every wide string and every string
+ * with Z or M, whatever the favor. The default and {@link Favor#SPEED}
+ * encoders are a port of the JavaScript ones: their estimates use the same
+ * 32-bit integer and double arithmetic, in the same order, so they make the
+ * same choices today. Their strings aren't normative and may change.
  */
 public final class Encoder {
   // Tuning constants of the JavaScript encoder.
@@ -28,10 +30,10 @@ public final class Encoder {
   private static final double CLEAR_MIN = 0.02;
   private static final double SEVENTH = 1.0 / 7;
   private static final double ROUND_H = 0.49999999999999994;
+  private static final double I32H = 2147483647.5;
   private static final int SAMPLE_MIN = 64;
   private static final int SAMPLE_MAX = 160;
   private static final int SLOPE_FROM = 4;
-  private static final long NO_COST = 1L << 50;
   private static final int BIG = 1_000_000_000;
 
   private static final int KIND_LINE = 0;
@@ -46,7 +48,7 @@ public final class Encoder {
   }
 
   final BitWriter w = new BitWriter();
-  private final SlowEncoder slow = new SlowEncoder(this);
+  private final CanonicalEncoder canon = new CanonicalEncoder(w);
 
   /** Rounded latitude and longitude of every collected position. */
   private int[] qa = new int[256];
@@ -67,8 +69,6 @@ public final class Encoder {
   /** Bit lengths of the last block, per mode (3 is the slope minor axis). */
   private final int[] ls = new int[6];
 
-  private boolean over;
-  private boolean fail;
   private boolean bad;
   private int eopen;
   private boolean estart;
@@ -116,30 +116,38 @@ public final class Encoder {
     if (g == null) throw new GeotiniException(Code.INVALID_GEOMETRY, "null geometry");
     if (options == null) options = Options.DEFAULT;
     int prec = options.precision();
-    boolean cs = options.checksum();
+    Checksum cs = options.checksum();
     Favor favor = options.favor();
-    if (prec < 8) {
+    if (prec < 8 && favor != Favor.SIZE) {
       resetCollect();
       if (collect(g, 0, POW10[prec])) {
-        if (prec >= 5 && !cs && favor != Favor.SIZE) {
-          if (g instanceof LineString) {
-            int n = ((LineString) g).coords.size();
-            if (n > 0 && n <= 17 && shortEncode(false, n, prec, favor)) return w.text(false);
-          } else if (g instanceof Polygon) {
+        if (g instanceof LineString) {
+          // The same path as encodeLine: one line, one string, whichever
+          // function it came through.
+          np = 0;
+          String s = encodeLineFast(nq, options);
+          if (s != null) return s;
+        } else {
+          if (prec >= 5 && cs == Checksum.NONE && g instanceof Polygon) {
             List<Coords> rings = ((Polygon) g).rings;
             if (rings.size() == 1) {
               int n = rings.get(0).size();
-              if (n > 1 && n <= 18 && shortEncode(true, n, prec, favor)) return w.text(false);
+              if (n > 1 && n <= 18 && shortEncode(true, n, prec, favor)) return w.text(Checksum.NONE);
             }
           }
-        }
-        if (fastGeo(g, prec, cs, favor, false)) {
-          if (bad) throw tooMany();
-          return w.text(cs);
+          if (fastGeo(g, prec, cs, favor, false)) {
+            if (bad) throw tooMany();
+            return w.text(cs);
+          }
         }
       }
     }
-    return slow.encode(g, prec, options.zPrecision(), options.mPrecision(), cs);
+    return canonical(g, options);
+  }
+
+  /** The canonical encoder of SPEC.md section 16.4 at these options, whatever their favor. */
+  String canonical(Geometry g, Options o) {
+    return canon.encode(g, o.precision(), o.zPrecision(), o.mPrecision(), o.checksum());
   }
 
   /**
@@ -160,7 +168,7 @@ public final class Encoder {
       if (p == null) throw new GeotiniException(Code.INVALID_GEOMETRY, "null point");
       if (p.length != 2) two = false;
     }
-    if (two && options.precision() < 8) {
+    if (two && options.precision() < 8 && options.favor() != Favor.SIZE) {
       resetCollect();
       grow(n);
       boolean ok = true;
@@ -182,7 +190,7 @@ public final class Encoder {
       }
       coords[i] = q;
     }
-    return slow.encode(new LineString(Coords.of(coords)), options.precision(), options.zPrecision(), options.mPrecision(), options.checksum());
+    return canonical(new LineString(Coords.of(coords)), options);
   }
 
   /**
@@ -202,7 +210,7 @@ public final class Encoder {
     }
     if (options == null) options = Options.DEFAULT;
     int n = values.length / dimension;
-    if (dimension == 2 && options.precision() < 8) {
+    if (dimension == 2 && options.precision() < 8 && options.favor() != Favor.SIZE) {
       resetCollect();
       grow(n);
       boolean ok = true;
@@ -218,7 +226,7 @@ public final class Encoder {
       flat[i * dimension] = values[i * dimension + 1];
       flat[i * dimension + 1] = values[i * dimension];
     }
-    return slow.encode(new LineString(new Coords(flat, dimension)), options.precision(), options.zPrecision(), options.mPrecision(), options.checksum());
+    return canonical(new LineString(new Coords(flat, dimension)), options);
   }
 
   static GeotiniException tooMany() {
@@ -228,19 +236,19 @@ public final class Encoder {
   /** Lines already in qa and qb. Null when the general encoder has to take them. */
   private String encodeLineFast(int n, Options o) {
     int prec = o.precision();
-    boolean cs = o.checksum();
+    Checksum cs = o.checksum();
     Favor favor = o.favor();
     if (n == 0) {
-      w.putHeader(1, prec, cs ? 2 : 0, 0, false, 0, false);
+      w.putHeader(1, prec, BitWriter.checkBits(cs), 0, false, 0, false);
       w.put(7, 8);
       return w.text(cs);
     }
     addEntry(0, n, KIND_LINE);
-    if (prec >= 5 && !cs && favor != Favor.SIZE) {
+    if (prec >= 5 && cs == Checksum.NONE) {
       if (n <= 18) {
-        if (shortEncode(false, n, prec, favor)) return w.text(false);
+        if (shortEncode(false, n, prec, favor)) return w.text(cs);
       } else if (n > 64) {
-        if (streamLine(n, prec, favor)) return w.text(false);
+        if (streamLine(n, prec, favor)) return w.text(cs);
       }
     }
     if (fastGeo(null, prec, cs, favor, true)) {
@@ -262,6 +270,7 @@ public final class Encoder {
       pc = new int[16];
     }
     if (w.buf.length > 1 << 20) w.buf = new byte[256];
+    canon.trim();
   }
 
   // ------------------------------------------------------------------ helpers
@@ -302,15 +311,16 @@ public final class Encoder {
 
   /**
    * Rounds one position the way the JavaScript fast paths do, and adds it.
-   * False for anything those paths leave to the general encoder: NaN,
-   * infinities and values past about 2^31. The products are plain double
+   * False for anything those paths leave to the canonical encoder: NaN,
+   * infinities and values whose integer isn't within 32 bits (below
+   * I32H, |x| rounds to at most 2^31 - 1). The products are plain double
    * multiplications, each rounded before anything is added (SPEC.md section
    * 17).
    */
   private boolean addPoint(double lat, double lng, double f) {
     double x = lat * f;
     double y = lng * f;
-    if (!(x * x + y * y < 4.6e18)) return false;
+    if (!(Math.abs(x) < I32H && Math.abs(y) < I32H)) return false;
     qa[nq] = roundJS(x);
     qb[nq] = roundJS(y);
     nq++;
@@ -472,8 +482,15 @@ public final class Encoder {
     ls[mode] = l;
   }
 
-  /** The value slope-fold writes for a major step u. */
+  /**
+   * The value slope-fold writes for a major step u. Below -2^29 it's the
+   * fold of u + 2^32, which the decoder wraps back.
+   */
   private static long fold7(int u) {
+    if (u < -536870912) {
+      long x = u & 0xFFFFFFFFL;
+      return x + x / 7;
+    }
     if (u < 0) return ((~u) * 8 + 7) & 0xFFFFFFFFL;
     return (u + (int) (u * SEVENTH)) & 0xFFFFFFFFL;
   }
@@ -509,9 +526,7 @@ public final class Encoder {
       long ez = zig32(ev);
       z[128 + j] = ez;
       lm += 32 - clz32(ez);
-      int u = (dM ^ g) - g;
-      if (u < -536870912) over = true;
-      long fz = fold7(u);
+      long fz = fold7((dM ^ g) - g);
       z[96 + j] = fz;
       l2 += 32 - clz32(fz);
       long lz = zig32(dM - pM);
@@ -577,21 +592,24 @@ public final class Encoder {
   }
 
   /**
-   * A block's Rice parameter: by estimate (mf 0, the default), by a cheaper
-   * estimate (mf 1, speed) or exactly (mf 2, size). The cost goes to kbits.
+   * A block's Rice parameter: by estimate (mf 0, the default) or by a
+   * cheaper estimate (mf 1, speed). The cost goes to kbits.
    */
   private int chooseK(int off, int n, int pk, int length, boolean isPaired, boolean allowZeroMinor, int mf) {
     long[] z = this.z;
     int end = off + n;
     if (length == 0) {
+      // -2 and -1 take the long form when the short one can't reach them.
       int cK0 = pk == 0 ? 1 : pk <= 4 ? 2 * pk : 13;
       cK0 += n;
-      if (isPaired && pk <= 2 && 2 * (pk + 2) < cK0) {
-        kbits = 2 * (pk + 2);
+      int c2 = pk <= 2 ? 2 * (pk + 2) : 13;
+      int c1 = pk <= 3 ? 2 * (pk + 1) : 13;
+      if (isPaired && c2 < cK0) {
+        kbits = c2;
         return -2;
       }
-      if (allowZeroMinor && pk <= 3 && 2 * (pk + 1) < cK0) {
-        kbits = 2 * (pk + 1);
+      if (allowZeroMinor && c1 < cK0) {
+        kbits = c1;
         return -1;
       }
       kbits = cK0;
@@ -599,16 +617,7 @@ public final class Encoder {
     }
     int best = BIG, bk = 0;
     int k0 = startK(length, n);
-    if (mf == 2) {
-      for (int k = 0; k <= KMAX_NARROW; k++) {
-        int c = paramCost(k, pk) + n * (k + 1);
-        for (int i = off; i < end && c < best; i++) c += cls(z[i] >>> k);
-        if (c < best) {
-          best = c;
-          bk = k;
-        }
-      }
-    } else if (mf == 1) {
+    if (mf == 1) {
       int ca = 0, cb = 0;
       for (int i = off; i < end; i++) {
         long q = z[i] >>> k0;
@@ -663,7 +672,7 @@ public final class Encoder {
         }
       }
     }
-    if (isPaired && pk <= 2 && (mf == 2 || length <= ((n >> 1) >> 1))) {
+    if (isPaired && pk <= 2 && length <= (n >> 2)) {
       int cnt = n >> 1;
       int cSp = 2 * (pk + 1) + cnt;
       for (int i = 0; i < cnt && cSp < best; i++) {
@@ -672,8 +681,7 @@ public final class Encoder {
         if (a == 0) b--;
         cSp += 2 + cls(a) + cls(b);
       }
-      int extra = mf == 2 ? 0 : 3;
-      if (cSp + extra < best) {
+      if (cSp + 3 < best) {
         best = cSp;
         bk = -1;
       }
@@ -1016,24 +1024,22 @@ public final class Encoder {
   }
 
   private static int mfOf(Favor favor) {
-    return favor == Favor.SIZE ? 2 : favor == Favor.SPEED ? 1 : 0;
+    return favor == Favor.SPEED ? 1 : 0;
   }
 
-  /** Picks one predictor mode for the paths first to last - 1. */
+  /** Picks one predictor mode for the paths first to last - 1: mode 0 when none of them has a step. */
   private int pickModeGeo(int first, int last, int prec, Favor favor) {
-    boolean exact = favor == Favor.SIZE, speed = favor == Favor.SPEED;
+    boolean speed = favor == Favor.SPEED;
     int mf = mfOf(favor);
     int[] ps = this.ps, pm = this.pm, pc = this.pc;
     int total = 0, pts = 0;
     boolean hasClosed4 = false;
-    over = false;
     for (int t = first; t < last; t++) {
       if (pm[t] > 1) total += pm[t] - 1;
-      if (pc[t] == 1 && pm[t] >= 4 && (exact || (pm[t] <= 64 && orthoHope(ps[t], pm[t], prec)))) hasClosed4 = true;
+      if (pc[t] == 1 && pm[t] >= 4 && pm[t] <= 64 && orthoHope(ps[t], pm[t], prec)) hasClosed4 = true;
     }
     if (total == 0) return 0;
-    int sample = total;
-    if (!exact) sample = Math.max(SAMPLE_MIN, Math.min(SAMPLE_MAX, total >> 2));
+    int sample = Math.max(SAMPLE_MIN, Math.min(SAMPLE_MAX, total >> 2));
     nwin = 0;
     if (sample >= total) {
       for (int t = first; t < last; t++) if (pm[t] > 1) addWin(ps[t] + 1, ps[t] + pm[t], 0);
@@ -1059,9 +1065,8 @@ public final class Encoder {
     int nwin = this.nwin;
 
     boolean one = last - first == 1 && pm[first] - 1 <= BLOCK;
-    boolean withEma = !speed && (exact || total >= 48);
+    boolean withEma = !speed && total >= 48;
     int c0 = 2, c1 = 2, c4 = 4, l0 = 0, l1 = 0;
-    int k0 = ek1, kk1 = ek1, k4 = ek1;
     for (int wi = 0; wi < nwin; wi += 3) {
       int start = win[wi], end = win[wi + 1];
       boolean inside = win[wi + 2] == 1;
@@ -1070,19 +1075,9 @@ public final class Encoder {
       for (int i = start; i < end; i += BLOCK) {
         int cnt = Math.min(BLOCK, end - i);
         pairedValues(i, cnt, !inside && i == start, withEma);
-        if (one && !exact) {
+        if (one) {
           l0 = ls[0];
           l1 = ls[1];
-        } else if (exact) {
-          k0 = chooseK(0, cnt << 1, k0, ls[0], true, false, 2);
-          c0 += kbits;
-          k0 = Math.max(k0, 0);
-          kk1 = chooseK(32, cnt << 1, kk1, ls[1], true, false, 2);
-          c1 += kbits;
-          kk1 = Math.max(kk1, 0);
-          k4 = chooseK(64, cnt << 1, k4, ls[4], true, false, 2);
-          c4 += kbits;
-          k4 = Math.max(k4, 0);
         } else {
           c0 += quickBits(0, cnt << 1, ls[0], true, false) + 1;
           c1 += quickBits(32, cnt << 1, ls[1], true, false) + 1;
@@ -1091,7 +1086,7 @@ public final class Encoder {
       }
     }
     int coord = 0, best;
-    if (one && !exact) {
+    if (one) {
       int lc = l0, lo = l1;
       if (l1 < l0) {
         coord = 1;
@@ -1118,8 +1113,7 @@ public final class Encoder {
         best = c1;
         coord = 1;
       }
-      double factor = exact ? 1.0 : 1 - EMA_MIN;
-      if (withEma && c4 < best * factor) {
+      if (withEma && c4 < best * (1 - EMA_MIN)) {
         best = c4;
         coord = 4;
       }
@@ -1129,15 +1123,15 @@ public final class Encoder {
     double bestSplit = 1e9;
     int splitMode = -1;
     if (hasClosed4) {
-      int budget = exact ? BIG : 32;
+      int budget = 32;
       int co = 0, ok1 = ek1, ok2 = ek2, checked = 0;
       for (int t = first; t < last && checked < budget; t++) {
         if (pm[t] <= 1) continue;
-        co += orthoPath(ps[t], pm[t], pc[t], prec, ok1, ok2, mf, false, !exact, budget - checked);
+        co += orthoPath(ps[t], pm[t], pc[t], prec, ok1, ok2, mf, false, true, budget - checked);
         ok1 = rk1;
         ok2 = rk2;
         checked += orSteps;
-        if (!exact && checked >= 16 && (long) co * pts > (long) best * checked) break;
+        if (checked >= 16 && (long) co * pts > (long) best * checked) break;
       }
       if (checked > 0) {
         double sc = 3 + co * ((double) pts / checked);
@@ -1148,18 +1142,13 @@ public final class Encoder {
       }
     }
 
-    if (exact || pts + 1 >= SLOPE_FROM) {
-      boolean hope = true;
-      if (!exact) {
-        hm = hl = hr = 0;
-        for (int wi = 0; wi < nwin; wi += 3) slopeHope(win[wi], win[wi + 1], win[wi + 2] == 1);
-        double h = one ? 1 - HOPE1 : 1 - HOPE0;
-        hope = (double) (Math.min(hl, hm) + hr + 3 * pts) < best * h;
-      }
-      if (hope) {
+    if (pts + 1 >= SLOPE_FROM) {
+      hm = hl = hr = 0;
+      for (int wi = 0; wi < nwin; wi += 3) slopeHope(win[wi], win[wi + 1], win[wi + 2] == 1);
+      double h = one ? 1 - HOPE1 : 1 - HOPE0;
+      if ((double) (Math.min(hl, hm) + hr + 3 * pts) < best * h) {
         long[] z = this.z;
         long c2 = 2, c5 = 4;
-        int sk2 = ek1, sk5 = ek1, sm2 = ek2, sm5 = ek2;
         for (int wi = 0; wi < nwin; wi += 3) {
           int start = win[wi], end = win[wi + 1];
           boolean inside = win[wi + 2] == 1;
@@ -1176,44 +1165,14 @@ public final class Encoder {
               z[144] = z0a;
               z[145] = z0b;
               for (int j = 1; j < cnt; j++) z[145 + j] = z[96 + j];
-              if (exact) {
-                sk2 = chooseK(144, cnt + 1, sk2, ls[2] + l0ab, false, false, 2);
-                c2 += kbits;
-              } else {
-                c2 += quickBits(144, cnt + 1, ls[2] + l0ab, false, false) + 1;
-              }
+              c2 += quickBits(144, cnt + 1, ls[2] + l0ab, false, false) + 1;
               for (int j = 1; j < cnt; j++) z[145 + j] = z[112 + j];
-              if (exact) {
-                sk5 = chooseK(144, cnt + 1, sk5, ls[5] + l0ab, false, false, 2);
-                c5 += kbits;
-              } else {
-                c5 += quickBits(144, cnt + 1, ls[5] + l0ab, false, false) + 1;
-              }
+              c5 += quickBits(144, cnt + 1, ls[5] + l0ab, false, false) + 1;
               if (cnt > 1) {
-                if (exact) {
-                  sm2 = chooseK(129, cnt - 1, sm2, ls[3], false, true, 2);
-                  c2 += kbits;
-                  sm2 = Math.max(sm2, 0);
-                  sm5 = chooseK(129, cnt - 1, sm5, ls[3], false, true, 2);
-                  c5 += kbits;
-                  sm5 = Math.max(sm5, 0);
-                } else {
-                  int cm = quickBits(129, cnt - 1, ls[3], false, true) + 1;
-                  c2 += cm;
-                  c5 += cm;
-                }
+                int cm = quickBits(129, cnt - 1, ls[3], false, true) + 1;
+                c2 += cm;
+                c5 += cm;
               }
-            } else if (exact) {
-              sk2 = chooseK(96, cnt, sk2, ls[2], false, false, 2);
-              c2 += kbits;
-              sk5 = chooseK(112, cnt, sk5, ls[5], false, false, 2);
-              c5 += kbits;
-              sm2 = chooseK(128, cnt, sm2, ls[3], false, true, 2);
-              c2 += kbits;
-              sm2 = Math.max(sm2, 0);
-              sm5 = chooseK(128, cnt, sm5, ls[3], false, true, 2);
-              c5 += kbits;
-              sm5 = Math.max(sm5, 0);
             } else {
               int cm = quickBits(128, cnt, ls[3], false, true) + 2;
               c2 += quickBits(96, cnt, ls[2], false, false) + cm;
@@ -1221,7 +1180,6 @@ public final class Encoder {
             }
           }
         }
-        if (over) c2 = NO_COST;
         if (c2 < bestSplit) {
           bestSplit = c2;
           splitMode = 2;
@@ -1232,8 +1190,7 @@ public final class Encoder {
         }
       }
     }
-    double thresh = 0;
-    if (!exact) thresh = splitMode == 3 ? ORTHO_MIN : SLOPE_MIN;
+    double thresh = splitMode == 3 ? ORTHO_MIN : SLOPE_MIN;
     if (splitMode >= 0 && bestSplit < best * (1 - thresh)) return splitMode;
     return coord;
   }
@@ -1269,13 +1226,11 @@ public final class Encoder {
     int stIdx = isLin ? 5 : 2;
     st[4] = -1;
     st[5] = st[6] = st[7] = 0;
-    over = false;
     int k1 = ek1, k2 = ek2;
     for (int i = at + 1; i < end; i += BLOCK) {
       int cnt = Math.min(BLOCK, end - i);
       boolean firstBlk = i == at + 1;
       slopeValues(i, cnt, firstBlk);
-      if (!isLin && over) fail = true;
       if (firstBlk) {
         long z0a = z[96], z0b = z[128];
         int l0ab = 64 - clz32(z0a) - clz32(z0b);
@@ -1497,7 +1452,6 @@ public final class Encoder {
       if (slope && !(sm == 3 && bestSplit < best * 0.94) && (double) (Math.min(hl, hm) + hr + 3 * cnt) < best * (1 - HOPE1)) {
         st[4] = -1;
         st[5] = st[6] = st[7] = 0;
-        over = false;
         slopeValues(1, cnt, true);
         long z0a = z[96], z0b = z[128];
         int l0ab = 64 - clz32(z0a) - clz32(z0b);
@@ -1506,8 +1460,7 @@ public final class Encoder {
         for (int j = 1; j < cnt; j++) z[145 + j] = z[96 + j];
         int cm = quickBits(129, cnt - 1, ls[3], false, true) + 1;
         skm = qbK;
-        double c2 = NO_COST;
-        if (!over) c2 = 2 + quickBits(144, cnt + 1, ls[2] + l0ab, false, false) + 1 + cm;
+        double c2 = 2 + quickBits(144, cnt + 1, ls[2] + l0ab, false, false) + 1 + cm;
         sk2 = qbK;
         for (int j = 1; j < cnt; j++) z[145 + j] = z[112 + j];
         double c5 = 4 + quickBits(144, cnt + 1, ls[5] + l0ab, false, false) + 1 + cm;
@@ -1609,7 +1562,6 @@ public final class Encoder {
       for (int wi = 0; wi < nwin; wi += 3) slopeHope(win[wi], win[wi + 1], win[wi + 2] == 1);
       if ((double) (Math.min(hl, hm) + hr + 3 * pts) < best * (1 - HOPE0)) {
         long c2 = 2, c5 = 4;
-        over = false;
         for (int wi = 0; wi < nwin; wi += 3) {
           int start = win[wi];
           boolean inside = win[wi + 2] == 1;
@@ -1633,7 +1585,6 @@ public final class Encoder {
             c5 += quickBits(112, BLOCK, ls[5], false, false) + cm;
           }
         }
-        if (over) c2 = NO_COST;
         int sm = 2;
         long sb = c2;
         if (c5 < c2) {
@@ -1693,8 +1644,9 @@ public final class Encoder {
       }
       return true;
     }
-    // A slope-fold line meets an unfoldable step part way through: the bits
-    // written so far are dropped and the line goes to the geometry path.
+    // A slope-fold line that meets a step back of more than 2^29 units part
+    // way through is left to the geometry path, as in JavaScript: the bits
+    // written so far are dropped.
     boolean isLin = mode == 5;
     int sw = -1, s = 0, g = 0, pM = 0;
     for (int i = 1; i < m; i += BLOCK) {
@@ -1777,33 +1729,23 @@ public final class Encoder {
    * The geometry path for everything collected in qa and qb. False when the
    * first position is off the globe.
    */
-  private boolean fastGeo(Geometry g, int prec, boolean checksum, Favor favor, boolean isLine) {
+  private boolean fastGeo(Geometry g, int prec, Checksum check, Favor favor, boolean isLine) {
     int mf = mfOf(favor);
     if (nq > 0 && !onGlobe(qa[0], qb[0], prec)) return false;
-    while (true) {
-      pi = 0;
-      estart = false;
-      fail = false;
-      bad = false;
-      int typ = isLine ? 1 : g.type().ordinal();
-      int o = 0;
-      if (eopen == 1) o |= 16;
-      if (checksum) o |= 2;
-      w.putHeader(typ, prec, o, 0, false, 0, false);
-      ek1 = KI[prec];
-      ek2 = 0;
-      if (isLine) {
-        int md = pm[0] > 1 ? pickModeGeo(0, 1, prec, favor) : 0;
-        w.putMode(md);
-        putPathGeo(0, KIND_LINE, md, prec, mf);
-      } else {
-        emitGeo(g, prec, favor);
-      }
-      if (!fail) return true;
-      // Written again with "speed". As in JavaScript, a line keeps the
-      // Rice parameter search of the favor it started with (mf); only the
-      // mode picker changes.
-      favor = Favor.SPEED;
+    pi = 0;
+    estart = false;
+    bad = false;
+    int typ = isLine ? 1 : g.type().ordinal();
+    w.putHeader(typ, prec, (eopen << 4) | BitWriter.checkBits(check), 0, false, 0, false);
+    ek1 = KI[prec];
+    ek2 = 0;
+    if (isLine) {
+      int md = pm[0] > 1 ? pickModeGeo(0, 1, prec, favor) : 0;
+      w.putMode(md);
+      putPathGeo(0, KIND_LINE, md, prec, mf);
+    } else {
+      emitGeo(g, prec, favor);
     }
+    return true;
   }
 }

@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.duoquote.geotini.Checksum;
 import io.github.duoquote.geotini.Coords;
+import io.github.duoquote.geotini.DecodeOptions;
 import io.github.duoquote.geotini.GeoJson;
 import io.github.duoquote.geotini.Geometry;
 import io.github.duoquote.geotini.GeotiniException;
@@ -116,6 +118,18 @@ class GeotiniJtsTest {
   void decodeErrorsStayGeotiniExceptions() {
     GeotiniException e = assertThrows(GeotiniException.class, () -> GeotiniJts.decode("DZqSC6hP"));
     assertEquals(GeotiniException.Code.TRUNCATED, e.code());
+  }
+
+  @Test
+  void decodeOptions() throws Exception {
+    org.locationtech.jts.geom.Geometry g = wkt("LINESTRING (1 2, 3 4, 5 6)");
+    String s = GeotiniJts.encode(g, Options.builder().checksum(Checksum.SHORT).build());
+    DecodeOptions need = DecodeOptions.builder().requireChecksum(true).maxPositions(5).build();
+    assertTrue(g.equalsExact(GeotiniJts.decode(s, need, f)));
+    String plain = GeotiniJts.encode(g);
+    assertEquals(GeotiniException.Code.CHECKSUM, assertThrows(GeotiniException.class, () -> GeotiniJts.decode(plain, need, f)).code());
+    DecodeOptions four = DecodeOptions.builder().maxPositions(4).build();
+    assertEquals(GeotiniException.Code.LIMIT_EXCEEDED, assertThrows(GeotiniException.class, () -> GeotiniJts.decode(plain, four, f)).code());
   }
 
   /** Every geometry in vectors/decode.json goes to JTS and back unchanged, unless JTS can't hold its rings. */

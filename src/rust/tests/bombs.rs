@@ -1,6 +1,8 @@
 //! Decompression bombs (SPEC.md section 15): forged counts are refused
 //! before anything is allocated, and a valid string never gives more than
 //! 24 points per character, so time and memory stay linear in the input.
+//! With the default limits (SPEC.md section 14) a string that holds too much
+//! is refused at the count that says so.
 
 mod common;
 
@@ -25,6 +27,7 @@ fn forged_counts_are_refused_quickly() {
             dec.decode(s).map(|_| ())
         };
         assert_eq!(r.unwrap_err().code(), c["code"].as_str().unwrap(), "{s}");
+        assert!(c.get("options").is_none());
         assert!(t.elapsed() < Duration::from_millis(50), "{s} took {:?}", t.elapsed());
     }
 }
@@ -38,13 +41,18 @@ fn repeated_points_stay_under_24_per_character() {
         let s = encode_line(&pts, &Options::default()).unwrap();
         let ratio = n as f64 / s.len() as f64;
         assert!(ratio <= 24.0, "{n} points in {} characters", s.len());
-        let back = decode_line(&s).unwrap();
+        // A line of n positions counts n + 2 against maxPositions.
+        let o = DecodeOptions::new().with_max_positions(Some(n as u64 + 2));
+        let back = decode_line_with(&s, &o).unwrap();
         assert_eq!(back.len(), n);
+        let o = o.with_max_positions(Some(n as u64 + 1));
+        assert_eq!(decode_line_with(&s, &o), Err(Error::LimitExceeded));
     }
 }
 
-/// Forged counts in every position a count can take, at the limit of the
-/// bounds rule: refused, and fast.
+/// Forged counts in every position a count can take, past the bounds rule:
+/// refused as TRUNCATED, like any count the rest of the string can't hold,
+/// and fast.
 #[test]
 fn counts_past_the_bounds_rule() {
     // A count with z leading zeros and all-ones remainder, in bits.
@@ -82,7 +90,7 @@ fn counts_past_the_bounds_rule() {
             let s = to_text(&bits);
             let t = Instant::now();
             let r = dec.decode(&s);
-            assert_eq!(r.err(), Some(Error::CountTooLarge), "{bits}");
+            assert_eq!(r.err(), Some(Error::Truncated), "{bits}");
             assert!(t.elapsed() < Duration::from_millis(20));
         }
     }
@@ -238,6 +246,15 @@ fn adversarial(chars: usize) -> Vec<(&'static str, String, Error)> {
             Error::NonCanonical,
         ),
         (
+            "wide path with Z and M",
+            build(&|b| {
+                b.put("1110 001 0101 101100 0101 0 0101 0 00 0");
+                b.path(false);
+                b.put(&("0".repeat(24) + "00000000 000011"));
+            }),
+            Error::NonCanonical,
+        ),
+        (
             "MultiLineString",
             build(&|b| {
                 b.put("10010 00");
@@ -285,13 +302,14 @@ fn adversarial(chars: usize) -> Vec<(&'static str, String, Error)> {
 }
 
 /// Before the vectors grew with the data, a megabyte of 32 collections
-/// reserved 1.9 GB, and 190 MB at 100,000 characters.
+/// reserved 1.9 GB, and 190 MB at 100,000 characters. With the limits lifted
+/// the counts are read on and the strings refused right after them.
 #[test]
 fn counts_with_nothing_behind_them_allocate_little() {
-    let mut dec = Decoder::new();
+    let mut dec = Decoder::with_options(DecodeOptions::unlimited());
     for chars in [10_000, 100_000, 1_000_000] {
         // The decoder's copy of the string (6 bits a character), the first
-        // part of a path (1 MB of 2D doubles), and of each count.
+        // part of a path (2 MB of doubles with Z and M), and of each count.
         let limit = chars + (4 << 20);
         for (name, s, code) in adversarial(chars) {
             assert_eq!(s.len(), chars);
@@ -316,13 +334,98 @@ fn counts_with_nothing_behind_them_allocate_little() {
                 _ => continue,
             };
             let batch = vec![s.as_str(); 10];
-            let (r, bytes) = peak_bytes(|| decode_ragged(&batch, ty, Dim::Xy).map(|_| ()));
+            let o = DecodeOptions::unlimited();
+            let (r, bytes) = peak_bytes(|| decode_ragged_with(&batch, ty, Dim::Xy, &o).map(|_| ()));
             assert_eq!(
                 r.map_err(|e| (e.index, e.error)),
                 Err((0, code)),
                 "{name} ({chars}), decode_ragged"
             );
             assert!(bytes <= limit, "{name} ({chars}), decode_ragged: {bytes} bytes");
+        }
+    }
+}
+
+/// With the default limits the same strings are refused at the count that
+/// says they hold too much, with nothing reserved for it: past 43,690
+/// characters nearly every one of them can hold more than 2^20. The 32
+/// collections hold 33 and keep their code.
+#[test]
+fn default_limits_refuse_at_the_count() {
+    let mut dec = Decoder::new();
+    for chars in [100_000, 1_000_000] {
+        for (name, s, code) in adversarial(chars) {
+            // A split path's count is at most the bits left, 600,000 at
+            // 100,000 characters.
+            let small = name == "32 collections" || (name == "split path" && chars < 200_000);
+            let want = if small { code } else { Error::LimitExceeded };
+            let (r, bytes) = peak_bytes(|| dec.decode(&s).map(|_| ()));
+            assert_eq!(r, Err(want), "{name} ({chars})");
+            // The decoder's copy of the string and the first part of each
+            // container count above the path.
+            let limit = chars + (2 << 20);
+            assert!(bytes <= limit, "{name} ({chars}): {bytes} bytes");
+            if name.contains("path") {
+                let (r, bytes) = peak_bytes(|| dec.decode_line_into(&s, &mut Vec::new()).map(|_| ()));
+                assert_eq!(r, Err(want), "{name} ({chars}), decode_line_into");
+                // Refused at the path's count, nothing is reserved for it.
+                let limit = if want == Error::LimitExceeded {
+                    chars + (256 << 10)
+                } else {
+                    limit
+                };
+                assert!(bytes <= limit, "{name} ({chars}), decode_line_into: {bytes} bytes");
+            }
+        }
+    }
+    // A string longer than maxLength is refused before it's looked at.
+    let s = "A".repeat((1 << 24) + 1);
+    let (r, bytes) = peak_bytes(|| dec.decode(&s).map(|_| ()));
+    assert_eq!(r, Err(Error::LimitExceeded));
+    assert!(bytes < 1024, "{bytes} bytes");
+    assert_eq!(dec.decode(&s[1..]).err(), Some(Error::TrailingData));
+}
+
+/// A path reserves at most min(m + 1, 65,536) positions of `v` values from
+/// its count, whatever `v` is (SPEC.md section 15 allows all m positions
+/// when v * m fits the bits left; this decoder never takes that exception).
+/// Wide paths with Z, and with Z and M, of counts just under and just past
+/// v * m = bitsLeft, refused right after the count.
+#[test]
+fn paths_with_z_and_m_reserve_within_the_rule() {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    fn eg3(n: usize) -> String {
+        let b = format!("{:b}", n + 8);
+        "0".repeat(b.len() - 4) + &b
+    }
+    let mut dec = Decoder::with_options(DecodeOptions::unlimited());
+    for chars in [20_000usize, 200_000] {
+        for (v, head) in [
+            (3usize, "1110 001 0101 101000 0101 0 00 0"),
+            (4, "1110 001 0101 101100 0101 0 0101 0 00 0"),
+        ] {
+            let head: String = head.chars().filter(|&c| c != ' ').collect();
+            // A first position of zeros, then a long-form parameter the
+            // short form reaches: NON_CANONICAL right after the count.
+            let tail = "0".repeat(6 * v) + "00000000000011";
+            for delta in [-2i64, -1, 0, 1, 2] {
+                let total = 6 * chars;
+                // bitsLeft after a count of about the right length.
+                let guess = (total - head.len() - eg3(total / v).len()) / v;
+                let m = (guess as i64 + delta) as usize;
+                let mut bits = head.clone() + &eg3(m) + &tail;
+                assert!(bits.len() <= total);
+                bits.extend(std::iter::repeat('1').take(total - bits.len()));
+                let s: String = bits
+                    .as_bytes()
+                    .chunks(6)
+                    .map(|c| A[c.iter().fold(0, |x, &b| x << 1 | (b - b'0') as usize)] as char)
+                    .collect();
+                let (r, bytes) = peak_bytes(|| dec.decode(&s).map(|_| ()));
+                assert_eq!(r, Err(Error::NonCanonical), "v {v} m {m}");
+                let rule = 8 * v * (m + 1).min(65_536);
+                assert!(bytes <= chars + rule + (64 << 10), "v {v} m {m}: {bytes} bytes");
+            }
         }
     }
 }

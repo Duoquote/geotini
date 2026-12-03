@@ -25,8 +25,8 @@ env:
 jobs:
   # The native extension on every PostgreSQL version pgrx 0.20 supports:
   # its #[pg_test]s, every vector through SQL, the PostGIS round trips with
-  # geotini_postgis, and on one version the differential test against the
-  # PL/pgSQL implementation.
+  # geotini_postgis, and on one version the differential tests against the
+  # PL/pgSQL implementation and the comparison with JavaScript.
   native:
     strategy:
       fail-fast: false
@@ -80,6 +80,15 @@ jobs:
           sh src/postgres/test/with-cluster.sh /usr/lib/postgresql/18/bin sh -c '
             psql -X -q -v ON_ERROR_STOP=1 -c "CREATE EXTENSION geotini"
             GEOMETRIES=3000 sh src/postgres/test/differential.sh'
+      # Both JavaScript codecs write the cases (canonical strings, damaged
+      # copies, random decoder options and targets), and every decoder and
+      # geotini_canonical must give what they give.
+      - name: Native against JavaScript
+        if: matrix.pg == 18 && hashFiles('src/postgres/test/jsdiff.sh') != ''
+        run: |
+          sh src/postgres/test/with-cluster.sh /usr/lib/postgresql/18/bin sh -c '
+            psql -X -q -v ON_ERROR_STOP=1 -c "CREATE EXTENSION geotini"
+            GEOMETRIES=3000 sh src/postgres/test/jsdiff.sh'
 
   # The PL/pgSQL implementation on every PostgreSQL from 12, its floor, in
   # the official images, and with PostGIS on the oldest and newest
