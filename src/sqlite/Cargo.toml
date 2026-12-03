@@ -33,6 +33,8 @@ libsqlite3-sys = { version = "0.40", features = ["loadable_extension"] }
 # float_roundtrip: every JSON number parses to the nearest double, as
 # JSON.parse does. Without it serde_json can be one ulp off.
 serde_json = { version = "1.0.100", features = ["float_roundtrip"] }
+# The shortest digits of a double, for GeoJSON out. serde_json uses it too.
+ryu = "1.0"
 
 [profile.release]
 # Every function catches a panic and returns an SQLite error, which needs

@@ -32,6 +32,8 @@ duckdb-neo = { version = "=0.20001.0", features = ["build-extension"] }
 # float_roundtrip: every JSON number parses to the nearest double, as
 # JSON.parse does. Without it serde_json can be one ulp off.
 serde_json = { version = "1.0.100", features = ["float_roundtrip"] }
+# The shortest digits of a double, for GeoJSON out. serde_json uses it too.
+ryu = "1.0"
 
 [profile.release]
 # duckdb-neo turns a panic in a callback into an error, which needs
