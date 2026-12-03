@@ -20,7 +20,7 @@ BEGIN
   IF s IS NULL THEN
     RAISE EXCEPTION 'geotini_postgis needs PostGIS: run CREATE EXTENSION postgis first';
   END IF;
-  IF to_regprocedure('geotini.geotini_encode_wkb(bytea,integer,integer,integer,boolean,text)') IS NULL THEN
+  IF to_regprocedure('geotini.geotini_encode_wkb(bytea,integer,integer,integer,text,text)') IS NULL THEN
     RAISE EXCEPTION 'geotini_postgis needs geotini: install geotini.sql or CREATE EXTENSION geotini first';
   END IF;
 
@@ -29,24 +29,26 @@ BEGIN
   -- latitude: geotini_encode(ST_Transform(geom, 4326)).
   EXECUTE format($f$
     CREATE OR REPLACE FUNCTION geotini.geotini_encode(geom %1$I.geometry, "precision" integer DEFAULT 5,
-      z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum boolean DEFAULT false,
+      z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none',
       favor text DEFAULT 'default')
     RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     AS 'SELECT geotini.geotini_encode_wkb(%1$I.st_asewkb($1), $2, $3, $4, $5, $6)'
   $f$, s);
   EXECUTE format($f$
-    COMMENT ON FUNCTION geotini.geotini_encode(%1$I.geometry, integer, integer, integer, boolean, text) IS
+    COMMENT ON FUNCTION geotini.geotini_encode(%1$I.geometry, integer, integer, integer, text, text) IS
       'Encodes a PostGIS geometry, Z and M included. The SRID is dropped: transform to 4326 first.'
   $f$, s);
 
   -- The decoded geometry gets the SRID given, 4326 unless said otherwise.
+  -- checksum, max_length and max_positions are geotini_decode's.
   EXECUTE format($f$
-    CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry(s text, srid integer DEFAULT 4326)
+    CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry(s text, srid integer DEFAULT 4326,
+      checksum boolean DEFAULT false, max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576)
     RETURNS %1$I.geometry LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb($1, $2))'
+    AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb($1, $2, $3, $4, $5))'
   $f$, s);
   EXECUTE $f$
-    COMMENT ON FUNCTION geotini.geotini_decode_geometry(text, integer) IS
+    COMMENT ON FUNCTION geotini.geotini_decode_geometry(text, integer, boolean, bigint, bigint) IS
       'Decodes a string to a PostGIS geometry with the given SRID (default 4326).'
   $f$;
 END
