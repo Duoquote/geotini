@@ -237,6 +237,16 @@ class Target(Mapping):
         return len(self.d)
 
 
+class GetOnly(object):
+    """A geometry with get() that isn't a Mapping."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def get(self, k, default=None):
+        return self.d.get(k, default)
+
+
 @unittest.skipIf(_native is None, 'geotini._native is not built')
 class Equivalence(unittest.TestCase):
     def assert_same(self, fn_name, *args, **kw):
@@ -385,6 +395,17 @@ class Equivalence(unittest.TestCase):
             {'type': 'GeometryCollection', 'geometries': [
                 {'type': 'LineString', 'coordinates': [Seq(13.4, 52.5)]}, {'type': 'Circle'}]},
         ]
+        # The fast paths only take a mapping once encode() has unwrapped one
+        # __geo_interface__ (and a Feature's geometry): a second one, or an
+        # object with get() that isn't a Mapping, takes the canonical encoder,
+        # which refuses loose positions.
+        loose = {'type': 'LineString', 'coordinates': [Seq(13.4, 52.5), Seq(13.5, 52.6)]}
+        for x in (g, loose):
+            inputs += [Shape(Shape(x)), Shape(Shape(Shape(x))), {'type': 'Feature', 'geometry': Shape(Shape(x))},
+                       Shape({'type': 'Feature', 'geometry': Shape(x)}), GetOnly(x), Shape(GetOnly(x)),
+                       {'type': 'Feature', 'geometry': GetOnly(x)}, Target(x), Shape(Target(x)),
+                       {'type': 'GeometryCollection', 'geometries': [Shape(Shape(x))]},
+                       {'type': 'GeometryCollection', 'geometries': [GetOnly(x), Target(x), Shape(x)]}]
         if numpy is not None:
             arr = numpy.array(line)
             inputs += [

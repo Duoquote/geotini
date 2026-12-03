@@ -1053,7 +1053,12 @@ static PyObject *py_encode(PyObject *self, PyObject *args, PyObject *kw) {
             g = y;
         }
     }
+    /* The pure fast paths, and with them loose positions, only take a
+     * geometry that's a mapping here; anything else (a second
+     * __geo_interface__, say) goes to its canonical encoder. */
+    if ((r = is_mapping(g)) < 0) goto done_g;
     conv_init(&cv, &o);
+    if (!r) cv.loose_ok = 0;
     if (ipush(&cv.off[0], 0) < 0 || ipush(&cv.off[1], 0) < 0 || ipush(&cv.off[2], 0) < 0) {
         conv_free(&cv);
         goto done_g;

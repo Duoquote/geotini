@@ -531,6 +531,12 @@ pub(crate) fn geometry<'py>(
         g = geometry_of(get(&g, intern!(py, "geometry"))?)?;
     }
     let mut cv = Conv::new(py, o);
+    // The pure fast paths, and with them loose positions, only take a
+    // geometry that's a mapping here; anything else (a second
+    // `__geo_interface__`, say) goes to its canonical encoder.
+    if !is_mapping(&g)? {
+        cv.loose_ok = false;
+    }
     let r = cv.node(g, 0);
     let g = cv.finish(r)?;
     Ok((g, cv.positions))
