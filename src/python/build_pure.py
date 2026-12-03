@@ -118,6 +118,7 @@ def setup_meta(pyproject):
         'python_requires': project['requires-python'],
         'packages': setuptools_cfg['packages'],
         'package_data': setuptools_cfg['package-data'],
+        'extras_require': project.get('optional-dependencies', {}),
     }
 
 

@@ -55,6 +55,18 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+# The adapters (geotini.shapely and the rest) are optional modules that
+# import their library only when they're imported themselves; an extra
+# installs what one needs. `import geotini` never needs any of it.
+[project.optional-dependencies]
+shapely = ["shapely>=2.0", "numpy"]
+geopandas = ["geopandas>=0.14", "shapely>=2.0", "numpy"]
+polars = ["polars>=1.0", "numpy", "pyarrow>=14"]
+geoarrow = ["pyarrow>=14", "numpy", "geoarrow-types>=0.2"]
+duckdb = ["duckdb>=1.1", "pyarrow>=14", "numpy"]
+gdal = ["gdal>=3.1"]
+django = ["django>=4.2"]
+
 [project.urls]
 Homepage = "https://github.com/Duoquote/geotini/tree/main/src/python"
 Specification = "https://github.com/Duoquote/geotini/blob/main/SPEC.md"
