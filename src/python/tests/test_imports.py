@@ -7,7 +7,7 @@ import unittest
 
 HEAVY = ('numpy', 'shapely', 'pandas', 'geopandas', 'polars', 'pyarrow', 'geoarrow', 'duckdb', 'django',
          'osgeo', 'geotini.shapely', 'geotini.geopandas', 'geotini.polars', 'geotini.geoarrow', 'geotini.duckdb',
-         'geotini.ogr', 'geotini.django', 'geotini._arrays', 'geotini._wkb')
+         'geotini.ogr', 'geotini.django', 'geotini._arrays', 'geotini._wkb', 'geotini._wkbcol')
 
 CODE = '''
 import sys

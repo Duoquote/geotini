@@ -97,6 +97,9 @@ def missing(x):
 
 def split(values):
     """(strings, where): the non-missing values of a sequence, and their positions."""
+    values = list(values)
+    if all(type(x) is str or type(x) is bytes for x in values):
+        return values, np.arange(len(values), dtype=np.int64)
     strings = []
     where = []
     for i, x in enumerate(values):
