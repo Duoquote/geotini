@@ -1110,6 +1110,114 @@ impl<'a> Dec<'a> {
         self.push_point(coords);
         Ok(())
     }
+
+    // ------------------------------------------------------------ WKB output
+
+    /// `body` written as WKB: the same reads in the same order, so the same
+    /// refusals and the same counts against maxPositions. A change to
+    /// `body` goes here too; `tests/wkb.rs` compares the two on every
+    /// vector. `tmp` holds one path's values at a time.
+    pub(crate) fn body_wkb(
+        &mut self,
+        ty: u32,
+        depth: u32,
+        top: bool,
+        w: &mut crate::wkb::Out<'_>,
+        tmp: &mut Vec<f64>,
+    ) -> Result<(), Error> {
+        // Geotini's type numbers are WKB's minus one.
+        w.head(ty + 1, top);
+        match ty {
+            0 => match self.point()? {
+                Some(p) => w.values(p.as_slice()),
+                None => w.empty_point(),
+            },
+            6 => {
+                if depth >= MAX_DEPTH {
+                    return Err(self.fail(Error::TooDeep, self.pos));
+                }
+                let n = self.container_count()?;
+                wkb_count(w, n)?;
+                for _ in 0..n {
+                    let t = self.read(3) as u32;
+                    if t == 7 {
+                        return Err(self.fail(Error::UnsupportedVersion, self.pos));
+                    }
+                    self.begin()?;
+                    self.body_wkb(t, depth + 1, false, w, tmp)?;
+                }
+            }
+            _ => {
+                let mode = self.mode()?;
+                let steps = self.steps;
+                match ty {
+                    1 => self.path_wkb(mode, Kind::Line, w, tmp)?,
+                    3 => {
+                        tmp.clear();
+                        let n = self.path(mode, Kind::Points, tmp)?;
+                        wkb_count(w, n as u64)?;
+                        let d = w.dim();
+                        for p in tmp.chunks_exact(d) {
+                            w.head(1, false);
+                            w.values(p);
+                        }
+                    }
+                    2 => self.rings_wkb(mode, w, tmp)?,
+                    4 => {
+                        let n = self.container_count()?;
+                        wkb_count(w, n)?;
+                        for _ in 0..n {
+                            w.head(2, false);
+                            self.path_wkb(mode, Kind::Line, w, tmp)?;
+                        }
+                    }
+                    _ => {
+                        let n = self.container_count()?;
+                        wkb_count(w, n)?;
+                        for _ in 0..n {
+                            w.head(3, false);
+                            self.rings_wkb(mode, w, tmp)?;
+                        }
+                    }
+                }
+                self.mode_used(mode, steps)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn path_wkb(
+        &mut self,
+        mode: u32,
+        kind: Kind,
+        w: &mut crate::wkb::Out<'_>,
+        tmp: &mut Vec<f64>,
+    ) -> Result<(), Error> {
+        tmp.clear();
+        let n = self.path(mode, kind, tmp)?;
+        wkb_count(w, n as u64)?;
+        w.values(tmp);
+        Ok(())
+    }
+
+    /// `rings` written as WKB.
+    fn rings_wkb(&mut self, mode: u32, w: &mut crate::wkb::Out<'_>, tmp: &mut Vec<f64>) -> Result<(), Error> {
+        let n = self.ring_count()?;
+        wkb_count(w, n)?;
+        for _ in 0..n {
+            self.path_wkb(mode, Kind::Ring, w, tmp)?;
+        }
+        Ok(())
+    }
+}
+
+/// A count into WKB. Never more than 2^27 from a string, which WKB holds.
+fn wkb_count(w: &mut crate::wkb::Out<'_>, n: u64) -> Result<(), Error> {
+    if usize::try_from(n).is_ok_and(|n| w.count(n)) {
+        Ok(())
+    } else {
+        Err(Error::CountTooLarge)
+    }
 }
 
 // ---------------------------------------------------------------- split-mode predictors
@@ -1500,6 +1608,21 @@ pub(crate) fn decode_line(
     d.mode_used(mode, 0)?;
     d.finish()?;
     Ok((n, d.dim()))
+}
+
+/// Decodes a geometry as WKB into `w`, at the dimension its header says.
+pub(crate) fn decode_wkb(
+    s: &[u8],
+    buf: &mut Vec<u8>,
+    o: &DecodeOptions,
+    w: &mut crate::wkb::Out<'_>,
+    tmp: &mut Vec<f64>,
+) -> Result<(), Error> {
+    let (mut d, h) = start(s, buf, false, o)?;
+    d.begin()?;
+    w.set_dim(d.dim());
+    d.body_wkb(h.ty, 0, true, w, tmp)?;
+    d.finish()
 }
 
 /// Reads only the header.

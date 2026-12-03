@@ -134,7 +134,32 @@ For a cache or deduplication key, encode with `Favor::Size` at settings you fix.
 
 `tests/adapters.rs` holds all of this, and the refusals of `vectors/invalid.json` with their codes. CI runs it with the newest geo-types and geojson, and with the oldest ones the manifest allows (geo-types 0.7.13, geojson 1.0.0).
 
-There's no `wkb` feature. The [`wkb`](https://crates.io/crates/wkb) crate is maintained, but it reads and writes through the [`geo-traits`](https://crates.io/crates/geo-traits) traits. Implementing those for `Geometry` would put two 0.x crates in this crate's public API, and `wkb` needs Rust 1.82. Going through geo-types instead would lose Z and M, which WKB holds.
+## WKB
+
+`encode_wkb` and `decode_wkb` go between WKB and geotini strings, and the `wkb` module has the reader and the writer on their own. The reader takes ISO WKB and PostGIS EWKB in either byte order, with or without an SRID (it's dropped), and Z and M spelled either way: ISO's 1000, 2000 and 3000, or EWKB's flag bits. `decode_wkb` writes little-endian ISO WKB, the kind GDAL, GEOS, GeoPackage and DuckDB use, and `decode_wkb_with` writes big-endian or EWKB with an SRID, like PostGIS.
+
+```rust
+use geotini::wkb::{ByteOrder, WriteOptions};
+use geotini::{decode_wkb, decode_wkb_with, encode_wkb, DecodeOptions, Options};
+
+let wkb = decode_wkb("DZqSC6hPP", &DecodeOptions::new()).unwrap();
+assert_eq!(wkb.len(), 21);
+assert_eq!(encode_wkb(&wkb, &Options::default()).unwrap(), "DZqSC6hPP");
+
+// Big-endian EWKB with SRID 4326, as PostGIS writes it.
+let ewkb = WriteOptions::ewkb(Some(4326)).with_byte_order(ByteOrder::Big);
+let b = decode_wkb_with("DZqSC6hPP", &DecodeOptions::new(), &ewkb).unwrap();
+assert_eq!(&b[..9], &[0, 0x20, 0, 0, 1, 0, 0, 0x10, 0xe6]);
+assert_eq!(encode_wkb(&b, &Options::default()).unwrap(), "DZqSC6hPP");
+```
+
+Neither builds a `Geometry`. The reader puts every coordinate of a geometry in one buffer, which the encoder reads from, and the decoder writes the WKB as it reads the string. Compared with the way the database extensions did it before, reading into a `Geometry` and encoding that, `encode_wkb` takes 0.83 to 0.97 of the time. `decode_wkb` takes 0.57 to 0.90 of the time of decoding to a `Geometry` and writing that out. Small polygons gain the most, since every ring was its own `Vec`. Those are medians of 5 paired runs on Points, 5 to 12 point polygons, 200 point lines and MultiPolygons with Z, at precision 6, where a run against itself moved at most 4%.
+
+The reader refuses what a string can't hold with a `WkbError`: curves, surfaces, triangles and TINs, M without Z (`ReadOptions::drop_m` drops M instead), an empty point inside a MultiPoint, positions of different dimensions in one geometry, and collections nested more than 32 deep. `error.code()` is the code the database extensions raise (`"INVALID_WKB"`, `"UNSUPPORTED_GEOMETRY"`, `"DIMENSION_MISMATCH"` or `"TOO_DEEP"`), and `error.offset()` is the byte where it went wrong. Every count is checked against the bytes left before anything is allocated for it, so 1 MB of hostile WKB makes the reader allocate a few MB at most. `wkb::read` and `wkb::write` go to and from a `Geometry`.
+
+The PostgreSQL, SQLite and DuckDB extensions and libgeotini use this module. Each extension had its own reader and writer before, and `tests/wkb.rs` holds the module to them: the same bytes, geometries, strings and error codes on every vector and on 30,000 damaged WKB. `fuzz/` has a target for it too.
+
+It's always there, with no feature to turn on: it's plain Rust with no dependencies, and everything that builds on this crate needs it. I looked at the [`wkb`](https://crates.io/crates/wkb) crate first. It's maintained, but it reads and writes through the [`geo-traits`](https://crates.io/crates/geo-traits) traits, so using it here would put two 0.x crates in this crate's public API, and it needs Rust 1.82.
 
 ## Speed
 
@@ -169,7 +194,7 @@ polyline is faster, because it writes each number on its own. geotini spends tha
 
 Besides unit and property tests (proptest), the suite runs every case in [`vectors/`](https://github.com/duoquote/geotini/tree/main/vectors): 1,703 strings the canonical encoder must write byte for byte, 4,416 strings with the exact doubles they decode to and their canonical strings, and 3,267 strings with the code they must be refused with, each with its decoder options. The 1,448 cases of `encode-informative.json` check that the default and speed encoders still write what the JavaScript ones write.
 
-`tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`). It encodes random geometries and lines with this crate and both JavaScript codecs and compares the canonical strings. Then it decodes valid and damaged strings, with random decoder options, and compares the numbers, the error codes and the canonical strings, at the string's own settings and at a random target, with the JavaScript reference decoder. CI runs it on 100,000 cases. `tests/bombs.rs` counts what the worst strings of SPEC.md section 15 make the decoder reserve, and `fuzz/` has cargo-fuzz targets for the decoder, the encoder and the flat-buffer API.
+`tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`). It encodes random geometries and lines with this crate and both JavaScript codecs and compares the canonical strings. Then it decodes valid and damaged strings, with random decoder options, and compares the numbers, the error codes and the canonical strings, at the string's own settings and at a random target, with the JavaScript reference decoder. CI runs it on 100,000 cases. `tests/bombs.rs` counts what the worst strings of SPEC.md section 15 make the decoder reserve, `tests/wkb_bombs.rs` does the same for hostile WKB, and `fuzz/` has cargo-fuzz targets for the decoder, the encoder, the flat-buffer API and WKB.
 
 ## License
 
