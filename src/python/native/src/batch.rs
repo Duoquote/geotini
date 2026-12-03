@@ -10,12 +10,12 @@
 //! `memoryview.tobytes()`, because the stable ABI before Python 3.11 has no
 //! direct buffer access; the copy is a memcpy, small next to the encoder.
 
-use geotini::{BatchError, Dim, Error, GeometryType, RaggedArray, RaggedRef};
+use geotini::{BatchError, DecodeOptions, Dim, Error, GeometryType, RaggedArray, RaggedRef};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyList, PyMemoryView, PyString, PyTuple};
 
-use crate::{geotini_error, options, text_of, with_decoder, with_encoder};
+use crate::{decode_options, geotini_error, options, text_of, with_decoder, with_encoder};
 
 fn parse_type(name: &str) -> PyResult<GeometryType> {
     Ok(match name {
@@ -264,13 +264,14 @@ fn infer(
     strings: &[&str],
     want_type: Option<GeometryType>,
     want_dim: Option<Dim>,
+    o: &DecodeOptions,
 ) -> Result<(GeometryType, Dim), DecodeFail> {
     if let (Some(t), Some(d)) = (want_type, want_dim) {
         return Ok((t, d));
     }
     let (mut ty, mut dim) = (want_type, want_dim);
     let fail = |index, error| DecodeFail::Batch(BatchError { index, error });
-    with_decoder(|dec| {
+    with_decoder(o, |dec| {
         for (i, s) in strings.iter().enumerate() {
             let info = dec.peek(s).map_err(|e| fail(i, e))?;
             if want_type.is_none() {
@@ -297,11 +298,12 @@ fn decode_all(
     strings: &[&str],
     ty: Option<GeometryType>,
     dim: Option<Dim>,
+    o: &DecodeOptions,
 ) -> Result<RaggedArray, DecodeFail> {
-    let (ty, dim) = infer(strings, ty, dim)?;
+    let (ty, dim) = infer(strings, ty, dim, o)?;
     let mut out = RaggedArray::new(ty, dim)
         .map_err(|error| DecodeFail::Batch(BatchError { index: 0, error }))?;
-    with_decoder(|dec| {
+    with_decoder(o, |dec| {
         // An empty geometry's header says 2D whatever its column, and
         // decode_ragged_push takes it into an array of any dimension.
         for (index, s) in strings.iter().enumerate() {
@@ -340,8 +342,9 @@ type Decoded<'py> = (
 );
 
 #[pyfunction]
-#[pyo3(signature = (strings, geometry_type=None, dim=None))]
-/// decode_ragged(strings, geometry_type=None, dim=None)
+#[pyo3(signature = (strings, geometry_type=None, dim=None, *, checksum=None, max_length=None, max_positions=None))]
+/// decode_ragged(strings, geometry_type=None, dim=None, *, checksum=False,
+///               max_length=None, max_positions=None)
 ///     -> (geometry_type, dim, coords, offsets)
 ///
 /// Decode many strings into one array in Shapely's to_ragged_array layout.
@@ -350,7 +353,8 @@ type Decoded<'py> = (
 /// left out, they come from the strings' headers: their common type (a mix
 /// of X and MultiX gives MultiX) and their largest dimension. With no
 /// strings that's ('Point', 2). An empty geometry fits an array of any
-/// dimension.
+/// dimension. checksum, max_length and max_positions are those of decode(),
+/// for each string on its own.
 ///
 /// Returns the type name, the dimension, coords as a flat float64
 /// memoryview of interleaved positions (numpy.asarray(coords).reshape(-1,
@@ -365,16 +369,20 @@ pub(crate) fn decode_ragged<'py>(
     strings: &Bound<'py, PyAny>,
     geometry_type: Option<&str>,
     dim: Option<usize>,
+    checksum: Option<&Bound<'py, PyAny>>,
+    max_length: Option<&Bound<'py, PyAny>>,
+    max_positions: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Decoded<'py>> {
     let ty = geometry_type.map(parse_type).transpose()?;
     let d = dim.map(dim_of).transpose()?;
+    let o = decode_options(checksum, max_length, max_positions)?;
     let mut held = Vec::new();
     for s in strings.try_iter()? {
         held.push(text_of(&s?)?);
     }
     let texts: Vec<&str> = held.iter().map(|t| t.as_str()).collect();
     let out = py
-        .detach(|| decode_all(&texts, ty, d))
+        .detach(|| decode_all(&texts, ty, d, &o))
         .map_err(|e| match e {
             DecodeFail::Batch(e) => batch_error(py, e),
             DecodeFail::Collection(index) => {

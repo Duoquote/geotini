@@ -2,10 +2,14 @@
 
 geotini._native must be a drop-in for geotini._pure. For every vector, a
 random corpus of geometries and lines (every type, Z and M, every precision
-and favor, the checksum) and damaged copies of their strings, both must give
-the same string, the same dicts and floats (same types, same key order, the
-sign of zero), the same GeotiniError code, or the same exception type for
-input that isn't a geometry. Skipped when the compiled module isn't built.
+and favor, both kinds of check) and damaged copies of their strings, under
+random decoder options and canonical() targets, both must give the same
+dicts and floats (same types, same key order, the sign of zero), the same
+canonical strings, the same GeotiniError code, or the same exception type
+for input or an option that isn't one. favor='size' is the canonical encoder,
+so its strings must be the same; the default and 'speed' encoders aren't
+normative, so their strings must decode to the same values and have the
+same canonical string. Skipped when the compiled module isn't built.
 
 These import geotini._native directly, so they run with GEOTINI_PURE=1 too.
 """
@@ -21,17 +25,14 @@ from fractions import Fraction
 import geotini
 from geotini import _pure
 
-from .helpers import ALPHABET, load, options
+from .helpers import ALPHABET, decode_options, load, options
 
 try:
     from geotini import _native
 except ImportError:  # pragma: no cover - the pure-only runs
     _native = None
-# A compiled module without canonical() is from before format v1's release
-# candidate: it reads and writes the old format, so it isn't compared until
-# the compiled layers are ported.
-if _native is not None and not hasattr(_native, 'canonical'):
-    _native = None
+
+INF = float('inf')
 
 try:
     import numpy
@@ -137,8 +138,39 @@ def rand_options(r):
         o['z_precision'] = r.randint(0, 15)
     if r.random() < 0.3:
         o['m_precision'] = r.randint(0, 15)
-    if r.random() < 0.3:
+    c = r.random()
+    if c < 0.2:
         o['checksum'] = True
+    elif c < 0.35:
+        o['checksum'] = 'short'
+    return o
+
+
+def rand_decode_options(r, s):
+    """Decoder options for s, or none: a required check, and limits near
+    what s holds."""
+    if r.random() < 0.4:
+        return {}
+    kw = {}
+    if r.random() < 0.3:
+        kw['checksum'] = r.choice((True, 'short', False, None))
+    if r.random() < 0.5:
+        kw['max_positions'] = r.choice((0, 1, 2, 3, 5, 10, 30, 100, 1000, INF, None))
+    if r.random() < 0.3:
+        kw['max_length'] = r.choice((0, 1, max(0, len(s) - 1), len(s), len(s) + 1, INF, None))
+    return kw
+
+
+def rand_target(r):
+    """A target for canonical(): a precision, or a dict of encode()'s options."""
+    k = r.random()
+    if k < 0.3:
+        return r.randint(0, 15)
+    o = rand_options(r)
+    if r.random() < 0.3:
+        del o['precision']
+    if o.get('favor') == 'speed' or r.random() < 0.5:
+        del o['favor']
     return o
 
 
@@ -183,32 +215,88 @@ class Shape(object):
         self.__geo_interface__ = g
 
 
+try:
+    from collections.abc import Mapping
+except ImportError:  # pragma: no cover - Python 3.2
+    from collections import Mapping
+
+
+class Target(Mapping):
+    """A mapping that isn't a dict, as canonical()'s to."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def __getitem__(self, k):
+        return self.d[k]
+
+    def __iter__(self):
+        return iter(self.d)
+
+    def __len__(self):
+        return len(self.d)
+
+
+class GetOnly(object):
+    """A geometry with get() that isn't a Mapping."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def get(self, k, default=None):
+        return self.d.get(k, default)
+
+
 @unittest.skipIf(_native is None, 'geotini._native is not built')
 class Equivalence(unittest.TestCase):
     def assert_same(self, fn_name, *args, **kw):
         a = outcome(getattr(_native, fn_name), *args, **kw)
         b = outcome(getattr(_pure, fn_name), *args, **kw)
-        self.assertEqual(a[0], b[0], '%s(%r, %r): native %r, pure %r' % (fn_name, args, kw, a, b))
-        if a[0] == 'ok':
-            d = same(a[1], b[1])
-            self.assertEqual(d, '', '%s(%r, %r): %s' % (fn_name, args, kw, d))
+        label = '%s(%r, %r)' % (fn_name, args, kw)
+        self.assertEqual(a[0], b[0], '%s: native %r, pure %r' % (label, a, b))
+        if a[0] != 'ok':
+            self.assertEqual(a[1], b[1], label)
+            return a
+        favor = kw.get('favor', args[5] if len(args) > 5 else None)
+        if fn_name in ('encode', 'encode_line') and favor != 'size' and a[1] != b[1]:
+            # Not the canonical encoder: another valid string for the same
+            # geometry at the same settings is fine.
+            self.assertIs(type(a[1]), str, label)
+            self.assertEqual(_pure.canonical(a[1], max_positions=INF), _pure.canonical(b[1], max_positions=INF),
+                             label)
+            line = fn_name == 'encode_line'
+            back = [(_pure.decode_line if line else _pure.decode)(x, max_positions=INF) for x in (a[1], b[1])]
+            d = same(back[0], back[1])
         else:
-            self.assertEqual(a[1], b[1], '%s(%r, %r)' % (fn_name, args, kw))
+            d = same(a[1], b[1])
+        self.assertEqual(d, '', '%s: %s' % (label, d))
         return a
+
+    TARGETS = (0, 5, 9, 15, {'precision': 6, 'checksum': 'short'}, {'z_precision': 2, 'm_precision': 0,
+                                                                     'checksum': True},
+               {'precision': 3, 'favor': 'size', 'checksum': False}, {})
 
     def test_vectors(self):
         for c in load('encode.json'):
             fn = 'encode_line' if c['kind'] == 'line' else 'encode'
-            self.assert_same(fn, c['input'], **options(c['options']))
+            res = self.assert_same(fn, c['input'], **options(c['options']))
+            self.assertEqual(res, ('ok', c['string']))
         for name in ('decode.json', 'invalid.json'):
-            for c in load(name):
+            for i, c in enumerate(load(name)):
+                kw = decode_options(c.get('options'))
+                self.assert_same('decode_line' if c['kind'] == 'line' else 'decode', c['string'], **kw)
                 self.assert_same('decode_line' if c['kind'] == 'line' else 'decode', c['string'])
-                self.assert_same('decode_line' if c['kind'] == 'line' else 'decode', c['string'])
+                self.assert_same('canonical', c['string'], **kw)
+                self.assert_same('canonical', c['string'], to=self.TARGETS[i % len(self.TARGETS)], **kw)
 
     def check_strings(self, r, s):
         for t in [s] + damaged(r, s):
-            self.assert_same('decode', t)
-            self.assert_same('decode_line', t)
+            self.assert_same('decode', t, **rand_decode_options(r, t))
+            self.assert_same('decode_line', t, **rand_decode_options(r, t))
+            kw = rand_decode_options(r, t)
+            if r.random() < 0.5:
+                kw['to'] = rand_target(r)
+            self.assert_same('canonical', t, **kw)
 
     def test_random_geometries(self):
         r = random.Random(0x6e0)
@@ -236,7 +324,7 @@ class Equivalence(unittest.TestCase):
         for _ in range(200):
             g = rand_geometry(r, r.choice((2, 3)))
             for favor in FAVORS:
-                for checksum in (False, True):
+                for checksum in (False, True, 'short'):
                     self.assert_same('encode', g, precision=r.choice((5, 6, 7, 9)), favor=favor, checksum=checksum)
 
     def test_input_types(self):
@@ -307,6 +395,17 @@ class Equivalence(unittest.TestCase):
             {'type': 'GeometryCollection', 'geometries': [
                 {'type': 'LineString', 'coordinates': [Seq(13.4, 52.5)]}, {'type': 'Circle'}]},
         ]
+        # The fast paths only take a mapping once encode() has unwrapped one
+        # __geo_interface__ (and a Feature's geometry): a second one, or an
+        # object with get() that isn't a Mapping, takes the canonical encoder,
+        # which refuses loose positions.
+        loose = {'type': 'LineString', 'coordinates': [Seq(13.4, 52.5), Seq(13.5, 52.6)]}
+        for x in (g, loose):
+            inputs += [Shape(Shape(x)), Shape(Shape(Shape(x))), {'type': 'Feature', 'geometry': Shape(Shape(x))},
+                       Shape({'type': 'Feature', 'geometry': Shape(x)}), GetOnly(x), Shape(GetOnly(x)),
+                       {'type': 'Feature', 'geometry': GetOnly(x)}, Target(x), Shape(Target(x)),
+                       {'type': 'GeometryCollection', 'geometries': [Shape(Shape(x))]},
+                       {'type': 'GeometryCollection', 'geometries': [GetOnly(x), Target(x), Shape(x)]}]
         if numpy is not None:
             arr = numpy.array(line)
             inputs += [
@@ -350,15 +449,77 @@ class Equivalence(unittest.TestCase):
         for kw in ({'precision': -1}, {'precision': 16}, {'precision': 5.0}, {'precision': True},
                    {'precision': '5'}, {'precision': None}, {'precision': 2 ** 70}, {'z_precision': 16},
                    {'m_precision': -1}, {'z_precision': False}, {'favor': 'fast'}, {'favor': b'size'},
-                   {'favor': ''}, {'checksum': 'yes'}, {'checksum': 0}, {'checksum': []}):
-            self.assert_same('encode', p, **kw)
-            self.assert_same('encode_line', [[1, 2]], **kw)
+                   {'favor': ''}, {'checksum': 'yes'}, {'checksum': 0}, {'checksum': 1}, {'checksum': []},
+                   {'checksum': 'none'}, {'checksum': 'full'}, {'checksum': 'SHORT'}, {'checksum': b'short'},
+                   {'checksum': 'short'}, {'checksum': None}, {'favor': None}, {'z_precision': None},
+                   {'precision': 16, 'checksum': 'yes', 'favor': 'fast'}, {'checksum': 'yes', 'favor': 'fast'},
+                   {'z_precision': 16, 'precision': -1}, {'m_precision': 16, 'z_precision': -1}):
+            # Options first, then the geometry, in the order the pure module
+            # checks them: the same exception and the same message.
+            # With two bad values, the message names the one checked first:
+            # latitude, longitude, Z, then M.
+            for g in (p, None, {'type': 'Point', 'coordinates': [1, 'x']},
+                      {'type': 'Point', 'coordinates': ['a', 'b']}, {'type': 'Point', 'coordinates': [1e300, 'b']},
+                      {'type': 'Point', 'coordinates': ['a', 1e300]}, {'type': 'Point', 'coordinates': [1, 2, 'z', 'm']},
+                      {'type': 'LineString', 'coordinates': [[1, 2], [1e300, float('nan'), 0]]},
+                      {'type': 'Point', 'coordinates': [1e300, 2, 'z']}, {'type': 'Point', 'coordinates': [1, 2, 3, 'm']}):
+                self.assert_message('encode', g, **kw)
+            for pts in ([[1, 2]], None, [[1, 'x']], [['a', 'b']], [[1e300, 'b']], [['a', 1e300]], [[1, 2, 'z']]):
+                self.assert_message('encode_line', pts, **kw)
         self.assert_same('encode', p, 5, None, None, True, 'speed')
+        self.assert_same('encode', p, 5, None, None, 'short', 'size')
+
+    def assert_message(self, fn_name, *args, **kw):
+        """assert_same, and the same message for an exception that isn't a GeotiniError."""
+        a = self.assert_same(fn_name, *args, **kw)
+        if a[0] == 'raise':
+            msgs = []
+            for m in (_native, _pure):
+                try:
+                    getattr(m, fn_name)(*args, **kw)
+                except (TypeError, ValueError) as e:
+                    msgs.append(str(e))
+            self.assertEqual(msgs[0], msgs[1], '%s(%r, %r)' % (fn_name, args, kw))
+
+    def test_bad_decoder_options(self):
+        s = _pure.encode({'type': 'LineString', 'coordinates': [[1, 2], [3, 4]]}, checksum='short')
+        bad = [{'checksum': 1}, {'checksum': 0}, {'checksum': 'full'}, {'checksum': 'none'}, {'checksum': b'short'},
+               {'max_length': -1}, {'max_length': 5.0}, {'max_length': float('nan')}, {'max_length': -INF},
+               {'max_length': '5'}, {'max_length': True}, {'max_length': False}, {'max_positions': -1},
+               {'max_positions': 5.5}, {'max_positions': None, 'max_length': []}, {'max_positions': -2 ** 70},
+               {'checksum': 'x', 'max_length': -1}, {'max_length': -1, 'max_positions': -1}]
+        good = [{}, {'checksum': True}, {'checksum': 'short'}, {'checksum': False}, {'checksum': None},
+                {'max_length': INF}, {'max_positions': INF}, {'max_length': 0}, {'max_positions': 0},
+                {'max_positions': 2 ** 70}, {'max_length': 2 ** 70}, {'max_length': len(s)}, {'max_length': len(s) - 1},
+                {'max_positions': 3}, {'max_positions': 4}, {'max_length': None, 'max_positions': None}]
+        if numpy is not None:
+            bad.append({'max_length': numpy.int64(5)})
+        targets = [None, 0, 15, 16, -1, True, 5.0, '5', [], (5,), {}, {'precision': 16}, {'favor': 'speed'},
+                   {'favor': 'size'}, {'favor': b'size'}, {'bogus': 1}, {1: 2}, {'checksum': 1}, {'checksum': 'short'},
+                   {'precision': 3, 'z_precision': 1, 'm_precision': 0, 'checksum': True, 'favor': None},
+                   OrderedDict([('precision', 15), ('checksum', 'short')]), Target({'precision': 2}),
+                   Target({'precision': 2, 'tolerance': 1}), {'favor': 'speed', 'bogus': 1},
+                   {'precision': 16, 'favor': 'speed'}, {'precision': 16, 'checksum': 'x'}]
+        for t in (s, '', 'AAA!', 'é' * 9, s[:-1], 5, None):
+            for kw in bad + good:
+                for fn in ('decode', 'decode_line', 'canonical'):
+                    self.assert_message(fn, t, **kw)
+            for to in targets:
+                for kw in (bad[0], bad[5], good[0], good[3], good[7], good[8]):
+                    self.assert_message('canonical', t, to=to, **kw)
+
+    def test_canonical_past_the_target(self):
+        # A geometry the target can't hold: the encoder's ValueError.
+        s = _pure.encode({'type': 'Point', 'coordinates': [179.99999, 89.99999, 1e10]}, precision=5, z_precision=0)
+        for to in (15, {'precision': 5, 'z_precision': 6}, {'precision': 5, 'z_precision': 5}, 5):
+            self.assert_same('canonical', s, to=to)
 
     def test_not_a_string(self):
         for x in (None, b'DZqSC6hPP', 5, ['A'], bytearray(b'A')):
-            for fn in ('decode', 'decode_line'):
+            for fn in ('decode', 'decode_line', 'canonical'):
                 self.assert_same(fn, x)
+                self.assert_same(fn, x, max_length=-1)
+            self.assert_same('canonical', x, to=99)
 
     def test_odd_strings(self):
         class S(str):
@@ -380,6 +541,22 @@ class Equivalence(unittest.TestCase):
                 getattr(_native, fn)(*args)
         with self.assertRaises(TypeError):
             _native.encode({'type': 'Point', 'coordinates': [1, 2]}, bogus=1)
+        s = _pure.encode({'type': 'Point', 'coordinates': [1, 2]}, checksum=True)
+        self.assertEqual(_native.canonical(s=s, to=3), _pure.canonical(s=s, to=3))
+        self.assertEqual(_native.canonical(s, checksum=True, max_length=20, max_positions=2), s)
+        self.assertEqual(_native.decode(s, checksum='short', max_length=INF, max_positions=None), _pure.decode(s))
+        ls = _pure.encode_line([[1, 2]])
+        self.assertEqual(_native.decode_line(ls, checksum=False, max_length=len(ls), max_positions=3), [[1.0, 2.0]])
+        # The decoder options and to are keyword-only, in both modules.
+        for m in (_native, _pure):
+            for fn, args in (('decode', (s, True)), ('decode_line', (s, False)), ('canonical', (s, 5)),
+                             ('canonical', (s, None)), ('decode', (s, None, None, None)), ('canonical', ())):
+                with self.assertRaises(TypeError):
+                    getattr(m, fn)(*args)
+            with self.assertRaises(TypeError):
+                m.canonical(s, bogus=1)
+            with self.assertRaises(TypeError):
+                m.decode(s, precision=5)
 
     def test_error_class(self):
         with self.assertRaises(geotini.GeotiniError) as cm:

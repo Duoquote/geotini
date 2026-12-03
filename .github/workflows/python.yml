@@ -14,15 +14,11 @@
 # - a pure wheel (py3-none-any, Python 3.1 and newer) and the sdist, from
 #   build_pure.py, without Rust
 # Every wheel is installed and tested here, and release-python.yml publishes
-# the artifacts this workflow uploads.
-#
-# Until src/rust and src/c are on format v1's release candidate, the
-# compiled module in a wheel reads and writes the old format. So the jobs
-# that test wheels run the suite with GEOTINI_PURE=1: the pure module of
-# each wheel against the vectors, while show.py and GEOTINI_EXPECT=native
-# still check that the compiled module is in the wheel and loads.
-# test_native and test_batch skip a compiled module without canonical().
-# Drop GEOTINI_PURE=1 here once the compiled layers are ported.
+# the artifacts this workflow uploads. The jobs that test a compiled wheel
+# run the suite on its compiled module: the vectors and the rest through
+# geotini, and test_native, test_batch and test_leaks against the pure
+# module of the same wheel. show.py and GEOTINI_EXPECT=native check that the
+# compiled module is in the wheel, loads, and is the one in use.
 name: python
 
 on:
@@ -230,8 +226,9 @@ jobs:
         if: matrix.manylinux != 'musllinux_1_2'
         env:
           GEOTINI_EXPECT: native
-          GEOTINI_PURE: '1'  # until the compiled layers are ported (top of this file)
           GEOTINI_VECTORS: ${{ github.workspace }}/vectors
+          # test_js compares the installed module with src/js through the runner's node.
+          GEOTINI_JS: ${{ github.workspace }}/src/js/src
         run: |
           # On Windows arm64 uv would pick an emulated x64 Python, which can not
           # load a win_arm64 wheel, so ask for arm64 builds. Those start at 3.11.
@@ -251,7 +248,7 @@ jobs:
         working-directory: .
         run: |
           for img in python:3.9-alpine python:3.13-alpine; do
-            docker run --rm -v "$PWD:/repo:ro" -e GEOTINI_EXPECT=native -e GEOTINI_PURE=1 -e GEOTINI_VECTORS=/repo/vectors $img sh -c '
+            docker run --rm -v "$PWD:/repo:ro" -e GEOTINI_EXPECT=native -e GEOTINI_VECTORS=/repo/vectors $img sh -c '
               pip install -q --no-index --find-links /repo/src/python/dist geotini &&
               mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w && python -m unittest'
           done
@@ -341,7 +338,7 @@ jobs:
                 python -m pip install -q --no-index --find-links /repo/src/python/dist geotini
                 mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w
                 python /show.py
-                GEOTINI_PURE=1 python -m unittest'
+                python -m unittest'
             echo "::endgroup::"
           done
       - name: Linux, 3.3 and 3.4 with the module unpacked by hand
@@ -358,7 +355,7 @@ jobs:
                 python -c "import glob, zipfile; zipfile.ZipFile(glob.glob(\"/repo/src/python/dist/*.whl\")[0]).extractall(\".\")"
                 cp -r /repo/src/python/tests .
                 python /show.py
-                GEOTINI_PURE=1 python -m unittest'
+                python -m unittest'
             echo "::endgroup::"
           done
 
@@ -369,6 +366,8 @@ jobs:
         env:
           GEOTINI_EXPECT: native
           GEOTINI_VECTORS: ${{ github.workspace }}/vectors
+          # test_js compares the installed module with src/js through the runner's node.
+          GEOTINI_JS: ${{ github.workspace }}/src/js/src
         run: |
           for v in 3.8 3.9 3.14; do
             venv="$RUNNER_TEMP/venv-$v"
@@ -376,7 +375,7 @@ jobs:
             "$venv/bin/python" -m pip install -q -U pip
             "$venv/bin/python" -m pip install -q --no-index --find-links dist geotini
             work="$RUNNER_TEMP/work-$v" && mkdir -p "$work" && cp -r tests "$work/"
-            (cd "$work" && "$venv/bin/python" "$RUNNER_TEMP/show.py" && GEOTINI_PURE=1 "$venv/bin/python" -m unittest)
+            (cd "$work" && "$venv/bin/python" "$RUNNER_TEMP/show.py" && "$venv/bin/python" -m unittest)
           done
 
       - if: runner.os == 'Windows'
@@ -388,11 +387,13 @@ jobs:
         env:
           GEOTINI_EXPECT: native
           GEOTINI_VECTORS: ${{ github.workspace }}/vectors
+          # test_js compares the installed module with src/js through the runner's node.
+          GEOTINI_JS: ${{ github.workspace }}/src/js/src
         run: |
           old="$RUNNER_TEMP/oldpy"
           run_tests() {
             work="$RUNNER_TEMP/work-$1" && rm -rf "$work" && mkdir -p "$work" && cp -r tests "$work/"
-            (cd "$work" && "$2" "$RUNNER_TEMP/show.py" && GEOTINI_PURE=1 "$2" -m unittest)
+            (cd "$work" && "$2" "$RUNNER_TEMP/show.py" && "$2" -m unittest)
           }
           # 3.3 and 3.4: the newest pip there is (10.0.1, 19.1.1), installed
           # offline from the action's wheels, takes the cp33 and cp34 wheels.

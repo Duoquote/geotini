@@ -128,11 +128,13 @@ class Api(unittest.TestCase):
         except ImportError:
             _native = None
         forced = os.environ.get('GEOTINI_PURE', '') not in ('', '0')
-        self.assertEqual(geotini.implementation, 'native' if _native and not forced else 'pure')
+        names = ('encode', 'decode', 'encode_line', 'decode_line', 'canonical')
+        # A compiled module is used whole or not at all.
+        whole = _native is not None and all(hasattr(_native, n) for n in names)
+        self.assertEqual(geotini.implementation, 'native' if whole and not forced else 'pure')
         if geotini.implementation == 'native':
-            for name in ('encode', 'decode', 'encode_line', 'decode_line', 'canonical'):
-                if hasattr(_native, name):
-                    self.assertIs(getattr(geotini, name), getattr(_native, name))
+            for name in names:
+                self.assertIs(getattr(geotini, name), getattr(_native, name))
             self.assertEqual(_native.__version__, geotini.__version__)
         else:
             for name in ('encode', 'decode', 'encode_line', 'decode_line', 'canonical'):
@@ -142,7 +144,7 @@ class Api(unittest.TestCase):
         # With GEOTINI_PURE=1 too, the module must be there, unused.
         expect = os.environ.get('GEOTINI_EXPECT')
         if expect:
-            self.assertEqual('native' if _native else 'pure', expect)
+            self.assertEqual('native' if whole else 'pure', expect)
             if not forced:
                 self.assertEqual(geotini.implementation, expect)
         self.assertEqual(geotini.__version__, '0.1.0')

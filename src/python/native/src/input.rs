@@ -2,22 +2,24 @@
 //! encoder in the order it makes them.
 //!
 //! The pure encoder (`_enc.py`) tries its fast paths first and falls back to
-//! `slow_encode`, which defines the errors: walking the geometry depth first,
-//! the first position that isn't a list or tuple of 2 to 4 values, or that
-//! has a different number of values than the first one, is a TypeError; the
-//! first value that isn't a finite number, or rounds past 2^50, is a
-//! ValueError. This module walks in the same order and raises the same type.
+//! the canonical encoder, which defines the errors: walking the geometry
+//! depth first, the first position that isn't a list or tuple of 2 to 4
+//! values, or that has a different number of values than the first one, is
+//! a TypeError; the first value that isn't a finite number, or rounds past
+//! 2^50, is a ValueError, latitude first, then longitude, Z and M. This
+//! module walks in the same order and raises the same type and message.
+//! `encode_line` walks its points the same way, as the LineString's path.
 //!
-//! One wrinkle: at precision 7 and below the fast paths read a position as
-//! anything with `len() == 2` and `[0]`, `[1]` (a numpy row, an
-//! `array.array`), and only `slow_encode` insists on a list or tuple. So the
-//! pure encoder takes such positions when its fast path succeeds (every
-//! position has 2 values, each scaled position is under 2^31 or so, and the
-//! first one is on the globe) and raises TypeError at the first of them
-//! otherwise. `Conv` remembers the first such "loose" position and applies
-//! the same rule at the end.
+//! One wrinkle: at precision 7 and below, except with favor 'size', the
+//! fast paths read a position as anything with `len() == 2` and `[0]`,
+//! `[1]` (a numpy row, an `array.array`), and only the canonical encoder
+//! insists on a list or tuple. So the pure encoder takes such positions
+//! when its fast path succeeds (every position has 2 values, each scaled
+//! position is under 2^31 or so, and the first one is on the globe) and
+//! raises TypeError at the first of them otherwise. `Conv` remembers the
+//! first such "loose" position and applies the same rule at the end.
 
-use geotini::{Coords, Dim, Geometry, Options, Position};
+use geotini::{Coords, Dim, Favor, Geometry, Options, Position};
 use pyo3::exceptions::{
     PyAttributeError, PyIndexError, PyKeyError, PyOverflowError, PyTypeError, PyValueError,
 };
@@ -233,8 +235,8 @@ struct Conv<'py> {
     py: Python<'py>,
     f: f64,
     xf: [f64; 2],
-    /// The pure fast paths run (precision 7 and below), so loose positions
-    /// can be taken.
+    /// The pure fast paths run (precision 7 and below, not favor 'size'),
+    /// so loose positions can be taken.
     loose_ok: bool,
     /// Values per position, from the first one; 0 before it.
     dims: usize,
@@ -257,7 +259,7 @@ impl<'py> Conv<'py> {
                 POW[o.z_precision.unwrap_or(o.precision) as usize],
                 POW[o.m_precision.unwrap_or(o.precision) as usize],
             ],
-            loose_ok: p < 8,
+            loose_ok: p < 8 && o.favor != Favor::Size,
             dims: 0,
             first_loose: None,
             fast_ok: true,
@@ -315,7 +317,8 @@ impl<'py> Conv<'py> {
         for i in 0..n {
             let x = item(c, i)?;
             let Some(v) = num(&x)? else {
-                return Err(Fail::Value(format!("Invalid coordinate: {}", repr(&x))));
+                let e = Fail::Value(format!("Invalid coordinate: {}", repr(&x)));
+                return Err(e);
             };
             let sc = if i < 2 { self.f } else { self.xf[i - 2] };
             if let Some(e) = quant_error(v, sc, &x) {
@@ -332,6 +335,33 @@ impl<'py> Conv<'py> {
             self.fast(out[at + 1], out[at]);
         }
         Ok(())
+    }
+
+    /// `strict` for a geometry's position, whose values the pure encoder
+    /// checks latitude first, then longitude, Z and M: with two bad values
+    /// it names value 1 before value 0. `strict` checks them in the order
+    /// given, which keeps its loop as fast as it was (checking in the other
+    /// order cost 14% of encoding a 1,000-point LineString), and a bad
+    /// value 1 is looked for only once it has failed.
+    fn strict_geo(&mut self, c: &Bound<'py, PyAny>, out: &mut Vec<f64>) -> R<()> {
+        match self.strict(c, false, out) {
+            Err(e @ Fail::Value(_)) => Err(self.latitude_first(c, e)),
+            r => r,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn latitude_first(&self, c: &Bound<'py, PyAny>, e: Fail) -> Fail {
+        let y = match item(c, 1) {
+            Ok(y) => y,
+            Err(err) => return Fail::Py(err),
+        };
+        match num(&y) {
+            Ok(Some(v)) => quant_error(v, self.f, &y).unwrap_or(e),
+            Ok(None) => Fail::Value(format!("Invalid coordinate: {}", repr(&y))),
+            Err(err) => Fail::Py(err),
+        }
     }
 
     /// A position that isn't a list or tuple, read the way `_quantize_all`
@@ -379,11 +409,14 @@ impl<'py> Conv<'py> {
         Ok(())
     }
 
-    fn position(&mut self, c: &Bound<'py, PyAny>, out: &mut Vec<f64>) -> R<()> {
-        if is_array(c) {
-            self.strict(c, false, out)
+    /// `LINE` says the order is `[lat, lng]`.
+    fn position<const LINE: bool>(&mut self, c: &Bound<'py, PyAny>, out: &mut Vec<f64>) -> R<()> {
+        if !is_array(c) {
+            self.loose(c, LINE, out)
+        } else if LINE {
+            self.strict(c, true, out)
         } else {
-            self.loose(c, false, out)
+            self.strict_geo(c, out)
         }
     }
 
@@ -394,10 +427,21 @@ impl<'py> Conv<'py> {
     /// `prep_path`: a list of positions.
     fn path(&mut self, coords: Bound<'py, PyAny>) -> R<Coords> {
         let coords = list(coords)?;
-        let mut flat = Vec::with_capacity(len(&coords)? * 2);
-        each(&coords, |c| self.position(&c, &mut flat))?;
+        let flat = self.positions_of::<false>(&coords)?;
         Coords::from_flat(self.dim(), flat)
             .map_err(|_| Fail::Type("Positions have different numbers of values".into()))
+    }
+
+    /// The positions of a list or tuple, flat, in the order given.
+    fn positions_of<const LINE: bool>(&mut self, coords: &Bound<'py, PyAny>) -> R<Vec<f64>> {
+        let mut flat = Vec::with_capacity(len(coords)? * 2);
+        each(coords, |c| self.position::<LINE>(&c, &mut flat))?;
+        if flat.len() % self.dims.max(2) != 0 {
+            return Err(Fail::Type(
+                "Positions have different numbers of values".into(),
+            ));
+        }
+        Ok(flat)
     }
 
     fn rings(&mut self, p: Bound<'py, PyAny>) -> R<Vec<Coords>> {
@@ -448,7 +492,7 @@ impl<'py> Conv<'py> {
                     Geometry::Point(None)
                 } else {
                     let mut v = Vec::with_capacity(4);
-                    self.strict(&c, false, &mut v)?;
+                    self.strict_geo(&c, &mut v)?;
                     Geometry::Point(Position::from_slice(&v))
                 }
             }
@@ -491,7 +535,7 @@ impl<'py> Conv<'py> {
     }
 }
 
-fn is_mapping(x: &Bound<'_, PyAny>) -> PyResult<bool> {
+pub(crate) fn is_mapping(x: &Bound<'_, PyAny>) -> PyResult<bool> {
     if x.is_instance_of::<PyDict>() {
         return Ok(true);
     }
@@ -513,21 +557,20 @@ pub(crate) fn geometry<'py>(
         g = geometry_of(get(&g, intern!(py, "geometry"))?)?;
     }
     let mut cv = Conv::new(py, o);
+    // The pure fast paths, and with them loose positions, only take a
+    // geometry that's a mapping here; anything else (a second
+    // `__geo_interface__`, say) goes to its canonical encoder.
+    if !is_mapping(&g)? {
+        cv.loose_ok = false;
+    }
     let r = cv.node(g, 0);
     let g = cv.finish(r)?;
     Ok((g, cv.positions))
 }
 
-enum Point<'py> {
-    Strict(Bound<'py, PyAny>),
-    Loose,
-}
-
 /// The argument of `encode_line`: `[[lat, lng], ...]`. Returns the values
-/// flat, in the order given, and their dimension.
-///
-/// `encode_line` checks every point's shape (a list or tuple of 2 values
-/// or more) before it looks at any value, so this takes two passes too.
+/// flat, in the order given, and their dimension. The points are walked as
+/// the path of a LineString is, with latitude first.
 pub(crate) fn line<'py>(
     py: Python<'py>,
     points: Bound<'py, PyAny>,
@@ -537,56 +580,7 @@ pub(crate) fn line<'py>(
         return Err(PyTypeError::new_err("Expected a list of [lat, lng] points"));
     }
     let mut cv = Conv::new(py, o);
-    let n = len(&points)?;
-    let mut flat = Vec::with_capacity(n * 2);
-    let mut kinds = Vec::with_capacity(n);
-    let mut loose = Vec::new();
-    let r = (|| -> R<()> {
-        each(&points, |p| {
-            if is_array(&p) {
-                if len(&p)? < 2 {
-                    return Err(Fail::Type(format!("Invalid point: {}", repr(&p))));
-                }
-                kinds.push(Point::Strict(p));
-            } else {
-                cv.loose(&p, true, &mut loose).map_err(|e| match e {
-                    Fail::Type(_) => Fail::Type(format!("Invalid point: {}", repr(&p))),
-                    e => e,
-                })?;
-                kinds.push(Point::Loose);
-            }
-            Ok(())
-        })?;
-        // The second pass sees the points in order, so the first point and
-        // the dimension are counted again from the start.
-        cv.dims = 0;
-        cv.first = None;
-        cv.fast_ok = true;
-        cv.positions = 0;
-        let mut li = 0;
-        for k in &kinds {
-            match k {
-                Point::Strict(p) => cv.strict(p, true, &mut flat)?,
-                Point::Loose => {
-                    if cv.dims != 0 && cv.dims != 2 {
-                        cv.fast_ok = false;
-                    }
-                    cv.dims = 2;
-                    let (lat, lng) = (loose[li], loose[li + 1]);
-                    cv.fast(lat, lng);
-                    cv.positions += 1;
-                    flat.extend_from_slice(&[lat, lng]);
-                    li += 2;
-                }
-            }
-        }
-        Ok(())
-    })();
-    cv.finish(r)?;
-    if flat.len() % cv.dims.max(2) != 0 {
-        return Err(PyTypeError::new_err(
-            "Positions have different numbers of values",
-        ));
-    }
+    let r = cv.positions_of::<true>(&points);
+    let flat = cv.finish(r)?;
     Ok((flat, cv.dim()))
 }

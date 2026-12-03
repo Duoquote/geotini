@@ -197,6 +197,20 @@ The tables were measured before the format's release candidate. I ran the old an
 
 `favor='size'` is the canonical encoder for every string, and in pure Python it's slow: 2.7 to 5.7 times as long as the default in the same runs, 10 to 21 microseconds a point. It took 3.6 times as long on the building polygons, 3.1 times on the MultiPolygon, 5.6 times on the 1,000-point LineString and 2.7 times on the GeometryCollection. So it's worth it where the string is a key or gets compared, and for strings from elsewhere keep `max_positions` low before calling `canonical`.
 
+The compiled modules took the release candidate's options and `canonical` without getting slower to decode. I timed both against the bindings from before that change, built on the same Rust crate, alternating them in fresh processes over 6 rounds on the same busy machine. Every decode case came out within the noise, which was up to 8% for the old module against itself, and a second run of 12 rounds on the polygons gave 1.009 and 1.000. Encoding with the PyO3 module got a little slower in two places, from following the pure module's input checks to the letter: 5 to 10% on a 1,000-point LineString geometry (3 to 5 ns a point) and about 4% on a 5-point polygon. The rest of encoding stayed within the noise. The canonical encoder costs a lot less here than in pure Python:
+
+| ns per point, CPython 3.12 | PyO3 default | PyO3 `'size'` | PyO3 `canonical(s)` | C `'size'` | C `canonical(s)` |
+|---|--:|--:|--:|--:|--:|
+| line, 10 points | 101 | 262 | | 279 | |
+| line, 1,000 points | 60 | 177 | | 186 | |
+| building, a Polygon of 5 points | 167 | 410 | 315 | 423 | 348 |
+| MultiPolygon of 100 buildings | 96 | 229 | 202 | 210 | 192 |
+| LineString, 1,000 points | 61 | 179 | 142 | 177 | 142 |
+| LineString with Z, 1,000 points | 220 | 223 | 188 | 223 | 182 |
+| GeometryCollection, mixed | 109 | 225 | 182 | 923 | 174 |
+
+So in the PyO3 module `'size'` takes 2.4 to 2.9 times as long as the default in 2D, and the same with Z, where the default is the canonical encoder already. `canonical(s)` decodes and encodes again, and comes out a little faster than encoding with `'size'` from Python objects. The C module's GeometryCollection is slow to encode for the reason in [Compiled and pure](#compiled-and-pure), but `canonical` never leaves Rust there.
+
 ## Tests
 
 From `src/python`:
@@ -205,6 +219,6 @@ From `src/python`:
 python -m unittest
 ```
 
-The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, with the decoder options some of them carry and the canonical string of each valid one, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, check that forged counts are refused before anything is allocated, and count what each vector holds against `max_positions`. With `node` on the path, `tests/test_js.py` runs random geometries and damaged strings through both codecs of the JavaScript package in `src/js` and compares every string, value and error code with the pure module's. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
+The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, with the decoder options some of them carry and the canonical string of each valid one, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, check that forged counts are refused before anything is allocated, and count what each vector holds against `max_positions`. With `node` on the path, `tests/test_js.py` runs random geometries and damaged strings through both codecs of the JavaScript package in `src/js` and compares every string, value and error code with the pure module's. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, the compiled one against JavaScript too, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. For tests copied out of the source tree, `GEOTINI_JS` names `src/js/src`. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
 
 MIT license.
