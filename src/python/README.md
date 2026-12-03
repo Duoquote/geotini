@@ -8,7 +8,7 @@ pip install geotini
 
 On the common platforms pip installs a compiled version built from the Rust crate in this repository: on CPython 3.9 and newer, and on older versions down to 3.5 on Linux and 3.3 on Windows, as long as pip itself isn't too old. Everywhere else it installs the pure Python one. Both give the same results and the same errors. The compiled one decodes about 10 times faster and encodes about 30 times faster. [Compiled and pure](#compiled-and-pure) has the details, and [Old Pythons](#old-pythons) says which version gets what.
 
-This is a port of the JavaScript package, `@duoquote/geotini`. For the same input and options it writes the same string, byte for byte, so a link made in the browser and one made on the server match.
+This is a port of the JavaScript package, `@duoquote/geotini`. With `favor='size'` it writes the canonical string of SPEC.md section 16.4, the one string every implementation writes for the same geometry and options, so a key made in the browser and one made on the server match. The default and `'speed'` encoders are ports of the JavaScript ones and write the same strings today, but the format doesn't fix what they write.
 
 ## Usage
 
@@ -25,6 +25,7 @@ geotini.decode('TKxjLqBqz8ABYgECRc8-ULQIUA')
 
 geotini.encode(track, precision=6, z_precision=1)  # [lng, lat, elevation] at 0.1 m
 geotini.encode(geometry, checksum=True)            # 6 more characters, and a damaged copy is refused
+geotini.decode(s, checksum=True)                   # and a string without a check is refused too
 ```
 
 `encode` takes a GeoJSON geometry as a dict, a Feature (it uses the Feature's geometry), or any object with `__geo_interface__`, so a Shapely geometry works directly. Lists and tuples both work for coordinates.
@@ -38,24 +39,42 @@ geotini.decode_line('JXO9tgHjZgAJOtsCSe-KJgFAo4')
 # [[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]]
 ```
 
+For strings that come from elsewhere, set the limits to what you expect, and compare or cache them by their canonical string at settings you pick:
+
+```python
+geotini.decode(s, max_length=4096, max_positions=1000)  # a string from a URL
+key = geotini.canonical(s, to=6)  # one string per geometry at precision 6, however s was written
+```
+
 ## API
 
 `encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None)` returns the string. Coordinates are `[lng, lat]`, then `z` and `m`.
 
-`decode(s)` returns the geometry as a dict, with lists for coordinates. The precision travels in the string. Before Python 3.6 the dict is an `OrderedDict` ([Old Pythons](#old-pythons) says why).
+`decode(s, *, checksum=False, max_length=None, max_positions=None)` returns the geometry as a dict, with lists for coordinates. The precision travels in the string. Before Python 3.6 the dict is an `OrderedDict` ([Old Pythons](#old-pythons) says why).
 
-`encode_line(points, precision=5, ..., checksum=False, favor=None)` takes `[lat, lng]` points and writes a LineString.
+`encode_line(points, precision=5, ..., checksum=False, favor=None)` takes `[lat, lng]` points and writes a LineString. It writes the same string as `encode` of the LineString with the same positions, at every setting.
 
-`decode_line(s)` returns `[[lat, lng], ...]`. Any other geometry type raises `GeotiniError` with code `WRONG_TYPE`.
+`decode_line(s, *, checksum=False, max_length=None, max_positions=None)` returns `[[lat, lng], ...]`. Any other geometry type raises `GeotiniError` with code `WRONG_TYPE`.
 
-`GeotiniError` is what decoding raises for a string that isn't valid. It's a `ValueError`, and its `code` says why: `TRUNCATED`, `BAD_CHARACTER`, `TRAILING_DATA`, `CHECKSUM`, `NON_CANONICAL`, `COUNT_TOO_LARGE`, `OUT_OF_RANGE`, `UNSUPPORTED_VERSION` and a few more, listed in SPEC.md section 14. The codes are the same in every implementation. Encoding raises `TypeError` for input that isn't a geometry and `ValueError` for coordinates it can't hold.
+`canonical(s, *, to=None, checksum=False, max_length=None, max_positions=None)` returns the canonical string for the geometry `s` decodes to: what `favor='size'` writes for it. Without `to` that's at the string's own precisions and its own kind of check, so `canonical(s) == s` says whether `s` is canonical. With `to`, a precision or a dict of `encode`'s options (`precision`, `z_precision`, `m_precision`, `checksum`), it's `encode(decode(s), favor='size', **to)`, and nothing but the geometry comes from `s`. The same Point has 48 canonical strings, one at each of the 16 precisions with each of the 3 kinds of check, so a key for strings from elsewhere needs `to`. The other options are `decode`'s, for `s`.
 
-The options:
+`GeotiniError` is what decoding raises for a string that isn't valid. It's a `ValueError`, and its `code` says why: `TRUNCATED`, `BAD_CHARACTER`, `TRAILING_DATA`, `CHECKSUM`, `NON_CANONICAL`, `COUNT_TOO_LARGE`, `OUT_OF_RANGE`, `UNSUPPORTED_VERSION`, `LIMIT_EXCEEDED` and a few more, listed in SPEC.md section 14. The codes are the same in every implementation. Encoding raises `TypeError` for input that isn't a geometry and `ValueError` for coordinates it can't hold.
+
+An option that's left out or `None` takes its default. One that's given must be one of its values, or the call raises a plain `ValueError` (never a `GeotiniError`) before it looks at the geometry or the string: `checksum='none'`, `precision=5.0` and `favor='fast'` are refused, not read as a default. The decoder's options are keyword-only.
+
+The options of `encode` and `encode_line`:
 
 - `precision` is the number of decimals kept, from 0 to 15. The default is 5, about a metre. 6 is about 10 cm, 7 about a centimetre.
 - `z_precision` and `m_precision` are the decimals for the third and fourth values. They default to `precision`. A Unix time in seconds needs `m_precision=0`. `encode_line` takes them too, for lines with a third or fourth value.
-- `checksum=True` adds a CRC-32C in 6 more characters. It's worth it when strings get typed or copied by hand.
-- `favor` picks the encoder's trade-off: `'size'` for strings about 1% smaller and a slower encode, `'speed'` for a faster encode and strings 3 to 4% larger. All three decode the same way.
+- `checksum=True` adds a CRC-32C in 6 more characters, which catches every single wrong character. `checksum='short'` adds 12 bits of it in 2 characters. That catches every single wrong character in a string of up to 24 characters, and lets about 1 damaged string in 25,000 through in longer ones (SPEC.md section 12 has the rates by kind of damage). A check only protects when the reader requires it, with `decode(s, checksum=True)`.
+- `favor` picks the encoder. `'size'` is the canonical encoder of the format: it costs every predictor and every parameter exactly, and gives the same string in every implementation. Its strings are about 1% smaller than the default's, and it's slower (numbers below). `'speed'` skips the costly predictors, for strings 3 to 4% larger. All three decode the same way. Strings with Z or M, and wide ones (precision above 7, or coordinates past 32 bits or off the globe), always come from the canonical encoder.
+
+The options of `decode`, `decode_line` and `canonical`:
+
+- `checksum=True` (or `'short'`, which means the same) requires a check, of either kind. A string without one is refused with `CHECKSUM`. Set it when every string you read was written with a check: the header says whether one follows, so damage to the first characters can otherwise turn a checked string into a valid one without a check.
+- `max_length` is the most characters a string may have, 16,777,216 (2^24) by default. A longer one is refused with `LIMIT_EXCEEDED` before anything else is looked at.
+- `max_positions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, which take memory even when they're empty. The default is 1,048,576 (2^20). A string that holds more is refused with `LIMIT_EXCEEDED` at the count that says so, before the positions are read. A line counts its positions plus 2, through `decode_line` too.
+- Either limit is an integer from 0 up, or `float('inf')` for no limit.
 
 ## Precision
 
@@ -63,7 +82,8 @@ Rounding is half away from zero, the same as Google's polyline algorithm. Decodi
 
 Each rounded value has to fit in 2^50, or `encode` raises `ValueError`. At precision 7 that's any coordinate on Earth; at precision 15 it's only values up to about 1.1.
 
-A decoder never produces more than 24 points per character, and it checks every count before it builds anything, so a forged string can't make it allocate a huge list.
+A decoder never produces more than 24 points per character, and it checks every count before it builds anything, so a forged string can't make it allocate a huge list. That bound is large, though: a valid string of a megabyte can hold 24 million positions. The default `max_positions` keeps one call to about a million, and lower limits are better for strings from elsewhere.
+
 
 ## Compiled and pure
 
@@ -181,6 +201,6 @@ From `src/python`:
 python -m unittest
 ```
 
-The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, and check that forged counts are refused before anything is allocated. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
+The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, with the decoder options some of them carry and the canonical string of each valid one, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, check that forged counts are refused before anything is allocated, and count what each vector holds against `max_positions`. With `node` on the path, `tests/test_js.py` runs random geometries and damaged strings through both codecs of the JavaScript package in `src/js` and compares every string, value and error code with the pure module's. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
 
 MIT license.
