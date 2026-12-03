@@ -1426,6 +1426,9 @@ export function decodeLine(str, options) {
 // ---------------------------------------------------------------- encoder: branchless bit writer + hybrid toText
 
 let OUT = null, ODV = null, WO = 0, WACC = 0, WN = 0;
+// 1 while an encoder writes a binary value (SPEC.md section 23): toText and
+// addSum then give the bits as bytes. The encoders are the same ones.
+let BIN = 0;
 function outBuffer(size) { const b = BufferCtor ? BufferCtor.allocUnsafeSlow(size) : new Uint8Array(size); if (OUT) b.set(OUT.subarray(0, WO)); OUT = b; ODV = new DataView(b.buffer, b.byteOffset, size); }
 function room(bytes) { if (WO + bytes + 8 > OUT.length) outBuffer(OUT.length * 2 + bytes); }
 function put(n, v) { const nb = WN + n, acc = (WACC << n) | v; ODV.setInt32(WO, acc << (32 - nb)); WACC = acc; WO += nb >> 3; WN = nb & 7; }
@@ -1471,6 +1474,7 @@ function setupEncoder() {
   }
 }
 function toText() {
+  if (BIN !== 0) return toBin();
   const b = OUT, total = WO * 8 + WN, chars = ((total + 5) / 6) | 0;
   let n = WO; if (WN) b[n++] = WACC << (8 - WN);
   b[n] = b[n + 1] = b[n + 2] = b[n + 3] = 0;
@@ -1493,6 +1497,7 @@ function toText() {
 }
 // kind 1: the 12 high bits of the CRC in 2 characters. 2: all 32 in 6.
 function addSum(s, kind) {
+  if (BIN !== 0) return sumBin(s, kind);
   const c = crc32c(s, s.length);
   s += ALPHABET[c >>> 26] + ALPHABET[(c >>> 20) & 63];
   return kind === 1 ? s : s + ALPHABET[(c >>> 14) & 63] + ALPHABET[(c >>> 8) & 63] + ALPHABET[(c >>> 2) & 63] + ALPHABET[(c << 4) & 63];
@@ -2794,4 +2799,218 @@ export function canonical(str, options) {
     if (to != null) return canonEncode(g, OP_P, OP_ZP < 0 ? OP_P : OP_ZP, OP_MP < 0 ? OP_P : OP_MP, OP_CS, false);
     return canonEncode(g, prec, zp, mp, check, false);
   } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+
+// ---------------------------------------------------------------- the binary form (SPEC.md section 23)
+//
+// The same bits, 8 to a byte. The decoder above works on bytes already: a
+// string is turned into them first. So a value is copied into the same
+// buffer and read by the same functions, without the base64url step, and
+// the encoders give their bytes as they are. What differs is here: the
+// check, which is over the bytes and takes whole bytes, the padding, fewer
+// than 8 zero bits, and what the limits count.
+
+// The longest value this decoder takes: as many bits as MAX_LEN characters.
+// A value of at most FREE_BYTES bytes can't hold more than DEF_POS (nothing
+// holds more than 4 to a bit), so it's decoded without being counted.
+const MAX_BYTES = 3 * 2 ** 26, FREE_BYTES = 32768;
+const notBytes = () => new TypeError('Expected a Uint8Array');
+// The message of a refusal says "string". For a value it says "value".
+const asValue = (e) => { if (e instanceof GeotiniError) e.message = e.message.replace('string', 'value'); return e; };
+
+function crcBytes(b, len) {
+  if (!CRC) crc32c('', 0);
+  let crc = -1;
+  for (let i = 0; i < len; i++) crc = CRC[(crc ^ b[i]) & 255] ^ (crc >>> 8);
+  return ~crc >>> 0;
+}
+// kind 1: the 16 high bits of the CRC of the n bytes before it, in 2 bytes. 2: all 32 in 4.
+function putCrc(out, n, kind) {
+  const c = crcBytes(out, n);
+  out[n] = c >>> 24; out[n + 1] = c >>> 16;
+  if (kind === 2) { out[n + 2] = c >>> 8; out[n + 3] = c; }
+}
+// The decode buffer as bytes: the one that's kept, or the one made for a long input.
+const bufOf = (dv) => (dv === DV ? BUF : new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+// A value in the decode buffer, with zero bytes after it as there are after a string's.
+function loadBytes(bytes, len) {
+  const dv = ensureDecBuf(len), b = bufOf(dv);
+  if (len < 64) for (let i = 0; i < len; i++) b[i] = bytes[i]; else b.set(bytes);
+  dv.setInt32(len, 0); dv.setInt32(len + 4, 0); dv.setInt32(len + 8, 0);
+  return dv;
+}
+
+// decodeHeader for a value: the same lines, but for the bytes and the check.
+// test/binary.test.js compares their text. The check is the CRC of the bytes
+// before it, and once it's verified it's cleared from the buffer, so that
+// the bytes after the payload are zero as they are after a string's.
+function headerBytes(bytes, len, line, need) {
+  if (len === 0) throw err(T);
+  const d = loadBytes(bytes, len);
+  const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = OPTS = 0;
+  let type = 0, prec = 5, p = 4;
+  if (h >= 0) { type = T2_MAP[(h >>> 29) & 3]; prec = 5 + ((h >>> 28) & 1); }
+  else if ((h & 0x40000000) === 0) {
+    const s2 = (h >>> 28) & 3, p6 = (h >>> 27) & 1; p = 5;
+    if (s2 < 3) { type = S2_MAP[s2]; prec = 5 + p6; } else { type = p6 ? 2 : 1; prec = 7; }
+  } else if ((h & 0x20000000) === 0) {
+    const s3 = (h >>> 26) & 7; if (s3 >= 5) throw verErr();
+    type = S3_MAP[s3]; prec = 7; p = 6;
+  } else {
+    if (h & 0x10000000) throw verErr();
+    // The extended header: all 17 bits before any is judged, and the check
+    // before the rest, so a damaged header is CHECKSUM whatever it says.
+    if (len < 3) throw err(T);
+    type = (h >>> 25) & 7; prec = (h >>> 21) & 15; const o = (h >>> 15) & 63, check = o & 3; p = 17;
+    OPTS = o; STEPS = BIG = OPENED = 0;
+    if (check === 3) throw verErr();
+    if (check) {
+      const tail = check << 1;
+      if (len < 3 + tail) throw err(T);
+      len -= tail; const crc = crcBytes(bytes, len);
+      if (check === 2 ? d.getInt32(len) !== (crc | 0) : d.getUint16(len) !== crc >>> 16) throw err(CS);
+      d.setInt32(len, 0);
+    } else if (need) throw err(CS);
+    if (type === 7 || (o & 12) === 4) throw verErr();
+    WIDE = o >> 5; OPEN = (o >> 4) & 1;
+    if (prec > 7) { if (!WIDE) throw err(BH); BIG = 1; }
+    if (o === 0 && prec >= 5 && prec <= 7) throw err(NC);
+    if (OPEN && (type < 2 || type === 3 || type === 4)) throw err(NC);
+    if (o & 8) { XF[0] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[0] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[0] = XK[0] = 0; NX = 1; p += 5; }
+    if (o & 4) { XF[1] = POW[(d.getInt32(p >> 3) << (p & 7)) >>> 28]; XP[1] = (d.getInt32((p + 4) >> 3) << ((p + 4) & 7)) >>> 31; XV[1] = XK[1] = 0; NX = 2; p += 5; }
+  }
+  if (need && (OPTS & 3) === 0) throw err(CS);
+  if (line && type !== 1) throw err('WRONG_TYPE');
+  DD = d; PREC = prec; SP = p; SEND = len * 8; SK1 = KI[prec]; SK2 = 0;
+  return type;
+}
+// checkEnded for a value: at most 7 zero bits.
+function endedBytes(d) {
+  const p = SP;
+  if (p > SEND) throw err(T);
+  if (OPTS !== 0 && ((WIDE && !BIG) || (OPEN && !OPENED) || (NX && (!STARTED || (STEPS === 0 && (XP[0] || (NX > 1 && XP[1]))))))) throw err(NC);
+  if (SEND - p > 7 || d.getInt32(p >> 3) << (p & 7) !== 0) throw err(TD);
+}
+// A value's geometry, built or not: decodeWith's lines after its options.
+// A value of at most maxPositions / 32 bytes can't hold more than
+// maxPositions, so it isn't counted.
+function bodyBytes(bytes, len, need) {
+  if (len > (CAPL < MAX_BYTES ? CAPL : MAX_BYTES)) throw over(0);
+  const type = headerBytes(bytes, len, 0, need), d = DD;
+  let g;
+  if (len > CAPP / 32) { LEFT = CAPP; g = bodyCounted(d, type, 0, POW[PREC], PREC); } else g = decodeBody(d, type, 0, POW[PREC], PREC);
+  endedBytes(d);
+  return g;
+}
+
+export function decodeBytes(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  const len = bytes.length;
+  try {
+    if (options != null || (len - 1) >>> 0 >= FREE_BYTES) {
+      try { return bodyBytes(bytes, len, options != null && decodeOptions(options)); } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+    }
+    const type = headerBytes(bytes, len, 0, false), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
+    endedBytes(d);
+    return g;
+  } catch (e) { throw asValue(e); }
+}
+
+export function decodeLineBytes(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  const len = bytes.length;
+  try {
+    const need = options != null && decodeOptions(options);
+    if (len > (CAPL < MAX_BYTES ? CAPL : MAX_BYTES)) throw over(0);
+    headerBytes(bytes, len, 1, need);
+    const d = DD, counted = len > CAPP / 32;
+    if (counted) { if (SP > SEND) throw err(T); LEFT = CAPP - 1; if (LEFT < 0) throw over(1); } // the line is a geometry, and counts one like any other
+    const mode = readMode(d), before = LOW, line = counted ? pathCounted(d, mode, 0, 0, POW[PREC], PREC) : decodePath(d, mode, 0, 0, POW[PREC], PREC);
+    if (mode !== 0 && LOW !== before) throw err(NC, SP);
+    endedBytes(d);
+    return line;
+  } catch (e) { throw asValue(e); } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+
+// The encoders' bytes as a value of its own: toText in binary.
+function toBin() {
+  const b = OUT; let n = WO; if (WN) b[n++] = WACC << (8 - WN);
+  const out = new Uint8Array(n);
+  if (n < 64) for (let i = 0; i < n; i++) out[i] = b[i]; else out.set(b.subarray(0, n));
+  if (OUT.length > KEEP) { WO = 0; outBuffer(4096); }
+  return out;
+}
+// addSum in binary: the value with its check after it.
+function sumBin(b, kind) {
+  const n = b.length, out = new Uint8Array(n + (kind << 1));
+  out.set(b); putCrc(out, n, kind);
+  return out;
+}
+
+// The same encoders, every one of them: what they'd write as a string comes
+// out as its value (SPEC.md section 23.5). The encoder is set up first,
+// because setting up tries toText and must get text.
+export function encodeBytes(geometry, options) {
+  if (OUT === null) setupEncoder();
+  BIN = 1;
+  try { return encode(geometry, options); } finally { BIN = 0; }
+}
+export function encodeLineBytes(points, options) {
+  if (OUT === null) setupEncoder();
+  BIN = 1;
+  try { return encodeLine(points, options); } finally { BIN = 0; }
+}
+
+// canonical() for a value: the canonical value for what it decodes to, at
+// its own settings or at options.to.
+export function canonicalBytes(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  try {
+    let need = false, to;
+    if (options !== undefined) { need = decodeOptions(options); if (options !== null) to = options.to; }
+    if (to != null) { parseOpts(to); if (OP_FV === 'speed') throw new RangeError("canonical writes with favor 'size'"); }
+    const g = bodyBytes(bytes, bytes.length, need), prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
+    if (OUT === null) setupEncoder();
+    BIN = 1;
+    if (to != null) return canonEncode(g, OP_P, OP_ZP < 0 ? OP_P : OP_ZP, OP_MP < 0 ? OP_P : OP_MP, OP_CS, false);
+    return canonEncode(g, prec, zp, mp, check, false);
+  } catch (e) { throw asValue(e); } finally { BIN = 0; CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+
+// The value for a string (SPEC.md section 23.6). How many bytes it has
+// depends on where the string's geometry ends, and only decoding says where,
+// so the string is decoded, with decode's options, and what decode refuses
+// this refuses with the same code. Its bits are in the decode buffer by
+// then, 8 to a byte with zero bits after them: the value, but for its check.
+function valueFor(str, options) {
+  if (typeof str !== 'string') throw new TypeError('Expected a string');
+  try {
+    const need = options != null && decodeOptions(options), len = str.length;
+    if (len > CAPL) throw over(0);
+    const type = decodeHeader(str, len, 0, need), d = DD, check = OPTS & 3;
+    if (len > CAPP / 24) { LEFT = CAPP; bodyCounted(d, type, 0, POW[PREC], PREC); } else decodeBody(d, type, 0, POW[PREC], PREC);
+    checkEnded(d);
+    const n = (SP + 7) >> 3, src = bufOf(d), out = new Uint8Array(n + (check << 1));
+    if (n < 64) for (let i = 0; i < n; i++) out[i] = src[i]; else out.set(src.subarray(0, n));
+    if (check) putCrc(out, n, check);
+    return out;
+  } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+export { valueFor as toBytes };
+
+// The string for a value: the same the other way. The value's bits go to
+// the encoder's buffer, and toText writes them as it writes any string.
+export function fromBytes(bytes, options) {
+  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  try {
+    bodyBytes(bytes, bytes.length, options != null && decodeOptions(options));
+    const n = SP >> 3, bits = SP & 7, check = OPTS & 3, src = bufOf(DD);
+    if (OUT === null) setupEncoder();
+    WO = 0; room(n);
+    const o = OUT;
+    if (n < 64) for (let i = 0; i < n; i++) o[i] = src[i]; else o.set(src.subarray(0, n));
+    WO = n; WN = bits; WACC = bits ? src[n] >>> (8 - bits) : 0;
+    const s = toText();
+    return check ? addSum(s, check) : s;
+  } catch (e) { throw asValue(e); } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }
