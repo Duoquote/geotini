@@ -24,9 +24,10 @@ env:
 
 jobs:
   # The native extension on every PostgreSQL version pgrx 0.20 supports:
-  # its #[pg_test]s, every vector through SQL, the PostGIS round trips with
-  # geotini_postgis, and on one version the differential tests against the
-  # PL/pgSQL implementation and the comparison with JavaScript.
+  # its #[pg_test]s, every vector through SQL, limits.sql, the PostGIS
+  # round trips with geotini_postgis, and on one version the differential
+  # tests against the PL/pgSQL implementation and the comparison with
+  # JavaScript.
   native:
     strategy:
       fail-fast: false
@@ -72,7 +73,7 @@ jobs:
       - name: pg_test and unit tests
         working-directory: src/postgres/pgrx
         run: cargo pgrx test pg${{ matrix.pg }}
-      - name: Every vector, and the PostGIS round trips
+      - name: Every vector, limits.sql, and the PostGIS round trips
         run: PG_VERSIONS=${{ matrix.pg }} sh src/postgres/test/pgrx-test.sh
       - name: Native against PL/pgSQL
         if: matrix.pg == 18
@@ -92,7 +93,10 @@ jobs:
 
   # The PL/pgSQL implementation on every PostgreSQL from 12, its floor, in
   # the official images, and with PostGIS on the oldest and newest
-  # combinations.
+  # combinations: the vectors, the options, limits and bombs of limits.sql,
+  # the comparison with the JavaScript package (Node writes the cases from
+  # src/js, which has no dependencies to install), and the PostGIS round
+  # trips.
   plpgsql:
     strategy:
       fail-fast: false
@@ -112,5 +116,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Vectors on ${{ matrix.image }}
-        run: IMAGES='${{ matrix.image }}' sh src/postgres/test/plpgsql-docker.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Tests on ${{ matrix.image }}
+        run: IMAGES='${{ matrix.image }}' GEOMETRIES=1500 sh src/postgres/test/plpgsql-docker.sh
