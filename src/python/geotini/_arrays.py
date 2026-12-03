@@ -367,6 +367,49 @@ def encode_dicts(geoms, opts, where):
     return out
 
 
+def canonical_column(strings, to, opts, where=None):
+    """geotini.canonical(s, to=to, **opts) for a list of str.
+
+    With a target and the compiled module, every ragged group is decoded
+    and written again by the canonical encoder (encode_ragged with
+    favor='size') in two calls; the rest one string at a time. Without a
+    target each string keeps its own settings, so it's one at a time."""
+    if where is None:
+        where = np.arange(len(strings))
+    # Checks the target before any string.
+    geotini.canonical('4AA', to=to)
+    out = [None] * len(strings)
+    scalar = [np.arange(len(strings))]
+    if to is not None and compiled() is not None:
+        target = dict(to) if not isinstance(to, int) or isinstance(to, bool) else {'precision': to}
+        target['favor'] = 'size'
+        ragged, rest = groups(strings)
+        scalar = [rest]
+        enc = compiled().encode_ragged
+        for name, dim, idx in ragged:
+            sub = [strings[i] for i in idx.tolist()]
+            try:
+                coords, offsets = decode_ragged(sub, name, dim, opts)
+            except Exception:
+                first_error(strings, where, opts)
+                raise
+            try:
+                done = enc(name, coords, offsets, **target)
+            except ValueError:
+                # A coordinate the target can't hold: the scalar way says which.
+                scalar.append(idx)
+                continue
+            for i, s in zip(idx.tolist(), done):
+                out[i] = s
+    can = geotini.canonical
+    for i in np.sort(np.concatenate(scalar)).tolist():
+        try:
+            out[i] = can(strings[i], to=to, **opts)
+        except Exception as e:
+            raise index_error(e, where[i])
+    return out
+
+
 def encode_wkb(wkbs, opts, m='keep'):
     """A list of WKB (bytes, or None for missing) as a list of geotini strings.
 
