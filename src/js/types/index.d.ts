@@ -142,6 +142,54 @@ export interface DecodeOptions {
    * kind of check satisfies the requirement. Default false.
    */
   checksum?: boolean | 'short';
+  /**
+   * The most characters a string may have. A longer one is refused with
+   * code `LIMIT_EXCEEDED` before anything of it is read. An integer from 0
+   * up, or `Infinity`. Default 16,777,216 (2^24). No string of more than
+   * 2^28 characters is decoded, whatever this says.
+   */
+  maxLength?: number;
+  /**
+   * The most a string may hold: its positions, plus one for every line,
+   * ring, polygon and geometry in it, which take memory even when they're
+   * empty. A string that holds more is refused with code `LIMIT_EXCEEDED`
+   * as soon as a count in it says so, before the positions are read. An
+   * integer from 0 up, or `Infinity` for no limit. Default 1,048,576
+   * (2^20).
+   *
+   * A string can hold 24 positions per character, so without this limit a
+   * megabyte of text decodes to 1.8 GB of arrays. With the default one call
+   * builds about 95 MB at most on Node and Deno, and 115 MB on Bun. Lower
+   * it to what your application expects when strings come from elsewhere,
+   * and raise it for larger geometries of your own.
+   */
+  maxPositions?: number;
+}
+
+/** What `canonical` writes its string at: the options of `encode`, without `favor`. */
+export interface CanonicalTarget {
+  /** Decimal places for longitude and latitude, an integer from 0 to 15. Default 5. */
+  precision?: number;
+  /** Decimal places for the third value, an integer from 0 to 15. Default: `precision`. */
+  zPrecision?: number;
+  /** Decimal places for the fourth value, an integer from 0 to 15. Default: `precision`. */
+  mPrecision?: number;
+  /** The check the string ends in: `true` for the full one, `'short'`, or none. Default false. */
+  checksum?: boolean | 'short';
+}
+
+/**
+ * Options for `canonical`: those of `decode`, for the string that comes in,
+ * and `to`, for the string that goes out.
+ */
+export interface CanonicalOptions extends DecodeOptions {
+  /**
+   * The settings to write the canonical string at: a precision, or the
+   * options of `encode`. Anything left out takes `encode`'s default, so
+   * nothing but the geometry comes from the string. Left out altogether,
+   * the string keeps its own precisions and its own kind of check.
+   */
+  to?: number | CanonicalTarget;
 }
 
 /**
@@ -171,9 +219,15 @@ export function encode(geometry: Geometry | Feature, options?: number | EncodeOp
  * in the string, so `decode` takes none.
  *
  * Throws a GeotiniError with a `code` for any string that isn't valid, and
- * a TypeError if `str` isn't a string. Strings longer than 2^28 characters
- * are refused with code `LIMIT_EXCEEDED`; for untrusted input, set a much
- * lower limit of your own before calling.
+ * a TypeError if `str` isn't a string. A string that's longer than
+ * `maxLength` or holds more than `maxPositions` is refused with code
+ * `LIMIT_EXCEEDED`, valid or not. Both have defaults, 2^24 characters and
+ * 2^20 positions, so a geometry larger than that needs the option:
+ *
+ * ```js
+ * decode(str, { maxPositions: 5_000_000 });               // a large geometry of your own
+ * decode(str, { maxLength: 4096, maxPositions: 1000 });   // a string from a URL
+ * ```
  */
 export function decode(str: string, options?: DecodeOptions): Geometry;
 
@@ -194,6 +248,8 @@ export function encodeLine(points: readonly (readonly number[])[], options?: num
 /**
  * Decodes a LineString string to `[lat, lng]` points, polyline order.
  * Throws a GeotiniError with code `WRONG_TYPE` for any other geometry type.
+ * It takes the options of `decode`, and a line counts against
+ * `maxPositions` as it does there: its positions, plus 2.
  */
 export function decodeLine(str: string, options?: DecodeOptions): Position[];
 
@@ -243,7 +299,7 @@ export type GeotiniErrorCode =
   | 'TRAILING_DATA'
   /** `decodeLine` was given another geometry type. */
   | 'WRONG_TYPE'
-  /** The string is longer than this decoder takes (2^28 characters). The one code that isn't about the string itself. */
+  /** The string is longer than `maxLength` or holds more than `maxPositions`. The one code that isn't about the string itself: with other limits the same string may decode. */
   | 'LIMIT_EXCEEDED';
 
 /** What `decode` and `decodeLine` throw for a string they refuse. Both entry points, and `/reference`, throw this same class. */

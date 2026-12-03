@@ -83,6 +83,10 @@ test('decode, decodeLine and canonical take an object or nothing, and require a 
       for (const o of [5, 0, '', 'x', true, false, 5n]) ok(result(() => mod[fn](plain, o)) === 'TypeError', `${name}.${fn} with ${show(o)} as options`);
     }
     ok(result(() => mod.decode(5)) === 'TypeError' && result(() => mod.decodeLine(null)) === 'TypeError' && result(() => mod.canonical(undefined)) === 'TypeError', `${name}: not a string`);
+    // null is no options on the fast decoder's Point path too, and the empty string is TRUNCATED with it
+    const pt = { type: 'Point', coordinates: [2, 1] };
+    let code; try { mod.decode('', null); } catch (e) { code = e.code; }
+    ok(JSON.stringify(mod.decode(Fast.encode(pt), null)) === JSON.stringify(pt) && code === 'TRUNCATED', `${name}: null as options on a Point and on the empty string`);
   }
   for (const o of [5, 'x', true]) ok(result(() => Ref.inspect(plain, o)) === 'TypeError', 'inspect');
   ok(result(() => Ref.inspect(plain, { checksum: true })) === 'GeotiniError' && Ref.inspect(full, { checksum: true }).checksum === true, 'inspect requires a check too');

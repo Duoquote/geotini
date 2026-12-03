@@ -4,6 +4,11 @@
 // million members each fit in a megabyte, and so does a path of 24 million
 // points. A decoder that sized an array from each count took hundreds of
 // megabytes before it read the first member; these check it stays small.
+//
+// Since the decoders count what a string holds against maxPositions, most of
+// these strings are refused with LIMIT_EXCEEDED at the count itself. The
+// allocation rule is what's left for a caller that lifts the cap, so it's
+// tested with maxPositions: Infinity, and the cap in a test of its own.
 import { test, ok, bitsToB64 } from './lib.js';
 import * as Fast from '../src/geotini.js';
 import * as Ref from '../src/reference.js';
@@ -41,7 +46,7 @@ const FAIL_Z = '0'.repeat(6) + FAIL, FAIL_ZM = '0'.repeat(12) + FAIL;
 // at precision 5 and without a predictor, then mode 0 and an open path.
 const LINE_Z = '1110 001 0101 001000 0101 0 00 0', LINE_ZM = '1110 001 0101 001100 0101 0 0101 0 00 0';
 
-// Each case: a name, the code it's refused with,
+// Each case: a name, the code it's refused with when positions aren't capped,
 // the string, and the most bytes a character of it may cost a decoder (2
 // when nothing is said: the arrays stay at their caps).
 export function adversarial(chars) {
@@ -96,6 +101,8 @@ function refusal(fn) {
 }
 const MB = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 
+const NO_CAP = { maxPositions: Infinity };
+
 test('counts at the bounds rule with nothing behind them: little memory, refused at once', () => {
   for (const chars of [100_000, 1_000_000]) {
     for (const [name, code, s, most = 2] of adversarial(chars)) {
@@ -103,7 +110,7 @@ test('counts at the bounds rule with nothing behind them: little memory, refused
       const fns = [['decode', Fast.decode]];
       if (name.includes('path')) fns.push(['decodeLine', Fast.decodeLine]);
       for (const [fname, fn] of fns) {
-        const r = refusal(() => fn(s));
+        const r = refusal(() => fn(s, NO_CAP));
         ok(r.code === code, `${fname} ${name} (${chars}): got ${r.code}, expected ${code}`);
         ok(r.took < 100, `${fname} ${name} (${chars}): ${r.took.toFixed(1)} ms`);
         // Before the first fix: 190 MB for the path and 380 MB for the
@@ -114,10 +121,34 @@ test('counts at the bounds rule with nothing behind them: little memory, refused
       // The reference decoder reads its bits from the string as it goes.
       // When it unpacked them into an array first, every string of
       // 1,000,000 characters cost it 104 MB before the header was read.
-      const r = refusal(() => Ref.decode(s));
+      const r = refusal(() => Ref.decode(s, NO_CAP));
       ok(r.code === code, `Ref.decode ${name} (${chars}): got ${r.code}, expected ${code}`);
       ok(r.grew < 2e6 + 2 * chars, `Ref.decode ${name} (${chars}): memory grew ${MB(r.grew)}`);
     }
+  }
+});
+
+test('the same strings as they come, with the default maxPositions: refused at the count, with nothing reserved', () => {
+  for (const chars of [100_000, 1_000_000]) {
+    let over = 0;
+    for (const [name, code, s, most = 2] of adversarial(chars)) {
+      // The reference decoder counts in the plainest way there is, so it
+      // says which of the two codes a string gets.
+      const want = refusal(() => Ref.decode(s)).code;
+      ok(want === code || want === 'LIMIT_EXCEEDED', `${name} (${chars}): the reference decoder says ${want}`);
+      if (want === 'LIMIT_EXCEEDED') over++;
+      const fns = [['decode', Fast.decode], ['canonical', Fast.canonical]];
+      if (name.includes('path')) fns.push(['decodeLine', Fast.decodeLine]);
+      for (const [fname, fn] of fns) {
+        const r = refusal(() => fn(s));
+        ok(r.code === want, `${fname} ${name} (${chars}): got ${r.code}, expected ${want}`);
+        ok(r.took < 100, `${fname} ${name} (${chars}): ${r.took.toFixed(1)} ms`);
+        ok(r.grew < 2e6 + (want === code ? most : 2) * chars, `${fname} ${name} (${chars}): memory grew ${MB(r.grew)}`);
+      }
+    }
+    // At 1,000,000 characters every path is over 2^20 positions. At 100,000
+    // the split path and the paths at an exact-size limit stay under it.
+    ok(over === (chars === 100_000 ? 5 : 11), `${chars} characters: ${over} strings over the cap`);
   }
 });
 

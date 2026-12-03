@@ -22,8 +22,21 @@ const KMAX = 24, KWIDE = 52, BLOCK = 16, MAX_DEPTH = 32, MAXN = 134217719, LIMIT
 // slower on Node and Deno. The loops came out compiled differently.
 const LK = /* @__PURE__ */ Int8Array.from({ length: 32 }, (_, i) => (i <= KMAX ? i : i <= KMAX + 2 ? KMAX - i : 99));
 // The longest string this decoder takes: bit positions are 32-bit integers.
-// A longer one is refused with LIMIT_EXCEEDED (SPEC.md section 14).
+// A longer one is refused with LIMIT_EXCEEDED (SPEC.md section 14), whatever
+// the caller allows.
 const MAX_LEN = 2 ** 28;
+// What a caller allows when it says nothing: maxLength and maxPositions
+// (SPEC.md section 14). A string can hold 24 positions a character, so
+// without a cap a megabyte of characters is 1.8 GB of arrays, and a megabyte
+// and a half with Z aborted Node. With 2^20 positions and parts, a call
+// builds at most 93 MB on Node and Deno and 114 MB on Bun, whatever the
+// string (76 MB for a line of [x, y], 93 with Z and M, 88 to 114 for empty
+// geometries). The default length is 16 times that many characters, which no
+// real geometry of 2^20 positions needs: it bounds what a string costs to
+// read before it's refused. A string of at most DEF_FREE characters can't
+// hold more than DEF_POS (nothing holds more than 4 to a bit), so it's
+// decoded without being counted.
+const DEF_LEN = 2 ** 24, DEF_POS = 2 ** 20, DEF_FREE = 43690;
 // How much a count sizes up front. The bounds rule lets a refused string pass
 // a count at every level at once: 32 nested collections of 1.5 million
 // members fit in a megabyte, and Array(n) for each took 380 MB on Node before
@@ -191,6 +204,21 @@ let DD = DV, SP = 0, SEND = 0, SLAT = 0, SLNG = 0, SK1 = 0, SK2 = 0, WIDE = 0, O
 // LOW counts paths without a step and polygons without a ring, and is never
 // reset: a geometry is without a step when LOW grew by all it holds.
 let STEPS = 0, BIG = 0, OPENED = 0, OPTS = 0, LOW = 0;
+// maxLength and maxPositions. CAPL and CAPP are this call's: the defaults,
+// except inside a call that was given others. LEFT is what's left of
+// maxPositions in a string that's counted.
+//
+// A string that's too short to hold more than maxPositions isn't counted,
+// and is decoded by decodeBody, decodePolygon and decodePath, which know
+// nothing of the limit. A string that is counted goes through bodyCounted,
+// polygonCounted and pathCounted below them. They're separate on purpose.
+// With the counting written into the three hot functions, behind branches
+// that a short string never takes, short geometries still decoded 1 to 2%
+// slower on Node, and a call to a helper in those branches cost the same.
+let CAPL = DEF_LEN, CAPP = DEF_POS, LEFT = 0;
+// LIMIT_EXCEEDED isn't about the string, which may be valid, so the message
+// names the option that decides.
+const over = (positions) => new GeotiniError('LIMIT_EXCEEDED', 'The string ' + (positions ? 'holds more than maxPositions' : 'is longer than maxLength') + ' allows');
 const XF = [1, 1], XP = [0, 0], XV = [0, 0], XK = [0, 0];
 let RA = 0, RB = 0, RK1 = 0, RK2 = 0;
 
@@ -1070,12 +1098,101 @@ function held(type, c, n) {
   return u;
 }
 
+// The same three for a string that's counted against maxPositions (SPEC.md
+// section 14). Every geometry and every polygon counts one where it begins,
+// a Point's position one more, and a path counts when its count has been
+// read and judged: one for itself and one for each of its positions, the
+// closing one included. So a string that holds too much is refused at the
+// count that says so, before anything is built for it.
+//
+// Each is its original with those counts and nothing else, line for line. A
+// change to one belongs in the other: test/limits.test.js compares their
+// text, and the fuzz test decodes every string both ways. pathCounted was a
+// wrapper once, which read a path's count ahead and let decodePath read it
+// again. A MultiPolygon of many small rings then decoded 2.5 to 4% slower on
+// Node, so it's a copy too.
+function pathCounted(d, mode, kind, geo, f, prec) {
+  let p = SP, closed = kind === 2 ? 0 : 1, open = 0, lat0 = 0, lng0 = 0;
+  if (p > SEND) throw err(T);
+  if (kind === 0 || (kind === 1 && OPEN)) { closed = (d.getInt32(p >> 3) << (p & 7)) >>> 31; SP = p + 1; open = closed ^ 1; if (kind === 1 && open) OPENED = 1; }
+  const m = readCount(d);
+  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', SP); if (--LEFT < 0) throw over(1); LOW++; return []; }
+  const isSplit = mode === 2 || mode === 3 || mode === 5;
+  if (m - 1 > (isSplit ? SEND - SP : 4 * (SEND - SP))) throw err(T);
+  if ((LEFT -= m + closed + 1) < 0) throw over(1);
+  if (WIDE | NX) { STEPS += m - 1; if (m === 1) LOW++; return slowPath(d, mode, m, closed, open, geo, f, prec); }
+  readPositionFast(d, prec);
+  if (open) { lat0 = SLAT; lng0 = SLNG; }
+  const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), first = (out[0] = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f]);
+  if (m > 1) {
+    const a = geo ? SLNG : SLAT, b = geo ? SLAT : SLNG;
+    if (mode < 2) { SP = bodyCoord(d, SP, SEND, out, 1, m, -mode, -geo, a, b, f, SK1); SK1 = RK1; }
+    else if (mode === 4) { SP = bodyEma(d, SP, SEND, out, 1, m, -geo, a, b, f, SK1); SK1 = RK1; }
+    else if (mode === 3) { SP = m === 4 && closed === 1 ? bodyOrtho4(d, SP, SEND, out, -geo, a, b, f, prec, SK1, SK2) : bodyOrtho(d, SP, SEND, out, 1, m, closed, -geo, a, b, f, prec, SK1, SK2); SK1 = RK1; SK2 = RK2; }
+    else { SP = bodySlope(d, SP, SEND, out, 1, m, mode === 5 ? -1 : 0, -geo, a, b, f, SK1, SK2); SK1 = RK1; SK2 = RK2; }
+    if (geo) { SLNG = RA; SLAT = RB; } else { SLAT = RA; SLNG = RB; }
+    if (open && SLAT === lat0 && SLNG === lng0) throw err(NC, SP);
+  } else LOW++;
+  if (closed) out[m] = [first[0], first[1]];
+  return out;
+}
+function polygonCounted(d, mode, f, prec) {
+  const p = SP; let n = 1;
+  if (p > SEND) throw err(T);
+  if (--LEFT < 0) throw over(1);
+  SP = p + 1;
+  if (d.getInt32(p >> 3) << (p & 7) >= 0) { n = readCount(d); if (n * 4 > SEND - SP) throw err(T); if (n === 1) throw err(NC, SP); if (n === 0) LOW++; }
+  const rings = Array(n < RP ? n : RP);
+  for (let i = 0; i < n; i++) rings[i] = pathCounted(d, mode, 1, 1, f, prec);
+  return rings;
+}
+function bodyCounted(d, type, depth, f, prec) {
+  let p = SP;
+  if (p > SEND) throw err(T);
+  if (--LEFT < 0) throw over(1);
+  if (type === 0) {
+    SP = p + 1;
+    if (d.getInt32(p >> 3) << (p & 7) >= 0) return { type: 'Point', coordinates: [] };
+    if (--LEFT < 0) throw over(1); // its position
+    if (WIDE | NX) { slowPosition(d, prec); return { type: 'Point', coordinates: slowPoint(1, f) }; }
+    readPositionFast(d, prec);
+    return { type: 'Point', coordinates: [SLNG / f, SLAT / f] };
+  }
+  if (type === 6) {
+    if (depth >= MAX_DEPTH) throw err('TOO_DEEP');
+    const n = readCount(d); if (n * 4 > SEND - SP) throw err(T);
+    const geometries = Array(n < RP ? n : RP);
+    for (let i = 0; i < n; i++) {
+      p = SP; if (p > SEND) throw err(T);
+      const t = (d.getInt32(p >> 3) << (p & 7)) >>> 29; if (t === 7) throw verErr();
+      SP = p + 3; geometries[i] = bodyCounted(d, t, depth + 1, f, prec);
+    }
+    return { type: 'GeometryCollection', geometries };
+  }
+  const mode = readMode(d), before = LOW;
+  let coordinates, n = 1;
+  if (type === 1) coordinates = pathCounted(d, mode, 0, 1, f, prec);
+  else if (type === 2) coordinates = polygonCounted(d, mode, f, prec);
+  else if (type === 3) coordinates = pathCounted(d, mode, 2, 1, f, prec);
+  else {
+    n = readCount(d); if (n * 4 > SEND - SP) throw err(T);
+    coordinates = Array(n <= RP || 32 * n <= SEND - SP ? n : RP);
+    if (type === 4) for (let i = 0; i < n; i++) coordinates[i] = pathCounted(d, mode, 0, 1, f, prec);
+    else for (let i = 0; i < n; i++) coordinates[i] = polygonCounted(d, mode, f, prec);
+  }
+  // A mode that predicted nothing must be 0 (SPEC.md section 4): the
+  // geometry holds nothing, or everything it holds is without a step.
+  if (mode !== 0 && (LOW !== before || n === 0) && LOW - before === held(type, coordinates, n)) throw err(NC, SP);
+  return { type: TYPES[type], coordinates };
+}
+
 const T2_MAP = [0, 1, 2, 5], S2_MAP = [3, 4, 6], S3_MAP = [0, 3, 4, 5, 6];
 // need: the caller requires a check, and a string without one is refused
 // like one whose check fails.
+// maxLength isn't judged here: the callers that can have one a string
+// reaches judge it first, before anything of the string is read.
 function decodeHeader(str, len, line, need) {
   if (len === 0) throw err(T);
-  if (len > MAX_LEN) throw err('LIMIT_EXCEEDED');
   let d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
   const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = OPTS = 0;
   let type = 0, prec = 5, p = 4;
@@ -1124,23 +1241,69 @@ function checkEnded(d) {
 }
 
 // What decode, decodeLine and canonical take as options: nothing, or an
-// object. Returns whether a check is required. 'short' is accepted so that
-// one options object can go to encode and to decode; either kind of check
-// satisfies the requirement.
-function needCheck(options) {
+// object. Sets this call's caps and returns whether a check is required.
+// 'short' is accepted for checksum so that one options object can go to
+// encode and to decode; either kind of check satisfies the requirement.
+const isCap = (v) => typeof v === 'number' && v >= 0 && (v === Infinity || Number.isInteger(v));
+function decodeOptions(options) {
   if (options === null) return false;
   if (typeof options !== 'object') throw new TypeError('options must be an object');
-  const v = options.checksum;
-  if (v == null || v === false) return false;
-  if (v !== true && v !== 'short') throw new RangeError("checksum must be true, false or 'short'");
-  return true;
+  const l = options.maxLength, n = options.maxPositions, c = options.checksum;
+  if ((l != null && !isCap(l)) || (n != null && !isCap(n))) throw new RangeError('maxLength and maxPositions must be integers from 0 up, or Infinity');
+  if (c != null && c !== false && c !== true && c !== 'short') throw new RangeError("checksum must be true, false or 'short'");
+  CAPL = l == null ? DEF_LEN : l < MAX_LEN ? l : MAX_LEN; CAPP = n == null ? DEF_POS : n;
+  return c === true || c === 'short';
+}
+// decode and decodeLine with options, or without them for a string long
+// enough to hold more than the default maxPositions. The caps hold for this
+// call only. A string of at most maxPositions / 24 characters can't hold
+// more than maxPositions (nothing holds more than 4 to a bit), so it's
+// decoded without being counted. They are two functions so that a bundle
+// with one of decode and decodeLine doesn't carry the other's decoder.
+function decodeWith(str, len, options) {
+  try {
+    const need = options !== undefined && decodeOptions(options);
+    if (len > CAPL) throw over(0);
+    const type = decodeHeader(str, len, 0, need), d = DD;
+    let g;
+    if (len > CAPP / 24) { LEFT = CAPP; g = bodyCounted(d, type, 0, POW[PREC], PREC); } else g = decodeBody(d, type, 0, POW[PREC], PREC);
+    checkEnded(d);
+    return g;
+  } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+}
+function lineWith(str, len, options) {
+  try {
+    const need = options !== undefined && decodeOptions(options);
+    if (len > CAPL) throw over(0);
+    decodeHeader(str, len, 1, need);
+    const d = DD, counted = len > CAPP / 24;
+    if (counted) { if (SP > SEND) throw err(T); LEFT = CAPP - 1; if (LEFT < 0) throw over(1); } // the line is a geometry, and counts one like any other
+    const mode = readMode(d), before = LOW, line = counted ? pathCounted(d, mode, 0, 0, POW[PREC], PREC) : decodePath(d, mode, 0, 0, POW[PREC], PREC);
+    if (mode !== 0 && LOW !== before) throw err(NC, SP);
+    checkEnded(d);
+    return line;
+  } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }
 
 export function decode(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
   const len = str.length;
-  if (len === 0) throw err(T);
-  if (len <= 11 && options === undefined) {
+  // Three kinds of call leave here for decodeWith: one with options, a string
+  // of more than DEF_FREE characters, which could pass a default limit, and
+  // the empty string, which decodeHeader refuses there. One test covers the
+  // last two: (len - 1) >>> 0 turns a length of 0 into 2^32 - 1.
+  //
+  // How these lines are written matters to the engines more than it should.
+  // Both inline this function into a caller's loop, and Points decode a
+  // quarter to a third slower where they don't. V8 inlines up to 460 bytes
+  // of bytecode, and this is 444. With the test below the Points and one of
+  // its own for the empty string, Points were 23% slower on Node.
+  // JavaScriptCore ranks the whole call tree before it inlines. With
+  // `options !== undefined` in this test it left the function out, and
+  // Points were 33% slower on Bun 1.4. With `options != null` it's in. null
+  // means no options anyway (decodeOptions).
+  if (options != null || (len - 1) >>> 0 >= DEF_FREE) return decodeWith(str, len, options);
+  if (len <= 11) {
     const c0 = str.charCodeAt(0);
     if (c0 >= 65 && c0 <= 72) {
       const d = shortBytes(str, len, DV), h = d.getInt32(0), prec = 5 + ((h >>> 28) & 1), end = len * 6;
@@ -1151,19 +1314,26 @@ export function decode(str, options) {
       return { type: 'Point', coordinates: [SLNG / f, SLAT / f] };
     }
   }
-  const type = decodeHeader(str, len, 0, options !== undefined && needCheck(options)), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
+  const type = decodeHeader(str, len, 0, false), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
   checkEnded(d);
   return g;
 }
 
 export function decodeLine(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
-  const len = str.length, need = options !== undefined && needCheck(options);
-  if (len > MAX_LEN) throw err('LIMIT_EXCEEDED');
+  const len = str.length;
+  // Up to DEF_FREE characters nothing can pass a default cap. A longer
+  // string's length is judged before it's turned into bytes, so that one
+  // over the limit costs nothing and is LIMIT_EXCEEDED whatever its
+  // characters are.
+  if (options !== undefined || len > DEF_FREE) return lineWith(str, len, options);
   const d = len < CUT ? shortBytes(str, len, DV) : toBytes(str, len);
   const h = d.getInt32(0);
-  if (len < 2 || (h >>> 29) !== 1 || options !== undefined) {
-    decodeHeader(str, len, 1, need);
+  // Any other header. This block is written out here and not a call to
+  // lineWith, which does the same: as a call, short lines and rings decoded
+  // 1 to 1.7% slower on Node, though the call is never made for them.
+  if (len < 2 || (h >>> 29) !== 1) {
+    decodeHeader(str, len, 1, false);
     const dd = DD, mode = readMode(dd), before = LOW;
     const line = decodePath(dd, mode, 0, 0, POW[PREC], PREC);
     if (mode !== 0 && LOW !== before) throw err(NC, SP);
@@ -2598,9 +2768,14 @@ export function encodeLine(points, options) {
 // are equal exactly when their geometries are (SPEC.md section 16.5).
 export function canonical(str, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
-  const type = decodeHeader(str, str.length, 0, options !== undefined && needCheck(options)), d = DD, prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
-  const g = decodeBody(d, type, 0, POW[prec], prec);
-  checkEnded(d);
-  if (OUT === null) setupEncoder();
-  return canonEncode(g, prec, zp, mp, check, false);
+  try {
+    const need = options !== undefined && decodeOptions(options);
+    if (str.length > CAPL) throw over(0);
+    const type = decodeHeader(str, str.length, 0, need), d = DD, prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
+    let g;
+    if (str.length > CAPP / 24) { LEFT = CAPP; g = bodyCounted(d, type, 0, POW[prec], prec); } else g = decodeBody(d, type, 0, POW[prec], prec);
+    checkEnded(d);
+    if (OUT === null) setupEncoder();
+    return canonEncode(g, prec, zp, mp, check, false);
+  } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }

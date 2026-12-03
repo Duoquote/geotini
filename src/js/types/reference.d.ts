@@ -1,11 +1,11 @@
 // Types for @duoquote/geotini/reference.
 /**
  * The reference codec: SPEC.md turned into code one bit at a time, written
- * to be easy to check rather than fast. It decodes exactly what the default
+ * to be easy to check, not to be fast. It decodes exactly what the default
  * codec decodes and refuses the same strings with the same codes. Its
  * encoder is the canonical encoder of SPEC.md section 16.4, the one the
  * main entry calls `favor: 'size'`, and the two write the same strings.
- * About 10 KB gzipped against 28.
+ * About 11 KB gzipped against 29.
  *
  * ```js
  * import { decode } from '@duoquote/geotini/reference';
@@ -77,7 +77,7 @@ export type Trace = (label: string, bits: string) => void;
 
 /** Encodes a geometry with the canonical encoder. `trace` sees each field as it's written. */
 export function encode(geometry: Geometry | Feature, options?: number | ReferenceEncodeOptions, trace?: Trace): string;
-/** Decodes a string to a GeoJSON geometry, reading one bit at a time. */
+/** Decodes a string to a GeoJSON geometry, reading one bit at a time. It has the limits of the main entry's `decode`, `maxLength` and `maxPositions`, with the same defaults. */
 export function decode(str: string, options?: DecodeOptions): Geometry;
 /** Encodes `[lat, lng]` points as a LineString: the same string as `encode` of that LineString. */
 export function encodeLine(points: readonly (readonly number[])[], options?: number | ReferenceEncodeOptions): string;
@@ -104,5 +104,5 @@ export const ANCHOR: readonly { NA: number; NB: number; bA: number; bB: number; 
 export function divSlope(a: number, b: number): number;
 /** The ortho predictor's scale for a path's first latitude integer at a precision: 4096 beyond 90 degrees. */
 export function cos2Int(lat0: number, prec: number): number;
-/** CRC-32C of a string's character codes. */
-export function crc32c(str: string): number;
+/** CRC-32C of a string's character codes, or of its first `length` characters. */
+export function crc32c(str: string, length?: number): number;

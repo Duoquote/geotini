@@ -23,19 +23,27 @@ const from = (file, names) => `export ${names} from './src/${file}.js'`;
 // string into an array of bits. It reads them from the string now, judges
 // the length first, and has loops where it spread arrays (10,241 to 10,562,
 // its decode from 5,271 to 5,520).
+// Six were raised for a decoder's limits, maxLength and maxPositions. They
+// came with the validation of a decoder's options and with a counting copy
+// of the three functions that decode a geometry, so that a string too short
+// to be counted pays nothing. With the target of canonical(), which came
+// right after: decode from 12,029 to 12,497, decodeLine from 12,410 to
+// 12,848, everything from 28,297 to 28,960, /deckgl from 12,948 to 13,405,
+// the reference codec from 10,562 to 10,846 and its decode from 5,520 to
+// 5,763.
 export const entries = [
-  { name: 'everything', code: from('geotini', '*'), budget: 28900 },
-  { name: 'import { decode }', code: from('geotini', '{ decode }'), budget: 12250 },
-  { name: 'import { decodeLine }', code: from('geotini', '{ decodeLine }'), budget: 12650 },
+  { name: 'everything', code: from('geotini', '*'), budget: 29850 },
+  { name: 'import { decode }', code: from('geotini', '{ decode }'), budget: 12900 },
+  { name: 'import { decodeLine }', code: from('geotini', '{ decodeLine }'), budget: 13250 },
   { name: 'import { encode }', code: from('geotini', '{ encode }'), budget: 16550 },
   { name: 'import { encodeLine, decodeLine }', code: from('geotini', '{ encodeLine, decodeLine }'), budget: 27900 },
-  { name: '/reference (everything)', code: from('reference', '*'), budget: 10900 },
-  { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 5700 },
+  { name: '/reference (everything)', code: from('reference', '*'), budget: 11150 },
+  { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 5950 },
   // The adapters, each with the codec it imports.
   { name: '/leaflet', code: from('leaflet', '*'), budget: 28400 },
   { name: '/maplibre', code: from('maplibre', '*'), budget: 28350 },
   { name: '/openlayers', code: from('openlayers', '*'), budget: 28000 },
-  { name: '/deckgl', code: from('deckgl', '*'), budget: 13200 },
+  { name: '/deckgl', code: from('deckgl', '*'), budget: 13800 },
   { name: '/turf', code: from('turf', '*'), budget: 28050 },
   { name: '/google', code: from('google', '*'), budget: 28600 },
 ];

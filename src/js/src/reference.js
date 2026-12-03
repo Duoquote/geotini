@@ -25,9 +25,12 @@ const BLOCK = 16;
 const MAX_DEPTH = 32;
 const MAX_ZEROS = 23;
 const MAX_COUNT = 134217719;
-// The longest string this decoder takes, the same as the fast codec's
-// (SPEC.md section 14: a decoder's own limit, refused with LIMIT_EXCEEDED).
+// A decoder's own limits (SPEC.md section 14), the same as the fast codec's.
+// No string of more than MAX_LENGTH characters is taken. Below that the
+// caller says how long a string may be and how much it may hold, with
+// maxLength and maxPositions, and these are what holds when it doesn't.
 const MAX_LENGTH = 2 ** 28;
+const DEFAULT_MAX_LENGTH = 2 ** 24, DEFAULT_MAX_POSITIONS = 2 ** 20;
 const LIMIT = 2 ** 50;
 const I32_MIN = -(2 ** 31), I32_MAX = 2 ** 31 - 1;
 const POW = Array.from({ length: 16 }, (_, p) => 10 ** p);
@@ -37,6 +40,11 @@ export { GeotiniError };
 
 const invalid = (why, code) => {
   throw new GeotiniError(code, 'Invalid geotini string: ' + why);
+};
+// LIMIT_EXCEEDED isn't about the string, which may be valid, so the message
+// names the option that decides.
+const overLimit = (what) => {
+  throw new GeotiniError('LIMIT_EXCEEDED', 'The string ' + what + ' allows');
 };
 
 // Pure-integer helpers
@@ -214,8 +222,9 @@ for (let i = 0; i < 64; i++) VALUE[ALPHABET.charCodeAt(i)] = i;
 // unpacked the whole string into an array of bits before the header was
 // read: 100 MB for a megabyte of characters, valid or not.)
 class Reader {
-  constructor(str) {
-    if (str.length > MAX_LENGTH) invalid('longer than this decoder takes', 'LIMIT_EXCEEDED');
+  constructor(str, maxLength) {
+    // The length is judged before anything is read, whatever the string holds.
+    if (str.length > maxLength) overLimit('is longer than maxLength');
     if (str.length === 0) invalid('empty string', 'TRUNCATED');
     // Every character is checked before any bit is read (SPEC.md section 2).
     for (let i = 0; i < str.length; i++) {
@@ -358,9 +367,19 @@ function readTruncCoord(r, N, b, T, off, maxVal) {
 // With needCheck, a string that carries no check is refused like one whose
 // check fails: damage to the first characters can turn a checked string into
 // an unchecked one, and only the reader knows a check was meant to be there.
-function decodeCore(str, expectLine, rec, needCheck) {
+function decodeCore(str, expectLine, rec, options) {
   if (typeof str !== 'string') throw new TypeError('Expected a string');
-  const r = new Reader(str);
+  const { needCheck, maxLength, maxPositions } = decodeOptions(options);
+  const r = new Reader(str, maxLength);
+  // What the string has put in the result so far, against maxPositions: one
+  // for every geometry and every polygon where it begins, and for a path,
+  // when its count is read, one for itself and one for every position. So a
+  // string that holds too much is refused at the count, before the work.
+  let counted = 0;
+  const count = (n) => {
+    counted += n;
+    if (counted > maxPositions) overLimit('holds more than maxPositions');
+  };
 
   // Header
   let type, prec;
@@ -482,6 +501,9 @@ function decodeCore(str, expectLine, rec, needCheck) {
     const isSplit = mode === 2 || mode === 3 || mode === 5;
     // The bounds rule: more points than the bits left can hold is a string cut short.
     if (m > 0 && m - 1 > (isSplit ? r.left : 4 * r.left)) invalid('point count exceeds remaining bits', 'TRUNCATED');
+    // The path counts now: one for itself, and its positions, with the
+    // first one again at the end of a closed path.
+    count(m === 0 ? 1 : 1 + m + closed);
     if (m === 0) return [];
     const out = [position(geoOrder)];
     const lat0 = st.lat, lng0 = st.lng, extra0 = st.extra.slice();
@@ -620,6 +642,7 @@ function decodeCore(str, expectLine, rec, needCheck) {
   };
 
   const polygon = (mode) => {
+    count(1);
     let n = 1;
     if (r.bit() === 0) {
       n = r.bounded(4);
@@ -631,8 +654,10 @@ function decodeCore(str, expectLine, rec, needCheck) {
   };
 
   const body = (t, depth) => {
+    count(1);
     if (t === 0) {
       if (r.bit() === 0) return { type: 'Point', coordinates: [] };
+      count(1);
       return { type: 'Point', coordinates: position(true) };
     }
     if (t === 6) {
@@ -666,6 +691,7 @@ function decodeCore(str, expectLine, rec, needCheck) {
   if (rec) rec.choices = { pred: extraPred.slice(), modes: [], k: [] };
   let res;
   if (expectLine) {
+    count(1); // the line is a geometry like any other
     const md = r.mode();
     choice(md, 'modes');
     res = path(md, 0, false);
@@ -688,24 +714,36 @@ function decodeCore(str, expectLine, rec, needCheck) {
 }
 
 // The options of decode, decodeLine, inspect and canonical: nothing, or an
-// object. checksum says that the string must carry a check: true, or 'short'
-// so that one options object can go to encode and to decode. Either kind of
-// check satisfies it.
-function needsCheck(options) {
-  if (options == null) return false;
+// object.
+// - checksum says that the string must carry a check: true, or 'short' so
+//   that one options object can go to encode and to decode. Either kind of
+//   check satisfies it.
+// - maxLength is the most characters a string may have, and maxPositions the
+//   most it may put in the result. Each is an integer from 0 up, or Infinity.
+function decodeOptions(options) {
+  const out = { needCheck: false, maxLength: DEFAULT_MAX_LENGTH, maxPositions: DEFAULT_MAX_POSITIONS };
+  if (options == null) return out;
   if (typeof options !== 'object') throw new TypeError('options must be an object');
-  return checkKind(options.checksum) !== 0;
+  for (const key of ['maxLength', 'maxPositions']) {
+    const v = options[key];
+    if (v == null) continue;
+    if (typeof v !== 'number' || !(v >= 0) || (v !== Infinity && !Number.isInteger(v))) throw new RangeError('maxLength and maxPositions must be integers from 0 up, or Infinity');
+    out[key] = v;
+  }
+  out.maxLength = Math.min(out.maxLength, MAX_LENGTH);
+  out.needCheck = checkKind(options.checksum) !== 0;
+  return out;
 }
 
-export function decode(str, options) { return decodeCore(str, false, null, needsCheck(options)); }
-export function decodeLine(str, options) { return decodeCore(str, true, null, needsCheck(options)); }
+export function decode(str, options) { return decodeCore(str, false, null, options); }
+export function decodeLine(str, options) { return decodeCore(str, true, null, options); }
 
 // The header fields of a string, its coding choices (the mode of each
 // geometry and every Rice parameter, in the order they're read, and the
 // predictor bit of each extra coordinate) and its geometry.
 export function inspect(str, options) {
   const rec = {};
-  rec.geometry = decodeCore(str, false, rec, needsCheck(options));
+  rec.geometry = decodeCore(str, false, rec, options);
   return rec;
 }
 

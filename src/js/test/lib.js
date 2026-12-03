@@ -75,6 +75,24 @@ export function bitsToB64(bitStr) {
   return out;
 }
 
+/**
+ * What a decoded geometry counts against maxPositions (SPEC.md section 14),
+ * from the result alone: one for every geometry, every polygon and every
+ * path (a line, a ring, the points of a MultiPoint), and one for every
+ * position. An array of positions is a line, as decodeLine returns it.
+ */
+export function counts(g) {
+  const path = (p) => 1 + p.length, polygon = (rings) => rings.reduce((n, r) => n + path(r), 1);
+  if (Array.isArray(g)) return 1 + path(g);
+  if (g.type === 'GeometryCollection') return g.geometries.reduce((n, m) => n + counts(m), 1);
+  const c = g.coordinates;
+  if (g.type === 'Point') return c.length ? 2 : 1;
+  if (g.type === 'LineString' || g.type === 'MultiPoint') return 1 + path(c);
+  if (g.type === 'Polygon') return 1 + polygon(c);
+  if (g.type === 'MultiLineString') return c.reduce((n, l) => n + path(l), 1);
+  return c.reduce((n, p) => n + polygon(p), 1);
+}
+
 /** Seeded random numbers (mulberry32), so every run sees the same inputs. */
 export function rng(seed) {
   return () => {

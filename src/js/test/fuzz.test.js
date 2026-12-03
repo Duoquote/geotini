@@ -1,16 +1,16 @@
 // Random, mutated and cut strings: nothing but GeotiniError comes out, the
 // two codecs agree on every string (the same geometry, or the same error
 // code), and the output stays linear in the input.
-import { test, ok, exact, rng } from './lib.js';
+import { test, ok, exact, rng, counts } from './lib.js';
 import * as Fast from '../src/geotini.js';
 import * as Ref from '../src/reference.js';
 import { GeotiniError } from '../src/error.js';
 import { corpus, lines } from './corpus.js';
 
 const A = Ref.ALPHABET;
-const run = (fn, s) => {
+const run = (fn, s, options) => {
   try {
-    return { value: fn(s) };
+    return { value: fn(s, options) };
   } catch (e) {
     if (!(e instanceof GeotiniError)) throw new Error(`not a GeotiniError on ${JSON.stringify(s)}: ${e?.stack ?? e}`);
     return { code: e.code };
@@ -41,14 +41,37 @@ function appendKeeps(s, r) {
   }
 }
 
+// With caps too. maxPositions is drawn from the string, small enough to fall
+// inside it: the codecs must then refuse at the same count, and a string is
+// LIMIT_EXCEEDED exactly when what it decodes to counts more than the cap,
+// by the count of the result that test/lib.js makes on its own. Now and then
+// maxLength is the string's length, or one under it.
 function agree(s) {
+  let h = 7;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  const cap = { maxPositions: (h >>> 8) % 48 };
+  if ((h & 7) === 0) cap.maxLength = s.length - ((h >>> 3) & 1);
   for (const [f, r] of [[Fast.decode, Ref.decode], [Fast.decodeLine, Ref.decodeLine]]) {
     const a = run(f, s), b = run(r, s);
     ok(a.code === b.code, `codes differ on ${JSON.stringify(s)}: ${a.code} / ${b.code}`);
     if (!a.code) {
       exact(a.value, b.value, `values differ on ${s}`);
       if (f === Fast.decode) ok(points(a.value) <= 24 * s.length + 2, `${points(a.value)} points from ${s.length} characters`);
+      ok(counts(a.value) <= 24 * s.length, `${counts(a.value)} positions and parts from ${s.length} characters`);
     }
+    const c = run(f, s, cap), d = run(r, s, cap);
+    ok(c.code === d.code, `codes differ on ${JSON.stringify(s)} with ${JSON.stringify(cap)}: ${c.code} / ${d.code}`);
+    if (!c.code) exact(c.value, d.value, `values differ on ${s} with ${JSON.stringify(cap)}`);
+    if (cap.maxLength < s.length) ok(c.code === 'LIMIT_EXCEEDED', `${JSON.stringify(s)} is longer than maxLength ${cap.maxLength}: ${c.code}`);
+    else if (!a.code) ok(counts(a.value) > cap.maxPositions ? c.code === 'LIMIT_EXCEEDED' : !c.code, `${JSON.stringify(s)} counts ${counts(a.value)} and at ${cap.maxPositions} is ${c.code ?? 'accepted'}`);
+    else ok(c.code === a.code || c.code === 'LIMIT_EXCEEDED', `${JSON.stringify(s)} is ${a.code}, and with ${JSON.stringify(cap)} ${c.code ?? 'accepted'}`);
+    // And with a cap that no string of this length reaches, one under 24 a
+    // character. The fast decoder counts a string against such a cap, so it
+    // reads it through its counting copies of the decoder, and those must
+    // give what the others give: the same value, or the same refusal.
+    const most = { maxPositions: Math.max(0, 24 * s.length - 1) }, e = run(f, s, most);
+    ok(e.code === a.code, `${JSON.stringify(s)} is ${a.code ?? 'accepted'}, and counted ${e.code ?? 'accepted'}`);
+    if (!e.code) exact(e.value, a.value, `values differ on ${s} when it's counted`);
   }
   return !run(Fast.decode, s).code;
 }

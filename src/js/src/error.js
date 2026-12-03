@@ -6,7 +6,7 @@
 // BAD_CHARACTER, UNSUPPORTED_VERSION, BAD_HEADER, NON_CANONICAL, CHECKSUM,
 // COUNT_TOO_LARGE, OUT_OF_RANGE, EMPTY_CLOSED_PATH, TOO_DEEP and
 // TRAILING_DATA, plus WRONG_TYPE from decodeLine and LIMIT_EXCEEDED for a
-// string longer than the decoder takes.
+// string that's longer, or holds more, than the decoder was told to take.
 export class GeotiniError extends Error {
   constructor(code, message) {
     super(message || 'Invalid geotini string: ' + code);

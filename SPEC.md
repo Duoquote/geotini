@@ -496,7 +496,7 @@ A conforming decoder refuses a string with the code of the first rule it breaks,
 | Code | Refused when |
 |---|---|
 | `TRUNCATED` | The string is empty, a read goes past the end (or into the check), an extended header has fewer than 3 characters, a string with a check is too short to hold it, or a count is larger than the rest of the string can hold (the bounds rule, section 15). |
-| `BAD_CHARACTER` | Any character is outside the base64url alphabet. Checked before anything else. |
+| `BAD_CHARACTER` | Any character is outside the base64url alphabet. Checked before any bit is read. Only a decoder's limit on length comes before it (below). |
 | `UNSUPPORTED_VERSION` | Something reserved for a later version: the headers `1111` and `110101` to `110111`, extended type 7, collection member type 7, the `check` field `11`, or `hasM` without `hasZ`. |
 | `BAD_HEADER` | A precision above 7 without `wide`. |
 | `NON_CANONICAL` | A second spelling of something that has one. A longer form where the format requires the shortest: the extended header for a short one, a ring count of 1 written as a count, a Rice parameter in the long form when the short one reaches it, a jump where neither value has its top bit set, a sized number with a leading zero bit, a sparse block with an empty mask. Or an option the string doesn't use: `openRings` without an open ring, `wide` without a coordinate that needs it, `hasZ` without a position, a predictor bit or a mode without a step. Or an open path that ends on its first point. |
@@ -507,13 +507,26 @@ A conforming decoder refuses a string with the code of the first rule it breaks,
 | `TOO_DEEP` | A collection at depth 32, that is, more than 32 nested collections. |
 | `TRAILING_DATA` | 6 or more bits left after the geometry, or a 1 bit in the padding. |
 | `WRONG_TYPE` | A line was asked for (section 18) and the header's type isn't LineString. Checked after the header's own checks and after the check is verified. |
-| `LIMIT_EXCEEDED` | The string is valid or not, but it's longer, or its geometry larger, than this decoder takes. See below. |
+| `LIMIT_EXCEEDED` | The string is valid or not, but it's longer, or holds more, than this decoder was told to take. See below. |
 
-Where this document lists two checks at the same point, the first one listed comes first. The code depends only on the string: a decoder that keeps state between calls must give the same code whatever it decoded before.
+Where this document lists two checks at the same point, the first one listed comes first. The code depends only on the string and on what the caller asked for (a required check, a line, limits): a decoder that keeps state between calls must give the same code whatever it decoded before.
 
 Every cut of a valid string without a check is `TRUNCATED`: a count that the cut left too large for what remains is the same accident as a field that runs off the end, and gets the same code.
 
-**A decoder's own limits.** A decoder may refuse input longer than it's willing to read, or stop when its output passes a size it's willing to build, and should say so in its documentation. It reports `LIMIT_EXCEEDED`, the one code that isn't a property of the string: another decoder may accept the same string. A length limit is checked before anything else, so a string over it gets `LIMIT_EXCEEDED` whatever it holds. The JavaScript fast decoder takes strings of up to `2^28` characters. Callers that decode untrusted input should set their own, much lower, limit (section 22).
+**A decoder's own limits.** A decoder may refuse a string longer than it's willing to read, and may stop when a string holds more than it's willing to build. It reports `LIMIT_EXCEEDED`, the one code that isn't a property of the string: with other limits the same string may decode. The decoders in this repository take two limits from their caller, and they must agree on them like on everything else, so the limits are defined here:
+
+- **`maxLength`**, the most characters a string may have. It's checked first of all, before the characters are looked at, so a string over it is `LIMIT_EXCEEDED` whatever it holds. The empty string is `TRUNCATED` at any limit.
+- **`maxPositions`**, the most a string may hold. A decoder keeps a count that starts at 0 and refuses with `LIMIT_EXCEEDED` as soon as the count is above the limit. The count grows:
+  - by 1 where each geometry begins: the string's own geometry before the first bit of its body is read, and each member of a collection right after its 3-bit type has been read and found not to be 7. A collection counts before its depth is judged, so the 33rd nested collection is `TOO_DEEP` only if the limit allows 33;
+  - by 1 where each polygon begins, before the bit that says whether a ring count follows;
+  - by 1 for the position of a Point that has one, after the bit that says so;
+  - for each path, by `1 + m`, plus 1 more if the path is closed: 1 for the path itself and 1 for each of its positions. This happens once, when the path's count `m` has been read and has passed the rules about it (`COUNT_TOO_LARGE`, `EMPTY_CLOSED_PATH` and the bounds rule of section 15), and before its first position is read. A path of no points counts 1.
+
+  A string that decodes has counted its positions as they are in the result, the repeated first position of a closed path included, plus its paths, polygons and geometries, which take memory even when they're empty. A LineString of `n` positions counts `n + 2`, and the same line read as a line (section 18) counts the same.
+
+Because a path counts before its positions are read, a string that holds too much is refused at the count that says so, without the work. The bounds rule still comes first there: a count that the rest of the string can't hold is `TRUNCATED` at any limit. Nothing else changes order. The header, the check and `WRONG_TYPE` come before any count, and each rule of the body keeps its place between the counts around it.
+
+The defaults are `2^24` characters (16,777,216) and `2^20` positions (1,048,576), and the JavaScript decoders take no string of more than `2^28` characters whatever the caller asks, because they keep bit positions in 32-bit integers. Section 22 has what the defaults bound and when to change them. `vectors/` has cases with these limits set; a decoder without them skips those cases.
 
 **Encoders** don't use these codes. What an encoder refuses is in section 16.2.
 
@@ -864,9 +877,9 @@ Some strings that decoded in earlier drafts and are refused now, each a second s
 
 A geotini string is input like any other. What a decoder of untrusted strings should know:
 
-- **Size.** A string expands by at most 24 points per character, so the output is bounded by the input and there's no decompression bomb. That's still a lot: 1 MB of characters can be 24 million points, a few hundred megabytes of arrays in most languages. Cap the length of what you decode. A decoder may have its own limit and reports `LIMIT_EXCEEDED` (section 14).
-- **Allocation.** A decoder must not reserve memory from a count before it has read what the count stands for, beyond the small amounts of section 15. Before the JavaScript decoder followed that rule, a 1 MB string that it refused right after the counts made it reserve up to 600 MB first.
-- **Time** is linear in the length of the string, and nesting stops at 32 collections, so recursion is bounded.
+- **Size.** A string expands by at most 24 positions per character, so the output is bounded by the input. The bound is large, though. A valid string of a million characters can hold 24 million positions. Decoding one took 1.8 GB of arrays in JavaScript, 74 bytes a position, and between 0.5 and 3.7 GB in the other decoders it was measured on. With `Z`, one and a half million characters ran Node out of memory. So a decoder of untrusted strings needs limits, and section 14 defines two: `maxLength` on the characters of a string and `maxPositions` on what it holds. With their defaults (`2^24` and `2^20`) one call to a JavaScript decoder builds at most about 95 MB on V8 and 115 MB on JavaScriptCore. Set both lower where you know what to expect: the longest string your application writes, and its largest geometry.
+- **Allocation.** A decoder must not reserve memory from a count before it has read what the count stands for, beyond the amounts of section 15. Before the JavaScript decoder followed that rule, a 1 MB string that it refused right after the counts made it reserve up to 600 MB first. With the rule and the limits lifted, the most such a string makes it reserve is 26 MB, and with the default `maxPositions` it is refused at a count with at most 1.5 MB reserved.
+- **Time** is linear in the length of the string, and nesting stops at 32 collections, so recursion is bounded. Writing a string again costs more than reading it: the canonical encoder (section 16.4) took about half a microsecond a position in JavaScript, 0.4 to 0.6 seconds for the `2^20` positions the default limit allows. A service that makes canonical strings from untrusted ones should set `maxPositions` to what it expects.
 - **The check isn't a signature.** CRC-32C catches accidents. Anyone can compute it, so it says nothing about who wrote a string or whether it was changed on purpose. To authenticate a string, sign it or MAC it outside the format.
 - **The check can be dropped.** A string says in its own header whether it has a check. A reader that expects checked strings must require the check (section 12), or a damaged or altered string without one passes.
 - **Equal strings, equal geometries.** Two different valid strings can decode to the same geometry, through their coding choices. Compare, deduplicate, cache or allow-list on the canonical string (section 16.5), never on whatever string arrived. Canonical strings compare the geometry at the string's precision; two inputs that round to the same integers are the same string.
