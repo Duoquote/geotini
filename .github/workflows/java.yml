@@ -1,13 +1,14 @@
 # CI for the Java library in src/java (io.github.duoquote:geotini and
 # geotini-jts on Maven Central). It runs when the library, the shared vectors
-# or the spec change; other languages have their own workflows.
+# or the spec change, and when the JavaScript codecs that the differential
+# test compares against change; other languages have their own workflows.
 name: java
 
 on:
   push:
-    paths: ['src/java/**', 'vectors/**', 'SPEC.md', '.github/workflows/java.yml']
+    paths: ['src/java/**', 'vectors/**', 'SPEC.md', 'src/js/src/**', '.github/workflows/java.yml']
   pull_request:
-    paths: ['src/java/**', 'vectors/**', 'SPEC.md', '.github/workflows/java.yml']
+    paths: ['src/java/**', 'vectors/**', 'SPEC.md', 'src/js/src/**', '.github/workflows/java.yml']
   workflow_dispatch:
   workflow_call:
 
@@ -59,9 +60,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      # Every vector, round trips, the fuzz loop, the bombs, the differential
-      # test against src/js on 3,000 random cases, the JTS adapter, javadoc
-      # with doclint, and the sources and javadoc jars.
+      # Every vector with its decoder options and canonical string, round
+      # trips, the fuzz loop, the bombs and the allocation rule, the
+      # differential test against src/js on 3,000 random cases, the JTS
+      # adapter, javadoc with doclint, and the sources and javadoc jars.
       - name: Build and test (Unix)
         if: runner.os != 'Windows'
         run: ./mvnw verify "-Djvm=$TEST_JAVA"
@@ -75,8 +77,9 @@ jobs:
           want=$("$TEST_JAVA" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')
           grep -q "name=\"java.version\" value=\"$want\"" core/target/surefire-reports/TEST-io.github.duoquote.geotini.VectorsTest.xml
 
-  # The encoders write the same strings as src/js, and the decoder agrees with
-  # the JavaScript reference decoder, on many more random cases than the
+  # The canonical encoder writes the same strings as src/js, the decoder
+  # agrees with both JavaScript decoders under random decoder options, and
+  # canonical() agrees with JavaScript's, on many more random cases than the
   # default run. No npm install: the package has no dependencies.
   javascript:
     runs-on: ubuntu-latest
@@ -90,7 +93,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Same strings and codes as src/js on 100,000 random cases
+      - name: Same canonical strings, numbers and codes as src/js on 100,000 random cases
         run: ./mvnw -pl core test -Dtest=JsDifferentialTest -Dgeotini.js.cases=100000 -Dgeotini.js.seed=${{ github.run_number }}
 
   fuzz:

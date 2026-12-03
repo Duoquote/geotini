@@ -14,9 +14,9 @@ package io.github.duoquote.geotini;
 public enum Favor {
   /**
    * The default encoder. It picks modes from samples and Rice parameters
-   * from estimates, and writes strings about 1% longer than {@link #SIZE}
-   * in a fraction of the time. It writes what the JavaScript default encoder
-   * writes today.
+   * from estimates. On the benchmark sets of this library its strings are at
+   * most 0.6% longer than {@link #SIZE}'s, and it encodes 4 to 9 times
+   * faster. It writes what the JavaScript default encoder writes today.
    */
   DEFAULT,
   /**
@@ -25,6 +25,10 @@ public enum Favor {
    * shortest of the three, and the same in every implementation.
    */
   SIZE,
-  /** Encodes faster than the default, with strings 3 to 4% longer. */
+  /**
+   * Skips the predictors that cost the most to try. What that costs in size
+   * depends on the data: nothing on the GPS-like lines of the benchmarks,
+   * 18% on rectangular buildings, which need the ortho predictor.
+   */
   SPEED
 }
