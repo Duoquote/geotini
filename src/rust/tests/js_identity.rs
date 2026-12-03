@@ -1,7 +1,9 @@
 //! Agreement with the JavaScript package on random input, beyond the fixed
-//! vectors: the encoders write the same strings, byte for byte, and the
-//! decoder gives the same numbers and the same error codes as the reference
-//! decoder. Needs Node.js, so it's ignored by default:
+//! vectors: the canonical encoder writes the same strings, byte for byte,
+//! the other encoders write valid strings with the same canonical string,
+//! and the decoder gives the same numbers, the same error codes and the same
+//! canonical strings as the reference decoder, under random decoder options.
+//! Needs Node.js, so it's ignored by default:
 //!
 //!     cargo test --release --test js_identity -- --ignored
 //!
@@ -12,7 +14,7 @@ mod common;
 
 use common::gen::{self, Rng};
 use common::{same_geometry, same_pos};
-use geotini::{Coords, Decoder, Dim, Encoder, Favor, Geometry, Options, Position};
+use geotini::{Checksum, Coords, DecodeOptions, Decoder, Dim, Encoder, Favor, Geometry, Options, Position};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Command;
@@ -106,10 +108,13 @@ fn edge_cases() -> Vec<(Case, Options)> {
     let all = |p: u8| {
         [Favor::Default, Favor::Size, Favor::Speed]
             .into_iter()
-            .flat_map(move |f| [false, true].map(move |c| Options::precision(p).with_favor(f).with_checksum(c)))
+            .flat_map(move |f| {
+                [Checksum::None, Checksum::Short, Checksum::Full]
+                    .map(move |c| Options::precision(p).with_favor(f).with_checksum(c))
+            })
     };
     // A straight line with one reversal of more than 2^29 units: slope-fold
-    // can't fold it, and the geometry is written again with favor "speed".
+    // folds it as the step that wraps to it (SPEC.md section 9.3).
     for len in [40usize, 120, 200, 400] {
         for at in [5usize, 30, len / 2, len - 3] {
             let mut pts = Vec::new();
@@ -206,7 +211,7 @@ fn edge_cases() -> Vec<(Case, Options)> {
 
 #[test]
 #[ignore = "needs Node.js; run with --ignored"]
-fn encoders_write_the_same_strings() {
+fn encoders_write_the_canonical_strings() {
     let n = env("GEOTINI_JS_CASES", 20_000) as usize;
     let seed = env("GEOTINI_JS_SEED", 1);
     let mut cases = edge_cases();
@@ -214,12 +219,37 @@ fn encoders_write_the_same_strings() {
     let json_cases = Value::Array(cases.iter().map(|(c, o)| c.json(o)).collect());
     let want = node("encode.mjs", &json_cases, &format!("enc{seed}"));
     let mut enc = Encoder::new();
+    let mut dec = Decoder::new();
     let (mut failures, mut refused) = (Vec::new(), 0);
     for (i, ((case, o), w)) in cases.iter().zip(&want).enumerate() {
-        match (case.encode(&mut enc, o), w) {
-            (Ok(s), Value::String(w)) if s == *w => {}
-            (Err(_), Value::Object(_)) => refused += 1,
-            (got, w) => failures.push(format!("case {i}: rust {got:?}, js {w}\n  {}", json_cases[i])),
+        if let Some(e) = w.get("error").and_then(Value::as_str) {
+            assert!(!e.contains("differ"), "case {i}: {e}");
+        }
+        // The canonical encoder writes JavaScript's string, byte for byte.
+        let size = Options {
+            favor: Favor::Size,
+            ..*o
+        };
+        let r = match (case.encode(&mut enc, &size), w) {
+            (Ok(s), Value::String(w)) if s == *w => Ok(()),
+            (Err(_), Value::Object(_)) => {
+                refused += 1;
+                Ok(())
+            }
+            (got, w) => Err(format!("size: rust {got:?}, js {w}")),
+        };
+        // The other encoders write their own strings: valid ones, whose
+        // canonical string is that one.
+        let r = r.and_then(|_| match (case.encode(&mut enc, o), w) {
+            (Ok(s), Value::String(w)) => match dec.canonical(&s, None) {
+                Ok(c) if c == *w => Ok(()),
+                got => Err(format!("{:?}: rust {s}, canonical {got:?}, js {w}", o.favor)),
+            },
+            (Err(_), Value::Object(_)) => Ok(()),
+            (got, w) => Err(format!("{:?}: rust {got:?}, js {w}", o.favor)),
+        });
+        if let Err(e) = r {
+            failures.push(format!("case {i}: {e}\n  {}", json_cases[i]));
         }
     }
     eprintln!("{} cases, {refused} refused by both", cases.len());
@@ -264,6 +294,43 @@ fn mutate(r: &mut Rng, s: &str) -> String {
         .collect()
 }
 
+/// Decoder options for a string of `len` characters: the defaults most of
+/// the time, otherwise a required check and limits near what it holds.
+fn decode_options(r: &mut Rng, len: usize) -> (DecodeOptions, Value) {
+    let mut o = DecodeOptions::new();
+    let mut v = json!({});
+    if r.chance(0.5) {
+        return (o, v);
+    }
+    if r.chance(0.3) {
+        o.require_checksum = true;
+        v["checksum"] = json!(if r.chance(0.5) { json!(true) } else { json!("short") });
+    }
+    if r.chance(0.2) {
+        let m = r.below(len as u64 + 3) as usize;
+        o.max_length = Some(m);
+        v["maxLength"] = json!(m);
+    }
+    if r.chance(0.7) {
+        let m = r.below(4 * len as u64 + 8);
+        o.max_positions = Some(m);
+        v["maxPositions"] = json!(m);
+    }
+    (o, v)
+}
+
+/// A target for canonical(), or none.
+fn target(r: &mut Rng) -> Option<Options> {
+    if r.chance(0.6) {
+        return None;
+    }
+    let mut o = gen::options(r);
+    if o.favor == Favor::Speed {
+        o.favor = Favor::Size;
+    }
+    Some(o)
+}
+
 #[test]
 #[ignore = "needs Node.js; run with --ignored"]
 fn decoder_agrees_with_the_reference_decoder() {
@@ -284,15 +351,34 @@ fn decoder_agrees_with_the_reference_decoder() {
             strings.push((kind, mutate(&mut r, &s)));
         }
     }
-    let cases = Value::Array(strings.iter().map(|(k, s)| json!({"kind": k, "string": s})).collect());
+    let extra: Vec<_> = strings
+        .iter()
+        .map(|(_, s)| (decode_options(&mut r, s.len()), target(&mut r)))
+        .collect();
+    let cases = Value::Array(
+        strings
+            .iter()
+            .zip(&extra)
+            .map(|((k, s), ((_, o), to))| {
+                let mut c = json!({"kind": k, "string": s, "options": o});
+                if let Some(t) = to {
+                    let mut t = gen::options_json(t);
+                    t.as_object_mut().unwrap().remove("favor");
+                    c["to"] = t;
+                }
+                c
+            })
+            .collect(),
+    );
     let want = node("decode.mjs", &cases, &format!("dec{seed}"));
     let mut dec = Decoder::new();
-    let (mut failures, mut js_split, mut refused) = (Vec::new(), Vec::new(), 0);
-    for ((kind, s), w) in strings.iter().zip(&want) {
+    let (mut failures, mut js_split, mut refused, mut limited) = (Vec::new(), Vec::new(), 0, 0);
+    for (((kind, s), ((o, ov), to)), w) in strings.iter().zip(&extra).zip(&want) {
         let (reference, fast) = (&w["ref"], &w["fast"]);
         if reference != fast {
-            js_split.push(format!("{kind} {s}: reference {reference}, fast {fast}"));
+            js_split.push(format!("{kind} {s} {ov}: reference {reference}, fast {fast}"));
         }
+        dec.set_options(*o);
         let want_code = reference.get("code").and_then(Value::as_str);
         let r = if *kind == "line" {
             let mut flat = Vec::new();
@@ -318,18 +404,37 @@ fn decoder_agrees_with_the_reference_decoder() {
                 (got, _) => Err(format!("{:?}", got.map(|_| ()))),
             }
         };
+        // canonical(), with the same decoder options and the target.
+        let jc = &w["canon"];
+        let r = r.and_then(|_| match (dec.canonical(s, to.as_ref()), jc) {
+            (Ok(c), Value::String(j)) if c == *j => Ok(()),
+            (Err(e), Value::Object(j)) => {
+                let code = j["code"].as_str().unwrap_or("");
+                if e.code() == code
+                    || (!e.is_decode_error() && !code.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+                {
+                    Ok(())
+                } else {
+                    Err(format!("canonical {e:?}, reference {j:?}"))
+                }
+            }
+            (got, j) => Err(format!("canonical {got:?}, reference {j}")),
+        });
         if want_code.is_some() {
             refused += 1;
         }
+        if want_code == Some("LIMIT_EXCEEDED") {
+            limited += 1;
+        }
         if let Err(e) = r {
             failures.push(format!(
-                "{kind} {s}: rust {e}, reference {}",
+                "{kind} {s} {ov} to {to:?}: rust {e}, reference {}",
                 reference.to_string().chars().take(300).collect::<String>()
             ));
         }
     }
     eprintln!(
-        "{} strings, {refused} refused; the two JavaScript decoders differ on {}",
+        "{} strings, {refused} refused ({limited} LIMIT_EXCEEDED); the two JavaScript decoders differ on {}",
         strings.len(),
         js_split.len()
     );

@@ -1,6 +1,10 @@
-//! The normative encoders: a port of the default codec in
-//! src/js/src/geotini.js, choice for choice, so that every input and option
-//! set gives the same string as JavaScript, byte for byte.
+//! The default and `Favor::Speed` encoders: a port of the fast codec in
+//! src/js/src/geotini.js, choice for choice, for ordinary strings without Z
+//! or M. They aren't normative (SPEC.md section 16.6); they're kept because
+//! they're 4 to 8 times faster than the canonical encoder, and they write
+//! what the JavaScript ones write (vectors/encode-informative.json). Every
+//! other string, and every string of `Favor::Size`, comes from the canonical
+//! encoder in canon.rs.
 //!
 //! The JavaScript keeps its state in module globals; here it lives in
 //! [`Enc`], which also keeps its buffers between calls. Function and
@@ -13,10 +17,10 @@ use crate::decode::cos2_int;
 use crate::geometry::GeometryType;
 use crate::source::{Seq, Source};
 use crate::tables::*;
-use crate::text::push_checksum;
+use crate::text::push_check;
 use crate::{Error, Favor, Options};
 
-/// Rounding offset: `(v Â± H) | 0` rounds half away from zero for |v| < 2^31.
+/// Rounding offset: `(v + H) | 0` or `(v - H) | 0` rounds half away from zero for |v| < 2^31.
 const H: f64 = 0.499_999_999_999_999_94;
 const SEVENTH: f64 = 1.0 / 7.0;
 const SLOPE_MIN: f64 = 0.08;
@@ -76,10 +80,15 @@ fn qh(x: f64) -> i32 {
     (if x < 0.0 { x - H } else { x + H }) as i32
 }
 
-/// The fast path's test that a scaled position fits 32 bits.
+/// |x * 10^p| below this rounds to at most 2^31 - 1.
+const I32H: f64 = 2_147_483_647.5;
+
+/// The fast path's test that a scaled position's integers fit 32 bits.
+/// -2^31 doesn't pass, and goes to the canonical encoder, which writes it
+/// in an ordinary string. NaN doesn't pass either.
 #[inline(always)]
 fn fits(x: f64, y: f64) -> bool {
-    x * x + y * y < 4.6e18
+    x.abs() < I32H && y.abs() < I32H
 }
 
 /// Bits, most significant first, with a 64-bit accumulator.
@@ -178,7 +187,6 @@ pub(crate) struct Enc {
     pc: Vec<bool>,
     st: [i32; 8],
     ls: [i32; 6],
-    over: bool,
     eopen: bool,
     estart: bool,
     elat: i32,
@@ -186,7 +194,6 @@ pub(crate) struct Enc {
     ek1: i32,
     ek2: i32,
     pi: usize,
-    fail: bool,
     kbits: i32,
     ready: bool,
     or_n1: usize,
@@ -207,7 +214,7 @@ pub(crate) struct Enc {
     of_sv: i32,
     /// putCount saw more than MAXN; JavaScript throws there.
     pub too_many: bool,
-    pub slow: crate::slow::SlowBufs,
+    pub canon: crate::canon::CanonBufs,
 }
 
 impl Default for Enc {
@@ -222,7 +229,6 @@ impl Default for Enc {
             pc: Vec::new(),
             st: [0; 8],
             ls: [0; 6],
-            over: false,
             eopen: false,
             estart: false,
             elat: 0,
@@ -230,7 +236,6 @@ impl Default for Enc {
             ek1: 0,
             ek2: 0,
             pi: 0,
-            fail: false,
             kbits: 0,
             ready: false,
             or_n1: 0,
@@ -250,7 +255,7 @@ impl Default for Enc {
             of_swv: false,
             of_sv: 0,
             too_many: false,
-            slow: Default::default(),
+            canon: Default::default(),
         }
     }
 }
@@ -261,7 +266,8 @@ pub(crate) struct Opts {
     pub prec: usize,
     pub zp: usize,
     pub mp: usize,
-    pub checksum: bool,
+    /// 0 no check, 1 the short one, 2 the full one.
+    pub check: u32,
     pub favor: Favor,
 }
 
@@ -279,18 +285,14 @@ impl Opts {
             prec,
             zp: o.z_precision.map_or(Ok(prec), ok)?,
             mp: o.m_precision.map_or(Ok(prec), ok)?,
-            checksum: o.checksum,
+            check: o.checksum.bits(),
             favor: o.favor,
         })
     }
 }
 
 fn mf_of(f: Favor) -> u32 {
-    match f {
-        Favor::Size => 2,
-        Favor::Speed => 1,
-        Favor::Default => 0,
-    }
+    (f == Favor::Speed) as u32
 }
 
 impl Enc {
@@ -313,12 +315,7 @@ impl Enc {
 
     #[inline]
     fn put_param(&mut self, k: i32, pk: i32, width: u32) {
-        let dz = if k < pk { 2 * (pk - k) - 1 } else { 2 * (k - pk) };
-        if dz < 8 {
-            self.put(dz as u32 + 1, 1);
-        } else {
-            self.put(8 + width, k as u64);
-        }
+        put_param(&mut self.w, k, pk, width);
     }
 
     pub(crate) fn put_header(&mut self, ty: u32, prec: usize, o: u32, zp: usize, zpred: u32, mp: usize, mpred: u32) {
@@ -555,15 +552,7 @@ impl Enc {
             let ez = zig32(ev);
             self.z[128 + j] = ez;
             lm += 32 - clz(ez);
-            let u = (big ^ g).wrapping_sub(g);
-            if u < -536_870_912 {
-                self.over = true;
-            }
-            let fz = if u < 0 {
-                ((!u) as i64 * 8 + 7) as u32
-            } else {
-                (u as i64 + ((u as f64 * SEVENTH) as i64)) as u32
-            };
+            let fz = fold7((big ^ g).wrapping_sub(g));
             self.z[96 + j] = fz;
             l2 += 32 - clz(fz);
             let lz = zig32(big.wrapping_sub(p_m));
@@ -670,12 +659,15 @@ impl Enc {
             } else {
                 13
             }) + ni;
-            if is_paired && pk <= 2 && 2 * (pk + 2) < ck0 {
-                self.kbits = 2 * (pk + 2);
+            // -2 and -1 have a long form too, of 13 bits.
+            let c2 = if pk <= 2 { 2 * (pk + 2) } else { 13 };
+            let c1 = if pk <= 3 { 2 * (pk + 1) } else { 13 };
+            if is_paired && c2 < ck0 {
+                self.kbits = c2;
                 return -2;
             }
-            if allow_zero_minor && pk <= 3 && 2 * (pk + 1) < ck0 {
-                self.kbits = 2 * (pk + 1);
+            if allow_zero_minor && c1 < ck0 {
+                self.kbits = c1;
                 return -1;
             }
             self.kbits = ck0;
@@ -689,84 +681,54 @@ impl Enc {
                 13
             }
         };
-        let mut best = 1_000_000_000i32;
-        let mut bk = 0;
         let k0 = ((((len + (ni >> 1)) * INV_N[n]) >> 16) - 1).clamp(0, KMAX - 1);
-        if mf == 2 {
-            for k in 0..=KMAX {
-                // Every value costs at least k + 1 bits and the parameter at
-                // least 1, so once that reaches the best, no larger k can
-                // beat it: stopping changes nothing but the time.
-                if 1 + ni * (k + 1) >= best {
-                    break;
-                }
-                let mut c = param_cost(k) + ni * (k + 1);
+        let (mut ca, mut cb) = (0, 0);
+        let mut all = 0u32;
+        let mut total = 0i32;
+        for &v in &self.z[off..end] {
+            all |= v;
+            total = total.wrapping_add(v as i32);
+            let q = v >> k0;
+            ca += qc(q);
+            cb += qc(q >> 1);
+        }
+        ca += ni * (k0 + 1) + param_cost(k0);
+        cb += ni * (k0 + 2) + param_cost(k0 + 1);
+        if mf == 1 {
+            if cb < ca {
+                self.kbits = cb;
+                return k0 + 1;
+            }
+            self.kbits = ca;
+            return k0;
+        }
+        let (mut best, mut bk) = if cb < ca { (cb, k0 + 1) } else { (ca, k0) };
+        if all >> (k0 + 4) != 0 {
+            let mut mean = total as f64 / ni as f64;
+            if all >> 26 != 0 {
+                mean = 0.0;
                 for &v in &self.z[off..end] {
-                    if c >= best {
-                        break;
-                    }
-                    c += qc(v >> k);
+                    mean += v as f64;
+                }
+                mean /= ni as f64;
+            }
+            let kv = if mean < 1.0 {
+                0
+            } else {
+                (31 - clz(to_uint32(mean))).min(KMAX)
+            };
+            if kv > k0 + 1 {
+                let mut c = ni * (kv + 1) + param_cost(kv);
+                for &v in &self.z[off..end] {
+                    c += qc(v >> kv);
                 }
                 if c < best {
                     best = c;
-                    bk = k;
-                }
-            }
-        } else {
-            let (mut ca, mut cb) = (0, 0);
-            let mut all = 0u32;
-            let mut total = 0i32;
-            for &v in &self.z[off..end] {
-                all |= v;
-                total = total.wrapping_add(v as i32);
-                let q = v >> k0;
-                ca += qc(q);
-                cb += qc(q >> 1);
-            }
-            ca += ni * (k0 + 1) + param_cost(k0);
-            cb += ni * (k0 + 2) + param_cost(k0 + 1);
-            if mf == 1 {
-                if cb < ca {
-                    self.kbits = cb;
-                    return k0 + 1;
-                }
-                self.kbits = ca;
-                return k0;
-            }
-            if cb < ca {
-                best = cb;
-                bk = k0 + 1;
-            } else {
-                best = ca;
-                bk = k0;
-            }
-            if all >> (k0 + 4) != 0 {
-                let mut mean = total as f64 / ni as f64;
-                if all >> 26 != 0 {
-                    mean = 0.0;
-                    for &v in &self.z[off..end] {
-                        mean += v as f64;
-                    }
-                    mean /= ni as f64;
-                }
-                let kv = if mean < 1.0 {
-                    0
-                } else {
-                    (31 - clz(to_uint32(mean))).min(KMAX)
-                };
-                if kv > k0 + 1 {
-                    let mut c = ni * (kv + 1) + param_cost(kv);
-                    for &v in &self.z[off..end] {
-                        c += qc(v >> kv);
-                    }
-                    if c < best {
-                        best = c;
-                        bk = kv;
-                    }
+                    bk = kv;
                 }
             }
         }
-        if is_paired && pk <= 2 && (mf == 2 || len <= ni >> 2) {
+        if is_paired && pk <= 2 && len <= ni >> 2 {
             let cnt = n >> 1;
             let mut c_sp = 2 * (pk + 1) + cnt as i32;
             for i in 0..cnt {
@@ -777,7 +739,7 @@ impl Enc {
                 let b2 = if a == 0 { b - 1 } else { b };
                 c_sp += 2 + qc(a) + qc(b2);
             }
-            if c_sp + if mf == 2 { 0 } else { 3 } < best {
+            if c_sp + 3 < best {
                 best = c_sp;
                 bk = -1;
             }
@@ -843,7 +805,7 @@ impl Enc {
 
     fn ortho_hope(&self, at: usize, m: usize, prec: usize) -> bool {
         let (qa, qb) = (&self.qa, &self.qb);
-        let c2 = cos2_int(qa[at], prec) as f64 * (1.0 / 4096.0);
+        let c2 = cos2_int(qa[at] as i64, prec) as f64 * (1.0 / 4096.0);
         let d = |i: usize, q: &Vec<i32>| q[at + i] as f64 - q[at + i - 1] as f64;
         let (da1, db1) = (d(1, qa), d(1, qb));
         let (da2, db2) = (d(2, qa), d(2, qb));
@@ -875,7 +837,7 @@ impl Enc {
     ) -> i32 {
         let n = m - 1;
         let (lat0, lng0) = (self.qa[at], self.qb[at]);
-        let c2 = cos2_int(lat0, prec);
+        let c2 = cos2_int(lat0 as i64, prec);
         let c2s = c2 >> 4;
         if m == 4 && closed {
             self.or_steps = 3;
@@ -1098,32 +1060,23 @@ impl Enc {
     }
 
     fn pick_mode_geo(&mut self, first: usize, last: usize, prec: usize, favor: Favor) -> u32 {
-        let exact = favor == Favor::Size;
         let speed = favor == Favor::Speed;
         let mf = mf_of(favor);
         let mut total = 0usize;
         let mut has_closed4 = false;
-        self.over = false;
         self.ready = false;
         for t in first..last {
             if self.pm[t] > 1 {
                 total += self.pm[t] - 1;
             }
-            if self.pc[t]
-                && self.pm[t] >= 4
-                && (exact || (self.pm[t] <= 64 && self.ortho_hope(self.ps[t], self.pm[t], prec)))
-            {
+            if self.pc[t] && self.pm[t] >= 4 && self.pm[t] <= 64 && self.ortho_hope(self.ps[t], self.pm[t], prec) {
                 has_closed4 = true;
             }
         }
         if total == 0 {
             return 0;
         }
-        let sample = if exact {
-            total
-        } else {
-            SAMPLE_MIN.max(SAMPLE_MAX.min(total >> 2))
-        };
+        let sample = SAMPLE_MIN.max(SAMPLE_MAX.min(total >> 2));
         self.win.clear();
         let mut pts = 0usize;
         if sample >= total {
@@ -1157,10 +1110,9 @@ impl Enc {
         }
 
         let one = last - first == 1 && self.pm[first] - 1 <= BLOCK;
-        let with_ema = !speed && (exact || total >= 48);
+        let with_ema = !speed && total >= 48;
         let (mut c0, mut c1, mut c4) = (2i32, 2i32, 4i32);
         let (mut l0, mut l1) = (0, 0);
-        let (mut k0, mut k1, mut k4) = (self.ek1, self.ek1, self.ek1);
         for w in 0..self.win.len() {
             let (start, end, inside) = self.win[w];
             self.st[..4].fill(0);
@@ -1171,19 +1123,9 @@ impl Enc {
             while i < end {
                 let cnt = (end - i).min(BLOCK);
                 self.paired_values(i, cnt, !inside && i == start, with_ema);
-                if one && !exact {
+                if one {
                     l0 = self.ls[0];
                     l1 = self.ls[1];
-                } else if exact {
-                    k0 = self.choose_k(0, cnt << 1, k0, self.ls[0], true, false, 2);
-                    c0 += self.kbits;
-                    k0 = k0.max(0);
-                    k1 = self.choose_k(32, cnt << 1, k1, self.ls[1], true, false, 2);
-                    c1 += self.kbits;
-                    k1 = k1.max(0);
-                    k4 = self.choose_k(64, cnt << 1, k4, self.ls[4], true, false, 2);
-                    c4 += self.kbits;
-                    k4 = k4.max(0);
                 } else {
                     c0 += self.quick_bits(0, cnt << 1, self.ls[0], true, false) + 1;
                     c1 += self.quick_bits(32, cnt << 1, self.ls[1], true, false) + 1;
@@ -1195,7 +1137,7 @@ impl Enc {
             }
         }
         let (mut coord, best): (u32, i32);
-        if one && !exact {
+        if one {
             self.ready = true;
             coord = (l1 < l0) as u32;
             let (diff, base) = if coord == 1 { (l0 - l1, l1) } else { (l1 - l0, l0) };
@@ -1217,7 +1159,7 @@ impl Enc {
                 b = c1;
                 coord = 1;
             }
-            if with_ema && (c4 as f64) < b as f64 * if exact { 1.0 } else { 1.0 - EMA_MIN } {
+            if with_ema && (c4 as f64) < b as f64 * (1.0 - EMA_MIN) {
                 b = c4;
                 coord = 4;
             }
@@ -1230,7 +1172,7 @@ impl Enc {
         let mut best_split = 1e9f64;
         let mut split_mode = -1i32;
         if has_closed4 {
-            let budget: usize = if exact { 1_000_000_000 } else { 32 };
+            let budget: usize = 32;
             let (mut co, mut ok1, mut ok2, mut checked) = (0i64, self.ek1, self.ek2, 0usize);
             let mut t = first;
             while t < last && checked < budget {
@@ -1244,13 +1186,13 @@ impl Enc {
                         ok2,
                         mf,
                         false,
-                        !exact,
+                        true,
                         budget - checked,
                     ) as i64;
                     ok1 = self.rk1;
                     ok2 = self.rk2;
                     checked += self.or_steps;
-                    if !exact && checked >= 16 && (co as f64) * (pts as f64) > (best as f64) * (checked as f64) {
+                    if checked >= 16 && (co as f64) * (pts as f64) > (best as f64) * (checked as f64) {
                         break;
                     }
                 }
@@ -1265,22 +1207,17 @@ impl Enc {
             }
         }
 
-        if exact || pts + 1 >= SLOPE_FROM {
-            let mut hope = true;
-            if !exact {
-                self.hm = 0;
-                self.hl = 0;
-                self.hr = 0;
-                for w in 0..self.win.len() {
-                    let (s, e, inside) = self.win[w];
-                    self.slope_hope(s, e, inside);
-                }
-                let h = self.hl.min(self.hm) + self.hr + 3 * pts as i64;
-                hope = (h as f64) < best as f64 * (1.0 - if one { HOPE1 } else { HOPE });
+        if pts + 1 >= SLOPE_FROM {
+            self.hm = 0;
+            self.hl = 0;
+            self.hr = 0;
+            for w in 0..self.win.len() {
+                let (s, e, inside) = self.win[w];
+                self.slope_hope(s, e, inside);
             }
-            if hope {
+            let h = self.hl.min(self.hm) + self.hr + 3 * pts as i64;
+            if (h as f64) < best as f64 * (1.0 - if one { HOPE1 } else { HOPE }) {
                 let (mut c2, mut c5) = (2i32, 4i32);
-                let (mut sk2, mut sk5, mut sm2, mut sm5) = (self.ek1, self.ek1, self.ek2, self.ek2);
                 for w in 0..self.win.len() {
                     let (start, end, inside) = self.win[w];
                     self.st[4] = -1;
@@ -1301,46 +1238,16 @@ impl Enc {
                             for j in 1..cnt {
                                 self.z[145 + j] = self.z[96 + j];
                             }
-                            if exact {
-                                sk2 = self.choose_k(144, cnt + 1, sk2, self.ls[2] + l0ab, false, false, 2);
-                                c2 += self.kbits;
-                            } else {
-                                c2 += self.quick_bits(144, cnt + 1, self.ls[2] + l0ab, false, false) + 1;
-                            }
+                            c2 += self.quick_bits(144, cnt + 1, self.ls[2] + l0ab, false, false) + 1;
                             for j in 1..cnt {
                                 self.z[145 + j] = self.z[112 + j];
                             }
-                            if exact {
-                                sk5 = self.choose_k(144, cnt + 1, sk5, self.ls[5] + l0ab, false, false, 2);
-                                c5 += self.kbits;
-                            } else {
-                                c5 += self.quick_bits(144, cnt + 1, self.ls[5] + l0ab, false, false) + 1;
-                            }
+                            c5 += self.quick_bits(144, cnt + 1, self.ls[5] + l0ab, false, false) + 1;
                             if cnt > 1 {
-                                if exact {
-                                    sm2 = self.choose_k(129, cnt - 1, sm2, self.ls[3], false, true, 2);
-                                    c2 += self.kbits;
-                                    sm2 = sm2.max(0);
-                                    sm5 = self.choose_k(129, cnt - 1, sm5, self.ls[3], false, true, 2);
-                                    c5 += self.kbits;
-                                    sm5 = sm5.max(0);
-                                } else {
-                                    let cm = self.quick_bits(129, cnt - 1, self.ls[3], false, true) + 1;
-                                    c2 += cm;
-                                    c5 += cm;
-                                }
+                                let cm = self.quick_bits(129, cnt - 1, self.ls[3], false, true) + 1;
+                                c2 += cm;
+                                c5 += cm;
                             }
-                        } else if exact {
-                            sk2 = self.choose_k(96, cnt, sk2, self.ls[2], false, false, 2);
-                            c2 += self.kbits;
-                            sk5 = self.choose_k(112, cnt, sk5, self.ls[5], false, false, 2);
-                            c5 += self.kbits;
-                            sm2 = self.choose_k(128, cnt, sm2, self.ls[3], false, true, 2);
-                            c2 += self.kbits;
-                            sm2 = sm2.max(0);
-                            sm5 = self.choose_k(128, cnt, sm5, self.ls[3], false, true, 2);
-                            c5 += self.kbits;
-                            sm5 = sm5.max(0);
                         } else {
                             let cm = self.quick_bits(128, cnt, self.ls[3], false, true) + 2;
                             c2 += self.quick_bits(96, cnt, self.ls[2], false, false) + cm;
@@ -1349,9 +1256,8 @@ impl Enc {
                         i += BLOCK;
                     }
                 }
-                let c2f = if self.over { f64::INFINITY } else { c2 as f64 };
-                if c2f < best_split {
-                    best_split = c2f;
+                if (c2 as f64) < best_split {
+                    best_split = c2 as f64;
                     split_mode = 2;
                 }
                 if (c5 as f64) < best_split {
@@ -1360,13 +1266,7 @@ impl Enc {
                 }
             }
         }
-        let thresh = if exact {
-            0.0
-        } else if split_mode == 3 {
-            ORTHO_MIN
-        } else {
-            SLOPE_MIN
-        };
+        let thresh = if split_mode == 3 { ORTHO_MIN } else { SLOPE_MIN };
         if split_mode >= 0 && best_split < best as f64 * (1.0 - thresh) {
             split_mode as u32
         } else {
@@ -1468,7 +1368,6 @@ impl Enc {
         let st_idx = if is_lin { 5 } else { 2 };
         self.st[4] = -1;
         self.st[5..8].fill(0);
-        self.over = false;
         self.ready = false;
         let (mut k1, mut k2) = (self.ek1, self.ek2);
         let mut i = at + 1;
@@ -1476,9 +1375,6 @@ impl Enc {
             let cnt = (end - i).min(BLOCK);
             let first_blk = i == at + 1;
             self.slope_values(i, cnt, first_blk);
-            if !is_lin && self.over {
-                self.fail = true;
-            }
             if first_blk {
                 let (z0a, z0b) = (self.z[96], self.z[128]);
                 let l0ab = 64 - clz(z0a) - clz(z0b);
@@ -1648,65 +1544,54 @@ impl Enc {
         self.eopen = false;
         self.estart = false;
         self.ready = false;
-        self.fail = false;
         self.too_many = false;
     }
 
-    /// fastEncodeGeo: the geometry path for ordinary strings without Z or
-    /// M. False if the input isn't for it.
-    fn fast_encode_geo<'a, S: Source<'a>>(&mut self, g: S, line: Option<Seq<'a>>, o: &Opts, out: &mut String) -> bool {
+    /// fastEncodeGeo: the default and speed encoders for a string that's
+    /// ordinary and 2D. `line` is a line's positions, with latitude at `la`
+    /// and longitude at `lo` in each. False if the input isn't for it: the
+    /// canonical encoder writes it.
+    fn fast_encode_geo<'a, S: Source<'a>>(
+        &mut self,
+        g: S,
+        line: Option<(Seq<'a>, usize, usize)>,
+        o: &Opts,
+        out: &mut String,
+    ) -> bool {
         let (prec, f) = (o.prec, POW[o.prec]);
         let mf = mf_of(o.favor);
-        let mut favor = o.favor;
-        loop {
-            self.reset_collect();
-            let ok = match line {
-                Some(s) => self.add_path(s, PathKind::Line, 0, 1, f),
-                None => self.collect_geo(g, 0, f),
-            };
-            if !ok {
+        self.reset_collect();
+        let ok = match line {
+            Some((s, la, lo)) => self.add_path(s, PathKind::Line, la, lo, f),
+            None => self.collect_geo(g, 0, f),
+        };
+        if !ok {
+            return false;
+        }
+        if !self.qa.is_empty() {
+            let (lat, lng) = (self.qa[0] as f64, self.qb[0] as f64);
+            if !(lat >= -90.0 * f && lat <= 90.0 * f && lng >= -180.0 * f && lng <= 180.0 * f) {
                 return false;
             }
-            if !self.qa.is_empty() {
-                let (lat, lng) = (self.qa[0] as f64, self.qb[0] as f64);
-                if !(lat >= -90.0 * f && lat <= 90.0 * f && lng >= -180.0 * f && lng <= 180.0 * f) {
-                    return false;
-                }
-            }
-            let ty = if line.is_some() { 1 } else { g.ty() as u32 };
-            self.put_header(
-                ty,
-                prec,
-                (self.eopen as u32) << 4 | if o.checksum { 2 } else { 0 },
-                0,
-                0,
-                0,
-                0,
-            );
-            self.ek1 = KI[prec];
-            self.ek2 = 0;
-            if line.is_some() {
-                let md = if self.pm[0] > 1 {
-                    self.pick_mode_geo(0, 1, prec, favor)
-                } else {
-                    0
-                };
-                self.put_mode(md);
-                // JavaScript keeps the first favor's mf here, even on the retry.
-                self.put_path_geo(0, PathKind::Line, md, prec, mf);
+        }
+        let ty = if line.is_some() { 1 } else { g.ty() as u32 };
+        self.put_header(ty, prec, (self.eopen as u32) << 4 | o.check, 0, 0, 0, 0);
+        self.ek1 = KI[prec];
+        self.ek2 = 0;
+        if line.is_some() {
+            let md = if self.pm[0] > 1 {
+                self.pick_mode_geo(0, 1, prec, o.favor)
             } else {
-                self.emit_geo(g, prec, favor);
-            }
-            if !self.fail {
-                break;
-            }
-            favor = Favor::Speed;
+                0
+            };
+            self.put_mode(md);
+            self.put_path_geo(0, PathKind::Line, md, prec, mf);
+        } else {
+            self.emit_geo(g, prec, o.favor);
         }
         let start = out.len();
         self.w.write_text(out);
-        if o.checksum {
-            push_checksum(out, start);
-        }
+        push_check(out, start, o.check);
         true
     }
 
@@ -1877,7 +1762,6 @@ impl Enc {
             {
                 self.st[4] = -1;
                 self.st[5..8].fill(0);
-                self.over = false;
                 self.slope_values(1, cnt, true);
                 let (z0a, z0b) = (self.z[96], self.z[128]);
                 let l0ab = 64 - clz(z0a) - clz(z0b);
@@ -1888,11 +1772,7 @@ impl Enc {
                 }
                 let cm = self.quick_bits(129, cnt - 1, self.ls[3], false, true) + 1;
                 skm = self.qb_k;
-                let c2 = if self.over {
-                    f64::INFINITY
-                } else {
-                    (2 + self.quick_bits(144, cnt + 1, self.ls[2] + l0ab, false, false) + 1 + cm) as f64
-                };
+                let c2 = (2 + self.quick_bits(144, cnt + 1, self.ls[2] + l0ab, false, false) + 1 + cm) as f64;
                 sk2 = self.qb_k;
                 for j in 1..cnt {
                     self.z[145 + j] = self.z[112 + j];
@@ -1972,7 +1852,15 @@ impl Enc {
 
     /// streamEncodeLine: encodeLine for more than 64 points, sampled and
     /// written in one pass. False if it isn't for this line.
-    fn stream_encode_line(&mut self, points: Seq<'_>, prec: usize, favor: Favor, out: &mut String) -> bool {
+    fn stream_encode_line(
+        &mut self,
+        points: Seq<'_>,
+        la: usize,
+        lo: usize,
+        prec: usize,
+        favor: Favor,
+        out: &mut String,
+    ) -> bool {
         if points.dim != 2 {
             return false;
         }
@@ -1982,7 +1870,7 @@ impl Enc {
         let mf = speed as u32;
         let pt = |i: usize| {
             let p = points.at(i);
-            (p[0] * f, p[1] * f)
+            (p[la] * f, p[lo] * f)
         };
         let (x, y) = pt(0);
         if !fits(x, y) {
@@ -2062,7 +1950,6 @@ impl Enc {
             }
             if (((self.hl.min(self.hm)) + self.hr + 3 * pts as i64) as f64) < best as f64 * (1.0 - HOPE) {
                 let (mut c2, mut c5) = (2i32, 4i32);
-                self.over = false;
                 for w in 0..self.win.len() {
                     let (start, _, inside) = self.win[w];
                     self.st[4] = -1;
@@ -2091,7 +1978,7 @@ impl Enc {
                         c5 += self.quick_bits(112, BLOCK, self.ls[5], false, false) + cm;
                     }
                 }
-                let c2f = if self.over { f64::INFINITY } else { c2 as f64 };
+                let c2f = c2 as f64;
                 let (sm, sb) = if (c5 as f64) < c2f { (5, c5 as f64) } else { (2, c2f) };
                 if sb < best as f64 * (1.0 - SLOPE_MIN) {
                     mode = sm;
@@ -2189,15 +2076,7 @@ impl Enc {
                     let mz = if is_lin {
                         zig32(big.wrapping_sub(p_m))
                     } else {
-                        let u = (big ^ g).wrapping_sub(g);
-                        if u < -536_870_912 {
-                            return false;
-                        }
-                        if u < 0 {
-                            ((!u) as i64 * 8 + 7) as u32
-                        } else {
-                            (u as i64 + ((u as f64 * SEVENTH) as i64)) as u32
-                        }
+                        fold7((big ^ g).wrapping_sub(g))
                     };
                     if first_blk {
                         self.z[145 + j] = mz;
@@ -2266,12 +2145,51 @@ impl Enc {
 
     // ------------------------------------------------------------ entry points
 
+    /// lineFast: the default and speed encoders for a line, whichever
+    /// function it came through, so that `encode` of a LineString and
+    /// `encode_line` of its points write the same string at every setting.
+    /// `la` and `lo` are where a point keeps its latitude and longitude.
+    /// False when the line needs the canonical encoder.
+    fn line_fast(&mut self, s: Seq<'_>, la: usize, lo: usize, o: &Opts, out: &mut String) -> bool {
+        let start = out.len();
+        let prec = o.prec;
+        if s.len() == 0 {
+            self.put_header(1, prec, o.check, 0, 0, 0, 0);
+            self.put(7, 8);
+            self.w.write_text(out);
+            push_check(out, start, o.check);
+            return true;
+        }
+        if prec >= 5 && o.check == 0 {
+            if s.len() <= 18 {
+                if self.short_encode(s, false, la, lo, prec, o.favor, out) {
+                    return true;
+                }
+            } else if s.len() > 64 && self.stream_encode_line(s, la, lo, prec, o.favor, out) {
+                return true;
+            }
+            out.truncate(start);
+        }
+        if self.fast_encode_geo(&crate::NO_GEOMETRY, Some((s, la, lo)), o, out) {
+            return !self.too_many;
+        }
+        out.truncate(start);
+        false
+    }
+
     /// `encode(geometry, options)`.
     pub(crate) fn encode<'a, S: Source<'a>>(&mut self, g: S, o: &Opts, out: &mut String) -> Result<(), Error> {
         let start = out.len();
         let (prec, f) = (o.prec, POW[o.prec]);
-        if prec < 8 {
-            if prec >= 5 && !o.checksum && o.favor != Favor::Size {
+        if prec < 8 && o.favor != Favor::Size {
+            if g.ty() == GeometryType::LineString {
+                if self.line_fast(g.seq(), 1, 0, o, out) {
+                    return Ok(());
+                }
+                out.truncate(start);
+                return crate::canon::encode(self, g, None, o, out);
+            }
+            if prec >= 5 && o.check == 0 {
                 match g.ty() {
                     GeometryType::Point => match g.point() {
                         None => {
@@ -2296,12 +2214,6 @@ impl Enc {
                         }
                         _ => {}
                     },
-                    GeometryType::LineString => {
-                        let s = g.seq();
-                        if s.len() > 0 && s.len() <= 17 && self.short_encode(s, false, 1, 0, prec, o.favor, out) {
-                            return Ok(());
-                        }
-                    }
                     GeometryType::Polygon if g.len() == 1 => {
                         let r = g.part(0);
                         if r.len() > 1 && r.len() <= 18 && self.short_encode(r, true, 1, 0, prec, o.favor, out) {
@@ -2311,15 +2223,16 @@ impl Enc {
                     _ => {}
                 }
             }
-            if self.fast_encode_geo(g, None, o, out) {
-                return self.finish(out, start);
+            if self.fast_encode_geo(g, None, o, out) && !self.too_many {
+                return Ok(());
             }
         }
         out.truncate(start);
-        crate::slow::encode(self, g, None, o, out)
+        crate::canon::encode(self, g, None, o, out)
     }
 
     /// `encodeLine(points, options)`: `[lat, lng]` points as a LineString.
+    /// `dummy` is any source; only the line is read.
     pub(crate) fn encode_line<'a, S: Source<'a>>(
         &mut self,
         dummy: S,
@@ -2328,41 +2241,39 @@ impl Enc {
         out: &mut String,
     ) -> Result<(), Error> {
         let start = out.len();
-        let prec = o.prec;
-        if prec < 8 {
-            if s.len() == 0 {
-                self.put_header(1, prec, if o.checksum { 2 } else { 0 }, 0, 0, 0, 0);
-                self.put(7, 8);
-                self.w.write_text(out);
-                if o.checksum {
-                    push_checksum(out, start);
-                }
-                return Ok(());
-            }
-            if prec >= 5 && !o.checksum && o.favor != Favor::Size {
-                if s.len() <= 18 {
-                    if self.short_encode(s, false, 0, 1, prec, o.favor, out) {
-                        return Ok(());
-                    }
-                } else if s.len() > 64 && self.stream_encode_line(s, prec, o.favor, out) {
-                    return Ok(());
-                }
-                out.truncate(start);
-            }
-            if self.fast_encode_geo(dummy, Some(s), o, out) {
-                return self.finish(out, start);
-            }
+        if o.prec < 8 && o.favor != Favor::Size && self.line_fast(s, 0, 1, o, out) {
+            return Ok(());
         }
         out.truncate(start);
-        crate::slow::encode(self, dummy, Some(s), o, out)
+        crate::canon::encode(self, dummy, Some(s), o, out)
     }
+}
 
-    fn finish(&mut self, out: &mut String, start: usize) -> Result<(), Error> {
-        if self.too_many {
-            out.truncate(start);
-            return Err(Error::CountTooLarge);
-        }
-        Ok(())
+// A Rice parameter `k` after `pk` (SPEC.md section 8.1): the short form
+/// when it reaches, otherwise 8 zeros and `width` bits, where -1 and -2 are
+/// kMax + 1 and kMax + 2.
+#[inline]
+pub(crate) fn put_param(w: &mut Writer, k: i32, pk: i32, width: u32) {
+    let dz = if k < pk { 2 * (pk - k) - 1 } else { 2 * (k - pk) };
+    if dz < 8 {
+        w.put(dz as u32 + 1, 1);
+    } else {
+        let kmax = if width == 6 { KWIDE } else { KMAX };
+        w.put(8 + width, if k < 0 { kmax - k } else { k } as u64);
+    }
+}
+
+/// `fold7` of SPEC.md section 9.3: below -2^29 a step folds as the large
+/// positive one that wraps to it.
+#[inline(always)]
+pub(crate) fn fold7(u: i32) -> u32 {
+    if u < -536_870_912 {
+        let w = u as u32;
+        w + w / 7
+    } else if u < 0 {
+        ((!u) as i64 * 8 + 7) as u32
+    } else {
+        (u as i64 + ((u as f64 * SEVENTH) as i64)) as u32
     }
 }
 

@@ -1,5 +1,7 @@
 //! Any bytes: the decoder refuses or decodes, never panics, and what it
 //! decodes encodes again, at the string's precisions, to the same numbers.
+//! The canonical string decodes to the same geometry and is its own
+//! canonical string.
 #![no_main]
 
 use geotini::{Decoder, Encoder, Error, RaggedArray};
@@ -24,9 +26,10 @@ fuzz_target!(|data: &[u8]| {
             }
             let s2 = Encoder::new().encode(&g, &info.options()).expect("decoded values encode");
             let g2 = dec.decode(&s2).expect("an encoded string decodes");
-            // Ortho rings far off the globe at precision 0 are the known
-            // exception (the encoder's cos2Int, as in JavaScript).
-            assert!(g == g2 || info.precision == 0, "{s} -> {s2}");
+            assert!(g == g2, "{s} -> {s2}");
+            let c = dec.canonical(s, None).expect("a valid string has a canonical string");
+            assert_eq!(dec.decode(&c).as_ref(), Ok(&g), "{s} -> {c}");
+            assert_eq!(dec.canonical(&c, None).as_deref(), Ok(c.as_str()), "{s} -> {c}");
             if let Ok(mut arr) = RaggedArray::new(info.geometry_type, info.dim) {
                 dec.decode_ragged_push(s, &mut arr).expect("same type and dimension");
                 assert_eq!(arr.len(), 1);

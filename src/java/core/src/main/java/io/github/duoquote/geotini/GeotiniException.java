@@ -6,10 +6,13 @@ package io.github.duoquote.geotini;
  *
  * <p>Decoding refusals carry one of the stable codes of SPEC.md section 14
  * ({@link Code#isSpecCode()} is true for them). Every implementation of the
- * format, in any language, refuses a given string with the same code. The
- * other codes are this library's own, for input the format can't hold.
+ * format, in any language, refuses a given string with the same code, given
+ * the same decoder options. The other codes are this library's own, for input
+ * the format can't hold.
  *
- * <p>Decoding never throws anything else, whatever the string.
+ * <p>Decoding never throws anything else, whatever the string. Options that
+ * aren't one of their values are the caller's error: they throw
+ * {@link IllegalArgumentException} when they're made.
  */
 public final class GeotiniException extends RuntimeException {
   private static final long serialVersionUID = 1L;
@@ -17,28 +20,37 @@ public final class GeotiniException extends RuntimeException {
   /** Why a string was refused, or why an input couldn't be encoded. */
   public enum Code {
     /**
-     * The string is empty, a read goes past its end (or into the checksum),
-     * or a checksummed string has fewer than 9 characters.
+     * The string is empty, a read goes past its end (or into the check), a
+     * string with a check is too short to hold it, or a count is larger than
+     * the rest of the string can hold (the bounds rule, SPEC.md section 15).
      */
     TRUNCATED(true, "the string ends too soon"),
-    /** A character outside the base64url alphabet. Checked before anything else. */
+    /** A character outside the base64url alphabet. Checked before any bit is read. */
     BAD_CHARACTER(true, "a character is outside the base64url alphabet"),
-    /** A header, type or option bit reserved for a later version of the format. */
-    UNSUPPORTED_VERSION(true, "the string is from a later version of the format"),
-    /** {@code hasM} without {@code hasZ}, or a precision above 7 without {@code wide}. */
-    BAD_HEADER(true, "the header is inconsistent"),
-    /** A longer form where the format requires the shortest one. */
-    NON_CANONICAL(true, "a field is not in its shortest form"),
-    /** The CRC-32C doesn't match, or its 4 padding bits aren't 0. */
-    CHECKSUM(true, "the checksum does not match"),
-    /** Predictor mode 2, 3 or 5 in a wide string. */
-    BAD_MODE(true, "the predictor mode is not allowed in a wide string"),
     /**
-     * A count with more than 23 leading zeros, or one the rest of the string
-     * can't hold (the bounds rule, SPEC.md section 15). The encoder uses it
-     * too, for more than 134,217,719 points in a path or parts in a geometry.
+     * Something reserved for a later version of the format: a reserved
+     * header, type 7, the check field {@code 11}, or {@code hasM} without
+     * {@code hasZ}.
      */
-    COUNT_TOO_LARGE(true, "a count is too large for the rest of the string"),
+    UNSUPPORTED_VERSION(true, "the string is from a later version of the format"),
+    /** A precision above 7 without {@code wide}. */
+    BAD_HEADER(true, "the header is inconsistent"),
+    /**
+     * A second spelling of something that has one: a longer form where the
+     * format requires the shortest, an option the string doesn't use, or an
+     * open path that ends on its first point.
+     */
+    NON_CANONICAL(true, "the string spells its geometry in a second way"),
+    /**
+     * The check doesn't match, the full check's 4 padding bits aren't 0, or
+     * the caller required a check and the string has none.
+     */
+    CHECKSUM(true, "the check does not match"),
+    /**
+     * A count with more than 23 leading zeros. The encoder uses it too, for
+     * more than 134,217,719 points in a path or parts in a geometry.
+     */
+    COUNT_TOO_LARGE(true, "a count is too large for the format"),
     /** A value outside its range. */
     OUT_OF_RANGE(true, "a value is out of range"),
     /** A closed path with no points. */
@@ -52,9 +64,15 @@ public final class GeotiniException extends RuntimeException {
     TRAILING_DATA(true, "there is data after the geometry"),
     /** A line was asked for and the string holds another geometry type. */
     WRONG_TYPE(true, "the string is not a LineString"),
+    /**
+     * The string is longer than {@link DecodeOptions#maxLength()} allows, or
+     * holds more than {@link DecodeOptions#maxPositions()}. This says nothing
+     * about the string, which may be valid: with other limits it may decode.
+     * A string of more than 357,913,920 characters gets it whatever the
+     * limits, because this decoder keeps bit positions in an {@code int}.
+     */
+    LIMIT_EXCEEDED(true, "the string is longer, or holds more, than this decoder was told to take"),
 
-    /** Encoding: a precision outside 0 to 15. */
-    INVALID_PRECISION(false, "precision must be 0 to 15"),
     /** Encoding: a coordinate that isn't a finite number. */
     INVALID_COORDINATE(false, "a coordinate is not a finite number"),
     /** Encoding: a coordinate whose rounded integer is outside plus or minus 2^50. */
@@ -67,12 +85,7 @@ public final class GeotiniException extends RuntimeException {
      */
     INVALID_GEOMETRY(false, "the input is not a valid geometry"),
     /** GeoJSON text that can't be read as a geometry. */
-    INVALID_GEOJSON(false, "the GeoJSON text is not a valid geometry"),
-    /**
-     * Decoding: a string longer than 357,913,936 characters, which this
-     * library can't index. Not one of the codes of SPEC.md.
-     */
-    INPUT_TOO_LONG(false, "the string is too long for this decoder");
+    INVALID_GEOJSON(false, "the GeoJSON text is not a valid geometry");
 
     private final boolean spec;
     private final String text;

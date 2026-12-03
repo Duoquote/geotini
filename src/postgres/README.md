@@ -251,7 +251,7 @@ Everything runs in Docker; no local PostgreSQL is needed. The scripts in `test/`
 - `postgis.sql` checks round trips through PostGIS: exact geometries of every type come back byte-identical, empties keep their type, and 1,260 random geometries in 2, 3 and 4 dimensions decode to each ordinate rounded at its precision, Z and M included.
 - `differential.sh` installs the PL/pgSQL version as a second schema next to the native extension and compares the two on random geometries and damaged strings. The canonical strings must match byte for byte. With `favor` `'default'` or `'speed'` each may write another string, as long as its canonical string is the same. Every decoder runs with random options.
 - `plpgsql-docker.sh` runs the vectors, `limits.sql`, `jsdiff.sh` when Node is installed, and the PostGIS round trips when the image has PostGIS, on `postgres:12` to `postgres:19` or the images you give it.
-- `pgrx-test.sh` builds the extension for each PostgreSQL version and runs the vectors and the PostGIS round trips.
+- `pgrx-test.sh` builds the extension for each PostgreSQL version and runs the vectors, `limits.sql` and the PostGIS round trips.
 - `bench.sh` gives the numbers above.
 
 `docker/dev.Dockerfile` is an image with PostgreSQL 15 to 19, PostGIS and cargo-pgrx set up for each:
@@ -263,7 +263,7 @@ docker run --rm -v "$PWD:/repo" -e PG_VERSIONS="15 18" geotini-pgrx-dev sh /repo
 sh src/postgres/test/plpgsql-docker.sh
 ```
 
-CI (`.github/workflows/postgres.yml`) runs the `#[pg_test]`s, the vectors and the PostGIS round trips for the extension on PostgreSQL 15 to 19, the differential test on 18, and the PL/pgSQL version on 12 to 19 and three PostGIS images, with `limits.sql` and the comparison with JavaScript on each.
+CI (`.github/workflows/postgres.yml`) runs the `#[pg_test]`s, the vectors, `limits.sql` and the PostGIS round trips for the extension on PostgreSQL 15 to 19, and the differential test and the comparison with JavaScript on 18. The PL/pgSQL version runs on 12 to 19 and three PostGIS images, with `limits.sql` and the comparison with JavaScript on each.
 
 ## License
 

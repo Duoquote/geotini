@@ -1,8 +1,8 @@
 # libgeotini, geotini for C
 
-libgeotini is a C library that encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. It's the [Rust crate](../rust) behind a plain C interface, so it writes the same strings as every other implementation, byte for byte, and refuses the same broken strings with the same error codes ([SPEC.md](../../SPEC.md)).
+libgeotini is a C library that encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. It's the [Rust crate](../rust) behind a plain C interface, so it decodes every string the way every other implementation does, refuses the same broken strings with the same error codes, and its canonical encoder writes the same strings, byte for byte ([SPEC.md](../../SPEC.md)).
 
-It's here so other languages don't have to port the format again. A port has to copy the JavaScript encoder's choices one for one, double arithmetic included, to write the same strings. Any language with a C FFI can call this library instead: C and C++ directly, and Python, Ruby, PHP, Lua, Julia, Swift or Zig through their FFI. A CPython extension built on it is next.
+It's here so other languages don't have to port the format again. A port has to write the canonical encoder of SPEC.md section 16.4 and every refusal rule, in the right order, to agree with the rest. Any language with a C FFI can call this library instead: C and C++ directly, and Python, Ruby, PHP, Lua, Julia, Swift or Zig through their FFI. The compiled Python module is built on it.
 
 It isn't published yet, and the ABI may still change before 1.0.
 
@@ -117,11 +117,25 @@ geotini_status geotini_decode_ragged(const char *const *strings, const size_t *l
 
 `geotini_decode_ragged` takes `GEOTINI_AUTO` and `0` for the type and dimension, and then reads them from the strings' headers: their common type (Point and MultiPoint together give MultiPoint), and their largest dimension. An empty geometry fits a column of any dimension, since its header says 2D whatever column it came from. When a batch call fails, `*error_index` says which geometry or string it was, or `GEOTINI_NO_INDEX` when the arguments were the problem.
 
+Every decoding function has a `_with` twin that takes decoder options as one more argument before the output (below): `geotini_decode_geojson_with`, `geotini_decode_line_with`, `geotini_decode_ragged_with` and `geotini_peek_with`. The functions without it decode with the default options.
+
+The canonical string of a string, the one the canonical encoder writes for what it decodes to:
+
+```c
+geotini_status geotini_canonical(const char *s, size_t s_len,
+                                 const geotini_decode_options *options,
+                                 const geotini_options *to,
+                                 char **out, size_t *out_len);
+```
+
+With `to` NULL it's at the string's own precisions and kind of check, so a string is canonical when you get it back. With `to` set it's at those settings, and nothing but the geometry comes from the string. That's the one to use as a cache key or for deduplication of strings from elsewhere: at settings you fix, one geometry has one string (SPEC.md section 16.5).
+
 The rest:
 
 ```c
 geotini_status geotini_peek(const char *s, size_t s_len, geotini_info *out);
 void geotini_options_init(geotini_options *options);
+void geotini_decode_options_init(geotini_decode_options *options);
 const char *geotini_version(void);          /* "0.1.0" */
 int32_t geotini_format_version(void);       /* 1 */
 const char *geotini_error_name(int32_t code);
@@ -134,7 +148,19 @@ void geotini_free_ragged(geotini_ragged *ragged);
 
 ### Options
 
-`geotini_options` has `precision` (0 to 15, default 5), `z_precision` and `m_precision` (0 to 15, or `GEOTINI_SAME_PRECISION` for the same as `precision`), `checksum` (nonzero adds a CRC-32C) and `favor` (`GEOTINI_FAVOR_DEFAULT`, `GEOTINI_FAVOR_SIZE` or `GEOTINI_FAVOR_SPEED`). Fill one with `geotini_options_init()` and change what you need, or pass NULL for the defaults.
+`geotini_options` has `precision` (0 to 15, default 5), `z_precision` and `m_precision` (0 to 15, or `GEOTINI_SAME_PRECISION` for the same as `precision`), `checksum` and `favor`. Fill one with `geotini_options_init()` and change what you need, or pass NULL for the defaults.
+
+`checksum` is `GEOTINI_CHECKSUM_NONE` (0, the default), `GEOTINI_CHECKSUM_FULL` (1, a CRC-32C in 6 characters) or `GEOTINI_CHECKSUM_SHORT` (2, its 12 high bits in 2 characters). 1 meant the full check before the short one existed, and still does. Any other value is `GEOTINI_INVALID_ARGUMENT`.
+
+`favor` picks the encoder. `GEOTINI_FAVOR_SIZE` is the canonical encoder of SPEC.md section 16.4, the one every implementation writes the same string with. `GEOTINI_FAVOR_DEFAULT` and `GEOTINI_FAVOR_SPEED` are the faster ones, the same as the JavaScript package's. Their strings are valid everywhere and decode to the same numbers, but they aren't normative, and a later version may write other strings. Use `GEOTINI_FAVOR_SIZE`, or `geotini_canonical()`, wherever the string itself has to be the same everywhere.
+
+`geotini_decode_options` is what a decoder takes from its caller:
+
+- `require_checksum`: 1 refuses a string without a check, of either kind, with `GEOTINI_CHECKSUM`. A program that writes its strings with a check should read them this way, because the bits that say a check follows aren't covered by it.
+- `max_length`: the most characters a string may have, judged before anything else. Default `GEOTINI_DEFAULT_MAX_LENGTH`, 2^24.
+- `max_positions`: the most a string may hold, counted as SPEC.md section 14 says. Every geometry, polygon and path counts one, and every position one more, so a LineString of n positions counts n + 2. Default `GEOTINI_DEFAULT_MAX_POSITIONS`, 2^20.
+
+`GEOTINI_NO_LIMIT` lifts a limit. A string over a limit is `GEOTINI_LIMIT_EXCEEDED`, which says nothing about the string: with other limits it may decode. The defaults bound what one call builds, since a string can hold 24 positions a character, and a string that holds too much is refused at the count that says so, before anything is built for it. Fill the struct with `geotini_decode_options_init()`, or pass NULL for the defaults.
 
 ### Memory
 
@@ -151,7 +177,7 @@ String inputs take a length, or `GEOTINI_NUL_TERMINATED` to read up to the first
 
 ### Errors
 
-Every function that can fail returns a `geotini_status`. Codes 1 to 13 are SPEC.md section 14's, the ones every implementation refuses a string with, and `geotini_error_name()` spells them the same way:
+Every function that can fail returns a `geotini_status`. Codes 1 to 14 are SPEC.md section 14's, the ones every implementation refuses a string with, and `geotini_error_name()` spells them the same way:
 
 | Value | Name | Value | Name |
 |--:|---|--:|---|
@@ -162,15 +188,15 @@ Every function that can fail returns a `geotini_status`. Codes 1 to 13 are SPEC.
 | 4 | `BAD_HEADER` | 104 | `INVALID_OFFSETS` |
 | 5 | `NON_CANONICAL` | 200 | `NULL_POINTER` |
 | 6 | `CHECKSUM` | 201 | `INVALID_ARGUMENT` |
-| 7 | `BAD_MODE` | 202 | `INVALID_JSON` |
-| 8 | `COUNT_TOO_LARGE` | 203 | `INVALID_GEOJSON` |
-| 9 | `OUT_OF_RANGE` | 299 | `INTERNAL_ERROR` |
-| 10 | `EMPTY_CLOSED_PATH` | | |
+| 8 | `COUNT_TOO_LARGE` | 202 | `INVALID_JSON` |
+| 9 | `OUT_OF_RANGE` | 203 | `INVALID_GEOJSON` |
+| 10 | `EMPTY_CLOSED_PATH` | 299 | `INTERNAL_ERROR` |
 | 11 | `TOO_DEEP` | | |
 | 12 | `TRAILING_DATA` | | |
 | 13 | `WRONG_TYPE` | | |
+| 14 | `LIMIT_EXCEEDED` | | |
 
-100 and up are about the input to an encoder, 200 and up about how a function was called. In the header each is `GEOTINI_<name>`, such as `GEOTINI_TRUNCATED`.
+7 isn't a code. It was `BAD_MODE` in drafts of the format, before the slope and ortho predictors were allowed in wide strings, and it won't be given to anything else. 100 and up are about the input to an encoder, 200 and up about how a function was called. In the header each is `GEOTINI_<name>`, such as `GEOTINI_TRUNCATED`.
 
 No Rust panic ever reaches C: every function catches them and returns `GEOTINI_INTERNAL_ERROR`, which would be a bug in the library. Every pointer argument is checked for NULL and alignment, and every length for what memory can hold.
 
@@ -213,14 +239,14 @@ CI fails when the committed header differs from what cbindgen gives.
 
 ## Tests
 
-`cargo test` in `src/c` runs the Rust-side tests: every vector through the exported functions, the codes, the options, NULL pointers and lengths, and threads.
+`cargo test` in `src/c` runs the Rust-side tests: every vector through the exported functions, with its decoder options and its canonical string, the codes, the options and the limits, NULL pointers and lengths, and threads.
 
 The C tests are plain C99 and use [cJSON](https://github.com/DaveGamble/cJSON) 1.7.19 (MIT, vendored in `tests/vendor/cjson` with its license) to read the vectors. CMake builds each one twice, against the shared and the static library, and `ctest` runs them:
 
-- `test_vectors` runs every case in `vectors/`: the 1,780 encoder strings byte for byte through the GeoJSON, line and batch encoders, the 1,710 decoded geometries and lines double for double, and the 1,775 refused strings with their codes. Decoded numbers are also compared with the vectors' integers divided by 10^precision in C, so that check doesn't rely on `strtod`.
-- `test_api` covers versions, codes, options, NULL pointers, lengths and the batch functions with empty geometries in Z and M columns.
+- `test_vectors` runs every case in `vectors/`: the 1,703 encoder strings byte for byte through the GeoJSON, line and batch encoders, the 4,416 decoded geometries and lines double for double with their canonical strings, and the 3,267 refused strings with their codes. Cases that set decoder options run with them. Decoded numbers are also compared with the vectors' integers divided by 10^precision in C, so that check doesn't rely on `strtod`.
+- `test_api` covers versions, codes, options, decoder options and limits, canonical strings, NULL pointers, lengths and the batch functions with empty geometries in Z and M columns.
 - `test_threads` runs 8 threads encoding and decoding the vectors at once.
-- `test_fuzz` decodes damaged and random strings through four entry points and checks they agree on every code. `test_fuzz_static <vectors> <count> <seed>` runs it longer.
+- `test_fuzz` decodes damaged and random strings through five entry points and checks they agree on every code, and that a canonical string is its own canonical string. `test_fuzz_static <vectors> <count> <seed>` runs it longer.
 
 On Windows with MSVC (Visual Studio 2022 Build Tools) all 8 pass. CI runs them with gcc on Linux, clang on macOS and MSVC on Windows, on x86_64 and arm64.
 

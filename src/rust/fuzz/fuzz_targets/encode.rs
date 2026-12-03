@@ -4,7 +4,7 @@
 #![no_main]
 
 use arbitrary::{Arbitrary, Result, Unstructured};
-use geotini::{decode, encode, Coords, Dim, Error, Favor, Geometry, Options, Position};
+use geotini::{canonical, decode, encode, Checksum, Coords, Dim, Error, Favor, Geometry, Options, Position};
 use libfuzzer_sys::fuzz_target;
 
 fn value(u: &mut Unstructured) -> Result<f64> {
@@ -100,14 +100,19 @@ fuzz_target!(|data: &[u8]| {
         precision: u.int_in_range(0..=15).unwrap_or(5),
         z_precision: u.int_in_range(0..=15).ok(),
         m_precision: u.int_in_range(0..=15).ok(),
-        checksum: bool::arbitrary(&mut u).unwrap_or(false),
+        checksum: [Checksum::None, Checksum::Short, Checksum::Full][u8::arbitrary(&mut u).unwrap_or(0) as usize % 3],
         favor: *u.choose(&[Favor::Default, Favor::Size, Favor::Speed]).unwrap_or(&Favor::Default),
     };
     match encode(&g, &o) {
         Ok(s) => {
             let back = decode(&s).expect("the encoder's string decodes");
             let ps = [o.precision, o.precision, o.z_precision.unwrap_or(o.precision), o.m_precision.unwrap_or(o.precision)];
-            assert!(same(&back, &quantized(&g, ps)) || o.precision == 0, "{s}");
+            assert!(same(&back, &quantized(&g, ps)), "{s}");
+            // Every encoder's string has the canonical encoder's as its
+            // canonical string.
+            let size = Options { favor: Favor::Size, ..o };
+            let c = encode(&g, &size).expect("the canonical encoder takes what the others take");
+            assert_eq!(canonical(&s).as_ref(), Ok(&c), "{s}");
         }
         Err(e) => assert!(
             matches!(e, Error::InvalidCoordinate | Error::CoordinateTooLarge | Error::DimensionMismatch),
