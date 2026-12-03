@@ -21,6 +21,8 @@ That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJS
 | Java and Kotlin | [`io.github.duoquote:geotini`](src/java) | not published yet |
 | C and C++ | [libgeotini](src/c) | not published yet: build it with CMake from `src/c` |
 | PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | not published yet; build from `src/postgres` |
+| SQLite | [loadable extension](src/sqlite) | not published yet; build from `src/sqlite` |
+| DuckDB | [native extension](src/duckdb) | not published yet; build from `src/duckdb` |
 
 The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps.
 
@@ -33,6 +35,8 @@ libgeotini is the Rust crate behind a C interface, as a shared and a static libr
 The Java library is pure Java compiled for Java 8, with no dependencies, so it runs on any JVM and should run on Android. A separate `geotini-jts` artifact converts to and from JTS geometries.
 
 For PostgreSQL there's a native extension over the Rust crate, for 15 to 19, and the same functions in plain PL/pgSQL for 12 and newer, which also installs on managed services like RDS, Cloud SQL and Supabase. Both have optional PostGIS functions.
+
+SQLite and DuckDB get the same SQL functions as PostgreSQL, as extensions over the Rust crate. The SQLite one loads into any SQLite from 3.8.3 on and reads and writes GeoPackage and SpatiaLite geometry blobs. The DuckDB one is vectorized, takes and gives DuckDB's GEOMETRY, and is built for one DuckDB release at a time, 2.0.1 for now.
 
 None of them is published yet. Each folder has its own README with the API.
 

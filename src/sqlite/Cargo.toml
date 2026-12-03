@@ -1,0 +1,44 @@
+# geotini for SQLite: a loadable extension over the Rust crate in src/rust.
+# `cargo build --release` gives the shared library (geotini_sqlite.dll,
+# libgeotini_sqlite.so, libgeotini_sqlite.dylib) and a static one for
+# programs that link SQLite themselves. scripts/build.py copies the shared
+# one to geotini.dll, geotini.so or geotini.dylib, the name SQLite finds
+# the entry point from. README.md has the rest.
+[package]
+name = "geotini-sqlite"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "geotini for SQLite: compact base64url text for GeoJSON geometries, as a loadable extension."
+license = "MIT"
+repository = "https://github.com/duoquote/geotini"
+homepage = "https://github.com/duoquote/geotini/tree/main/src/sqlite"
+publish = false
+
+[lib]
+name = "geotini_sqlite"
+crate-type = ["cdylib", "staticlib"]
+test = true
+doctest = false
+
+[dependencies]
+# Renamed so the library can keep geotini in its own name.
+codec = { package = "geotini", path = "../rust" }
+# Only for the layout of sqlite3_api_routines, the table of SQLite's
+# functions the host hands to the entry point; nothing links against a
+# libsqlite3. lib.rs calls through that table itself rather than through
+# the crate's wrappers, whose setup refuses any SQLite older than the
+# 3.45.3 it was generated from. This extension uses only what 3.8.3 has.
+libsqlite3-sys = { version = "0.40", features = ["loadable_extension"] }
+# float_roundtrip: every JSON number parses to the nearest double, as
+# JSON.parse does. Without it serde_json can be one ulp off.
+serde_json = { version = "1.0.100", features = ["float_roundtrip"] }
+# The shortest digits of a double, for GeoJSON out. serde_json uses it too.
+ryu = "1.0"
+
+[profile.release]
+# Every function catches a panic and returns an SQLite error, which needs
+# unwinding.
+panic = "unwind"
+lto = "fat"
+codegen-units = 1
