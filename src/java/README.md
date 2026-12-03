@@ -176,7 +176,38 @@ org.locationtech.jts.geom.Geometry g = GeotiniJts.decode(s, new GeometryFactory(
 org.locationtech.jts.geom.Geometry h = GeotiniJts.decode(s, DecodeOptions.builder().maxPositions(10_000).build(), new GeometryFactory());
 ```
 
-Z is kept both ways. M is kept too when there's Z: geotini XYZM becomes a JTS sequence of dimension 4 with one measure, and back. geotini can't hold M without Z, so a JTS XYM geometry loses its M. JTS keeps a NaN Z on 2D coordinates, so a geometry only counts as having Z when some coordinate has a real one. JTS rings must be closed, so an open geotini ring gets its first position repeated at the end. It's tested against JTS 1.20.0.
+Z is kept both ways. M is kept too when there's Z: geotini XYZM becomes a JTS sequence of dimension 4 with one measure, and back. geotini can't hold M without Z, so a JTS XYM geometry loses its M. JTS keeps a NaN Z on 2D coordinates, so a geometry only counts as having Z when some coordinate has a real one. JTS rings must be closed, so an open geotini ring gets its first position repeated at the end. It's tested against JTS 1.20.0, and 1.19.0 through GeoTools 30.5.
+
+### GeoTools
+
+GeoTools geometries are JTS geometries, so `geotini-jts` is all you need. Decode into a feature's geometry attribute, and encode what a query returns:
+
+```java
+GeometryFactory factory = JTSFactoryFinder.getGeometryFactory();
+DecodeOptions untrusted = DecodeOptions.builder().requireChecksum(true).maxLength(4096).maxPositions(10_000).build();
+SimpleFeatureType type = DataUtilities.createType("parcel", "geom:Polygon,id:Integer");
+SimpleFeatureBuilder b = new SimpleFeatureBuilder(type);
+
+List<SimpleFeature> features = new ArrayList<>();
+int id = 0;
+for (String line : Files.readAllLines(Paths.get("parcels.txt"))) {
+  b.addAll(new Object[] {GeotiniJts.decode(line, untrusted, factory), id});
+  features.add(b.buildFeature("parcel." + id++));
+}
+MemoryDataStore store = new MemoryDataStore();
+store.addFeatures(features);
+
+Filter west = CommonFactoryFinder.getFilterFactory().bbox("geom", 14.40, 50.0, 14.41, 50.1, null);
+try (SimpleFeatureIterator it = store.getFeatureSource("parcel").getFeatures(west).features()) {
+  while (it.hasNext()) {
+    String s = GeotiniJts.encode((Geometry) it.next().getDefaultGeometry(), Options.precision(6));
+  }
+}
+```
+
+The factory sets the SRID and precision model; the strings carry neither. A `srid=4326` in the type spec needs an EPSG database such as `gt-epsg-hsql` on the classpath. A geotini string in a `String` attribute stays a string, and `GeotiniJts.decode` turns it into a geometry where you need one.
+
+There's no `geotini-geotools` artifact, on purpose. The binding above is the whole adapter, and a module would cost more than it gives. GeoTools 34 and newer need Java 17, and these jars are Java 8 bytecode. Its API also moved from `org.opengis` to `org.geotools.api` in 30, so a DataStore for files of geotini lines would need a release per GeoTools line. `src/java/geotools` runs the example above, and every vector through a SimpleFeature and a `MemoryDataStore`, on GeoTools 30.5 (with its JTS 1.19.0) and 35.2 (JTS 1.20.0) from the [OSGeo repository](https://repo.osgeo.org/repository/release/). Of the 3,478 geometry vectors, 3,110 come back the same, 256 with an open ring closed, and JTS refuses the rings of 112, as it does without GeoTools. It's tests only, not published, and not in the default build: `./mvnw -Pgeotools -pl geotools -am verify`, with `-Dgeotools.version=30.5` for the older one.
 
 ## Building and tests
 
