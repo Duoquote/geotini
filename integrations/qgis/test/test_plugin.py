@@ -116,8 +116,7 @@ def has_empty_point_in_multipoint(g):
 
 
 def qgis_refuses(g):
-    """QGIS 3.40 and newer refuse a MultiPoint holding an empty Point in WKB
-    (3.28 to 3.38 read it as an empty MultiPoint, so the point is lost)."""
+    """QGIS refuses a MultiPoint holding an empty Point in WKB (3.28 to 4.4)."""
     return has_empty_point_in_multipoint(g)
 
 
@@ -249,8 +248,7 @@ class Expressions(unittest.TestCase):
             if qgis_refuses(g):
                 refused.append(s)
                 self.assertIsNone(v)
-                if VERSION >= 34000:
-                    self.assertIn('QGIS refused', err)
+                self.assertIn('QGIS refused', err)
                 continue
             self.assertIsNone(err, s)
             self.assertIsInstance(v, QgsGeometry)

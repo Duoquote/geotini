@@ -207,8 +207,10 @@ class DecodeAlgorithm(_Base, QgsProcessingAlgorithm):
                 'otherwise.\n\n'
                 'The output\'s geometry type comes from the strings, read in a first pass: one type, or the '
                 'multi type when single and multi parts of one kind are mixed (singles become one-part multis), '
-                'or a generic geometry type for anything else, which GeoPackage takes and a shapefile doesn\'t. Z '
-                'and M are kept. When only some strings have Z or M, the others get 0 for it.\n\n'
+                'or a generic geometry type for several kinds in 2D, which a GeoPackage keeps. Where the output '
+                'takes one type (a temporary layer, a shapefile), or the strings have Z or M, several kinds become '
+                'GeometryCollections, each holding one geometry. Z and M are kept. When only some strings have Z '
+                'or M, the others get 0 for it.\n\n'
                 'A string that\'s refused gives a row with no geometry and its error code (TRUNCATED, CHECKSUM, '
                 'LIMIT_EXCEEDED and the others) in the error field, or, with "Rejected rows" set, goes there '
                 'instead. Empty and NULL strings give a row with no geometry and no error.\n\n'
@@ -326,7 +328,7 @@ class DecodeAlgorithm(_Base, QgsProcessingAlgorithm):
                 geom = QgsGeometry()
                 geom.fromWkb(done[2])
                 if geom.isNull():
-                    # QGIS 3.40 and newer refuse a MultiPoint holding an
+                    # QGIS (3.28 to 4.4) refuses a MultiPoint holding an
                     # empty Point, which WKB can carry.
                     geom, code = None, 'UNSUPPORTED_GEOMETRY'
             if code is not None:

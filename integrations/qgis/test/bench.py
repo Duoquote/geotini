@@ -79,9 +79,20 @@ def main(sets_path, name, n):
         count[0] += 1
         return os.path.join(folder, 'out%d.gpkg' % count[0])
 
+    from geotini_qgis import algorithms
+
+    def twice():
+        # Without the WKB kept from the first pass: every string decoded twice.
+        saved, algorithms.CACHE_BYTES = algorithms.CACHE_BYTES, 0
+        try:
+            processing.run('geotini:decode', {'INPUT': strings, 'FIELD': 's', 'OUTPUT': out()})
+        finally:
+            algorithms.CACHE_BYTES = saved
+
     rows = [
         ('decode to GeoPackage', lambda: processing.run('geotini:decode', {'INPUT': strings, 'FIELD': 's',
                                                                            'OUTPUT': out()})),
+        ('decode to GeoPackage, decoding every string twice', twice),
         ('decode to a temporary layer', lambda: processing.run('geotini:decode', {'INPUT': strings, 'FIELD': 's',
                                                                                   'OUTPUT': 'memory:'})),
         ('save the polygons to GeoPackage (native:savefeatures, for scale)',

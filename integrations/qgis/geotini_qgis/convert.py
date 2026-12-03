@@ -32,7 +32,7 @@ def to_qgs(s, checksum=False, max_length=None, max_positions=None, m='keep'):
     geom = QgsGeometry()
     geom.fromWkb(_wkb.dumps(g))
     if geom.isNull():
-        # QGIS 3.40 and newer refuse a MultiPoint holding an empty Point,
+        # QGIS (3.28 to 4.4) refuses a MultiPoint holding an empty Point,
         # which a geotini string can hold and WKB can carry.
         raise ValueError('QGIS refused the %s' % g['type'])
     return geom

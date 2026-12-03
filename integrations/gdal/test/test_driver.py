@@ -91,6 +91,11 @@ class Driver(Base):
         self.assertEqual(d.GetMetadataItem('DMD_EXTENSIONS'), 'geotini')
         self.assertEqual(d.GetMetadataItem('DRIVER_LANGUAGE'), 'PYTHON')
         self.assertIn('GEOMETRY_TYPE', d.GetMetadataItem('DMD_OPENOPTIONLIST'))
+        # Which geotini GDAL's copy of the driver runs.
+        ds = gdal.OpenEx(self.file('v.geotini', ['DZqSC6hPP']), gdal.OF_VECTOR)
+        codec = ds.GetMetadata_Dict()['GEOTINI_CODEC']
+        if os.environ.get('GEOTINI_OGR_EXPECT'):
+            self.assertTrue(codec.endswith(os.environ['GEOTINI_OGR_EXPECT']), codec)
 
     def test_every_vector_exactly(self):
         """All the decode vectors in one file, with no type scan: every

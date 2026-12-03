@@ -20,10 +20,12 @@ export GEOTINI_VECTORS="$PWD/vectors"
 export QT_QPA_PLATFORM=offscreen
 export PYTHONPATH="/usr/share/qgis/python:/usr/share/qgis/python/plugins:${PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
-# With GEOTINI_WHEEL set, a compiled geotini wheel is installed first, so
-# the plugin runs it instead of its pure copy.
+# With GEOTINI_WHEEL set, a compiled geotini wheel is unpacked onto
+# PYTHONPATH first, so the plugin runs it instead of its pure copy. A wheel
+# is a zip, and unpacking it needs no pip, which some images lack.
 if [ -n "$GEOTINI_WHEEL" ]; then
-  python3 -m pip install -q --break-system-packages "$GEOTINI_WHEEL" 2>/dev/null || python3 -m pip install -q "$GEOTINI_WHEEL"
+  python3 -m zipfile -e "$GEOTINI_WHEEL" "$work/site"
+  export PYTHONPATH="$work/site${PYTHONPATH:+:$PYTHONPATH}"
 fi
 cd integrations/qgis/test
 if [ "$1" = bench ]; then

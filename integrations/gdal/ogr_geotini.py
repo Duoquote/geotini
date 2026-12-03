@@ -29,6 +29,7 @@ the geotini_error field. Z and M are kept (OGR holds both).
 import importlib
 import importlib.util
 import os
+import struct
 import sys
 import warnings
 
@@ -213,6 +214,15 @@ def _pad(g, d):
     return {'type': t, 'coordinates': walk(g['coordinates'], depth)}
 
 
+def _promote(wkb):
+    """The ISO WKB of a Point, LineString or Polygon as that of a one-part
+    MultiPoint, MultiLineString or MultiPolygon: a header and a count of 1
+    in front of it. _wkb.dumps writes little-endian, and the multi type is
+    the single one plus 3, with Z and M (1004 for 1001, 3006 for 3003)."""
+    code = struct.unpack_from('<I', wkb, 1)[0]
+    return struct.pack('<BII', 1, code + 3, 1) + wkb
+
+
 def _empty_point_in_multipoint(g):
     t = g['type']
     if t == 'GeometryCollection':
@@ -274,13 +284,13 @@ class _Reader(object):
         t, d, wkb, code = hit[1] if hit is not None and hit[0] == s else self.raw(s)
         if wkb is None:
             return None, code
-        if (self.promote and t in _MULTI) or (self.dims > 2 and d not in (0, self.dims)):
+        if self.dims > 2 and d not in (0, self.dims):
             g = geotini.decode(s, **self.read)
             if self.promote and t in _MULTI:
                 g = {'type': _MULTI[t], 'coordinates': [g['coordinates']]}
-            if self.dims > 2 and d not in (0, self.dims):
-                g = _pad(g, self.dims)
-            wkb = _wkb.dumps(g)
+            return _wkb.dumps(_pad(g, self.dims)), None
+        if self.promote and t in _MULTI:
+            wkb = _promote(wkb)
         return wkb, None
 
     def scan(self, items, wanted):

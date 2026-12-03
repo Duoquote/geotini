@@ -13,10 +13,12 @@ export GEOTINI_VECTORS="$PWD/vectors"
 export PYTHONDONTWRITEBYTECODE=1
 ogrinfo --version
 python3 -c 'import sys; print("Python", sys.version.split()[0])'
-# With GEOTINI_WHEEL set, a compiled geotini wheel is installed first, so
-# the driver runs it instead of its pure copy.
+# With GEOTINI_WHEEL set, a compiled geotini wheel is unpacked onto
+# PYTHONPATH first, so the driver runs it instead of its pure copy. A wheel
+# is a zip, and unpacking it needs no pip, which some images lack.
 if [ -n "$GEOTINI_WHEEL" ]; then
-  python3 -m pip install -q --break-system-packages "$GEOTINI_WHEEL" 2>/dev/null || python3 -m pip install -q "$GEOTINI_WHEEL"
+  python3 -m zipfile -e "$GEOTINI_WHEEL" "$work/site"
+  export PYTHONPATH="$work/site${PYTHONPATH:+:$PYTHONPATH}"
 fi
 cd integrations/gdal/test
 if [ "$1" = bench ]; then
