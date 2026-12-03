@@ -12,26 +12,26 @@
 -- Running the file again replaces the functions, which is how to upgrade.
 -- geotini_uninstall.sql removes it all.
 --
--- The format is SPEC.md in https://github.com/duoquote/geotini. The encoder
--- is a port of the normative JavaScript encoder (src/js/src/geotini.js),
--- byte for byte, and the decoder follows src/js/src/reference.js. Every
--- conformance vector in vectors/ passes; src/postgres/README.md says how
--- that's checked.
+-- The format is SPEC.md in https://github.com/duoquote/geotini. There is
+-- one encoder here, the canonical encoder of SPEC.md section 16.4, so every
+-- favor setting writes the canonical string: the same bytes as the
+-- JavaScript package's favor 'size'. The decoder follows
+-- src/js/src/reference.js. Every conformance vector in vectors/ passes;
+-- src/postgres/README.md says how that's checked.
 --
 -- How this file is written, for speed:
 -- * Small helpers like geotini._i32 are SQL functions with a single
 --   expression. PostgreSQL inlines them into the PL/pgSQL expression that
 --   calls them, so they cost nothing at run time. They are not STRICT, on
 --   purpose: a STRICT SQL function can't always be inlined.
--- * The JavaScript encoder computes with 32-bit integers (`| 0`, `>>`,
---   Math.imul). Here everything is bigint, and geotini._i32 wraps to 32 bits
---   exactly where JavaScript does. PostgreSQL integers raise on overflow
---   instead of wrapping, so every wrap is explicit.
--- * Where JavaScript uses doubles (a few estimates in the encoder, and
---   quantization), this file uses float8 the same way, one operation at a
---   time, so the results are the same IEEE doubles.
--- * Arrays the encoder writes into start at index 0, like the JavaScript
---   typed arrays they mirror.
+-- * Everything is bigint, and geotini._i32 wraps to 32 bits exactly where
+--   SPEC.md section 1 says an operation wraps. PostgreSQL integers raise on
+--   overflow instead of wrapping, so every wrap is explicit. Nothing in the
+--   format needs more than 64 bits: wide values are below 2^53, and the
+--   canonical encoder's costs are bigint sums.
+-- * Quantization is a float8 multiplication and an exact rounding half
+--   away from zero (geotini._round), never round(double precision), which
+--   rounds half to even.
 
 BEGIN;
 
@@ -51,6 +51,27 @@ $guard$;
 CREATE SCHEMA IF NOT EXISTS geotini;
 COMMENT ON SCHEMA geotini IS 'geotini: compact base64url text for GeoJSON geometries (PL/pgSQL)';
 
+-- Before format 1 was frozen, the encoders took checksum as a boolean and
+-- the decoders no options. CREATE OR REPLACE can't change a function's
+-- arguments, so those versions are dropped here, PostGIS overloads
+-- included, or a call would match both. The old internal functions go too.
+DO $upgrade$
+DECLARE f regprocedure;
+BEGIN
+  FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = to_regnamespace('geotini')
+      AND ((p.proname IN ('geotini_encode', 'geotini_encode_wkb', 'geotini_encode_line') AND p.pronargs = 6
+            AND p.proargtypes[4] = 'boolean'::regtype)
+        OR (p.proname IN ('geotini_decode', 'geotini_try_decode', 'geotini_decode_line') AND p.pronargs = 1)
+        OR (p.proname IN ('geotini_decode_wkb', 'geotini_decode_geometry') AND p.pronargs = 2)
+        OR p.proname IN ('_qc', '_pcost', '_choose', '_quick', '_paired', '_paired1', '_slope', '_slopehope',
+          '_orthohope', '_ortho', '_orthoblock', '_slopefirst', '_pick', '_blocks', '_fast', '_short', '_stream',
+          '_sres', '_splan', '_slow', '_block', '_bestk', '_errname', '_options', '_decode', '_encode', '_addsum', '_param'))
+  LOOP
+    EXECUTE 'DROP FUNCTION ' || f;
+  END LOOP;
+END
+$upgrade$;
+
 -- ---------------------------------------------------------------- constants and inline helpers
 
 CREATE OR REPLACE FUNCTION geotini._version() RETURNS text
@@ -60,13 +81,13 @@ CREATE OR REPLACE FUNCTION geotini._alpha() RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'::text $$;
 
--- Wraps x to a signed 32-bit integer, like `x | 0` in JavaScript.
+-- Wraps x to a signed 32-bit integer: i32 of SPEC.md section 1.
 CREATE OR REPLACE FUNCTION geotini._i32(x bigint) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT ((x + 2147483648) & 4294967295) - 2147483648 $$;
 
 -- Zigzag of a signed value: 0, -1, 1, -2 to 0, 1, 2, 3. For a 32-bit value
--- this is JavaScript's ((v << 1) ^ (v >> 31)) >>> 0.
+-- this is zig32 of SPEC.md section 1.
 CREATE OR REPLACE FUNCTION geotini._zig(v bigint) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT (v << 1) # (v >> 63) $$;
@@ -82,17 +103,17 @@ CREATE OR REPLACE FUNCTION geotini._bl(x bigint) RETURNS integer
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT width_bucket(x, '{1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,16777216,33554432,67108864,134217728,268435456,536870912,1073741824,2147483648,4294967296,8589934592,17179869184,34359738368,68719476736,137438953472,274877906944,549755813888,1099511627776,2199023255552,4398046511104,8796093022208,17592186044416,35184372088832,70368744177664,140737488355328,281474976710656,562949953421312,1125899906842624,2251799813685248,4503599627370496,9007199254740992,18014398509481984,36028797018963968,72057594037927936,144115188075855872,288230376151711744,576460752303423488,1152921504606846976,2305843009213693952,4611686018427387904}'::bigint[]) $$;
 
--- Bits of a Rice-T6 quotient q beyond the stop bit: the unary class, and
--- the extra part for classes of 6 and up (JavaScript's QC6).
-CREATE OR REPLACE FUNCTION geotini._qc(q bigint) RETURNS bigint
+-- rbits of SPEC.md section 16.4: the bits of a Rice-T6 value z with
+-- parameter k.
+CREATE OR REPLACE FUNCTION geotini._rb(z bigint, k integer) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
-$$ SELECT CASE WHEN q < 6 THEN q ELSE 2 * geotini._bl(q - 2) + 2 END $$;
+$$ SELECT CASE WHEN (z >> k) < 6 THEN (z >> k) + 1 + k ELSE 2 * geotini._bl((z >> k) - 2) + 3 + k END $$;
 
--- Bits of a Rice parameter k written after the previous one, pk: the short
--- unary form, or 13 bits for the long form (8 zeros and 5 bits).
-CREATE OR REPLACE FUNCTION geotini._pcost(k bigint, pk bigint) RETURNS bigint
+-- pbits of SPEC.md section 16.4: the bits of a Rice parameter k written
+-- after prev, the short form or `far` bits for the long one.
+CREATE OR REPLACE FUNCTION geotini._pb(k integer, prev integer, far integer) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
-$$ SELECT CASE WHEN geotini._zig(k - pk) < 8 THEN geotini._zig(k - pk) + 1 ELSE 13 END $$;
+$$ SELECT CASE WHEN geotini._zig(k - prev) < 8 THEN geotini._zig(k - prev) + 1 ELSE far END $$;
 
 -- The reciprocal table of SPEC.md section 9.2, as a formula.
 CREATE OR REPLACE FUNCTION geotini._inv(d bigint) RETURNS bigint
@@ -129,13 +150,25 @@ CREATE OR REPLACE FUNCTION geotini._powf(p integer) RETURNS float8
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT ('[0:15]={1,10,100,1000,10000,100000,1000000,10000000,100000000,1000000000,10000000000,100000000000,1000000000000,10000000000000,100000000000000,1000000000000000}'::float8[])[p] $$;
 
--- cos2Int of SPEC.md section 9.4: u = min(256, floor(|lat0| * 256 / (90 * 10^p))),
--- computed exactly, then the interpolated 4096 * cos^2.
+-- c2 of SPEC.md section 9.4: 4096 for a path that starts off the globe
+-- (planar), else u = floor(|lat0| * 256 / (90 * 10^p)), computed exactly,
+-- and the interpolated 4096 * cos^2.
 CREATE OR REPLACE FUNCTION geotini._cos2(lat0 bigint, p integer) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
-$$ SELECT CASE WHEN abs(lat0) * 256 / (90 * geotini._pow(p)) >= 256 THEN 16::bigint
+$$ SELECT CASE WHEN abs(lat0) > 90 * geotini._pow(p) THEN 4096::bigint
+  WHEN abs(lat0) * 256 / (90 * geotini._pow(p)) >= 256 THEN 16::bigint
   ELSE (geotini._cos2tab((abs(lat0) * 256 / (90 * geotini._pow(p))) >> 4) * (16 - ((abs(lat0) * 256 / (90 * geotini._pow(p))) & 15))
       + geotini._cos2tab(((abs(lat0) * 256 / (90 * geotini._pow(p))) >> 4) + 1) * ((abs(lat0) * 256 / (90 * geotini._pow(p))) & 15) + 8) >> 4 END $$;
+
+-- Where the short codes of the first position start (SPEC.md section 7):
+-- offA and offB, whole degrees in units, for precisions 0 to 7.
+CREATE OR REPLACE FUNCTION geotini._offa(p integer) RETURNS bigint
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT ('[0:7]={10,-29,65,15,-23,65,15,-19}'::bigint[])[p] * geotini._pow(p) $$;
+
+CREATE OR REPLACE FUNCTION geotini._offb(p integer) RETURNS bigint
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT ('[0:7]={10,5,125,10,10,140,30,10}'::bigint[])[p] * geotini._pow(p) $$;
 
 -- The low n bits of v as a bit string, n from 0 to 63.
 CREATE OR REPLACE FUNCTION geotini._bits(v bigint, n integer) RETURNS varbit
@@ -150,6 +183,16 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT CASE WHEN v < 0 THEN -(trunc(-v) + CASE WHEN -v - trunc(-v) >= 0.5 THEN 1 ELSE 0 END)
   ELSE trunc(v) + CASE WHEN v - trunc(v) >= 0.5 THEN 1 ELSE 0 END END $$;
 
+-- quant of SPEC.md section 17 when the result is a coordinate the format
+-- takes, else NULL: x * 10^p as one double multiplication, rounded half
+-- away from zero. -0 becomes 0 in the cast. The first test keeps the
+-- product finite (PostgreSQL raises where it would overflow) and is false
+-- for NaN, the infinities and NULL.
+CREATE OR REPLACE FUNCTION geotini._q(x float8, sc float8) RETURNS bigint
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+SELECT CASE WHEN NOT coalesce(abs(x) < 1e290, false) THEN NULL::bigint
+  WHEN abs(geotini._round(x * sc)) <= 1125899906842624 THEN geotini._round(x * sc)::bigint END $$;
+
 -- ---------------------------------------------------------------- errors
 
 CREATE OR REPLACE FUNCTION geotini._describe(code text) RETURNS text
@@ -158,20 +201,20 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE code
   WHEN 'BAD_CHARACTER' THEN 'a character outside base64url'
   WHEN 'UNSUPPORTED_VERSION' THEN 'a later version of the format'
   WHEN 'BAD_HEADER' THEN 'an invalid header'
-  WHEN 'NON_CANONICAL' THEN 'a field not in its shortest form'
-  WHEN 'CHECKSUM' THEN 'the checksum doesn''t match'
-  WHEN 'BAD_MODE' THEN 'a split predictor in a wide string'
-  WHEN 'COUNT_TOO_LARGE' THEN 'a count larger than the string can hold'
-  WHEN 'OUT_OF_RANGE' THEN 'a value buf of range'
+  WHEN 'NON_CANONICAL' THEN 'a second spelling of something that has one'
+  WHEN 'CHECKSUM' THEN 'the check doesn''t match, or a required check is missing'
+  WHEN 'COUNT_TOO_LARGE' THEN 'a count larger than the format can hold'
+  WHEN 'OUT_OF_RANGE' THEN 'a value out of range'
   WHEN 'EMPTY_CLOSED_PATH' THEN 'a closed path with no points'
   WHEN 'TOO_DEEP' THEN 'collections nested more than 32 deep'
   WHEN 'TRAILING_DATA' THEN 'data after the geometry'
   WHEN 'WRONG_TYPE' THEN 'not a LineString'
+  WHEN 'LIMIT_EXCEEDED' THEN 'longer, or holding more, than max_length or max_positions allow'
   WHEN 'INVALID_PRECISION' THEN 'precision must be 0 to 15, or -1 for the main precision'
   WHEN 'INVALID_COORDINATE' THEN 'a coordinate that isn''t a finite number'
   WHEN 'COORDINATE_TOO_LARGE' THEN 'a coordinate past 2^50 after rounding'
   WHEN 'DIMENSION_MISMATCH' THEN 'positions with different numbers of values'
-  WHEN 'INVALID_OPTION' THEN 'favor must be ''default'', ''size'' or ''speed'''
+  WHEN 'INVALID_OPTION' THEN 'checksum must be ''none'', ''short'' or ''full'', favor ''default'', ''size'' or ''speed'', and a limit -1 or more'
   WHEN 'INVALID_GEOJSON' THEN 'not a GeoJSON geometry object'
   WHEN 'INVALID_WKB' THEN 'not valid WKB'
   WHEN 'UNSUPPORTED_GEOMETRY' THEN 'a geometry GeoJSON can''t hold: curves, surfaces, XYM, or an empty point in a MultiPoint'
@@ -180,7 +223,8 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE code
 
 -- Raises 'geotini: CODE' with the code alone in DETAIL. Refused strings get
 -- SQLSTATE 22P02 (invalid_text_representation); input an encoder can't take
--- gets 22023 (invalid_parameter_value).
+-- and options that aren't one of their values get 22023
+-- (invalid_parameter_value).
 CREATE OR REPLACE FUNCTION geotini._raise(code text, decoding boolean) RETURNS void
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 BEGIN
@@ -231,18 +275,23 @@ BEGIN
   RETURN crc # 4294967295;
 END $$;
 
--- s with its 6-character checksum appended (SPEC.md section 12).
-CREATE OR REPLACE FUNCTION geotini._addsum(s text) RETURNS text
+-- s with its check appended (SPEC.md section 12): kind 2 is the full
+-- check, 6 characters of the CRC's 32 bits and 4 zero bits; kind 1 the
+-- short one, 2 characters of its 12 most significant bits.
+CREATE OR REPLACE FUNCTION geotini._addsum(s text, kind integer) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
-$$ SELECT s || geotini._b64(geotini._bits(geotini._crc32c(s), 32) || B'0000') $$;
+$$ SELECT s || CASE WHEN kind = 2 THEN geotini._b64(geotini._bits(geotini._crc32c(s), 32) || B'0000')
+  ELSE geotini._b64(geotini._bits(geotini._crc32c(s) >> 20, 12)) END $$;
 
 -- ---------------------------------------------------------------- encoder: fields
 
--- A Rice parameter k after the previous one pk (SPEC.md section 8.1).
-CREATE OR REPLACE FUNCTION geotini._param(k bigint, pk bigint, width integer) RETURNS varbit
+-- A Rice parameter k after the previous one pk (SPEC.md section 8.1). The
+-- long form writes -1 and -2 as kMax + 1 and kMax + 2; kMax is 24 for a
+-- width of 5 and 52 for a width of 6.
+CREATE OR REPLACE FUNCTION geotini._param(k integer, pk integer, width integer) RETURNS varbit
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT CASE WHEN geotini._zig(k - pk) < 8 THEN geotini._bits(1, (geotini._zig(k - pk) + 1)::integer)
-  ELSE geotini._bits(k, 8 + width) END $$;
+  ELSE geotini._bits(CASE WHEN k < 0 THEN CASE WHEN width = 6 THEN 52 ELSE 24 END - k ELSE k END, 8 + width) END $$;
 
 -- A count (SPEC.md section 5): Exp-Golomb of order 3.
 CREATE OR REPLACE FUNCTION geotini._count(n bigint) RETURNS varbit
@@ -254,7 +303,8 @@ CREATE OR REPLACE FUNCTION geotini._mode(m integer) RETURNS varbit
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT ('[0:5]={00,01,10,110,1110,1111}'::varbit[])[m] $$;
 
--- The header (SPEC.md section 3). o holds the six option bits.
+-- The header (SPEC.md section 3). o holds the six option bits: wide 32,
+-- openRings 16, hasZ 8, hasM 4, and the check, 1 short or 2 full.
 CREATE OR REPLACE FUNCTION geotini._header(t integer, p integer, o integer, zp integer, zpred integer, mp integer, mpred integer)
 RETURNS varbit LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 SELECT CASE
@@ -281,11 +331,9 @@ DECLARE
 BEGIN
   FOR s IN 0 .. 1 LOOP
     IF s = 0 THEN
-      nn := 180 * f + 1;
-      u := lat + CASE p WHEN 5 THEN 65 WHEN 6 THEN 15 ELSE 90 END * f;
+      nn := 180 * f + 1; u := lat + geotini._offa(p);
     ELSE
-      nn := 360 * f + 1;
-      u := lng + CASE p WHEN 5 THEN 140 WHEN 6 THEN 30 ELSE 180 END * f;
+      nn := 360 * f + 1; u := lng + geotini._offb(p);
     END IF;
     b := geotini._bl(nn) - 1;
     t := (1::bigint << (b + 1)) - nn;
@@ -297,7 +345,7 @@ BEGIN
 END $$;
 
 -- A Rice-T6 pair (SPEC.md section 8.4): both classes, both fields, then
--- the extra parts. Values up to 2^53.
+-- the extra parts. Values below 2^53.
 CREATE OR REPLACE FUNCTION geotini._pair(z1 bigint, z2 bigint, k1 integer, k2 integer) RETURNS varbit
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
@@ -330,311 +378,67 @@ BEGIN
   RETURN geotini._bits(1, c + 1) || geotini._bits(f, k) || geotini._bits(e, n);
 END $$;
 
--- A block of values: putBlockFast. k1 = -2 writes nothing, k1 = -1 a
--- sparse mask and its marked pairs, k2 < 0 single values, otherwise pairs.
-CREATE OR REPLACE FUNCTION geotini._block(z bigint[], o1 integer, o2 integer, cnt integer, k1 integer, k2 integer)
-RETURNS varbit LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  buf varbit := B'';
-  mask bigint := 0; j integer; a bigint; b bigint;
-BEGIN
-  IF k1 = -2 THEN RETURN buf; END IF;
-  IF k1 = -1 THEN
-    FOR j IN 0 .. cnt - 1 LOOP
-      mask := (mask << 1) | CASE WHEN (z[o1 + j] | z[o2 + j]) <> 0 THEN 1 ELSE 0 END;
-    END LOOP;
-    buf := geotini._bits(mask, cnt);
-    FOR j IN 0 .. cnt - 1 LOOP
-      a := z[o1 + j]; b := z[o2 + j];
-      IF (a | b) <> 0 THEN
-        buf := buf || geotini._pair(a, CASE WHEN a = 0 THEN b - 1 ELSE b END, 0, 0);
-      END IF;
-    END LOOP;
-    RETURN buf;
-  END IF;
-  IF k2 < 0 THEN
-    FOR j IN 0 .. cnt - 1 LOOP buf := buf || geotini._single(z[o1 + j], k1); END LOOP;
-    RETURN buf;
-  END IF;
-  FOR j IN 0 .. cnt - 1 LOOP buf := buf || geotini._pair(z[o1 + j], z[o2 + j], k1, k2); END LOOP;
-  RETURN buf;
-END $$;
+-- ---------------------------------------------------------------- encoder: the canonical encoder (SPEC.md 16.4)
 
--- ---------------------------------------------------------------- encoder: Rice parameter choice
-
--- chooseK: the Rice parameter for n values z[off .. off + n - 1] after the
--- previous parameter pk, len the sum of their bit lengths. mf is 0 for the
--- default encoder, 1 for favor 'speed', 2 for favor 'size'. Returns
--- bits * 64 + (k + 2).
-CREATE OR REPLACE FUNCTION geotini._choose(z bigint[], off integer, n integer, pk integer, len bigint,
-  paired boolean, zminor boolean, mf integer)
+-- The canonical parameter of a block of n values v[0 .. n - 1] after pk:
+-- the cheapest, and the smallest of the cheapest. kind 0 is a paired block
+-- (every z1, then every z2), which can be -2 (all zero) or -1 (sparse);
+-- kind 1 is k1 of a split block; kind 2 is k2 or an extra coordinate, which
+-- can be -1 (all zero). Returns bits * 64 + (k + 2).
+--
+-- As in src/js/src/geotini.js, not every k is costed. A value of bit
+-- length L takes at least k + 1 bits at k, and at least 2L - k - 1, so with
+-- s the sum of the bit lengths a block takes more than n(k + 1) and more
+-- than 2s - n(k + 1). Once a parameter near s / n is costed, those bounds
+-- rule out most of the others, and the result is the same as costing all.
+CREATE OR REPLACE FUNCTION geotini._bestk(v bigint[], n integer, pk integer, kmax integer, far integer, kind integer)
 RETURNS bigint LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  e integer := off + n;
-  best bigint := 1000000000; bk integer := 0; c bigint; ca bigint := 0; cb bigint := 0;
-  allv bigint := 0; total bigint := 0; v bigint; q bigint;
-  k integer; k0 integer; kv integer; i integer; cnt integer; a bigint; b bigint; ck0 bigint;
+  best bigint := 9223372036854775807; bk integer := 0; c bigint; s bigint := 0; i integer; k integer;
+  cnt integer; a bigint; b bigint; kg integer; cg bigint; low bigint;
 BEGIN
-  IF len = 0 THEN
-    ck0 := CASE WHEN pk = 0 THEN 1 WHEN pk <= 4 THEN 2 * pk ELSE 13 END + n;
-    IF paired AND pk <= 2 AND 2 * (pk + 2) < ck0 THEN RETURN (2 * (pk + 2)) * 64; END IF;
-    IF zminor AND pk <= 3 AND 2 * (pk + 1) < ck0 THEN RETURN (2 * (pk + 1)) * 64 + 1; END IF;
-    RETURN ck0 * 64 + 2;
-  END IF;
-  k0 := (((len + (n >> 1)) * ((65536 + n - 1) / n)) >> 16) - 1;
-  IF k0 < 0 THEN k0 := 0; ELSIF k0 > 23 THEN k0 := 23; END IF;
-  IF mf = 2 THEN
-    FOR k IN 0 .. 24 LOOP
-      c := geotini._pcost(k, pk) + n * (k + 1);
-      i := off;
-      WHILE i < e AND c < best LOOP c := c + geotini._qc(z[i] >> k); i := i + 1; END LOOP;
-      IF c < best THEN best := c; bk := k; END IF;
-    END LOOP;
-  ELSE
-    FOR i IN off .. e - 1 LOOP
-      v := z[i]; allv := allv | v; total := total + v;
-      q := v >> k0;
-      ca := ca + geotini._qc(q);
-      cb := cb + geotini._qc(q >> 1);
-    END LOOP;
-    ca := ca + n * (k0 + 1) + geotini._pcost(k0, pk);
-    cb := cb + n * (k0 + 2) + geotini._pcost(k0 + 1, pk);
-    IF mf = 1 THEN
-      IF cb < ca THEN RETURN cb * 64 + k0 + 3; END IF;
-      RETURN ca * 64 + k0 + 2;
+  FOR i IN 0 .. n - 1 LOOP s := s + geotini._bl(v[i]); END LOOP;
+  IF s = 0 THEN
+    IF kind <> 1 THEN
+      bk := CASE WHEN kind = 0 THEN -2 ELSE -1 END; best := geotini._pb(bk, pk, far);
     END IF;
-    IF cb < ca THEN best := cb; bk := k0 + 1; ELSE best := ca; bk := k0; END IF;
-    IF (allv >> (k0 + 4)) <> 0 THEN
-      -- JavaScript: 31 - Math.clz32(total / n), the mean's bit length - 1.
-      kv := CASE WHEN total < n THEN 0 ELSE geotini._bl(floor(total::float8 / n)::bigint) - 1 END;
-      IF kv > 24 THEN kv := 24; END IF;
-      IF kv > k0 + 1 THEN
-        c := n * (kv + 1) + geotini._pcost(kv, pk);
-        i := off;
-        WHILE i < e AND c < best LOOP c := c + geotini._qc(z[i] >> kv); i := i + 1; END LOOP;
-        IF c < best THEN best := c; bk := kv; END IF;
+  ELSIF kind = 0 THEN
+    -- Sparse: a mask bit per point, then the points that aren't (0, 0).
+    cnt := n >> 1; c := geotini._pb(-1, pk, far) + cnt;
+    FOR i IN 0 .. cnt - 1 LOOP
+      a := v[i]; b := v[cnt + i];
+      IF a <> 0 OR b <> 0 THEN
+        c := c + geotini._rb(a, 0) + geotini._rb(CASE WHEN a = 0 THEN b - 1 ELSE b END, 0);
       END IF;
-    END IF;
-  END IF;
-  IF paired AND pk <= 2 AND (mf = 2 OR len <= (n >> 2)) THEN
-    cnt := n >> 1;
-    c := 2 * (pk + 1) + cnt;
-    i := 0;
-    WHILE i < cnt AND c < best LOOP
-      a := z[off + i]; b := z[off + cnt + i];
-      IF (a | b) <> 0 THEN
-        c := c + 2 + geotini._qc(a) + geotini._qc(CASE WHEN a = 0 THEN b - 1 ELSE b END);
-      END IF;
-      i := i + 1;
     END LOOP;
-    IF c + (CASE WHEN mf = 2 THEN 0 ELSE 3 END) < best THEN best := c; bk := -1; END IF;
+    best := c; bk := -1;
   END IF;
+  kg := least(s / n, kmax);
+  cg := geotini._pb(kg, pk, far);
+  FOR i IN 0 .. n - 1 LOOP cg := cg + geotini._rb(v[i], kg); END LOOP;
+  -- kg or a parameter below it takes this over: from here on nothing is
+  -- accepted unless it costs less than best.
+  IF cg < best THEN best := cg + 1; END IF;
+  FOR k IN 0 .. kmax LOOP
+    low := n * (k + 1);
+    EXIT WHEN low + 1 >= best;
+    CONTINUE WHEN 2 * s - low + 1 >= best;
+    IF k = kg THEN
+      c := cg;
+    ELSE
+      c := geotini._pb(k, pk, far);
+      FOR i IN 0 .. n - 1 LOOP
+        c := c + geotini._rb(v[i], k);
+        EXIT WHEN c >= best;
+      END LOOP;
+    END IF;
+    IF c < best THEN best := c; bk := k; END IF;
+  END LOOP;
   RETURN best * 64 + bk + 2;
 END $$;
 
--- quickBits: an estimate of a block's bits from its average bit length.
--- Returns bits * 64 + (k + 2), k being JavaScript's QB_K.
-CREATE OR REPLACE FUNCTION geotini._quick(z bigint[], off integer, n integer, len bigint, paired boolean, allowzero boolean)
-RETURNS bigint LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  k integer; ca bigint := 0; cb bigint := 0; q bigint; i integer;
-BEGIN
-  IF len = 0 THEN
-    IF paired THEN RETURN 4 * 64; END IF;
-    IF allowzero THEN RETURN 2 * 64 + 1; END IF;
-    RETURN (n + 1) * 64 + 2;
-  END IF;
-  k := (((len + (n >> 1)) * ((65536 + n - 1) / n)) >> 16) - 1;
-  IF k < 0 THEN k := 0; ELSIF k > 23 THEN k := 23; END IF;
-  FOR i IN off .. off + n - 1 LOOP
-    q := z[i] >> k;
-    ca := ca + geotini._qc(q);
-    cb := cb + geotini._qc(q >> 1);
-  END LOOP;
-  IF cb + n < ca THEN RETURN (n * (k + 2) + cb) * 64 + k + 3; END IF;
-  RETURN (n * (k + 1) + ca) * 64 + k + 2;
-END $$;
-
--- ---------------------------------------------------------------- encoder: residuals
-
--- pairedValues: the residuals of one block of steps i .. i + cnt - 1 for
--- delta (at 0), d2 (at 32) and, with ema, ema (at 64), each as cnt values
--- for latitude then cnt for longitude. Index 96 .. 99 hold the predictor
--- state after the block (va, vb, ea, eb), 100 .. 102 the bit lengths.
-CREATE OR REPLACE FUNCTION geotini._paired(qa bigint[], qb bigint[], i integer, cnt integer, isfirst boolean,
-  withema boolean, va bigint, vb bigint, ea bigint, eb bigint)
-RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  r bigint[] := array_fill(0::bigint, ARRAY[103], ARRAY[0]);
-  pa bigint := qa[i - 1]; pb bigint := qb[i - 1];
-  l0 bigint := 0; l1 bigint := 0; l4 bigint := 0;
-  j integer; a bigint; b bigint; da bigint; db bigint; x bigint; y bigint;
-BEGIN
-  FOR j IN 0 .. cnt - 1 LOOP
-    a := qa[i + j]; b := qb[i + j];
-    da := geotini._i32(a - pa); db := geotini._i32(b - pb); pa := a; pb := b;
-    x := geotini._zig(da); y := geotini._zig(db);
-    r[j] := x; r[cnt + j] := y; l0 := l0 + geotini._bl(x) + geotini._bl(y);
-    x := geotini._zig(geotini._i32(da - va)); y := geotini._zig(geotini._i32(db - vb)); va := da; vb := db;
-    r[32 + j] := x; r[32 + cnt + j] := y; l1 := l1 + geotini._bl(x) + geotini._bl(y);
-    IF withema THEN
-      x := geotini._zig(geotini._i32(da - ea)); y := geotini._zig(geotini._i32(db - eb));
-      IF isfirst AND j = 0 THEN ea := da; eb := db;
-      ELSE ea := geotini._i32(ea + da) >> 1; eb := geotini._i32(eb + db) >> 1; END IF;
-      r[64 + j] := x; r[64 + cnt + j] := y; l4 := l4 + geotini._bl(x) + geotini._bl(y);
-    END IF;
-  END LOOP;
-  r[96] := va; r[97] := vb; r[98] := ea; r[99] := eb; r[100] := l0; r[101] := l1; r[102] := l4;
-  RETURN r;
-END $$;
-
--- pairedOne: the residuals of one mode (0, 1 or 4) at 0 .. 2 * cnt - 1;
--- 96, 97 the state after the block and 98 the bit lengths.
-CREATE OR REPLACE FUNCTION geotini._paired1(qa bigint[], qb bigint[], mode integer, i integer, cnt integer,
-  isfirst boolean, va bigint, vb bigint)
-RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  r bigint[] := array_fill(0::bigint, ARRAY[99], ARRAY[0]);
-  pa bigint := qa[i - 1]; pb bigint := qb[i - 1]; l bigint := 0;
-  j integer; a bigint; b bigint; da bigint; db bigint; x bigint; y bigint;
-BEGIN
-  FOR j IN 0 .. cnt - 1 LOOP
-    a := qa[i + j]; b := qb[i + j];
-    da := geotini._i32(a - pa); db := geotini._i32(b - pb); pa := a; pb := b;
-    IF mode = 4 THEN
-      x := geotini._i32(da - va); y := geotini._i32(db - vb);
-      IF isfirst AND j = 0 THEN va := da; vb := db;
-      ELSE va := geotini._i32(va + da) >> 1; vb := geotini._i32(vb + db) >> 1; END IF;
-    ELSIF mode = 1 THEN
-      x := geotini._i32(da - va); y := geotini._i32(db - vb); va := da; vb := db;
-    ELSE
-      x := da; y := db; va := da; vb := db;
-    END IF;
-    x := geotini._zig(x); y := geotini._zig(y);
-    r[j] := x; r[cnt + j] := y; l := l + geotini._bl(x) + geotini._bl(y);
-  END LOOP;
-  r[96] := va; r[97] := vb; r[98] := l;
-  RETURN r;
-END $$;
-
--- slopeValues: the residuals of modes 2 and 5 for one block. Index 96 +
--- j holds the folded major steps (mode 2), 112 + j the linear ones (mode
--- 5), 128 + j the minor errors; for the path's first step 96 and 112 hold
--- zig(da) and 128 zig(db). 144 .. 147 hold the state (sw, s, g, pM), 148
--- .. 150 the bit lengths (mode 2, mode 5, minor), and 151 is 1 when a step
--- couldn't be folded.
-CREATE OR REPLACE FUNCTION geotini._slope(qa bigint[], qb bigint[], i integer, cnt integer, isfirst boolean,
-  sw bigint, s bigint, g bigint, pm bigint)
-RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  r bigint[] := array_fill(0::bigint, ARRAY[56], ARRAY[96]);
-  pa bigint := qa[i - 1]; pb bigint := qb[i - 1];
-  l2 bigint := 0; l5 bigint := 0; lm bigint := 0; over integer := 0;
-  j integer; a bigint; b bigint; da bigint; db bigint; dmaj bigint; dmin bigint;
-  ev bigint; ez bigint; u bigint; fz bigint; lz bigint; adm bigint; admaj bigint; ds bigint;
-BEGIN
-  FOR j IN 0 .. cnt - 1 LOOP
-    a := qa[i + j]; b := qb[i + j];
-    da := geotini._i32(a - pa); db := geotini._i32(b - pb); pa := a; pb := b;
-    IF isfirst AND j = 0 THEN
-      r[96] := geotini._zig(da); r[112] := r[96]; r[128] := geotini._zig(db);
-      sw := CASE WHEN abs(db) >= abs(da) THEN -1 ELSE 0 END;
-      IF sw <> 0 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
-      s := geotini._divslope(dmin, dmaj); pm := dmaj;
-      g := CASE WHEN dmaj <> 0 THEN dmaj >> 31 ELSE 0 END;
-      CONTINUE;
-    END IF;
-    IF sw <> 0 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
-    ev := geotini._i32(dmin - geotini._pred(dmaj, s));
-    ez := geotini._zig(ev);
-    r[128 + j] := ez; lm := lm + geotini._bl(ez);
-    u := geotini._i32((dmaj # g) - g);
-    IF u < -536870912 THEN over := 1; END IF;
-    -- JavaScript: u + ((u * (1 / 7)) | 0), with the double 1/7; stored in
-    -- an Int32Array and read unsigned.
-    fz := CASE WHEN u < 0 THEN ((~u) * 8 + 7) & 4294967295
-      ELSE u + trunc(u::float8 * (1::float8 / 7::float8))::bigint END;
-    r[96 + j] := fz; l2 := l2 + geotini._bl(fz);
-    lz := geotini._zig(geotini._i32(dmaj - pm));
-    r[112 + j] := lz; l5 := l5 + geotini._bl(lz);
-    pm := dmaj; adm := abs(dmin); admaj := abs(dmaj);
-    IF adm > admaj THEN
-      sw := ~sw;
-      IF adm < 512 THEN
-        s := (geotini._i32(dmaj * geotini._inv(adm)) >> 12) * CASE WHEN dmin < 0 THEN -1 ELSE 1 END;
-      ELSE
-        s := geotini._i32(dmaj << 12) / dmin;
-      END IF;
-      pm := dmin;
-    ELSIF ev <> 0 AND dmaj <> 0 THEN
-      IF admaj < 512 THEN
-        ds := (geotini._i32(ev * geotini._inv(admaj)) >> 12) * CASE WHEN dmaj < 0 THEN -1 ELSE 1 END;
-      ELSE
-        ds := geotini._i32(ev << 12) / dmaj;
-      END IF;
-      IF admaj < 4 THEN ds := ds >> 1; END IF;
-      s := geotini._i32(s + ds);
-    END IF;
-    IF pm <> 0 THEN g := pm >> 31; END IF;
-  END LOOP;
-  r[144] := sw; r[145] := s; r[146] := g; r[147] := pm;
-  r[148] := l2; r[149] := l5; r[150] := lm; r[151] := over;
-  RETURN r;
-END $$;
-
--- slopeHope: a cheap estimate of the slope modes' cost over steps i ..
--- e - 1, in doubles as JavaScript computes it. Returns {hm, hl, hr}.
-CREATE OR REPLACE FUNCTION geotini._slopehope(qa bigint[], qb bigint[], i integer, e integer, warm integer)
-RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  pa bigint := qa[i - 1]; pb bigint := qb[i - 1];
-  sa bigint := 0; sb bigint := 0; hm bigint := 0; hl bigint := 0; hr bigint := 0;
-  da bigint; db bigint; x bigint; y bigint; r bigint; c float8; t bigint;
-BEGIN
-  IF warm <> 0 THEN sa := pa - qa[i - 2]; sb := pb - qb[i - 2]; END IF;
-  WHILE i < e LOOP
-    da := qa[i] - pa; db := qb[i] - pb; pa := qa[i]; pb := qb[i];
-    r := greatest(abs(sa), abs(sb));
-    x := greatest(abs(da), abs(db)); y := least(abs(da), abs(db));
-    IF x > 0 THEN hm := hm + 1 + geotini._bl(x); END IF;
-    IF x <> r THEN hl := hl + 1 + geotini._bl(abs(x - r)); END IF;
-    IF r > 0 THEN
-      c := abs(da::float8 * sb::float8 - db::float8 * sa::float8);
-      IF c > 0 THEN
-        t := CASE WHEN c < 4294967296 THEN 1 + geotini._bl(c::bigint)
-          ELSE 33 + geotini._bl(floor(c / 4294967296)::bigint % 4294967296) END - geotini._bl(r);
-        hr := hr + greatest(t, 1);
-      END IF;
-    ELSIF y > 0 THEN
-      hr := hr + 1 + geotini._bl(y);
-    END IF;
-    sa := da; sb := db;
-    i := i + 1;
-  END LOOP;
-  RETURN ARRAY[hm, hl, hr];
-END $$;
-
--- orthoHope: does a closed ring starting at `at` look rectangular?
-CREATE OR REPLACE FUNCTION geotini._orthohope(qa bigint[], qb bigint[], at integer, m integer, p integer)
-RETURNS boolean LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  c2 float8 := geotini._cos2(qa[at], p)::float8 * (1::float8 / 4096::float8);
-  da1 float8 := qa[at + 1] - qa[at]; db1 float8 := qb[at + 1] - qb[at];
-  da2 float8 := qa[at + 2] - qa[at + 1]; db2 float8 := qb[at + 2] - qb[at + 1];
-  da3 float8; db3 float8;
-BEGIN
-  IF (da1 = 0 AND db1 = 0) OR abs(da1 * da2 + db1 * db2 * c2) <= abs(da1 * db2 - db1 * da2) * 0.7::float8 THEN
-    RETURN true;
-  END IF;
-  IF m >= 5 THEN
-    da3 := qa[at + 3] - qa[at + 2]; db3 := qb[at + 3] - qb[at + 2];
-    IF abs(da2 * da3 + db2 * db3 * c2) <= abs(da2 * db3 - db2 * da3) * 0.7::float8 THEN RETURN true; END IF;
-  END IF;
-  RETURN false;
-END $$;
-
--- setOrthoFrame: the U and V axes of mode 3 from a wall (ua, ub).
--- Returns {swU, sU, swV, sV}.
+-- setFrame of SPEC.md section 9.4: the U and V axes of mode 3 from a wall
+-- (ua, ub). Returns {swU, sU, swV, sV}.
 CREATE OR REPLACE FUNCTION geotini._orthoframe(ua bigint, ub bigint, c2 bigint)
 RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
@@ -649,438 +453,294 @@ BEGIN
   RETURN r;
 END $$;
 
--- emitOrthoBlock: one block of mode 3 values; z[144 ..] holds the values
--- coded with k1, z[162 ..] those coded with k2.
-CREATE OR REPLACE FUNCTION geotini._orthoblock(z bigint[], cnt integer, i integer, n integer, closingk2 boolean,
-  rk1 integer, rk2 integer)
-RETURNS varbit LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+-- The values mode md writes for the m - 1 steps of the path whose points
+-- are qa[at ..] and qb[at ..] (SPEC.md sections 9 and 16.4), z1 and z2 of
+-- step 1, then of step 2 and so on, from index 0. NULL when the mode can't
+-- write the path: a value of 2^53 or more in a paired mode of a wide
+-- string, or a step outside 32 bits in a split mode of one.
+CREATE OR REPLACE FUNCTION geotini._resid(qa bigint[], qb bigint[], at integer, m integer, closed integer, p integer,
+  md integer, wide boolean)
+RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  buf varbit := B''; p1 integer := 0; p2 integer := 0; j integer; idx integer;
+  r bigint[] := array_fill(0::bigint, ARRAY[2 * (m - 1)], ARRAY[0]);
+  i integer; o integer; da bigint; db bigint; ra bigint; rb bigint; va bigint := 0; vb bigint := 0;
+  sw bigint := -1; s bigint := 0; sg bigint := 0; spm bigint := 0; dmaj bigint; dmin bigint; ev bigint; u bigint; ds bigint;
+  lat0 bigint := qa[at]; lng0 bigint := qb[at]; c2 bigint; c2s bigint; closing boolean := false;
+  swu bigint := 0; su bigint := 0; swv bigint := 0; sv bigint := 0; maxl1 bigint := 0; nextv integer := 1;
+  da1 bigint := 0; db1 bigint := 0; fr bigint[]; cw bigint; cs bigint; xa bigint; xb bigint; wb bigint; den bigint;
+  num bigint; pda bigint; pdb bigint; ow bigint; os bigint; oerr bigint; st boolean; wasu boolean;
 BEGIN
-  FOR j IN 0 .. cnt - 1 LOOP
-    idx := i + j;
-    IF idx = 0 THEN
-      buf := buf || geotini._pair(z[144 + p1], z[145 + p1], rk1, rk1); p1 := p1 + 2;
-    ELSIF closingk2 AND idx = n - 1 THEN
-      IF rk2 >= 0 THEN buf := buf || geotini._pair(z[162 + p2], z[163 + p2], rk2, rk2); END IF;
-      p2 := p2 + 2;
-    ELSIF rk2 < 0 THEN
-      buf := buf || geotini._single(z[144 + p1], rk1); p1 := p1 + 1; p2 := p2 + 1;
+  IF md IN (0, 1, 4) THEN
+    FOR i IN 1 .. m - 1 LOOP
+      da := qa[at + i] - qa[at + i - 1]; db := qb[at + i] - qb[at + i - 1];
+      IF wide THEN
+        IF md = 0 THEN ra := da; rb := db; ELSE ra := da - va; rb := db - vb; END IF;
+        IF md = 1 THEN va := da; vb := db;
+        ELSIF md = 4 THEN
+          IF i = 1 THEN va := da; vb := db; ELSE va := (va + da) >> 1; vb := (vb + db) >> 1; END IF;
+        END IF;
+        ra := geotini._zig(ra); rb := geotini._zig(rb);
+        IF ra >= 9007199254740992 OR rb >= 9007199254740992 THEN RETURN NULL; END IF;
+      ELSE
+        da := geotini._i32(da); db := geotini._i32(db);
+        IF md = 0 THEN ra := da; rb := db; ELSE ra := geotini._i32(da - va); rb := geotini._i32(db - vb); END IF;
+        IF md = 1 THEN va := da; vb := db;
+        ELSIF md = 4 THEN
+          IF i = 1 THEN va := da; vb := db; ELSE va := geotini._i32(va + da) >> 1; vb := geotini._i32(vb + db) >> 1; END IF;
+        END IF;
+        ra := geotini._zig(ra); rb := geotini._zig(rb);
+      END IF;
+      o := 2 * (i - 1); r[o] := ra; r[o + 1] := rb;
+    END LOOP;
+    RETURN r;
+  END IF;
+  IF md = 3 THEN c2 := geotini._cos2(lat0, p); c2s := c2 >> 4; closing := closed = 1 AND m >= 4; END IF;
+  FOR i IN 1 .. m - 1 LOOP
+    da := qa[at + i] - qa[at + i - 1]; db := qb[at + i] - qb[at + i - 1];
+    IF wide AND (da < -2147483648 OR da > 2147483647 OR db < -2147483648 OR db > 2147483647) THEN RETURN NULL; END IF;
+    da := geotini._i32(da); db := geotini._i32(db);
+    o := 2 * (i - 1);
+    IF i = 1 THEN
+      r[0] := geotini._zig(da); r[1] := geotini._zig(db);
+      IF md = 3 THEN
+        da1 := da; db1 := db;
+        fr := geotini._orthoframe(da, db, c2); swu := fr[1]; su := fr[2]; swv := fr[3]; sv := fr[4];
+        maxl1 := abs(da) + abs(db); nextv := 1;
+      ELSE
+        sw := CASE WHEN abs(db) >= abs(da) THEN -1 ELSE 0 END;
+        IF sw <> 0 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
+        s := geotini._divslope(dmin, dmaj); spm := dmaj;
+        sg := CASE WHEN dmaj <> 0 THEN dmaj >> 31 ELSE 0 END;
+      END IF;
+    ELSIF md <> 3 THEN
+      -- Modes 2 and 5 (SPEC.md section 9.3).
+      IF sw <> 0 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
+      ev := geotini._i32(dmin - geotini._pred(dmaj, s));
+      IF md = 5 THEN
+        r[o] := geotini._zig(geotini._i32(dmaj - spm));
+      ELSE
+        -- fold7: a step back of more than 2^29 is the large step forward
+        -- that wraps to it.
+        u := geotini._i32((dmaj # sg) - sg);
+        IF u < -536870912 THEN u := u + 4294967296; END IF;
+        r[o] := CASE WHEN u < 0 THEN (-u - 1) * 8 + 7 ELSE u + u / 7 END;
+      END IF;
+      r[o + 1] := geotini._zig(ev);
+      spm := dmaj;
+      IF abs(dmin) > abs(dmaj) THEN
+        sw := ~sw; s := geotini._divslope(dmaj, dmin); spm := dmin;
+      ELSIF ev <> 0 AND dmaj <> 0 THEN
+        ds := geotini._divslope(ev, dmaj);
+        IF abs(dmaj) < 4 THEN ds := ds >> 1; END IF;
+        s := geotini._i32(s + ds);
+      END IF;
+      IF spm <> 0 THEN sg := spm >> 31; END IF;
+    ELSIF closing AND i = m - 1 THEN
+      -- The closing corner of mode 3: what's left to the first point.
+      IF m = 4 THEN
+        pda := geotini._i32(-da1); pdb := geotini._i32(-db1);
+      ELSE
+        IF nextv = 1 THEN cw := swv; cs := sv; ELSE cw := swu; cs := su; END IF;
+        IF cw = 1 THEN xa := cs >> 4; xb := 256; ELSE xa := 256; xb := cs >> 4; END IF;
+        wb := (c2s * xb + 128) >> 8; den := xa * xa + wb * xb;
+        IF den <= 0 THEN
+          pda := 0; pdb := 0;
+        ELSE
+          num := geotini._i32(lat0 - qa[at + i - 1]) * xa + geotini._i32(lng0 - qb[at + i - 1]) * wb;
+          pda := geotini._i32((num * xa) / den); pdb := geotini._i32((num * xb) / den);
+        END IF;
+      END IF;
+      r[o] := geotini._zig(geotini._i32(da - pda)); r[o + 1] := geotini._zig(geotini._i32(db - pdb));
     ELSE
-      buf := buf || geotini._pair(z[144 + p1], z[162 + p2], rk1, rk2); p1 := p1 + 1; p2 := p2 + 1;
+      -- Mode 3, any other step (SPEC.md section 9.4).
+      IF nextv = 1 THEN cw := swv; cs := sv; ELSE cw := swu; cs := su; END IF;
+      IF cw = 1 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
+      ev := geotini._i32(dmin - geotini._pred(dmaj, cs));
+      r[o] := geotini._zig(dmaj); r[o + 1] := geotini._zig(ev);
+      IF nextv = 1 THEN ow := swu; os := su; ELSE ow := swv; os := sv; END IF;
+      IF ow = 1 THEN oerr := geotini._i32(da - geotini._pred(db, os));
+      ELSE oerr := geotini._i32(db - geotini._pred(da, os)); END IF;
+      st := abs(ev) <= abs(oerr);
+      wasu := CASE WHEN nextv = 1 THEN NOT st ELSE st END;
+      nextv := CASE WHEN wasu THEN 1 ELSE 0 END;
+      IF abs(da) < 262144 AND abs(db) < 262144 AND abs(da) + abs(db) > maxl1 THEN
+        maxl1 := abs(da) + abs(db);
+        IF wasu THEN fr := geotini._orthoframe(da, db, c2);
+        ELSE fr := geotini._orthoframe(db, geotini._i32(-(geotini._i32(da << 12) / c2)), c2); END IF;
+        swu := fr[1]; su := fr[2]; swv := fr[3]; sv := fr[4];
+      END IF;
+    END IF;
+  END LOOP;
+  RETURN r;
+END $$;
+
+-- The mode of the geometry whose paths are first .. last - 1 (SPEC.md
+-- section 16.4): the cheapest of the modes that can write every path, and
+-- the lowest-numbered of those, starting from the carried ck1 and ck2. 0
+-- when no path has a step. ks holds the Rice parameters the mode's blocks
+-- take, in order, for the writer: one per block in a paired mode, two
+-- (k1, k2, -9 when the block doesn't read it) in a split mode. A mode
+-- stops being costed once it costs as much as the best before it, which
+-- can't change the choice.
+CREATE OR REPLACE FUNCTION geotini._pickmode(qa bigint[], qb bigint[], ps integer[], pm integer[], pc integer[],
+  first integer, last integer, p integer, wide boolean, kmax integer, far integer, ck1 integer, ck2 integer,
+  OUT md integer, OUT ks integer[])
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+  best bigint := 9223372036854775807; cost bigint; c1 integer; c2 integer; t integer; r bigint[];
+  n integer; i integer; j integer; cnt integer; split boolean; closing boolean; x bigint; k integer;
+  kk1 integer; kk2 integer; n1 integer; n2 integer; nk integer; cur integer[]; mo integer; dead boolean; steps boolean := false;
+  bv bigint[] := array_fill(0::bigint, ARRAY[34], ARRAY[0]); bw bigint[] := array_fill(0::bigint, ARRAY[34], ARRAY[0]);
+BEGIN
+  md := 0; ks := '{}';
+  FOR t IN first .. last - 1 LOOP
+    IF pm[t] > 1 THEN steps := true; EXIT; END IF;
+  END LOOP;
+  IF NOT steps THEN RETURN; END IF;
+  FOR mo IN 0 .. 5 LOOP
+    cost := ('[0:5]={2,2,2,3,4,4}'::integer[])[mo];
+    c1 := ck1; c2 := ck2; cur := '{}'; nk := 1; dead := false; split := mo IN (2, 3, 5);
+    <<paths>>
+    FOR t IN first .. last - 1 LOOP
+      CONTINUE WHEN pm[t] <= 1;
+      r := geotini._resid(qa, qb, ps[t], pm[t], pc[t], p, mo, wide);
+      IF r IS NULL THEN dead := true; EXIT; END IF;
+      n := pm[t] - 1; closing := mo = 3 AND pc[t] = 1 AND pm[t] >= 4;
+      i := 0;
+      WHILE i < n LOOP
+        cnt := least(16, n - i);
+        IF NOT split THEN
+          FOR j IN 0 .. cnt - 1 LOOP bv[j] := r[2 * (i + j)]; bv[cnt + j] := r[2 * (i + j) + 1]; END LOOP;
+          x := geotini._bestk(bv, 2 * cnt, c1, kmax, far, 0);
+          k := (x & 63) - 2; cost := cost + (x >> 6); c1 := greatest(k, 0);
+          cur[nk] := k; nk := nk + 1;
+        ELSE
+          -- k1 codes step 1's pair and the z1 of the other steps; k2 the z2
+          -- of the other steps and the closing corner's pair (SPEC.md 8.3).
+          n1 := 0; n2 := 0;
+          FOR j IN i .. i + cnt - 1 LOOP
+            IF j = 0 THEN bv[n1] := r[0]; bv[n1 + 1] := r[1]; n1 := n1 + 2;
+            ELSIF closing AND j = n - 1 THEN bw[n2] := r[2 * j]; bw[n2 + 1] := r[2 * j + 1]; n2 := n2 + 2;
+            ELSE bv[n1] := r[2 * j]; n1 := n1 + 1; bw[n2] := r[2 * j + 1]; n2 := n2 + 1; END IF;
+          END LOOP;
+          kk1 := -9; kk2 := -9;
+          IF n1 > 0 THEN
+            x := geotini._bestk(bv, n1, c1, 24, 13, 1); kk1 := (x & 63) - 2; cost := cost + (x >> 6); c1 := kk1;
+          END IF;
+          IF n2 > 0 THEN
+            x := geotini._bestk(bw, n2, c2, 24, 13, 2); kk2 := (x & 63) - 2; cost := cost + (x >> 6); c2 := greatest(kk2, 0);
+          END IF;
+          cur[nk] := kk1; cur[nk + 1] := kk2; nk := nk + 2;
+        END IF;
+        IF cost >= best THEN dead := true; EXIT paths; END IF;
+        i := i + 16;
+      END LOOP;
+    END LOOP;
+    IF NOT dead AND cost < best THEN best := cost; md := mo; ks := cur; END IF;
+  END LOOP;
+END $$;
+
+-- One position (SPEC.md section 7): the first one of the string, or a
+-- jump from (lat, lng), the last one written; then its extra coordinates
+-- e1 and e2, as steps from the last ones, xv1 and xv2.
+CREATE OR REPLACE FUNCTION geotini._putpos(started boolean, lat bigint, lng bigint, a bigint, b bigint, wide boolean,
+  p integer, nx integer, xv1 bigint, xv2 bigint, e1 bigint, e2 bigint)
+RETURNS varbit LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE buf varbit; za bigint; zb bigint; l integer;
+BEGIN
+  IF NOT started THEN
+    IF wide THEN
+      za := geotini._zig(a); zb := geotini._zig(b);
+      buf := geotini._bits(geotini._bl(za), 6) || geotini._bits(za, geotini._bl(za))
+        || geotini._bits(geotini._bl(zb), 6) || geotini._bits(zb, geotini._bl(zb));
+    ELSE
+      buf := geotini._anchor(a, b, p);
+    END IF;
+  ELSE
+    IF wide THEN za := geotini._zig(a - lat); zb := geotini._zig(b - lng);
+    ELSE za := geotini._zig(geotini._i32(a - lat)); zb := geotini._zig(geotini._i32(b - lng)); END IF;
+    l := greatest(geotini._bl(za), geotini._bl(zb));
+    IF l = 0 THEN buf := B'0';
+    ELSE
+      buf := B'1' || geotini._bits(l - 1, CASE WHEN wide THEN 6 ELSE 5 END) || geotini._bits(za, l) || geotini._bits(zb, l);
+    END IF;
+  END IF;
+  IF nx > 0 THEN
+    za := geotini._zig(e1 - xv1); buf := buf || geotini._bits(geotini._bl(za), 6) || geotini._bits(za, geotini._bl(za));
+  END IF;
+  IF nx > 1 THEN
+    za := geotini._zig(e2 - xv2); buf := buf || geotini._bits(geotini._bl(za), 6) || geotini._bits(za, geotini._bl(za));
+  END IF;
+  RETURN buf;
+END $$;
+
+-- The values of one block of cnt steps from step i of a path of n steps,
+-- whose values r are from geotini._resid, with the block's parameters a
+-- and b (from geotini._pickmode's ks). Paired: a = b = k, where -2 writes
+-- nothing and -1 a sparse mask and its marked points.
+CREATE OR REPLACE FUNCTION geotini._wblock(r bigint[], i integer, cnt integer, n integer, split boolean, closing boolean,
+  a integer, b integer)
+RETURNS varbit LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE buf varbit := B''; j integer; mask bigint := 0; x bigint; y bigint;
+BEGIN
+  IF NOT split THEN
+    IF a = -2 THEN RETURN buf; END IF;
+    IF a = -1 THEN
+      FOR j IN i .. i + cnt - 1 LOOP
+        mask := (mask << 1) | CASE WHEN r[2 * j] <> 0 OR r[2 * j + 1] <> 0 THEN 1 ELSE 0 END;
+      END LOOP;
+      buf := geotini._bits(mask, cnt);
+      FOR j IN i .. i + cnt - 1 LOOP
+        x := r[2 * j]; y := r[2 * j + 1];
+        IF x <> 0 OR y <> 0 THEN buf := buf || geotini._pair(x, CASE WHEN x = 0 THEN y - 1 ELSE y END, 0, 0); END IF;
+      END LOOP;
+      RETURN buf;
+    END IF;
+    FOR j IN i .. i + cnt - 1 LOOP buf := buf || geotini._pair(r[2 * j], r[2 * j + 1], a, a); END LOOP;
+    RETURN buf;
+  END IF;
+  FOR j IN i .. i + cnt - 1 LOOP
+    IF j = 0 THEN
+      buf := buf || geotini._pair(r[0], r[1], a, a);
+    ELSIF closing AND j = n - 1 THEN
+      IF b >= 0 THEN buf := buf || geotini._pair(r[2 * j], r[2 * j + 1], b, b); END IF;
+    ELSIF b < 0 THEN
+      buf := buf || geotini._single(r[2 * j], a);
+    ELSE
+      buf := buf || geotini._pair(r[2 * j], r[2 * j + 1], a, b);
     END IF;
   END LOOP;
   RETURN buf;
 END $$;
 
--- orthoPath: prices (and with emit, writes) one path in mode 3. quick
--- prices with quickBits instead of chooseK, and stops after maxsteps
--- steps. Returns the bits, the Rice parameters to carry, the steps priced
--- and the bits written.
-CREATE OR REPLACE FUNCTION geotini._ortho(qa bigint[], qb bigint[], at integer, m integer, closed integer, p integer,
-  ck1 integer, ck2 integer, mf integer, emit boolean, quick boolean, maxsteps bigint,
-  OUT bits bigint, OUT k1 integer, OUT k2 integer, OUT steps integer, OUT buf varbit)
+-- One extra coordinate of one block (SPEC.md section 11): the steps of
+-- qe from point at + 1 + i, less the last step ve when pred is 1, then the
+-- cheapest parameter after xk and the values. Returns the bits and the
+-- new ve and xk.
+CREATE OR REPLACE FUNCTION geotini._wextra(qe bigint[], at integer, i integer, cnt integer, pred integer,
+  ve bigint, xk integer, OUT bits varbit, OUT nve bigint, OUT nxk integer)
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  n integer := m - 1; lat0 bigint := qa[at]; lng0 bigint := qb[at];
-  c2 bigint := geotini._cos2(qa[at], p); c2s bigint := geotini._cos2(qa[at], p) >> 4;
-  z bigint[] := array_fill(0::bigint, ARRAY[48], ARRAY[144]);
-  da1 bigint := 0; db1 bigint := 0; da2 bigint; db2 bigint; da3 bigint; db3 bigint;
-  ua bigint; ub bigint; fva bigint; fvb bigint; swv bigint; sv bigint;
-  dmaj bigint; dmin bigint; ev bigint; ea bigint; eb bigint; l1 bigint; l2 bigint;
-  rk1 integer; rk2 integer; r bigint;
-  closingk2 boolean := closed = 1 AND m >= 4; lim integer;
-  swu bigint := 0; su bigint := 0; maxl1 bigint := 0; nextv integer := 1; fr bigint[];
-  i integer := 0; j integer; cnt integer; n1 integer; n2 integer; idx integer; pi integer;
-  da bigint; db bigint; za bigint; zb bigint; cw bigint; cs bigint; pa bigint; pb bigint; wb bigint; den bigint; num bigint;
-  wasu boolean; ow bigint; os bigint; oerr bigint; st boolean; ada bigint; adb bigint;
+  ex bigint[] := array_fill(0::bigint, ARRAY[cnt], ARRAY[0]); j integer; x integer; dv bigint; ek integer; rr bigint;
 BEGIN
-  bits := 0; k1 := ck1; k2 := ck2; steps := 0; buf := B'';
-  swv := 0; sv := 0;
-  IF m = 4 AND closed = 1 THEN
-    -- A rectangle's 5 points: the corner closes a parallelogram.
-    steps := 3;
-    da1 := geotini._i32(qa[at + 1] - lat0); db1 := geotini._i32(qb[at + 1] - lng0);
-    da2 := geotini._i32(qa[at + 2] - qa[at + 1]); db2 := geotini._i32(qb[at + 2] - qb[at + 1]);
-    da3 := geotini._i32(qa[at + 3] - qa[at + 2]); db3 := geotini._i32(qb[at + 3] - qb[at + 2]);
-    ua := da1; ub := db1;
-    WHILE abs(ua) >= 262144 OR abs(ub) >= 262144 LOOP ua := ua >> 1; ub := ub >> 1; END LOOP;
-    fva := -((c2 * ub + 2048) >> 12); fvb := ua;
-    IF abs(fvb) >= abs(fva) THEN swv := 1; sv := geotini._divslope(fva, fvb);
-    ELSE swv := 0; sv := geotini._divslope(fvb, fva); END IF;
-    IF swv = 1 THEN dmaj := db2; dmin := da2; ELSE dmaj := da2; dmin := db2; END IF;
-    ev := geotini._i32(dmin - geotini._pred(dmaj, sv));
-    ea := geotini._i32(da3 + da1); eb := geotini._i32(db3 + db1);
-    z[144] := geotini._zig(da1); z[145] := geotini._zig(db1); z[146] := geotini._zig(dmaj);
-    z[162] := geotini._zig(ev); z[163] := geotini._zig(ea); z[164] := geotini._zig(eb);
-    l1 := geotini._bl(z[144]) + geotini._bl(z[145]) + geotini._bl(z[146]);
-    l2 := geotini._bl(z[162]) + geotini._bl(z[163]) + geotini._bl(z[164]);
-    IF quick THEN
-      bits := (geotini._quick(z, 144, 3, l1, false, false) >> 6) + (geotini._quick(z, 162, 3, l2, false, true) >> 6) + 2;
-      RETURN;
-    END IF;
-    r := geotini._choose(z, 144, 3, ck1, l1, false, false, mf); rk1 := (r & 63) - 2; bits := r >> 6;
-    r := geotini._choose(z, 162, 3, ck2, l2, false, true, mf); rk2 := (r & 63) - 2; bits := bits + (r >> 6);
-    k1 := rk1; k2 := greatest(rk2, 0);
-    IF emit THEN
-      buf := geotini._param(rk1, ck1, 5) || geotini._param(rk2, ck2, 5) || geotini._orthoblock(z, 3, 0, 3, true, rk1, rk2);
-    END IF;
-    RETURN;
-  END IF;
-  lim := least(maxsteps, n);
-  WHILE i < lim LOOP
-    cnt := least(16, n - i); steps := steps + cnt;
-    n1 := 0; n2 := 0; l1 := 0; l2 := 0;
-    FOR j IN 0 .. cnt - 1 LOOP
-      idx := i + j; pi := at + 1 + idx;
-      da := geotini._i32(qa[pi] - qa[pi - 1]); db := geotini._i32(qb[pi] - qb[pi - 1]);
-      IF idx = 0 THEN
-        za := geotini._zig(da); zb := geotini._zig(db);
-        z[144 + n1] := za; z[145 + n1] := zb; n1 := n1 + 2; l1 := l1 + geotini._bl(za) + geotini._bl(zb);
-        da1 := da; db1 := db;
-        fr := geotini._orthoframe(da, db, c2); swu := fr[1]; su := fr[2]; swv := fr[3]; sv := fr[4];
-        maxl1 := abs(da) + abs(db); nextv := 1;
-      ELSIF closingk2 AND idx = n - 1 THEN
-        IF nextv = 1 THEN cw := swv; cs := sv; ELSE cw := swu; cs := su; END IF;
-        IF cw = 1 THEN pa := cs >> 4; pb := 256; ELSE pa := 256; pb := cs >> 4; END IF;
-        wb := (c2s * pb + 128) >> 8; den := pa * pa + wb * pb;
-        num := geotini._i32(lat0 - qa[pi - 1]) * pa + geotini._i32(lng0 - qb[pi - 1]) * wb;
-        ea := geotini._i32(da - geotini._i32((num * pa) / den)); eb := geotini._i32(db - geotini._i32((num * pb) / den));
-        za := geotini._zig(ea); zb := geotini._zig(eb);
-        z[162 + n2] := za; z[163 + n2] := zb; n2 := n2 + 2; l2 := l2 + geotini._bl(za) + geotini._bl(zb);
-      ELSE
-        IF nextv = 1 THEN cw := swv; cs := sv; ELSE cw := swu; cs := su; END IF;
-        IF cw = 1 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
-        ev := geotini._i32(dmin - geotini._pred(dmaj, cs));
-        za := geotini._zig(dmaj); zb := geotini._zig(ev);
-        z[144 + n1] := za; n1 := n1 + 1; z[162 + n2] := zb; n2 := n2 + 1;
-        l1 := l1 + geotini._bl(za); l2 := l2 + geotini._bl(zb);
-        wasu := nextv = 0;
-        IF ev <> 0 THEN
-          IF nextv = 1 THEN ow := swu; os := su; ELSE ow := swv; os := sv; END IF;
-          IF ow = 1 THEN oerr := geotini._i32(da - geotini._pred(db, os));
-          ELSE oerr := geotini._i32(db - geotini._pred(da, os)); END IF;
-          st := abs(ev) <= abs(oerr);
-          wasu := CASE WHEN nextv = 1 THEN NOT st ELSE st END;
-        END IF;
-        nextv := CASE WHEN wasu THEN 1 ELSE 0 END;
-        ada := abs(da); adb := abs(db);
-        IF ada < 262144 AND adb < 262144 AND ada + adb > maxl1 THEN
-          maxl1 := ada + adb;
-          IF wasu THEN fr := geotini._orthoframe(da, db, c2);
-          ELSE fr := geotini._orthoframe(db, geotini._i32(-(geotini._i32(da << 12) / c2)), c2); END IF;
-          swu := fr[1]; su := fr[2]; swv := fr[3]; sv := fr[4];
-        END IF;
-      END IF;
-    END LOOP;
-    IF quick THEN
-      IF n1 > 0 THEN bits := bits + (geotini._quick(z, 144, n1, l1, false, false) >> 6) + 1; END IF;
-      IF n2 > 0 THEN bits := bits + (geotini._quick(z, 162, n2, l2, false, true) >> 6) + 1; END IF;
-    ELSE
-      rk1 := k1; rk2 := k2;
-      IF n1 > 0 THEN r := geotini._choose(z, 144, n1, k1, l1, false, false, mf); rk1 := (r & 63) - 2; bits := bits + (r >> 6); END IF;
-      IF n2 > 0 THEN r := geotini._choose(z, 162, n2, k2, l2, false, true, mf); rk2 := (r & 63) - 2; bits := bits + (r >> 6); END IF;
-      IF emit THEN
-        IF n1 > 0 THEN buf := buf || geotini._param(rk1, k1, 5); END IF;
-        IF n2 > 0 THEN buf := buf || geotini._param(rk2, k2, 5); END IF;
-        buf := buf || geotini._orthoblock(z, cnt, i, n, closingk2, rk1, rk2);
-      END IF;
-      IF n1 > 0 THEN k1 := rk1; END IF;
-      IF n2 > 0 THEN k2 := greatest(rk2, 0); END IF;
-    END IF;
-    i := i + 16;
+  FOR j IN 0 .. cnt - 1 LOOP
+    x := at + 1 + i + j;
+    dv := qe[x] - qe[x - 1];
+    ex[j] := geotini._zig(CASE WHEN pred = 1 THEN dv - ve ELSE dv END);
+    ve := dv;
   END LOOP;
+  rr := geotini._bestk(ex, cnt, xk, 52, 14, 2);
+  ek := (rr & 63) - 2;
+  bits := geotini._param(ek, xk, 6);
+  IF ek >= 0 THEN
+    FOR j IN 0 .. cnt - 1 LOOP bits := bits || geotini._single(ex[j], ek); END LOOP;
+  END IF;
+  nve := ve; nxk := greatest(ek, 0);
 END $$;
 
--- ---------------------------------------------------------------- encoder: mode choice and path blocks
-
--- The first block of a slope path, as JavaScript prices it: z[144] and
--- z[145] are step 1's pair, z[146 ..] the major steps after it, taken
--- from z[src + 1 ..].
-CREATE OR REPLACE FUNCTION geotini._slopefirst(r bigint[], src integer, cnt integer) RETURNS bigint[]
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE w bigint[] := r; j integer;
-BEGIN
-  w[144] := r[96]; w[145] := r[128];
-  FOR j IN 1 .. cnt - 1 LOOP w[145 + j] := r[src + j]; END LOOP;
-  RETURN w;
-END $$;
-
--- pickModeGeo: the mode of the geometry whose paths are first .. last - 1.
--- favor is 0 (default), 1 ('speed') or 2 ('size').
-CREATE OR REPLACE FUNCTION geotini._pick(qa bigint[], qb bigint[], ps integer[], pm integer[], pc integer[],
-  first integer, last integer, p integer, favor integer, ek1 integer, ek2 integer)
-RETURNS integer LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  exact boolean := favor = 2; speed boolean := favor = 1; mf integer := favor;
-  total integer := 0; closed4 boolean := false; nw integer := 0; pts integer := 0;
-  ws integer[] := '{}'; we integer[] := '{}'; wi integer[] := '{}';
-  t integer; w integer; g bigint; before integer; ffrom integer; wat integer; wend integer; stop integer;
-  sample integer; windows integer; one boolean; withema boolean;
-  c0 bigint := 2; c1 bigint := 2; c4 bigint := 4; l0 bigint := 0; l1 bigint := 0;
-  k0 integer := ek1; kk1 integer := ek1; k4 integer := ek1;
-  va bigint; vb bigint; ea bigint; eb bigint; r bigint[]; rr bigint; i integer; cnt integer; inside boolean;
-  coord integer := 0; best bigint := 0; bestsplit float8 := 1e9; splitmode integer := -1;
-  budget bigint; co bigint; ok1 integer; ok2 integer; checked bigint; o record; sc float8;
-  hope boolean; h bigint[]; hm bigint; hl bigint; hr bigint;
-  c2 float8; c5 float8; sk2 integer; sk5 integer; sm2 integer; sm5 integer; over boolean := false;
-  sw bigint; s bigint; sg bigint; spm bigint; z0a bigint; z0b bigint; l0ab bigint; wz bigint[]; cm bigint;
-  thresh float8;
-BEGIN
-  FOR t IN first .. last - 1 LOOP
-    IF pm[t] > 1 THEN total := total + pm[t] - 1; END IF;
-    IF NOT closed4 AND pc[t] = 1 AND pm[t] >= 4
-       AND (exact OR (pm[t] <= 64 AND geotini._orthohope(qa, qb, ps[t], pm[t], p))) THEN
-      closed4 := true;
-    END IF;
-  END LOOP;
-  IF total = 0 THEN RETURN 0; END IF;
-
-  -- The windows of steps to price: all of them, or up to 10 of 16 steps.
-  sample := CASE WHEN exact THEN total ELSE greatest(64, least(160, total >> 2)) END;
-  IF sample >= total THEN
-    FOR t IN first .. last - 1 LOOP
-      IF pm[t] > 1 THEN
-        ws := ws || (ps[t] + 1); we := we || (ps[t] + pm[t]); wi := wi || 0; nw := nw + 1;
-      END IF;
-    END LOOP;
-    pts := total;
-  ELSE
-    windows := sample >> 4;
-    t := first; before := 0;
-    FOR w IN 0 .. windows - 1 LOOP
-      g := ((total - 16)::bigint * w) / (windows - 1);
-      WHILE pm[t] < 2 OR g >= before + pm[t] - 1 LOOP
-        IF pm[t] > 1 THEN before := before + pm[t] - 1; END IF;
-        t := t + 1;
-      END LOOP;
-      ffrom := ps[t] + 1; wat := ffrom + g - before; wend := ps[t] + pm[t];
-      stop := least(wat + 16, wend);
-      ws := ws || wat; we := we || stop; wi := wi || CASE WHEN wat > ffrom THEN 1 ELSE 0 END; nw := nw + 1;
-      pts := pts + stop - wat;
-    END LOOP;
-  END IF;
-
-  -- The paired modes.
-  one := last - first = 1 AND pm[first] - 1 <= 16;
-  withema := NOT speed AND (exact OR total >= 48);
-  FOR w IN 1 .. nw LOOP
-    inside := wi[w] = 1;
-    va := 0; vb := 0; ea := 0; eb := 0;
-    IF inside THEN
-      r := geotini._paired(qa, qb, ws[w] - 1, 1, false, withema, va, vb, ea, eb);
-      va := r[96]; vb := r[97]; ea := r[98]; eb := r[99];
-    END IF;
-    i := ws[w];
-    WHILE i < we[w] LOOP
-      cnt := least(16, we[w] - i);
-      r := geotini._paired(qa, qb, i, cnt, NOT inside AND i = ws[w], withema, va, vb, ea, eb);
-      va := r[96]; vb := r[97]; ea := r[98]; eb := r[99];
-      IF one AND NOT exact THEN
-        l0 := r[100]; l1 := r[101];
-      ELSIF exact THEN
-        rr := geotini._choose(r, 0, cnt * 2, k0, r[100], true, false, 2); c0 := c0 + (rr >> 6); k0 := greatest((rr & 63) - 2, 0);
-        rr := geotini._choose(r, 32, cnt * 2, kk1, r[101], true, false, 2); c1 := c1 + (rr >> 6); kk1 := greatest((rr & 63) - 2, 0);
-        rr := geotini._choose(r, 64, cnt * 2, k4, r[102], true, false, 2); c4 := c4 + (rr >> 6); k4 := greatest((rr & 63) - 2, 0);
-      ELSE
-        c0 := c0 + (geotini._quick(r, 0, cnt * 2, r[100], true, false) >> 6) + 1;
-        c1 := c1 + (geotini._quick(r, 32, cnt * 2, r[101], true, false) >> 6) + 1;
-        IF withema THEN c4 := c4 + (geotini._quick(r, 64, cnt * 2, r[102], true, false) >> 6) + 1; END IF;
-      END IF;
-      i := i + 16;
-    END LOOP;
-  END LOOP;
-  IF one AND NOT exact THEN
-    coord := CASE WHEN l1 < l0 THEN 1 ELSE 0 END;
-    IF (CASE WHEN coord = 1 THEN l0 - l1 ELSE l1 - l0 END)::float8
-       > 0.02::float8 * (CASE WHEN coord = 1 THEN l1 ELSE l0 END + 3 * pts)::float8 THEN
-      IF speed OR (NOT closed4 AND pts + 1 < 4) THEN RETURN coord; END IF;
-      best := 2 + (geotini._quick(r, coord << 5, pts << 1, CASE WHEN coord = 1 THEN l1 ELSE l0 END, true, false) >> 6) + 1;
-    ELSE
-      c0 := 2 + (geotini._quick(r, 0, pts << 1, l0, true, false) >> 6) + 1;
-      c1 := 2 + (geotini._quick(r, 32, pts << 1, l1, true, false) >> 6) + 1;
-      coord := CASE WHEN c1 < c0 THEN 1 ELSE 0 END;
-      best := CASE WHEN coord = 1 THEN c1 ELSE c0 END;
-    END IF;
-  ELSE
-    best := c0; coord := 0;
-    IF c1 < best THEN best := c1; coord := 1; END IF;
-    IF withema AND c4::float8 < best::float8 * (CASE WHEN exact THEN 1::float8 ELSE 1::float8 - 0.015::float8 END) THEN
-      best := c4; coord := 4;
-    END IF;
-  END IF;
-  IF speed THEN RETURN coord; END IF;
-
-  -- Ortho, when a closed ring looks rectangular.
-  IF closed4 THEN
-    budget := CASE WHEN exact THEN 1000000000 ELSE 32 END;
-    co := 0; ok1 := ek1; ok2 := ek2; checked := 0;
-    t := first;
-    WHILE t < last AND checked < budget LOOP
-      IF pm[t] > 1 THEN
-        o := geotini._ortho(qa, qb, ps[t], pm[t], pc[t], p, ok1, ok2, mf, false, NOT exact, budget - checked);
-        co := co + o.bits; ok1 := o.k1; ok2 := o.k2; checked := checked + o.steps;
-        EXIT WHEN NOT exact AND checked >= 16 AND co * pts > best * checked;
-      END IF;
-      t := t + 1;
-    END LOOP;
-    IF checked > 0 THEN
-      sc := 3::float8 + co::float8 * (pts::float8 / checked::float8);
-      IF sc < bestsplit THEN bestsplit := sc; splitmode := 3; END IF;
-    END IF;
-  END IF;
-
-  -- The slope modes, when a cheap estimate says they can win.
-  IF exact OR pts + 1 >= 4 THEN
-    hope := true;
-    IF NOT exact THEN
-      hm := 0; hl := 0; hr := 0;
-      FOR w IN 1 .. nw LOOP
-        h := geotini._slopehope(qa, qb, ws[w], we[w], wi[w]);
-        hm := hm + h[1]; hl := hl + h[2]; hr := hr + h[3];
-      END LOOP;
-      hope := (least(hl, hm) + hr + 3 * pts)::float8
-        < best::float8 * (1::float8 - CASE WHEN one THEN 0.08::float8 ELSE 0.06::float8 END);
-    END IF;
-    IF hope THEN
-      c2 := 2; c5 := 4; sk2 := ek1; sk5 := ek1; sm2 := ek2; sm5 := ek2;
-      FOR w IN 1 .. nw LOOP
-        inside := wi[w] = 1;
-        sw := -1; s := 0; sg := 0; spm := 0;
-        IF inside THEN
-          r := geotini._slope(qa, qb, ws[w] - 1, 1, false, sw, s, sg, spm);
-          sw := r[144]; s := r[145]; sg := r[146]; spm := r[147]; over := over OR r[151] = 1;
-        END IF;
-        i := ws[w];
-        WHILE i < we[w] LOOP
-          cnt := least(16, we[w] - i);
-          r := geotini._slope(qa, qb, i, cnt, NOT inside AND i = ws[w], sw, s, sg, spm);
-          sw := r[144]; s := r[145]; sg := r[146]; spm := r[147]; over := over OR r[151] = 1;
-          IF NOT inside AND i = ws[w] THEN
-            z0a := r[96]; z0b := r[128]; l0ab := geotini._bl(z0a) + geotini._bl(z0b);
-            wz := geotini._slopefirst(r, 96, cnt);
-            IF exact THEN
-              rr := geotini._choose(wz, 144, cnt + 1, sk2, r[148] + l0ab, false, false, 2); c2 := c2 + (rr >> 6); sk2 := (rr & 63) - 2;
-            ELSE
-              c2 := c2 + (geotini._quick(wz, 144, cnt + 1, r[148] + l0ab, false, false) >> 6) + 1;
-            END IF;
-            wz := geotini._slopefirst(r, 112, cnt);
-            IF exact THEN
-              rr := geotini._choose(wz, 144, cnt + 1, sk5, r[149] + l0ab, false, false, 2); c5 := c5 + (rr >> 6); sk5 := (rr & 63) - 2;
-            ELSE
-              c5 := c5 + (geotini._quick(wz, 144, cnt + 1, r[149] + l0ab, false, false) >> 6) + 1;
-            END IF;
-            IF cnt > 1 THEN
-              IF exact THEN
-                rr := geotini._choose(r, 129, cnt - 1, sm2, r[150], false, true, 2); c2 := c2 + (rr >> 6); sm2 := greatest((rr & 63) - 2, 0);
-                rr := geotini._choose(r, 129, cnt - 1, sm5, r[150], false, true, 2); c5 := c5 + (rr >> 6); sm5 := greatest((rr & 63) - 2, 0);
-              ELSE
-                cm := (geotini._quick(r, 129, cnt - 1, r[150], false, true) >> 6) + 1;
-                c2 := c2 + cm; c5 := c5 + cm;
-              END IF;
-            END IF;
-          ELSIF exact THEN
-            rr := geotini._choose(r, 96, cnt, sk2, r[148], false, false, 2); c2 := c2 + (rr >> 6); sk2 := (rr & 63) - 2;
-            rr := geotini._choose(r, 112, cnt, sk5, r[149], false, false, 2); c5 := c5 + (rr >> 6); sk5 := (rr & 63) - 2;
-            rr := geotini._choose(r, 128, cnt, sm2, r[150], false, true, 2); c2 := c2 + (rr >> 6); sm2 := greatest((rr & 63) - 2, 0);
-            rr := geotini._choose(r, 128, cnt, sm5, r[150], false, true, 2); c5 := c5 + (rr >> 6); sm5 := greatest((rr & 63) - 2, 0);
-          ELSE
-            cm := (geotini._quick(r, 128, cnt, r[150], false, true) >> 6) + 2;
-            c2 := c2 + (geotini._quick(r, 96, cnt, r[148], false, false) >> 6) + cm;
-            c5 := c5 + (geotini._quick(r, 112, cnt, r[149], false, false) >> 6) + cm;
-          END IF;
-          i := i + 16;
-        END LOOP;
-      END LOOP;
-      IF over THEN c2 := 'Infinity'; END IF;
-      IF c2 < bestsplit THEN bestsplit := c2; splitmode := 2; END IF;
-      IF c5 < bestsplit THEN bestsplit := c5; splitmode := 5; END IF;
-    END IF;
-  END IF;
-  thresh := CASE WHEN exact THEN 0::float8 WHEN splitmode = 3 THEN 0.05::float8 ELSE 0.08::float8 END;
-  IF splitmode >= 0 AND bestsplit < best::float8 * (1::float8 - thresh) THEN RETURN splitmode; END IF;
-  RETURN coord;
-END $$;
-
--- putPathBlocks: the blocks of one path after its first point, in mode
--- `mode`, starting from the carried Rice parameters ek1 and ek2. fail is
--- true when mode 2 met a step it can't fold.
-CREATE OR REPLACE FUNCTION geotini._blocks(qa bigint[], qb bigint[], at integer, m integer, closed integer,
-  mode integer, p integer, mf integer, ek1 integer, ek2 integer,
-  OUT buf varbit, OUT k1 integer, OUT k2 integer, OUT fail boolean)
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  e integer := at + m; i integer; cnt integer; r bigint[]; rr bigint; k integer;
-  va bigint := 0; vb bigint := 0; o record; z1off integer; lin boolean; firstblk boolean;
-  sw bigint := -1; s bigint := 0; g bigint := 0; spm bigint := 0; over boolean := false;
-  rk1 integer; rk2 integer; z0a bigint; z0b bigint; wz bigint[]; ls bigint;
-BEGIN
-  buf := B''; k1 := ek1; k2 := ek2; fail := false;
-  IF mode = 3 THEN
-    o := geotini._ortho(qa, qb, at, m, closed, p, ek1, ek2, mf, true, false, 1000000000);
-    buf := o.buf; k1 := o.k1; k2 := o.k2;
-    RETURN;
-  END IF;
-  i := at + 1;
-  IF mode IN (0, 1, 4) THEN
-    WHILE i < e LOOP
-      cnt := least(16, e - i);
-      r := geotini._paired1(qa, qb, mode, i, cnt, i = at + 1, va, vb);
-      va := r[96]; vb := r[97];
-      rr := geotini._choose(r, 0, cnt * 2, k1, r[98], true, false, mf);
-      k := (rr & 63) - 2;
-      buf := buf || geotini._param(k, k1, 5) || geotini._block(r, 0, cnt, cnt, k, k);
-      k1 := greatest(k, 0);
-      i := i + 16;
-    END LOOP;
-    RETURN;
-  END IF;
-  lin := mode = 5; z1off := CASE WHEN lin THEN 112 ELSE 96 END;
-  WHILE i < e LOOP
-    cnt := least(16, e - i); firstblk := i = at + 1;
-    r := geotini._slope(qa, qb, i, cnt, firstblk, sw, s, g, spm);
-    sw := r[144]; s := r[145]; g := r[146]; spm := r[147]; over := over OR r[151] = 1;
-    IF NOT lin AND over THEN fail := true; END IF;
-    ls := CASE WHEN lin THEN r[149] ELSE r[148] END;
-    IF firstblk THEN
-      z0a := r[96]; z0b := r[128];
-      wz := geotini._slopefirst(r, z1off, cnt);
-      rr := geotini._choose(wz, 144, cnt + 1, k1, ls + geotini._bl(z0a) + geotini._bl(z0b), false, false, mf);
-      rk1 := (rr & 63) - 2;
-      buf := buf || geotini._param(rk1, k1, 5); k1 := rk1;
-      rk2 := k2;
-      IF cnt > 1 THEN
-        rr := geotini._choose(r, 129, cnt - 1, k2, r[150], false, true, mf);
-        rk2 := (rr & 63) - 2;
-        buf := buf || geotini._param(rk2, k2, 5); k2 := greatest(rk2, 0);
-      END IF;
-      buf := buf || geotini._pair(z0a, z0b, rk1, rk1);
-      IF cnt > 1 THEN buf := buf || geotini._block(r, z1off + 1, 129, cnt - 1, rk1, rk2); END IF;
-    ELSE
-      rr := geotini._choose(r, z1off, cnt, k1, ls, false, false, mf); rk1 := (rr & 63) - 2;
-      rr := geotini._choose(r, 128, cnt, k2, r[150], false, true, mf); rk2 := (rr & 63) - 2;
-      buf := buf || geotini._param(rk1, k1, 5) || geotini._param(rk2, k2, 5);
-      k1 := rk1; k2 := greatest(rk2, 0);
-      buf := buf || geotini._block(r, z1off, 128, cnt, rk1, rk2);
-    END IF;
-    i := i + 16;
-  END LOOP;
-END $$;
-
--- ---------------------------------------------------------------- encoder: the geometry path (fastEncodeGeo)
-
--- Encodes a geometry of precision 0 to 7 with two values per position, as
--- JavaScript's fastEncodeGeo, or returns NULL for input it doesn't take
--- (coordinates past 32 bits, a first position off the globe); the general
--- encoder handles those.
---
--- The geometry comes as a program g, in pre-order: Point 0, n (0 or 1);
--- LineString 1, n; Polygon 2, rings, n...; MultiPoint 3, n;
--- MultiLineString 4, lines, n...; MultiPolygon 5, polygons, (rings, n...)...;
--- GeometryCollection 6, members, then the members. xs and ys hold the
--- positions in order, x the longitude and y the latitude.
--- The paths of a geometry program (see geotini._fast), in order, as pairs:
--- the number of positions and the kind (0 a line, 1 a ring, 2 points).
+-- The paths of a geometry program (see geotini._canon_q), in order, as
+-- pairs: the number of positions and the kind (0 a line, 1 a ring, 2
+-- points; a Point's position is a path of points).
 CREATE OR REPLACE FUNCTION geotini._paths(g integer[]) RETURNS integer[]
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
@@ -1112,545 +772,180 @@ BEGIN
   RETURN r;
 END $$;
 
--- Encodes a geometry of precision 0 to 7 with two values per position, as
--- JavaScript's fastEncodeGeo does, or returns NULL for input it doesn't
--- take (a coordinate past 32 bits, a first position off the globe), which
--- the general encoder (geotini._slow) handles.
---
--- The geometry comes as a program g, in pre-order: Point 0, n (0 or 1);
--- LineString 1, n; Polygon 2, rings, n...; MultiPoint 3, n;
--- MultiLineString 4, lines, n...; MultiPolygon 5, polygons, (rings, n...)...;
--- GeometryCollection 6, members, then the members. xs and ys hold the
--- positions in order: x the longitude, y the latitude.
-CREATE OR REPLACE FUNCTION geotini._fast(g integer[], xs float8[], ys float8[], p integer, cs boolean, favor integer)
+-- The canonical encoder (SPEC.md section 16.4) over integers: qa holds
+-- the latitudes, qb the longitudes, qz and qm the Z and M values, all from
+-- index 1, in the order the program g lists the positions. g is the
+-- geometry in pre-order: Point 0, n (0 or 1); LineString 1, n; Polygon 2,
+-- rings, n...; MultiPoint 3, n; MultiLineString 4, lines, n...;
+-- MultiPolygon 5, polygons, (rings, n...)...; GeometryCollection 6,
+-- members, then the members. chk is the check: 0 none, 1 short, 2 full.
+CREATE OR REPLACE FUNCTION geotini._canon_q(g integer[], qa bigint[], qb bigint[], qz bigint[], qm bigint[], dims integer,
+  p integer, zp integer, mp integer, chk integer)
 RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  f float8 := geotini._powf(p); fi bigint := geotini._pow(p);
-  h constant float8 := 0.49999999999999994;
-  np integer := coalesce(array_length(xs, 1), 0);
+  fi bigint := geotini._pow(p);
+  np integer := coalesce(array_length(qa, 1), 0); nx integer := greatest(dims - 2, 0);
   gl integer := coalesce(array_length(g, 1), 0);
-  qa bigint[] := array_fill(0::bigint, ARRAY[greatest(np, 1)], ARRAY[0]);
-  qb bigint[] := array_fill(0::bigint, ARRAY[greatest(np, 1)], ARRAY[0]);
   paths integer[] := geotini._paths(g);
   npaths integer := coalesce(array_length(paths, 1), 0) / 2;
-  ps integer[] := array_fill(0, ARRAY[greatest(npaths, 1)], ARRAY[0]);
-  pmm integer[] := array_fill(0, ARRAY[greatest(npaths, 1)], ARRAY[0]);
-  pc integer[] := array_fill(0, ARRAY[greatest(npaths, 1)], ARRAY[0]);
-  eopen integer := 0; qn integer := 0;
-  x float8; y float8; i integer; gi integer; t integer; n integer; j integer; c integer; kind integer;
-  nr integer; npoly integer; polys integer; rings integer;
-  buf varbit; txt text[]; ek1 integer; ek2 integer; estart boolean; elat bigint; elng bigint; pi integer;
-  fail boolean; md integer; stack integer[]; sl integer; at integer; m integer; a bigint; b bigint; l integer;
-  o record; res text;
+  ps integer[] := array_fill(0, ARRAY[greatest(npaths, 1)]);
+  pm integer[] := array_fill(0, ARRAY[greatest(npaths, 1)]);
+  pc integer[] := array_fill(0, ARRAY[greatest(npaths, 1)]);
+  big boolean; wide boolean; kmax integer; width integer; far integer; open integer := 0; qn integer := 1;
+  xpred integer[] := '{0,0}'; xv bigint[] := '{0,0}'; xk integer[] := '{0,0}'; ve bigint[];
+  i integer; j integer; d integer; n integer; kind integer; t integer; gi integer; c integer; npoly integer;
+  c0 bigint; c1 bigint; pv bigint; dv bigint; z bigint; fits boolean; qe bigint[];
+  buf varbit; txt text[] := '{}'; started boolean := false; lat bigint := 0; lng bigint := 0; k1 integer; k2 integer := 0;
+  stack integer[] := '{}'; sl integer := 0; md integer; ks integer[]; nk integer; pk record; o record;
+  first integer := 1; idx integer; last integer; at integer; m integer; r bigint[]; cnt integer; split boolean; closing boolean;
+  a integer; b integer; pi integer; nr integer; rleft integer; res text;
 BEGIN
-  -- Quantize: latitude to qa, longitude to qb, as JavaScript's
-  -- (x * f + 0.49999999999999994) | 0, which it only uses while
-  -- (x * f)^2 + (y * f)^2 < 4.6e18.
-  FOR i IN 0 .. np - 1 LOOP
-    x := ys[i + 1]; y := xs[i + 1];
-    IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-    x := x * f; y := y * f;
-    IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-    qa[i] := trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint;
-    qb[i] := trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint;
-  END LOOP;
-  IF np > 0 AND NOT (qa[0] >= -90 * fi AND qa[0] <= 90 * fi AND qb[0] >= -180 * fi AND qb[0] <= 180 * fi) THEN
-    RETURN NULL;
-  END IF;
+  -- Wide when the string can't be ordinary (SPEC.md section 10).
+  SELECT coalesce(bool_or(x < -2147483648 OR x > 2147483647 OR y < -2147483648 OR y > 2147483647), false)
+    INTO big FROM unnest(qa, qb) u(x, y);
+  wide := p > 7 OR big OR (np > 0 AND (abs(qa[1]) > 90 * fi OR abs(qb[1]) > 180 * fi));
+  kmax := CASE WHEN wide THEN 52 ELSE 24 END; width := CASE WHEN wide THEN 6 ELSE 5 END; far := 8 + width;
 
-  -- Each path's first position (ps), coded points (pmm) and closed bit
-  -- (pc). A ring or line is closed when its last position repeats the
-  -- first; the repeat isn't coded.
-  FOR i IN 0 .. npaths - 1 LOOP
-    n := paths[2 * i + 1]; kind := paths[2 * i + 2];
+  -- Paths, closed when the last position repeats the first in every
+  -- value; the repeat isn't coded. A MultiPoint's points never close.
+  FOR i IN 1 .. npaths LOOP
+    n := paths[2 * i - 1]; kind := paths[2 * i];
     ps[i] := qn;
-    IF kind <> 2 AND n > 1 AND qa[qn] = qa[qn + n - 1] AND qb[qn] = qb[qn + n - 1] THEN
-      pmm[i] := n - 1; pc[i] := 1;
+    IF kind <> 2 AND n > 1 AND qa[qn] = qa[qn + n - 1] AND qb[qn] = qb[qn + n - 1]
+       AND (nx < 1 OR qz[qn] = qz[qn + n - 1]) AND (nx < 2 OR qm[qn] = qm[qn + n - 1]) THEN
+      pm[i] := n - 1; pc[i] := 1;
     ELSE
-      pmm[i] := n; pc[i] := 0;
-      IF kind = 1 THEN eopen := 1; END IF;
+      pm[i] := n; pc[i] := 0;
+      IF kind = 1 THEN open := 1; END IF;
     END IF;
     qn := qn + n;
   END LOOP;
 
-  LOOP
-    buf := geotini._header(g[1], p, (eopen << 4) | CASE WHEN cs THEN 2 ELSE 0 END, 0, 0, 0, 0);
-    txt := '{}'; ek1 := geotini._ki(p); ek2 := 0; estart := false; elat := 0; elng := 0; pi := 0; fail := false;
-    stack := '{}'; sl := 0;
-    gi := 1;
-    WHILE gi <= gl LOOP
-      t := g[gi];
-      -- A member of a collection starts with its type.
-      IF sl > 0 THEN buf := buf || geotini._bits(t, 3); stack[sl] := stack[sl] - 1; END IF;
-      IF t = 6 THEN
-        n := g[gi + 1]; gi := gi + 2;
-        buf := buf || geotini._count(n);
-        IF n > 0 THEN sl := sl + 1; stack[sl] := n; CONTINUE; END IF;
-      ELSIF t = 0 THEN
-        IF g[gi + 1] = 0 THEN
-          buf := buf || B'0';
-        ELSE
-          at := ps[pi]; pi := pi + 1;
-          buf := buf || B'1';
-          IF estart THEN
-            a := geotini._zig(geotini._i32(qa[at] - elat)); b := geotini._zig(geotini._i32(qb[at] - elng)); l := geotini._bl(a | b);
-            IF l = 0 THEN buf := buf || B'0';
-            ELSE buf := buf || geotini._bits(31 + l, 6) || geotini._bits(a, l) || geotini._bits(b, l); END IF;
-          ELSE
-            estart := true; buf := buf || geotini._anchor(qa[at], qb[at], p);
-          END IF;
-          elat := qa[at]; elng := qb[at];
-        END IF;
-        gi := gi + 2;
-      ELSE
-        -- A geometry with paths: its mode, its counts, then the paths.
-        polys := 0; nr := 0;
-        IF t IN (1, 3) THEN
-          c := 1;
-          md := CASE WHEN pmm[pi] > 1 THEN geotini._pick(qa, qb, ps, pmm, pc, pi, pi + 1, p, favor, ek1, ek2) ELSE 0 END;
-          buf := buf || geotini._mode(md);
-          gi := gi + 1;
-        ELSIF t = 4 THEN
-          c := g[gi + 1];
-          md := geotini._pick(qa, qb, ps, pmm, pc, pi, pi + c, p, favor, ek1, ek2);
-          buf := buf || geotini._mode(md) || geotini._count(c);
-          gi := gi + 2;
-        ELSIF t = 2 THEN
-          c := g[gi + 1];
-          md := geotini._pick(qa, qb, ps, pmm, pc, pi, pi + c, p, favor, ek1, ek2);
-          buf := buf || geotini._mode(md) || CASE WHEN c = 1 THEN B'1' ELSE B'0' || geotini._count(c) END;
-          gi := gi + 2;
-        ELSE
-          npoly := g[gi + 1]; rings := 0; j := gi + 2;
-          FOR i IN 1 .. npoly LOOP rings := rings + g[j]; j := j + 1 + g[j]; END LOOP;
-          md := geotini._pick(qa, qb, ps, pmm, pc, pi, pi + rings, p, favor, ek1, ek2);
-          buf := buf || geotini._mode(md) || geotini._count(npoly);
-          gi := gi + 2; polys := npoly; c := rings;
-        END IF;
-        kind := CASE t WHEN 1 THEN 0 WHEN 3 THEN 2 WHEN 4 THEN 0 ELSE 1 END;
-        i := 0;
-        LOOP
-          IF t = 5 THEN
-            -- Each polygon of a MultiPolygon starts with its ring count.
-            IF nr = 0 THEN
-              EXIT WHEN polys = 0;
-              polys := polys - 1; nr := g[gi]; gi := gi + 1;
-              buf := buf || CASE WHEN nr = 1 THEN B'1' ELSE B'0' || geotini._count(nr) END;
-              CONTINUE;
-            END IF;
-            nr := nr - 1;
-          ELSE
-            EXIT WHEN i >= c;
-            i := i + 1;
-          END IF;
-          gi := gi + 1;
-          m := pmm[pi]; at := ps[pi];
-          IF kind = 0 OR (kind = 1 AND eopen = 1) THEN buf := buf || geotini._bits(pc[pi], 1); END IF;
-          buf := buf || geotini._count(m);
-          IF m > 0 THEN
-            IF estart THEN
-              a := geotini._zig(geotini._i32(qa[at] - elat)); b := geotini._zig(geotini._i32(qb[at] - elng)); l := geotini._bl(a | b);
-              IF l = 0 THEN buf := buf || B'0';
-              ELSE buf := buf || geotini._bits(31 + l, 6) || geotini._bits(a, l) || geotini._bits(b, l); END IF;
-            ELSE
-              estart := true; buf := buf || geotini._anchor(qa[at], qb[at], p);
-            END IF;
-            IF m > 1 THEN
-              o := geotini._blocks(qa, qb, at, m, pc[pi], md, p, favor, ek1, ek2);
-              buf := buf || o.buf; ek1 := o.k1; ek2 := o.k2; fail := fail OR o.fail;
-            END IF;
-            elat := qa[at + m - 1]; elng := qb[at + m - 1];
-          END IF;
-          pi := pi + 1;
-          IF length(buf) > 6000 THEN
-            n := (length(buf) / 24) * 24;
-            txt := txt || geotini._b64(substring(buf for n)); buf := substring(buf from n + 1);
-          END IF;
-        END LOOP;
-      END IF;
-      WHILE sl > 0 AND stack[sl] = 0 LOOP sl := sl - 1; END LOOP;
+  -- The predictor bit of each extra coordinate: second differences when
+  -- their bit lengths add up to less, and every value is below 2^53.
+  FOR d IN 1 .. nx LOOP
+    qe := CASE WHEN d = 1 THEN qz ELSE qm END;
+    c0 := 0; c1 := 0; fits := true;
+    FOR i IN 1 .. npaths LOOP
+      pv := 0;
+      FOR j IN 1 .. pm[i] - 1 LOOP
+        dv := qe[ps[i] + j] - qe[ps[i] + j - 1];
+        z := geotini._zig(dv - pv);
+        c0 := c0 + geotini._bl(geotini._zig(dv)); c1 := c1 + geotini._bl(z);
+        IF z >= 9007199254740992 THEN fits := false; END IF;
+        pv := dv;
+      END LOOP;
     END LOOP;
-    EXIT WHEN NOT fail;
-    -- Mode 2 met a step it can't fold: write it all again with 'speed'.
-    favor := 1;
+    xpred[d] := CASE WHEN fits AND c1 < c0 THEN 1 ELSE 0 END;
+  END LOOP;
+
+  buf := geotini._header(g[1], p, CASE WHEN wide THEN 32 ELSE 0 END | (open << 4) | CASE WHEN nx > 0 THEN 8 ELSE 0 END
+    | CASE WHEN nx > 1 THEN 4 ELSE 0 END | chk, zp, xpred[1], mp, xpred[2]);
+  k1 := geotini._ki(p);
+  gi := 1;
+  WHILE gi <= gl LOOP
+    t := g[gi];
+    -- A member of a collection starts with its type.
+    IF sl > 0 THEN buf := buf || geotini._bits(t, 3); stack[sl] := stack[sl] - 1; END IF;
+    IF t = 6 THEN
+      n := g[gi + 1]; gi := gi + 2;
+      buf := buf || geotini._count(n);
+      IF n > 0 THEN sl := sl + 1; stack[sl] := n; CONTINUE; END IF;
+    ELSIF t = 0 THEN
+      c := g[gi + 1]; gi := gi + 2;
+      buf := buf || geotini._bits(c, 1);
+      IF c = 1 THEN
+        at := ps[first]; first := first + 1;
+        buf := buf || geotini._putpos(started, lat, lng, qa[at], qb[at], wide, p, nx, xv[1], xv[2], qz[at], qm[at]);
+        started := true; lat := qa[at]; lng := qb[at];
+        IF nx > 0 THEN xv[1] := qz[at]; END IF;
+        IF nx > 1 THEN xv[2] := qm[at]; END IF;
+      END IF;
+    ELSE
+      -- A geometry with paths: its mode, its counts, then the paths.
+      IF t IN (1, 3) THEN c := 1;
+      ELSIF t IN (2, 4) THEN c := g[gi + 1];
+      ELSE
+        npoly := g[gi + 1]; c := 0; j := gi + 2;
+        FOR i IN 1 .. npoly LOOP c := c + g[j]; j := j + 1 + g[j]; END LOOP;
+      END IF;
+      last := first + c;
+      pk := geotini._pickmode(qa, qb, ps, pm, pc, first, last, p, wide, kmax, far, k1, k2);
+      md := pk.md; ks := pk.ks; nk := 1;
+      split := md IN (2, 3, 5);
+      buf := buf || geotini._mode(md);
+      IF t = 4 THEN buf := buf || geotini._count(c);
+      ELSIF t = 2 THEN buf := buf || CASE WHEN c = 1 THEN B'1' ELSE B'0' || geotini._count(c) END;
+      ELSIF t = 5 THEN buf := buf || geotini._count(npoly); END IF;
+      kind := CASE t WHEN 1 THEN 0 WHEN 4 THEN 0 WHEN 3 THEN 2 ELSE 1 END;
+      idx := first; pi := 0; rleft := 0; j := gi + 2;
+      LOOP
+        IF t = 5 AND rleft = 0 THEN
+          -- Each polygon of a MultiPolygon starts with its rings.
+          EXIT WHEN pi = npoly;
+          nr := g[j]; j := j + 1 + nr; pi := pi + 1; rleft := nr;
+          buf := buf || CASE WHEN nr = 1 THEN B'1' ELSE B'0' || geotini._count(nr) END;
+          CONTINUE;
+        END IF;
+        EXIT WHEN idx >= last;
+        IF t = 5 THEN rleft := rleft - 1; END IF;
+        m := pm[idx]; at := ps[idx];
+        IF kind = 0 OR (kind = 1 AND open = 1) THEN buf := buf || geotini._bits(pc[idx], 1); END IF;
+        buf := buf || geotini._count(m);
+        IF m > 0 THEN
+          buf := buf || geotini._putpos(started, lat, lng, qa[at], qb[at], wide, p, nx, xv[1], xv[2], qz[at], qm[at]);
+          started := true;
+          IF m > 1 THEN
+            r := geotini._resid(qa, qb, at, m, pc[idx], p, md, wide);
+            closing := md = 3 AND pc[idx] = 1 AND m >= 4;
+            ve := '{0,0}';
+            i := 0;
+            WHILE i < m - 1 LOOP
+              cnt := least(16, m - 1 - i);
+              IF NOT split THEN
+                a := ks[nk]; b := a; nk := nk + 1;
+                buf := buf || geotini._param(a, k1, width);
+                k1 := greatest(a, 0);
+              ELSE
+                a := ks[nk]; b := ks[nk + 1]; nk := nk + 2;
+                IF a <> -9 THEN buf := buf || geotini._param(a, k1, 5); k1 := a; END IF;
+                IF b <> -9 THEN buf := buf || geotini._param(b, k2, 5); k2 := greatest(b, 0); END IF;
+              END IF;
+              buf := buf || geotini._wblock(r, i, cnt, m - 1, split, closing, a, b);
+              FOR d IN 1 .. nx LOOP
+                o := geotini._wextra(CASE WHEN d = 1 THEN qz ELSE qm END, at, i, cnt, xpred[d], ve[d], xk[d]);
+                buf := buf || o.bits; ve[d] := o.nve; xk[d] := o.nxk;
+              END LOOP;
+              IF length(buf) > 6000 THEN
+                n := (length(buf) / 24) * 24;
+                txt := txt || geotini._b64(substring(buf for n)); buf := substring(buf from n + 1);
+              END IF;
+              i := i + 16;
+            END LOOP;
+          END IF;
+          lat := qa[at + m - 1]; lng := qb[at + m - 1];
+          IF nx > 0 THEN xv[1] := qz[at + m - 1]; END IF;
+          IF nx > 1 THEN xv[2] := qm[at + m - 1]; END IF;
+        END IF;
+        idx := idx + 1;
+        IF length(buf) > 6000 THEN
+          n := (length(buf) / 24) * 24;
+          txt := txt || geotini._b64(substring(buf for n)); buf := substring(buf from n + 1);
+        END IF;
+      END LOOP;
+      first := last;
+      gi := CASE WHEN t = 5 THEN j WHEN t IN (1, 3) THEN gi + 2 ELSE gi + 2 + c END;
+    END IF;
+    WHILE sl > 0 AND stack[sl] = 0 LOOP sl := sl - 1; END LOOP;
   END LOOP;
   res := array_to_string(txt, '') || geotini._b64(buf);
-  IF cs THEN res := geotini._addsum(res); END IF;
+  IF chk > 0 THEN res := geotini._addsum(res, chk); END IF;
   RETURN res;
 END $$;
 
--- ---------------------------------------------------------------- encoder: short lines and rings (shortEncode)
-
--- A LineString, or a Polygon of one closed ring, of at most 17 coded
--- points at precision 5 to 7, as JavaScript's shortEncode. Positions 1 .. n
--- of xs and ys; NULL when it doesn't apply.
-CREATE OR REPLACE FUNCTION geotini._short(xs float8[], ys float8[], n integer, ring boolean, p integer, favor integer)
-RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  f float8 := geotini._powf(p); fi bigint := geotini._pow(p);
-  h constant float8 := 0.49999999999999994;
-  speed boolean := favor = 1; mf integer := CASE WHEN favor = 1 THEN 1 ELSE 0 END;
-  qa bigint[] := array_fill(0::bigint, ARRAY[18], ARRAY[0]);
-  qb bigint[] := array_fill(0::bigint, ARRAY[18], ARRAY[0]);
-  z bigint[] := array_fill(0::bigint, ARRAY[64], ARRAY[0]);
-  x float8; y float8; lat bigint; lng bigint; m integer := n; cnt integer; slope boolean; closed integer;
-  l0 bigint := 0; l1 bigint := 0; hm bigint := 0; hl bigint := 0; hr bigint := 0;
-  pa bigint; pb bigint; va bigint := 0; vb bigint := 0; a bigint; b bigint; da bigint; db bigint; r bigint; tt bigint; c float8;
-  i integer; j integer; mode integer := 0; k1 integer; k2 integer := 0; best bigint := 0; knownk integer := -9;
-  sk2 integer := 0; sk5 integer := 0; skm integer := 0; needortho boolean; q bigint; c0 bigint; c1 bigint; k0q integer; k1q integer;
-  bestsplit float8 := 1e9; sm integer := -1; co bigint; sv bigint[]; z0a bigint; z0b bigint; l0ab bigint; wz bigint[];
-  cm bigint; c2 float8; c5 float8; ml integer; cl integer; buf varbit; k integer; rk1 integer; rk2 integer; z1off integer;
-BEGIN
-  -- The first and last positions.
-  x := ys[1]; y := xs[1];
-  IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-  x := x * f; y := y * f;
-  IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-  lat := trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint;
-  lng := trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint;
-  IF NOT (lat >= -90 * fi AND lat <= 90 * fi AND lng >= -180 * fi AND lng <= 180 * fi) THEN RETURN NULL; END IF;
-  IF n > 1 THEN
-    x := ys[n]; y := xs[n];
-    IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-    x := x * f; y := y * f;
-    IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-    IF trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint = lat
-       AND trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint = lng THEN
-      m := n - 1;
-    END IF;
-  END IF;
-  IF ring AND m = n THEN RETURN NULL; END IF;
-  IF m > 17 THEN RETURN NULL; END IF;
-  cnt := m - 1;
-  slope := NOT speed AND NOT ring AND m >= 4 AND NOT (m <= 5 AND m < n);
-
-  -- Residuals of delta (z[0 ..]) and d2 (z[32 ..]) in one pass, and the
-  -- slopeHope estimate along the way.
-  pa := lat; pb := lng; qa[0] := lat; qb[0] := lng;
-  FOR i IN 1 .. m - 1 LOOP
-    j := i - 1;
-    x := ys[i + 1]; y := xs[i + 1];
-    IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-    x := x * f; y := y * f;
-    IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-    a := trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint;
-    b := trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint;
-    qa[i] := a; qb[i] := b;
-    da := geotini._i32(a - pa); db := geotini._i32(b - pb); pa := a; pb := b;
-    a := geotini._zig(da); b := geotini._zig(db);
-    z[j] := a; z[cnt + j] := b; l0 := l0 + geotini._bl(a) + geotini._bl(b);
-    a := geotini._zig(geotini._i32(da - va)); b := geotini._zig(geotini._i32(db - vb));
-    z[32 + j] := a; z[32 + cnt + j] := b; l1 := l1 + geotini._bl(a) + geotini._bl(b);
-    IF slope THEN
-      a := greatest(abs(da), abs(db)); b := least(abs(da), abs(db));
-      IF a > 0 THEN hm := hm + 1 + geotini._bl(a); END IF;
-      r := greatest(abs(va), abs(vb));
-      IF a <> r THEN hl := hl + 1 + geotini._bl(abs(a - r)); END IF;
-      IF r > 0 THEN
-        c := abs(da::float8 * vb::float8 - db::float8 * va::float8);
-        IF c > 0 THEN
-          tt := CASE WHEN c < 4294967296 THEN 1 + geotini._bl(c::bigint)
-            ELSE 33 + geotini._bl(floor(c / 4294967296)::bigint % 4294967296) END - geotini._bl(r);
-          hr := hr + greatest(tt, 1);
-        END IF;
-      ELSIF b > 0 THEN
-        hr := hr + 1 + geotini._bl(b);
-      END IF;
-    END IF;
-    va := da; vb := db;
-  END LOOP;
-
-  closed := n - m;
-  k1 := geotini._ki(p);
-  IF cnt > 1 THEN
-    mode := CASE WHEN l1 < l0 THEN 1 ELSE 0 END;
-    needortho := NOT speed AND closed = 1 AND m >= 4 AND (m = 4 OR geotini._orthohope(qa, qb, 0, m, p));
-    IF (CASE WHEN mode = 1 THEN l0 - l1 ELSE l1 - l0 END)::float8
-       > 0.02::float8 * (CASE WHEN mode = 1 THEN l1 ELSE l0 END + 3 * cnt)::float8 THEN
-      IF slope OR needortho THEN
-        q := geotini._quick(z, mode << 5, cnt << 1, CASE WHEN mode = 1 THEN l1 ELSE l0 END, true, false);
-        best := 2 + (q >> 6) + 1; knownk := (q & 63) - 2;
-      END IF;
-    ELSE
-      q := geotini._quick(z, 0, cnt << 1, l0, true, false); c0 := 2 + (q >> 6) + 1; k0q := (q & 63) - 2;
-      q := geotini._quick(z, 32, cnt << 1, l1, true, false); c1 := 2 + (q >> 6) + 1; k1q := (q & 63) - 2;
-      IF c1 < c0 THEN mode := 1; best := c1; knownk := k1q; ELSE mode := 0; best := c0; knownk := k0q; END IF;
-    END IF;
-    IF needortho THEN
-      co := 3 + (geotini._ortho(qa, qb, 0, m, 1, p, k1, 0, 1, false, false, 1000000000)).bits;
-      IF co < bestsplit THEN bestsplit := co; sm := 3; END IF;
-    END IF;
-    IF slope AND NOT (sm = 3 AND bestsplit < best::float8 * 0.94::float8)
-       AND (least(hl, hm) + hr + 3 * cnt)::float8 < best::float8 * (1::float8 - 0.08::float8) THEN
-      sv := geotini._slope(qa, qb, 1, cnt, true, -1, 0, 0, 0);
-      z0a := sv[96]; z0b := sv[128]; l0ab := geotini._bl(z0a) + geotini._bl(z0b);
-      q := geotini._quick(sv, 129, cnt - 1, sv[150], false, true); cm := (q >> 6) + 1; skm := (q & 63) - 2;
-      wz := geotini._slopefirst(sv, 96, cnt);
-      IF sv[151] = 1 THEN
-        c2 := 'Infinity';
-      ELSE
-        q := geotini._quick(wz, 144, cnt + 1, sv[148] + l0ab, false, false);
-        c2 := 2 + (q >> 6) + 1 + cm; sk2 := (q & 63) - 2;
-      END IF;
-      wz := geotini._slopefirst(sv, 112, cnt);
-      q := geotini._quick(wz, 144, cnt + 1, sv[149] + l0ab, false, false);
-      c5 := 4 + (q >> 6) + 1 + cm; sk5 := (q & 63) - 2;
-      IF c2 < bestsplit THEN bestsplit := c2; sm := 2; END IF;
-      IF c5 < bestsplit THEN bestsplit := c5; sm := 5; END IF;
-    END IF;
-    IF sm >= 0 AND bestsplit < best::float8 * (1::float8 - CASE WHEN sm = 3 THEN 0.05::float8 ELSE 0.08::float8 END) THEN
-      mode := sm;
-    END IF;
-  END IF;
-
-  IF p < 7 THEN
-    ml := length(geotini._mode(mode)); cl := CASE WHEN m < 8 THEN 4 ELSE 6 END;
-    buf := geotini._bits((CASE WHEN ring THEN 2 ELSE 1 END << 1) | (p - 5), 4) || geotini._mode(mode)
-      || geotini._bits(CASE WHEN ring THEN 1 ELSE closed END, 1) || geotini._bits(m + 8, cl);
-  ELSE
-    buf := geotini._header(CASE WHEN ring THEN 2 ELSE 1 END, p, 0, 0, 0, 0, 0) || geotini._mode(mode)
-      || geotini._bits(CASE WHEN ring THEN 1 ELSE closed END, 1) || geotini._count(m);
-  END IF;
-  buf := buf || geotini._anchor(lat, lng, p);
-  IF cnt > 0 THEN
-    IF mode < 2 THEN
-      IF knownk >= 0 AND (CASE WHEN mode = 1 THEN l1 ELSE l0 END) > 0 THEN
-        k := knownk;
-      ELSE
-        k := (geotini._choose(z, mode << 5, cnt << 1, k1, CASE WHEN mode = 1 THEN l1 ELSE l0 END, true, false, mf) & 63) - 2;
-      END IF;
-      buf := buf || geotini._param(k, k1, 5) || geotini._block(z, mode << 5, (mode << 5) + cnt, cnt, k, k);
-    ELSIF mode = 3 THEN
-      buf := buf || (geotini._ortho(qa, qb, 0, m, 1, p, k1, 0, 1, true, false, 1000000000)).buf;
-    ELSE
-      z1off := CASE WHEN mode = 5 THEN 112 ELSE 96 END;
-      rk1 := CASE WHEN mode = 5 THEN sk5 ELSE sk2 END;
-      rk2 := CASE WHEN sv[150] = 0 THEN -1 ELSE skm END;
-      buf := buf || geotini._param(rk1, k1, 5) || geotini._param(rk2, k2, 5)
-        || geotini._pair(sv[96], sv[128], rk1, rk1) || geotini._block(sv, z1off + 1, 129, cnt - 1, rk1, rk2);
-    END IF;
-  END IF;
-  RETURN geotini._b64(buf);
-END $$;
-
--- ---------------------------------------------------------------- encoder: long lines (streamEncodeLine)
-
--- geotini_encode_line of more than 64 positions at precision 5 to 7, as
--- JavaScript's streamEncodeLine: the mode from 4 to 10 sampled windows,
--- then one pass. NULL when it doesn't apply.
-CREATE OR REPLACE FUNCTION geotini._stream(xs float8[], ys float8[], n integer, p integer, favor integer)
-RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  f float8 := geotini._powf(p); fi bigint := geotini._pow(p);
-  h constant float8 := 0.49999999999999994;
-  speed boolean := favor = 1; mf integer := CASE WHEN favor = 1 THEN 1 ELSE 0 END;
-  qa bigint[] := array_fill(0::bigint, ARRAY[200], ARRAY[0]);
-  qb bigint[] := array_fill(0::bigint, ARRAY[200], ARRAY[0]);
-  z bigint[] := array_fill(0::bigint, ARRAY[192], ARRAY[0]);
-  ws integer[] := '{}'; wi integer[] := '{}';
-  x float8; y float8; lat0 bigint; lng0 bigint; m integer := n; total integer; windows integer;
-  c0 bigint := 2; c1 bigint := 2; c4 bigint := 4; nw integer := 0; pts integer := 0; q integer := 0;
-  w integer; g bigint; wat integer; stop integer; inside boolean; ffrom integer; qstart integer; wstart integer;
-  i integer; j integer; idx integer; r bigint[]; va bigint; vb bigint; ea bigint; eb bigint; rr bigint;
-  mode integer := 0; best bigint; hm bigint := 0; hl bigint := 0; hr bigint := 0; hh bigint[];
-  c2 float8; c5 float8; over boolean := false; sw bigint; s bigint; sg bigint; spm bigint; wz bigint[]; cm bigint; l0ab bigint;
-  buf varbit; txt text[] := '{}'; pa bigint; pb bigint; k1 integer; k2 integer := 0; cnt integer; len bigint; a bigint; b bigint;
-  da bigint; db bigint; ra bigint; rb bigint; isema boolean; lin boolean; rk integer; rk1 integer; rk2 integer;
-  firstblk boolean; l1 bigint; l2 bigint; z0a bigint; z0b bigint; dmaj bigint; dmin bigint; ev bigint; ez bigint;
-  mz bigint; u bigint; adm bigint; admaj bigint; qv bigint; ds bigint; gg bigint;
-BEGIN
-  x := ys[1]; y := xs[1];
-  IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-  x := x * f; y := y * f;
-  IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-  lat0 := trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint;
-  lng0 := trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint;
-  IF NOT (lat0 >= -90 * fi AND lat0 <= 90 * fi AND lng0 >= -180 * fi AND lng0 <= 180 * fi) THEN RETURN NULL; END IF;
-  x := ys[n]; y := xs[n];
-  IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-  x := x * f; y := y * f;
-  IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-  IF trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint = lat0
-     AND trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint = lng0 THEN
-    m := n - 1;
-  END IF;
-  IF m <= 64 THEN RETURN NULL; END IF;
-
-  -- Sample 4 to 10 windows of 16 steps.
-  total := m - 1;
-  windows := greatest(4, least(10, total >> 6));
-  FOR w IN 0 .. windows - 1 LOOP
-    g := ((total - 16)::bigint * w) / (windows - 1);
-    wat := 1 + g; stop := wat + 16; inside := wat > 1;
-    ffrom := CASE WHEN inside THEN wat - 2 ELSE 0 END;
-    qstart := q;
-    FOR i IN ffrom .. stop - 1 LOOP
-      x := ys[i + 1]; y := xs[i + 1];
-      IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-      x := x * f; y := y * f;
-      IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-      qa[q] := trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint;
-      qb[q] := trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint;
-      q := q + 1;
-    END LOOP;
-    wstart := qstart + CASE WHEN inside THEN 2 ELSE 1 END;
-    nw := nw + 1; ws[nw] := wstart; wi[nw] := CASE WHEN inside THEN 1 ELSE 0 END; pts := pts + 16;
-    va := 0; vb := 0; ea := 0; eb := 0;
-    IF inside THEN
-      r := geotini._paired(qa, qb, wstart - 1, 1, false, NOT speed, va, vb, ea, eb);
-      va := r[96]; vb := r[97]; ea := r[98]; eb := r[99];
-    END IF;
-    r := geotini._paired(qa, qb, wstart, 16, NOT inside, NOT speed, va, vb, ea, eb);
-    c0 := c0 + (geotini._quick(r, 0, 32, r[100], true, false) >> 6) + 1;
-    c1 := c1 + (geotini._quick(r, 32, 32, r[101], true, false) >> 6) + 1;
-    IF NOT speed THEN c4 := c4 + (geotini._quick(r, 64, 32, r[102], true, false) >> 6) + 1; END IF;
-  END LOOP;
-
-  best := c0;
-  IF c1 < best THEN best := c1; mode := 1; END IF;
-  IF NOT speed AND c4::float8 < best::float8 * (1::float8 - 0.015::float8) THEN best := c4; mode := 4; END IF;
-  IF NOT speed THEN
-    FOR w IN 1 .. nw LOOP
-      hh := geotini._slopehope(qa, qb, ws[w], ws[w] + 16, wi[w]);
-      hm := hm + hh[1]; hl := hl + hh[2]; hr := hr + hh[3];
-    END LOOP;
-    IF (least(hl, hm) + hr + 3 * pts)::float8 < best::float8 * (1::float8 - 0.06::float8) THEN
-      c2 := 2; c5 := 4;
-      FOR w IN 1 .. nw LOOP
-        inside := wi[w] = 1;
-        sw := -1; s := 0; sg := 0; spm := 0;
-        IF inside THEN
-          r := geotini._slope(qa, qb, ws[w] - 1, 1, false, sw, s, sg, spm);
-          sw := r[144]; s := r[145]; sg := r[146]; spm := r[147]; over := over OR r[151] = 1;
-        END IF;
-        r := geotini._slope(qa, qb, ws[w], 16, NOT inside, sw, s, sg, spm);
-        over := over OR r[151] = 1;
-        IF NOT inside THEN
-          l0ab := geotini._bl(r[96]) + geotini._bl(r[128]);
-          cm := (geotini._quick(r, 129, 15, r[150], false, true) >> 6) + 1;
-          wz := geotini._slopefirst(r, 96, 16);
-          c2 := c2 + (geotini._quick(wz, 144, 17, r[148] + l0ab, false, false) >> 6) + 1 + cm;
-          wz := geotini._slopefirst(r, 112, 16);
-          c5 := c5 + (geotini._quick(wz, 144, 17, r[149] + l0ab, false, false) >> 6) + 1 + cm;
-        ELSE
-          cm := (geotini._quick(r, 128, 16, r[150], false, true) >> 6) + 2;
-          c2 := c2 + (geotini._quick(r, 96, 16, r[148], false, false) >> 6) + cm;
-          c5 := c5 + (geotini._quick(r, 112, 16, r[149], false, false) >> 6) + cm;
-        END IF;
-      END LOOP;
-      IF over THEN c2 := 'Infinity'; END IF;
-      IF least(c2, c5) < best::float8 * (1::float8 - 0.08::float8) THEN
-        mode := CASE WHEN c5 < c2 THEN 5 ELSE 2 END;
-      END IF;
-    END IF;
-  END IF;
-
-  -- One pass over every point.
-  buf := geotini._header(1, p, 0, 0, 0, 0, 0) || geotini._mode(mode) || geotini._bits(n - m, 1)
-    || geotini._count(m) || geotini._anchor(lat0, lng0, p);
-  pa := lat0; pb := lng0; va := 0; vb := 0; k1 := geotini._ki(p);
-  isema := mode = 4; lin := mode = 5;
-  i := 1;
-  WHILE i < m LOOP
-    cnt := least(16, m - i); firstblk := i = 1; len := 0; l1 := 0; l2 := 0;
-    FOR j IN 0 .. cnt - 1 LOOP
-      idx := i + j;
-      x := ys[idx + 1]; y := xs[idx + 1];
-      IF NOT (abs(x) < 1e290 AND abs(y) < 1e290) THEN RETURN NULL; END IF;
-      x := x * f; y := y * f;
-      IF NOT (abs(x) < 2.2e9 AND abs(y) < 2.2e9) OR NOT (x * x + y * y < 4.6e18) THEN RETURN NULL; END IF;
-      a := trunc(CASE WHEN x < 0 THEN x - h ELSE x + h END)::bigint;
-      b := trunc(CASE WHEN y < 0 THEN y - h ELSE y + h END)::bigint;
-      da := geotini._i32(a - pa); db := geotini._i32(b - pb); pa := a; pb := b;
-      IF mode IN (0, 1, 4) THEN
-        IF isema THEN
-          ra := geotini._i32(da - va); rb := geotini._i32(db - vb);
-          IF idx = 1 THEN va := da; vb := db;
-          ELSE va := geotini._i32(va + da) >> 1; vb := geotini._i32(vb + db) >> 1; END IF;
-        ELSIF mode = 1 THEN
-          ra := geotini._i32(da - va); rb := geotini._i32(db - vb); va := da; vb := db;
-        ELSE
-          ra := da; rb := db; va := da; vb := db;
-        END IF;
-        ra := geotini._zig(ra); rb := geotini._zig(rb);
-        z[j] := ra; z[cnt + j] := rb; len := len + geotini._bl(ra) + geotini._bl(rb);
-      ELSE
-        IF idx = 1 THEN
-          z0a := geotini._zig(da); z0b := geotini._zig(db);
-          z[144] := z0a; z[145] := z0b; l1 := l1 + geotini._bl(z0a) + geotini._bl(z0b);
-          sw := CASE WHEN abs(db) >= abs(da) THEN -1 ELSE 0 END;
-          IF sw <> 0 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
-          s := geotini._divslope(dmin, dmaj); spm := dmaj;
-          gg := CASE WHEN dmaj <> 0 THEN dmaj >> 31 ELSE 0 END;
-          CONTINUE;
-        END IF;
-        IF sw <> 0 THEN dmaj := db; dmin := da; ELSE dmaj := da; dmin := db; END IF;
-        ev := geotini._i32(dmin - geotini._pred(dmaj, s));
-        ez := geotini._zig(ev);
-        z[128 + j] := ez; l2 := l2 + geotini._bl(ez);
-        IF lin THEN
-          mz := geotini._zig(geotini._i32(dmaj - spm));
-        ELSE
-          u := geotini._i32((dmaj # gg) - gg);
-          IF u < -536870912 THEN RETURN NULL; END IF;
-          mz := CASE WHEN u < 0 THEN (~u) * 8 + 7 ELSE u + trunc(u::float8 * (1::float8 / 7::float8))::bigint END;
-        END IF;
-        IF firstblk THEN z[145 + j] := mz; ELSE z[96 + j] := mz; END IF;
-        l1 := l1 + geotini._bl(mz);
-        spm := dmaj; adm := abs(dmin); admaj := abs(dmaj);
-        IF adm > admaj THEN
-          sw := ~sw;
-          IF adm < 512 THEN
-            qv := geotini._i32(dmaj * geotini._inv(adm)) >> 12;
-            s := CASE WHEN dmin < 0 THEN -qv ELSE qv END;
-          ELSE
-            s := geotini._i32(dmaj << 12) / dmin;
-          END IF;
-          spm := dmin;
-        ELSE
-          IF admaj = 0 THEN
-            ds := 0;
-          ELSIF admaj < 512 THEN
-            qv := geotini._i32(ev * geotini._inv(admaj)) >> 12;
-            ds := CASE WHEN dmaj < 0 THEN -qv ELSE qv END;
-            IF admaj < 4 THEN ds := ds >> 1; END IF;
-          ELSE
-            ds := geotini._i32(ev << 12) / dmaj;
-          END IF;
-          s := geotini._i32(s + ds);
-        END IF;
-        IF spm <> 0 THEN gg := spm >> 31; END IF;
-      END IF;
-    END LOOP;
-    IF mode IN (0, 1, 4) THEN
-      rk := (geotini._choose(z, 0, cnt << 1, k1, len, true, false, mf) & 63) - 2;
-      buf := buf || geotini._param(rk, k1, 5) || geotini._block(z, 0, cnt, cnt, rk, rk);
-      k1 := greatest(rk, 0);
-    ELSIF firstblk THEN
-      rk1 := (geotini._choose(z, 144, cnt + 1, k1, l1, false, false, mf) & 63) - 2;
-      rk2 := (geotini._choose(z, 129, cnt - 1, k2, l2, false, true, mf) & 63) - 2;
-      buf := buf || geotini._param(rk1, k1, 5) || geotini._param(rk2, k2, 5)
-        || geotini._pair(z0a, z0b, rk1, rk1) || geotini._block(z, 146, 129, cnt - 1, rk1, rk2);
-      k1 := rk1; k2 := greatest(rk2, 0);
-    ELSE
-      rk1 := (geotini._choose(z, 96, cnt, k1, l1, false, false, mf) & 63) - 2;
-      rk2 := (geotini._choose(z, 128, cnt, k2, l2, false, true, mf) & 63) - 2;
-      buf := buf || geotini._param(rk1, k1, 5) || geotini._param(rk2, k2, 5) || geotini._block(z, 96, 128, cnt, rk1, rk2);
-      k1 := rk1; k2 := greatest(rk2, 0);
-    END IF;
-    IF length(buf) > 6000 THEN
-      j := (length(buf) / 24) * 24;
-      txt := txt || geotini._b64(substring(buf for j)); buf := substring(buf from j + 1);
-    END IF;
-    i := i + 16;
-  END LOOP;
-  RETURN array_to_string(txt, '') || geotini._b64(buf);
-END $$;
-
--- ---------------------------------------------------------------- encoder: the general encoder (slowEncode)
-
--- quant of SPEC.md section 17: x * 10^p as one double multiplication, then
--- half away from zero, refusing non-finite results and |q| > 2^50.
+-- quant of SPEC.md section 17 for one coordinate, raising the encoder's
+-- code for one the format can't take: not a finite number, or past 2^50
+-- after rounding.
 CREATE OR REPLACE FUNCTION geotini._quant(x float8, sc float8) RETURNS bigint
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE r float8;
@@ -1669,341 +964,40 @@ BEGIN
   RETURN r::bigint;
 END $$;
 
--- bestKBig: the cheapest Rice parameter by exact cost, for values up to
--- 2^53. vals[0 .. n - 1]; for a paired block the latitudes come first.
--- Returns bits * 64 + (k + 2).
-CREATE OR REPLACE FUNCTION geotini._bestk(vals bigint[], n integer, pk integer, kmax integer, far integer,
-  paired boolean, zminor boolean)
-RETURNS bigint LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  allzero boolean := true; best bigint := 9223372036854775807; bk integer := 0;
-  c bigint; i integer; k integer; cnt integer; a bigint; b bigint; dz bigint;
-BEGIN
-  FOR i IN 0 .. n - 1 LOOP IF vals[i] <> 0 THEN allzero := false; EXIT; END IF; END LOOP;
-  IF allzero THEN
-    IF zminor AND pk <= 3 THEN best := 2 * (pk + 1); bk := -1; END IF;
-    IF paired AND pk <= 2 AND 2 * (pk + 2) < best THEN best := 2 * (pk + 2); bk := -2; END IF;
-  END IF;
-  IF paired AND NOT allzero AND pk <= 2 THEN
-    cnt := n >> 1; c := 2 * (pk + 1) + cnt;
-    FOR i IN 0 .. cnt - 1 LOOP
-      a := vals[i]; b := vals[cnt + i];
-      IF a <> 0 OR b <> 0 THEN
-        c := c + geotini._qc(a) + 1 + geotini._qc(CASE WHEN a = 0 THEN b - 1 ELSE b END) + 1;
-      END IF;
-    END LOOP;
-    IF c < best THEN best := c; bk := -1; END IF;
-  END IF;
-  FOR k IN 0 .. kmax LOOP
-    dz := geotini._zig(k - pk);
-    c := CASE WHEN dz < 8 THEN dz + 1 ELSE far END;
-    i := 0;
-    WHILE i < n AND c < best LOOP c := c + geotini._qc(vals[i] >> k) + 1 + k; i := i + 1; END LOOP;
-    IF c < best THEN best := c; bk := k; END IF;
-  END LOOP;
-  RETURN best * 64 + bk + 2;
-END $$;
-
--- The paired residuals of one block of the general encoder: z1 at 0 ..
--- cnt - 1, z2 at cnt .. 2 * cnt - 1, the predictor state at 32 and 33, and
--- 34 is 1 when a residual reaches 2^53 (the mode can't write this path).
-CREATE OR REPLACE FUNCTION geotini._sres(qa bigint[], qb bigint[], at integer, i integer, cnt integer, mode integer,
-  wide boolean, va bigint, vb bigint)
-RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  r bigint[] := array_fill(0::bigint, ARRAY[35], ARRAY[0]);
-  j integer; idx integer; da bigint; db bigint; ra bigint; rb bigint;
-BEGIN
-  FOR j IN 0 .. cnt - 1 LOOP
-    idx := i + j;
-    da := qa[at + idx] - qa[at + idx - 1]; db := qb[at + idx] - qb[at + idx - 1];
-    IF NOT wide THEN da := geotini._i32(da); db := geotini._i32(db); END IF;
-    IF mode = 0 THEN ra := da; rb := db;
-    ELSIF wide THEN ra := da - va; rb := db - vb;
-    ELSE ra := geotini._i32(da - va); rb := geotini._i32(db - vb); END IF;
-    IF mode = 1 THEN va := da; vb := db;
-    ELSIF mode = 4 THEN
-      IF idx = 1 THEN va := da; vb := db;
-      ELSIF wide THEN va := (va + da) >> 1; vb := (vb + db) >> 1;
-      ELSE va := geotini._i32(va + da) >> 1; vb := geotini._i32(vb + db) >> 1; END IF;
-    END IF;
-    r[j] := geotini._zig(ra); r[cnt + j] := geotini._zig(rb);
-    IF wide AND (r[j] >= 9007199254740992 OR r[cnt + j] >= 9007199254740992) THEN r[34] := 1; END IF;
-  END LOOP;
-  r[32] := va; r[33] := vb;
-  RETURN r;
-END $$;
-
--- plan: the Rice parameters of a path's blocks in a paired mode, starting
--- from pk. Returns {bits, last k, k of each block}, or NULL if the mode
--- can't write the path.
-CREATE OR REPLACE FUNCTION geotini._splan(qa bigint[], qb bigint[], at integer, m integer, mode integer, pk integer,
-  wide boolean, kmax integer, far integer)
-RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-  res bigint[] := ARRAY[0::bigint, 0::bigint]; i integer := 1; cnt integer; r bigint[]; rr bigint; k integer;
-  va bigint := 0; vb bigint := 0;
-BEGIN
-  WHILE i < m LOOP
-    cnt := least(16, m - i);
-    r := geotini._sres(qa, qb, at, i, cnt, mode, wide, va, vb);
-    IF r[34] = 1 THEN RETURN NULL; END IF;
-    va := r[32]; vb := r[33];
-    rr := geotini._bestk(r, cnt * 2, pk, kmax, far, true, false);
-    k := (rr & 63) - 2;
-    res[1] := res[1] + (rr >> 6);
-    res := res || k::bigint;
-    pk := greatest(k, 0);
-    i := i + 16;
-  END LOOP;
-  res[2] := pk;
-  RETURN res;
-END $$;
-
--- The general encoder: precisions 8 to 15, coordinates past 32 bits, Z and
--- M, and every input the faster paths don't take. Positions as in
--- geotini._fast, with zs and ms holding Z and M when dims is 3 or 4.
-CREATE OR REPLACE FUNCTION geotini._slow(g integer[], xs float8[], ys float8[], zs float8[], ms float8[], dims integer,
-  p integer, zp integer, mp integer, cs boolean)
+-- The canonical encoder from doubles: quantizes every position (SPEC.md
+-- section 17), then geotini._canon_q. The program g and the positions are
+-- as there, with xs the longitudes and ys the latitudes. Quantizing is
+-- one query per array; only when a value doesn't quantize are the
+-- positions gone through one by one, in order, for the code to raise.
+CREATE OR REPLACE FUNCTION geotini._canon(g integer[], xs float8[], ys float8[], zs float8[], ms float8[], dims integer,
+  p integer, zp integer, mp integer, chk integer)
 RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  f float8 := geotini._powf(p); fz float8 := geotini._powf(zp); fm float8 := geotini._powf(mp); fi bigint := geotini._pow(p);
+  f float8 := geotini._powf(p); fz float8 := geotini._powf(zp); fm float8 := geotini._powf(mp);
   np integer := coalesce(array_length(xs, 1), 0); nx integer := greatest(dims - 2, 0);
-  gl integer := coalesce(array_length(g, 1), 0);
-  qa bigint[] := array_fill(0::bigint, ARRAY[greatest(np, 1)], ARRAY[0]);
-  qb bigint[] := array_fill(0::bigint, ARRAY[greatest(np, 1)], ARRAY[0]);
-  qx bigint[] := array_fill(0::bigint, ARRAY[2, greatest(np, 1)], ARRAY[0, 0]);
-  paths integer[] := geotini._paths(g);
-  npaths integer := coalesce(array_length(paths, 1), 0) / 2;
-  ps integer[] := array_fill(0, ARRAY[greatest(npaths, 1)], ARRAY[0]);
-  pmm integer[] := array_fill(0, ARRAY[greatest(npaths, 1)], ARRAY[0]);
-  pc integer[] := array_fill(0, ARRAY[greatest(npaths, 1)], ARRAY[0]);
-  big bigint := 0; wide boolean; kmax integer; width integer; far integer; open integer := 0; qn integer := 0;
-  xpred integer[] := '{0,0}'; xv bigint[] := '{0,0}'; xk integer[] := '{0,0}';
-  i integer; j integer; d integer; n integer; kind integer; t integer; gi integer; c integer; npoly integer; polys integer; nr integer;
-  c0 bigint; c1 bigint; pv bigint; dv bigint; safe boolean;
-  buf varbit; txt text[] := '{}'; started boolean := false; lat bigint := 0; lng bigint := 0; k1 integer;
-  stack integer[] := '{}'; sl integer := 0; md integer; bestc bigint; cand integer; pk integer; ok boolean; pl bigint[];
-  first integer; at integer; m integer; a bigint; b bigint; l integer; blk integer; cnt integer; r bigint[]; k integer;
-  va bigint; vb bigint; mask bigint; ex bigint[]; ve bigint[]; rv bigint; ek integer; rr bigint; res text;
+  qa bigint[] := '{}'; qb bigint[] := '{}'; qz bigint[] := '{}'; qm bigint[] := '{}'; bad boolean := false; i integer;
 BEGIN
-  -- Quantize every position: latitude, longitude, then Z and M.
-  FOR i IN 0 .. np - 1 LOOP
-    qa[i] := geotini._quant(ys[i + 1], f);
-    qb[i] := geotini._quant(xs[i + 1], f);
-    IF nx > 0 THEN qx[0][i] := geotini._quant(zs[i + 1], fz); END IF;
-    IF nx > 1 THEN qx[1][i] := geotini._quant(ms[i + 1], fm); END IF;
-    big := greatest(big, abs(qa[i]), abs(qb[i]));
-  END LOOP;
-  wide := p > 7 OR big > 2147483647 OR (np > 0 AND (abs(qa[0]) > 90 * fi OR abs(qb[0]) > 180 * fi));
-  kmax := CASE WHEN wide THEN 52 ELSE 24 END; width := CASE WHEN wide THEN 6 ELSE 5 END; far := 8 + width;
-
-  -- Paths, closed when the last position repeats the first in every value.
-  FOR i IN 0 .. npaths - 1 LOOP
-    n := paths[2 * i + 1]; kind := paths[2 * i + 2];
-    ps[i] := qn;
-    IF kind <> 2 AND n > 1 AND qa[qn] = qa[qn + n - 1] AND qb[qn] = qb[qn + n - 1]
-       AND (nx < 1 OR qx[0][qn] = qx[0][qn + n - 1]) AND (nx < 2 OR qx[1][qn] = qx[1][qn + n - 1]) THEN
-      pmm[i] := n - 1; pc[i] := 1;
-    ELSE
-      pmm[i] := n; pc[i] := 0;
-      IF kind = 1 THEN open := 1; END IF;
+  IF np > 0 THEN
+    SELECT array_agg(geotini._q(y, f) ORDER BY o), array_agg(geotini._q(x, f) ORDER BY o) INTO qa, qb
+      FROM unnest(ys, xs) WITH ORDINALITY u(y, x, o);
+    bad := array_position(qa, NULL) IS NOT NULL OR array_position(qb, NULL) IS NOT NULL;
+    IF nx > 0 THEN
+      SELECT array_agg(geotini._q(z, fz) ORDER BY o) INTO qz FROM unnest(zs) WITH ORDINALITY u(z, o);
+      bad := bad OR array_position(qz, NULL) IS NOT NULL OR coalesce(array_length(qz, 1), 0) < np;
     END IF;
-    qn := qn + n;
-  END LOOP;
-
-  -- Each extra coordinate takes the second-difference predictor if that
-  -- makes its residuals' bit lengths smaller.
-  FOR d IN 0 .. nx - 1 LOOP
-    c0 := 0; c1 := 0; safe := true;
-    FOR i IN 0 .. npaths - 1 LOOP
-      pv := 0;
-      FOR j IN 1 .. pmm[i] - 1 LOOP
-        dv := qx[d][ps[i] + j] - qx[d][ps[i] + j - 1];
-        c0 := c0 + geotini._bl(geotini._zig(dv));
-        IF geotini._zig(dv - pv) >= 9007199254740992 THEN safe := false; END IF;
-        c1 := c1 + geotini._bl(geotini._zig(dv - pv));
-        pv := dv;
+    IF nx > 1 THEN
+      SELECT array_agg(geotini._q(z, fm) ORDER BY o) INTO qm FROM unnest(ms) WITH ORDINALITY u(z, o);
+      bad := bad OR array_position(qm, NULL) IS NOT NULL OR coalesce(array_length(qm, 1), 0) < np;
+    END IF;
+    IF bad THEN
+      FOR i IN 1 .. np LOOP
+        PERFORM geotini._quant(ys[i], f); PERFORM geotini._quant(xs[i], f);
+        IF nx > 0 THEN PERFORM geotini._quant(zs[i], fz); END IF;
+        IF nx > 1 THEN PERFORM geotini._quant(ms[i], fm); END IF;
       END LOOP;
-    END LOOP;
-    xpred[d + 1] := CASE WHEN safe AND c1 < c0 THEN 1 ELSE 0 END;
-  END LOOP;
-
-  buf := geotini._header(g[1], p, CASE WHEN wide THEN 32 ELSE 0 END | (open << 4) | CASE WHEN nx > 0 THEN 8 ELSE 0 END
-    | CASE WHEN nx > 1 THEN 4 ELSE 0 END | CASE WHEN cs THEN 2 ELSE 0 END, zp, xpred[1], mp, xpred[2]);
-  k1 := geotini._ki(p);
-  first := 0;
-  gi := 1;
-  WHILE gi <= gl LOOP
-    t := g[gi];
-    IF sl > 0 THEN buf := buf || geotini._bits(t, 3); stack[sl] := stack[sl] - 1; END IF;
-    IF t = 6 THEN
-      n := g[gi + 1]; gi := gi + 2;
-      buf := buf || geotini._count(n);
-      IF n > 0 THEN sl := sl + 1; stack[sl] := n; CONTINUE; END IF;
-      WHILE sl > 0 AND stack[sl] = 0 LOOP sl := sl - 1; END LOOP;
-      CONTINUE;
     END IF;
-    -- The paths of this geometry: first .. first + c - 1.
-    IF t = 0 THEN c := g[gi + 1];
-    ELSIF t IN (1, 3) THEN c := 1;
-    ELSIF t IN (2, 4) THEN c := g[gi + 1];
-    ELSE
-      npoly := g[gi + 1]; c := 0; j := gi + 2;
-      FOR i IN 1 .. npoly LOOP c := c + g[j]; j := j + 1 + g[j]; END LOOP;
-    END IF;
-    IF t = 0 THEN
-      buf := buf || geotini._bits(c, 1);
-      gi := gi + 2;
-    ELSE
-      -- pickModeSlow: modes 0, 1 and 4 by exact cost, the first on a tie.
-      md := 0; bestc := 9223372036854775807;
-      FOREACH cand IN ARRAY ARRAY[0, 1, 4] LOOP
-        rr := CASE WHEN cand = 4 THEN 4 ELSE 2 END; pk := k1; ok := true;
-        FOR i IN first .. first + c - 1 LOOP
-          IF pmm[i] > 1 THEN
-            pl := geotini._splan(qa, qb, ps[i], pmm[i], cand, pk, wide, kmax, far);
-            IF pl IS NULL THEN ok := false; EXIT; END IF;
-            rr := rr + pl[1]; pk := pl[2];
-          END IF;
-        END LOOP;
-        IF ok AND rr < bestc THEN bestc := rr; md := cand; END IF;
-      END LOOP;
-      buf := buf || geotini._mode(md);
-      IF t = 4 THEN buf := buf || geotini._count(c); gi := gi + 2;
-      ELSIF t = 2 THEN buf := buf || CASE WHEN c = 1 THEN B'1' ELSE B'0' || geotini._count(c) END; gi := gi + 2;
-      ELSIF t = 5 THEN buf := buf || geotini._count(npoly); gi := gi + 2;
-      ELSE gi := gi + 1; END IF;
-    END IF;
-    kind := CASE t WHEN 1 THEN 0 WHEN 4 THEN 0 WHEN 2 THEN 1 WHEN 5 THEN 1 ELSE 2 END;
-    polys := CASE WHEN t = 5 THEN npoly ELSE 0 END; nr := 0;
-    i := 0;
-    LOOP
-      IF t = 5 THEN
-        IF nr = 0 THEN
-          EXIT WHEN polys = 0;
-          polys := polys - 1; nr := g[gi]; gi := gi + 1;
-          buf := buf || CASE WHEN nr = 1 THEN B'1' ELSE B'0' || geotini._count(nr) END;
-          CONTINUE;
-        END IF;
-        nr := nr - 1;
-      ELSE
-        EXIT WHEN i >= c;
-        i := i + 1;
-      END IF;
-      IF t <> 0 THEN gi := gi + 1; END IF;
-      m := pmm[first]; at := ps[first];
-      IF t <> 0 THEN
-        IF kind = 0 OR (kind = 1 AND open = 1) THEN buf := buf || geotini._bits(pc[first], 1); END IF;
-        buf := buf || geotini._count(m);
-      END IF;
-      IF m > 0 THEN
-        -- The first position.
-        IF NOT started THEN
-          started := true;
-          IF wide THEN
-            a := geotini._zig(qa[at]); b := geotini._zig(qb[at]);
-            buf := buf || geotini._bits(geotini._bl(a), 6) || geotini._bits(a, geotini._bl(a))
-              || geotini._bits(geotini._bl(b), 6) || geotini._bits(b, geotini._bl(b));
-          ELSE
-            buf := buf || geotini._anchor(qa[at], qb[at], p);
-          END IF;
-        ELSE
-          IF wide THEN a := geotini._zig(qa[at] - lat); b := geotini._zig(qb[at] - lng);
-          ELSE a := geotini._zig(geotini._i32(qa[at] - lat)); b := geotini._zig(geotini._i32(qb[at] - lng)); END IF;
-          l := greatest(geotini._bl(a), geotini._bl(b));
-          IF l = 0 THEN buf := buf || B'0';
-          ELSE buf := buf || B'1' || geotini._bits(l - 1, width) || geotini._bits(a, l) || geotini._bits(b, l); END IF;
-        END IF;
-        lat := qa[at]; lng := qb[at];
-        FOR d IN 0 .. nx - 1 LOOP
-          a := geotini._zig(qx[d][at] - xv[d + 1]);
-          buf := buf || geotini._bits(geotini._bl(a), 6) || geotini._bits(a, geotini._bl(a));
-          xv[d + 1] := qx[d][at];
-        END LOOP;
-        -- The blocks.
-        IF m > 1 THEN
-          pl := geotini._splan(qa, qb, at, m, md, k1, wide, kmax, far);
-          ve := '{0,0}'; va := 0; vb := 0;
-          blk := 0; j := 1;
-          WHILE j < m LOOP
-            cnt := least(16, m - j);
-            r := geotini._sres(qa, qb, at, j, cnt, md, wide, va, vb);
-            va := r[32]; vb := r[33];
-            k := pl[3 + blk];
-            buf := buf || geotini._param(k, k1, width);
-            k1 := greatest(k, 0);
-            IF k = -1 THEN
-              mask := 0;
-              FOR i IN 0 .. cnt - 1 LOOP mask := (mask << 1) | CASE WHEN r[i] <> 0 OR r[cnt + i] <> 0 THEN 1 ELSE 0 END; END LOOP;
-              buf := buf || geotini._bits(mask, cnt);
-              FOR i IN 0 .. cnt - 1 LOOP
-                IF r[i] <> 0 OR r[cnt + i] <> 0 THEN
-                  buf := buf || geotini._pair(r[i], CASE WHEN r[i] = 0 THEN r[cnt + i] - 1 ELSE r[cnt + i] END, 0, 0);
-                END IF;
-              END LOOP;
-            ELSIF k >= 0 THEN
-              FOR i IN 0 .. cnt - 1 LOOP buf := buf || geotini._pair(r[i], r[cnt + i], k, k); END LOOP;
-            END IF;
-            FOR d IN 0 .. nx - 1 LOOP
-              ex := array_fill(0::bigint, ARRAY[cnt], ARRAY[0]);
-              FOR i IN 0 .. cnt - 1 LOOP
-                dv := qx[d][at + j + i] - qx[d][at + j + i - 1];
-                rv := CASE WHEN xpred[d + 1] = 1 THEN dv - ve[d + 1] ELSE dv END;
-                ve[d + 1] := dv;
-                ex[i] := geotini._zig(rv);
-                xv[d + 1] := qx[d][at + j + i];
-              END LOOP;
-              rr := geotini._bestk(ex, cnt, xk[d + 1], 52, 14, false, true);
-              ek := (rr & 63) - 2;
-              buf := buf || geotini._param(ek, xk[d + 1], 6);
-              xk[d + 1] := greatest(ek, 0);
-              IF ek >= 0 THEN
-                FOR i IN 0 .. cnt - 1 LOOP buf := buf || geotini._single(ex[i], ek); END LOOP;
-              END IF;
-            END LOOP;
-            blk := blk + 1; j := j + 16;
-          END LOOP;
-        END IF;
-        lat := qa[at + m - 1]; lng := qb[at + m - 1];
-      END IF;
-      first := first + 1;
-      IF length(buf) > 6000 THEN
-        n := (length(buf) / 24) * 24;
-        txt := txt || geotini._b64(substring(buf for n)); buf := substring(buf from n + 1);
-      END IF;
-      EXIT WHEN t = 0;
-    END LOOP;
-    WHILE sl > 0 AND stack[sl] = 0 LOOP sl := sl - 1; END LOOP;
-  END LOOP;
-  res := array_to_string(txt, '') || geotini._b64(buf);
-  IF cs THEN res := geotini._addsum(res); END IF;
-  RETURN res;
-END $$;
-
--- Routes an input to the encoder JavaScript would use for it. favor is 0
--- (default), 1 ('speed') or 2 ('size'); isline is geotini_encode_line.
-CREATE OR REPLACE FUNCTION geotini._encode(g integer[], xs float8[], ys float8[], zs float8[], ms float8[], dims integer,
-  p integer, zp integer, mp integer, cs boolean, favor integer, isline boolean)
-RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE r text;
-BEGIN
-  IF p < 8 AND dims <= 2 THEN
-    IF p >= 5 AND NOT cs AND favor <> 2 THEN
-      IF isline THEN
-        IF g[2] BETWEEN 1 AND 18 THEN r := geotini._short(xs, ys, g[2], false, p, favor);
-        ELSIF g[2] > 64 THEN r := geotini._stream(xs, ys, g[2], p, favor); END IF;
-      ELSIF g[1] = 1 AND g[2] BETWEEN 1 AND 17 THEN
-        r := geotini._short(xs, ys, g[2], false, p, favor);
-      ELSIF g[1] = 2 AND g[2] = 1 AND g[3] BETWEEN 2 AND 18 THEN
-        r := geotini._short(xs, ys, g[3], true, p, favor);
-      END IF;
-      IF r IS NOT NULL THEN RETURN r; END IF;
-    END IF;
-    r := geotini._fast(g, xs, ys, p, cs, favor);
-    IF r IS NOT NULL THEN RETURN r; END IF;
   END IF;
-  RETURN geotini._slow(g, xs, ys, zs, ms, dims, p, CASE WHEN zp < 0 THEN p ELSE zp END, CASE WHEN mp < 0 THEN p ELSE mp END, cs);
+  RETURN geotini._canon_q(g, qa, qb, qz, qm, dims, p, zp, mp, chk);
 END $$;
 
 -- ---------------------------------------------------------------- decoder: reading bits
@@ -2028,7 +1022,7 @@ SELECT CASE WHEN n <= 48 THEN geotini._rd(w, p, n)
 
 -- The error codes the readers return: 1 TRUNCATED, 2 OUT_OF_RANGE,
 -- 3 NON_CANONICAL, 4 COUNT_TOO_LARGE.
-CREATE OR REPLACE FUNCTION geotini._errname(e bigint) RETURNS text
+CREATE OR REPLACE FUNCTION geotini._errcode(e bigint) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT ('[1:4]={TRUNCATED,OUT_OF_RANGE,NON_CANONICAL,COUNT_TOO_LARGE}'::text[])[e] $$;
 
@@ -2050,7 +1044,9 @@ BEGIN
   END LOOP;
 END $$;
 
--- A Rice parameter (SPEC.md section 8.1). Returns {k, new p, error}.
+-- A Rice parameter (SPEC.md section 8.1): the short form, or the long form
+-- in `width` bits, where kMax + 1 and kMax + 2 are -1 and -2. Returns {k,
+-- new p, error}.
 CREATE OR REPLACE FUNCTION geotini._rparam(w bigint[], p bigint, nbits bigint, prev integer, width integer, kmax integer, mint integer)
 RETURNS bigint[] LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE z integer; k bigint;
@@ -2060,13 +1056,16 @@ BEGIN
     IF p + z >= nbits THEN RETURN ARRAY[0, p, 1]; END IF;
     k := prev + geotini._unzig(z);
     p := p + z + 1;
+    IF k < mint OR k > kmax THEN RETURN ARRAY[0, p, 2]; END IF;
   ELSE
     IF p + 8 + width > nbits THEN RETURN ARRAY[0, p, 1]; END IF;
     k := geotini._rd(w, p + 8, width);
     p := p + 8 + width;
+    IF k > kmax + 2 THEN RETURN ARRAY[0, p, 2]; END IF;
+    IF k > kmax THEN k := kmax - k; END IF;
     IF geotini._zig(k - prev) < 8 THEN RETURN ARRAY[0, p, 3]; END IF;
+    IF k < mint THEN RETURN ARRAY[0, p, 2]; END IF;
   END IF;
-  IF k < mint OR k > kmax THEN RETURN ARRAY[0, p, 2]; END IF;
   RETURN ARRAY[k, p, 0];
 END $$;
 
@@ -2225,24 +1224,38 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT lpad(to_hex(n), 8, '0') $$;
 -- needs no exception block (a subtransaction per call, and not allowed in
 -- parallel workers on older PostgreSQL).
 --
--- kind 0 writes GeoJSON text, kind 1 decodes a LineString to [lat, lng]
--- rows, kind 2 writes big-endian EWKB, as hex, with srid when it's above 0.
-CREATE OR REPLACE FUNCTION geotini._decode(s text, kind integer, srid integer,
-  OUT txt text, OUT line float8[], OUT code text)
+-- needcheck refuses a string without a check (SPEC.md section 12); maxlen
+-- and maxpos are the limits of SPEC.md section 14, already checked and
+-- with "no limit" made a number.
+--
+-- kind 0 writes GeoJSON text to txt. kind 1 decodes a LineString to
+-- [lat, lng] rows in line. kind 2 writes big-endian EWKB, as hex, to txt,
+-- with srid when it's above 0. kind 3 gives the geometry as the canonical
+-- encoder takes it: the program prog (see geotini._canon_q) and the
+-- integers ia (latitudes), ib (longitudes), ie0 and ie1 (Z and M), with
+-- the header's precisions and check, and ndims, the values of a position
+-- (0 when the string has none).
+CREATE OR REPLACE FUNCTION geotini._decode(s text, kind integer, srid integer, needcheck boolean, maxlen bigint, maxpos bigint,
+  OUT txt text, OUT line float8[], OUT code text, OUT prog integer[], OUT ia bigint[], OUT ib bigint[], OUT ie0 bigint[],
+  OUT ie1 bigint[], OUT prec integer, OUT zp integer, OUT mp integer, OUT chk integer, OUT ndims integer)
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  len integer := length(s);
+  len bigint := length(s);
   w bigint[]; nbits bigint; pos bigint := 0; r bigint[]; v bigint;
-  typ integer; prec integer; wide boolean := false; open boolean := false; hz boolean := false; hm boolean := false;
-  cs boolean := false; zpred integer := 0; mpred integer := 0; zp integer := 0; mp integer := 0; nx integer := 0;
+  typ integer; wide boolean := false; open boolean := false; hz boolean := false; hm boolean := false;
+  zpred integer := 0; mpred integer := 0; nx integer := 0;
   f float8; fz float8 := 1; fm float8 := 1; ef boolean;
   kmax integer; maxbits integer; maxval bigint; width integer;
   started boolean := false; lat bigint := 0; lng bigint := 0; k1 integer; k2 integer := 0;
   ex0 bigint := 0; ex1 bigint := 0; ke0 integer := 0; ke1 integer := 0;
-  o text[] := '{}'; pts text[]; gstack integer[] := '{}'; sl integer := 0; first boolean;
-  t integer; md integer; npaths integer; polys integer; nr integer; pkind integer; ring integer;
+  o text[] := '{}'; pts text[]; gstack integer[] := '{}'; sl integer := 0;
+  t integer; md integer; npaths integer; polys integer; nr integer; pkind integer;
   closed integer; m bigint; n integer; i integer; j integer; cnt integer; idx integer; split boolean;
-  b0 integer; s2 integer; s3 integer; opts integer; ln float8[]; row integer;
+  b0 integer; s2 integer; s3 integer; opts integer; tail integer; ln float8[]; row integer; cap integer; rows integer;
+  -- what the string holds so far (SPEC.md section 14), its steps, and what
+  -- the end checks of section 13 ask
+  counted bigint := 0; steps bigint := 0; gsteps bigint; needwide boolean; openring boolean := false;
+  np integer := 0; ng integer := 0;
   -- a block's points, and the first point of the path
   bla bigint[] := array_fill(0::bigint, ARRAY[16], ARRAY[0]); blb bigint[] := array_fill(0::bigint, ARRAY[16], ARRAY[0]);
   be0 bigint[] := array_fill(0::bigint, ARRAY[16], ARRAY[0]); be1 bigint[] := array_fill(0::bigint, ARRAY[16], ARRAY[0]);
@@ -2252,56 +1265,62 @@ DECLARE
   k integer; mask bigint; kb1 integer; kb2 integer; hask1 boolean; hask2 boolean; closingk2 boolean;
   ssw bigint; ss bigint; sg bigint; spm bigint; dmaj bigint; dmin bigint; err bigint; ds bigint; u bigint;
   c2 bigint; c2s bigint; swu bigint; su bigint; swv bigint; sv bigint; maxl1 bigint; nextv integer;
-  da1 bigint; db1 bigint; lat0 bigint; lng0 bigint; fr bigint[]; cw bigint; cs2 bigint; pa bigint; pb bigint; wb bigint;
+  da1 bigint; db1 bigint; lat0 bigint; lng0 bigint; fr bigint[]; cw bigint; cs2 bigint; xa bigint; xb bigint; wb bigint;
   den bigint; num bigint; pda bigint; pdb bigint; ea bigint; eb bigint; ow bigint; os bigint; oerr bigint; wasu boolean;
   ll integer; aa bigint; bb bigint; nn bigint; tt bigint; off bigint; mx bigint; fi bigint; ke integer; rv bigint; dv bigint; pt text;
   grp integer; pidx integer; ngroups integer;
 BEGIN
+  -- maxLength first of all, before the characters are looked at.
+  IF len > maxlen THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
   IF len = 0 THEN code := 'TRUNCATED'; RETURN; END IF;
   w := geotini._words(s);
   IF w IS NULL THEN code := 'BAD_CHARACTER'; RETURN; END IF;
   nbits := len * 6;
+  chk := 0; zp := 0; mp := 0;
 
-  -- The header (SPEC.md section 3).
-  IF nbits < 4 THEN code := 'TRUNCATED'; RETURN; END IF;
+  -- The header (SPEC.md section 3). A string has at least 6 bits here.
   b0 := geotini._rd(w, 0, 4);
   IF b0 < 8 THEN
     typ := ('[0:3]={0,1,2,5}'::integer[])[(b0 >> 1) & 3]; prec := 5 + (b0 & 1); pos := 4;
   ELSIF b0 < 12 THEN
-    IF nbits < 5 THEN code := 'TRUNCATED'; RETURN; END IF;
     v := geotini._rd(w, 2, 3); s2 := v >> 1; pos := 5;
     IF s2 < 3 THEN typ := ('[0:2]={3,4,6}'::integer[])[s2]; prec := 5 + (v & 1)::integer;
     ELSE typ := CASE WHEN (v & 1) = 1 THEN 2 ELSE 1 END; prec := 7; END IF;
   ELSIF b0 < 14 THEN
-    IF nbits < 6 THEN code := 'TRUNCATED'; RETURN; END IF;
     s3 := geotini._rd(w, 3, 3); pos := 6;
     IF s3 >= 5 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
     typ := ('[0:4]={0,3,4,5,6}'::integer[])[s3]; prec := 7;
   ELSIF b0 = 15 THEN
     code := 'UNSUPPORTED_VERSION'; RETURN;
   ELSE
-    IF nbits < 7 THEN code := 'TRUNCATED'; RETURN; END IF;
-    typ := geotini._rd(w, 4, 3);
-    IF typ = 7 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
-    IF nbits < 17 THEN code := 'TRUNCATED'; RETURN; END IF;
-    prec := geotini._rd(w, 7, 4); opts := geotini._rd(w, 11, 6); pos := 17;
-    wide := (opts & 32) <> 0; open := (opts & 16) <> 0; hz := (opts & 8) <> 0; hm := (opts & 4) <> 0; cs := (opts & 2) <> 0;
-    IF (opts & 1) <> 0 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
-    IF opts = 0 AND prec BETWEEN 5 AND 7 THEN code := 'NON_CANONICAL'; RETURN; END IF;
-    IF hm AND NOT hz THEN code := 'BAD_HEADER'; RETURN; END IF;
-    IF prec > 7 AND NOT wide THEN code := 'BAD_HEADER'; RETURN; END IF;
-  END IF;
-  IF kind = 1 AND typ <> 1 THEN code := 'WRONG_TYPE'; RETURN; END IF;
-
-  -- The checksum (SPEC.md section 12), then the string ends before it.
-  IF cs THEN
-    IF len < 9 THEN code := 'TRUNCATED'; RETURN; END IF;
-    IF geotini._rdl(w, (len - 6) * 6, 32) <> geotini._crc32c(left(s, len - 6))
-       OR geotini._rd(w, (len - 6) * 6 + 32, 4) <> 0 THEN
-      code := 'CHECKSUM'; RETURN;
+    -- The extended header: all 13 bits are read before any is judged, and
+    -- a check is verified before the rest of them.
+    IF len < 3 THEN code := 'TRUNCATED'; RETURN; END IF;
+    typ := geotini._rd(w, 4, 3); prec := geotini._rd(w, 7, 4); opts := geotini._rd(w, 11, 6); pos := 17;
+    wide := (opts & 32) <> 0; open := (opts & 16) <> 0; hz := (opts & 8) <> 0; hm := (opts & 4) <> 0; chk := opts & 3;
+    IF chk = 3 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
+    IF needcheck AND chk = 0 THEN code := 'CHECKSUM'; RETURN; END IF;
+    IF chk > 0 THEN
+      tail := CASE WHEN chk = 2 THEN 6 ELSE 2 END;
+      IF len < 3 + tail THEN code := 'TRUNCATED'; RETURN; END IF;
+      v := geotini._crc32c(left(s, (len - tail)::integer));
+      IF chk = 2 THEN
+        IF geotini._rdl(w, (len - 6) * 6, 32) <> v OR geotini._rd(w, (len - 6) * 6 + 32, 4) <> 0 THEN
+          code := 'CHECKSUM'; RETURN;
+        END IF;
+      ELSIF geotini._rd(w, (len - 2) * 6, 12) <> v >> 20 THEN
+        code := 'CHECKSUM'; RETURN;
+      END IF;
+      nbits := (len - tail) * 6;
     END IF;
-    nbits := (len - 6) * 6;
+    IF typ = 7 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
+    IF hm AND NOT hz THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
+    IF prec > 7 AND NOT wide THEN code := 'BAD_HEADER'; RETURN; END IF;
+    IF opts = 0 AND prec BETWEEN 5 AND 7 THEN code := 'NON_CANONICAL'; RETURN; END IF;
+    IF open AND typ IN (0, 1, 3, 4) THEN code := 'NON_CANONICAL'; RETURN; END IF;
   END IF;
+  IF needcheck AND chk = 0 THEN code := 'CHECKSUM'; RETURN; END IF;
+  IF kind = 1 AND typ <> 1 THEN code := 'WRONG_TYPE'; RETURN; END IF;
   IF hz THEN
     IF pos + 5 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
     zp := geotini._rd(w, pos, 4); zpred := geotini._rd(w, pos + 4, 1); pos := pos + 5; nx := 1;
@@ -2316,19 +1335,26 @@ BEGIN
   kmax := CASE WHEN wide THEN 52 ELSE 24 END; maxbits := CASE WHEN wide THEN 53 ELSE 32 END;
   maxval := (1::bigint << maxbits) - 1; width := CASE WHEN wide THEN 6 ELSE 5 END;
   k1 := geotini._ki(prec);
+  needwide := prec > 7;
+  IF kind = 3 THEN prog := '{}'; ia := '{}'; ib := '{}'; ie0 := '{}'; ie1 := '{}'; END IF;
   t := typ;
 
   -- One geometry per pass; a collection pushes its member count.
   <<geometries>>
   LOOP
+    -- A geometry begins: the string's own, or a member whose type was just
+    -- read and isn't 7. It counts before anything of it is read.
+    counted := counted + 1;
+    IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
     IF t = 6 THEN
       IF sl >= 32 THEN code := 'TOO_DEEP'; RETURN; END IF;
       r := geotini._rcount(w, pos, nbits);
-      IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+      IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
       n := r[1]; pos := r[2];
-      IF n * 4 > nbits - pos THEN code := 'COUNT_TOO_LARGE'; RETURN; END IF;
+      IF n * 4 > nbits - pos THEN code := 'TRUNCATED'; RETURN; END IF;
       IF kind = 0 THEN o := o || '{"type":"GeometryCollection","geometries":['::text;
-      ELSE o := o || (geotini._wkbhead(7, nx, CASE WHEN sl = 0 THEN srid ELSE 0 END) || geotini._wkbcount(n)); END IF;
+      ELSIF kind = 2 THEN o := o || (geotini._wkbhead(7, nx, CASE WHEN sl = 0 THEN srid ELSE 0 END) || geotini._wkbcount(n));
+      ELSE prog[ng + 1] := 6; prog[ng + 2] := n; ng := ng + 2; END IF;
       IF n > 0 THEN
         sl := sl + 1; gstack[sl] := n;
         IF pos + 3 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
@@ -2358,15 +1384,15 @@ BEGIN
           md := 4 + geotini._rd(w, pos, 1)::integer; pos := pos + 1;
         END IF;
       END IF;
-      IF wide AND md IN (2, 3, 5) THEN code := 'BAD_MODE'; RETURN; END IF;
+      gsteps := steps;
       polys := 0; nr := 0;
       IF t IN (1, 3) THEN
         npaths := 1;
       ELSIF t IN (4, 5) THEN
         r := geotini._rcount(w, pos, nbits);
-        IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+        IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
         npaths := r[1]; pos := r[2];
-        IF npaths * 4 > nbits - pos THEN code := 'COUNT_TOO_LARGE'; RETURN; END IF;
+        IF npaths * 4 > nbits - pos THEN code := 'TRUNCATED'; RETURN; END IF;
         IF t = 5 THEN polys := npaths; npaths := 0; END IF;
       ELSE
         polys := 1; npaths := 0;
@@ -2382,25 +1408,33 @@ BEGIN
         o := o || geotini._wkbhead(('[0:5]={1,2,3,4,5,6}'::integer[])[t], nx, CASE WHEN sl = 0 THEN srid ELSE 0 END);
         IF t = 0 AND npaths = 0 THEN o := o || repeat('7ff8000000000000', 2 + nx); END IF;
         IF t IN (4, 5) THEN o := o || geotini._wkbcount(CASE WHEN t = 5 THEN polys ELSE npaths END); END IF;
+      ELSIF kind = 3 THEN
+        prog[ng + 1] := t; ng := ng + 1;
+        IF t IN (0, 4, 5) THEN prog[ng + 1] := CASE WHEN t = 5 THEN polys ELSE npaths END; ng := ng + 1; END IF;
       END IF;
       ngroups := CASE WHEN t = 5 THEN polys ELSE 1 END;
       FOR grp IN 1 .. ngroups LOOP
         IF t IN (2, 5) THEN
-          -- A polygon's rings: 1 bit for a single ring, else a count.
+          -- A polygon counts where it begins, then its rings: 1 bit for a
+          -- single ring, else a count.
+          counted := counted + 1;
+          IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
           IF pos + 1 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
           v := geotini._rd(w, pos, 1); pos := pos + 1;
           IF v = 1 THEN nr := 1;
           ELSE
             r := geotini._rcount(w, pos, nbits);
-            IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+            IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
             nr := r[1]; pos := r[2];
-            IF nr * 4 > nbits - pos THEN code := 'COUNT_TOO_LARGE'; RETURN; END IF;
+            IF nr * 4 > nbits - pos THEN code := 'TRUNCATED'; RETURN; END IF;
             IF nr = 1 THEN code := 'NON_CANONICAL'; RETURN; END IF;
           END IF;
           IF kind = 0 THEN o := o || (CASE WHEN grp > 1 THEN ',[' ELSE '[' END);
           ELSIF kind = 2 THEN
             IF t = 5 THEN o := o || geotini._wkbhead(3, nx, 0); END IF;
             o := o || geotini._wkbcount(nr);
+          ELSIF kind = 3 AND t IN (2, 5) THEN
+            prog[ng + 1] := nr; ng := ng + 1;
           END IF;
         ELSE
           nr := npaths;
@@ -2410,31 +1444,47 @@ BEGIN
           -- One path (SPEC.md section 6); a Point is a path of one position.
           IF t = 0 THEN
             closed := 0; m := 1;
+            counted := counted + 1;
+            IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
           ELSE
             IF pkind = 0 OR (pkind = 1 AND open) THEN
               IF pos + 1 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
               closed := geotini._rd(w, pos, 1); pos := pos + 1;
+              IF pkind = 1 AND closed = 0 THEN openring := true; END IF;
             ELSE
               closed := CASE WHEN pkind = 1 THEN 1 ELSE 0 END;
             END IF;
             r := geotini._rcount(w, pos, nbits);
-            IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+            IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
             m := r[1]; pos := r[2];
             IF closed = 1 AND m = 0 THEN code := 'EMPTY_CLOSED_PATH'; RETURN; END IF;
+            -- The bounds rule (SPEC.md section 15).
             split := md IN (2, 3, 5);
             IF m > 0 AND ((split AND m - 1 > nbits - pos) OR (NOT split AND m - 1 > 4 * (nbits - pos))) THEN
-              code := 'COUNT_TOO_LARGE'; RETURN;
+              code := 'TRUNCATED'; RETURN;
             END IF;
+            -- The path counts now, before anything is reserved for it.
+            counted := counted + CASE WHEN m = 0 THEN 1 ELSE 1 + m + closed END;
+            IF counted > maxpos THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
             IF kind = 0 AND pidx > 1 THEN o := o || ','::text; END IF;
-            IF kind = 1 THEN ln := array_fill(0::float8, ARRAY[(m + closed)::integer, 2 + nx]); row := 0; END IF;
-            IF kind = 2 THEN
+            IF kind = 1 THEN
+              -- Rows for the whole line only when one value a bit could
+              -- hold them; otherwise at most 65,536 rows, grown as they
+              -- fill (SPEC.md section 15).
+              rows := (m + closed)::integer;
+              cap := CASE WHEN (2 + nx) * m <= nbits - pos THEN rows ELSE least(rows, 65536) END;
+              ln := array_fill(0::float8, ARRAY[cap, 2 + nx]); row := 0;
+            ELSIF kind = 2 THEN
               IF t = 4 THEN o := o || geotini._wkbhead(2, nx, 0); END IF;
               o := o || geotini._wkbcount(m + closed);
+            ELSIF kind = 3 THEN
+              prog[ng + 1] := m + closed; ng := ng + 1;
             END IF;
             IF m = 0 THEN
               IF kind = 0 THEN o := o || '[]'::text; END IF;
               CONTINUE;
             END IF;
+            steps := steps + m - 1;
           END IF;
           pts := '{}';
           -- The first point: a position (SPEC.md section 7).
@@ -2442,28 +1492,26 @@ BEGIN
             started := true;
             IF wide THEN
               r := geotini._rsized(w, pos, nbits);
-              IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+              IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
               lat := geotini._unzig(r[1]); pos := r[2];
               r := geotini._rsized(w, pos, nbits);
-              IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+              IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
               lng := geotini._unzig(r[1]); pos := r[2];
+              IF abs(lat) > 90 * fi OR abs(lng) > 180 * fi THEN needwide := true; END IF;
             ELSE
               FOR j IN 0 .. 1 LOOP
                 nn := CASE WHEN j = 0 THEN 180 ELSE 360 END * fi + 1;
                 mx := CASE WHEN j = 0 THEN 90 ELSE 180 END * fi;
-                off := CASE WHEN j = 0 THEN CASE prec WHEN 5 THEN 65 WHEN 6 THEN 15 ELSE 90 END
-                  ELSE CASE prec WHEN 5 THEN 140 WHEN 6 THEN 30 ELSE 180 END END * fi;
+                off := CASE WHEN j = 0 THEN geotini._offa(prec) ELSE geotini._offb(prec) END;
                 ll := geotini._bl(nn) - 1; tt := (1::bigint << (ll + 1)) - nn;
                 IF pos + ll > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
                 v := geotini._rd(w, pos, ll); pos := pos + ll;
                 IF v >= tt THEN
                   IF pos + 1 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
                   v := v * 2 + geotini._rd(w, pos, 1) - tt; pos := pos + 1;
-                  IF v >= nn THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
                 END IF;
                 v := v - off;
                 IF v > mx THEN v := v - nn; END IF;
-                IF v < -mx THEN v := v + nn; END IF;
                 IF j = 0 THEN lat := v; ELSE lng := v; END IF;
               END LOOP;
             END IF;
@@ -2483,17 +1531,20 @@ BEGIN
           END IF;
           IF nx > 0 THEN
             r := geotini._rsized(w, pos, nbits);
-            IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+            IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
             pos := r[2]; ex0 := ex0 + geotini._unzig(r[1]);
             IF abs(ex0) > 1125899906842624 THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
           END IF;
           IF nx > 1 THEN
             r := geotini._rsized(w, pos, nbits);
-            IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+            IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
             pos := r[2]; ex1 := ex1 + geotini._unzig(r[1]);
             IF abs(ex1) > 1125899906842624 THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
           END IF;
-          IF wide AND (abs(lat) > 1125899906842624 OR abs(lng) > 1125899906842624) THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
+          IF wide THEN
+            IF abs(lat) > 1125899906842624 OR abs(lng) > 1125899906842624 THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
+            IF lat < -2147483648 OR lat > 2147483647 OR lng < -2147483648 OR lng > 2147483647 THEN needwide := true; END IF;
+          END IF;
           p0a := lat; p0b := lng; p0e0 := ex0; p0e1 := ex1;
           IF kind = 0 THEN
             pt := '[' || geotini._jnum(lng, f, prec, ef) || ',' || geotini._jnum(lat, f, prec, ef)
@@ -2505,9 +1556,11 @@ BEGIN
             ln[row][1] := lat::float8 / f; ln[row][2] := lng::float8 / f;
             IF nx > 0 THEN ln[row][3] := ex0::float8 / fz; END IF;
             IF nx > 1 THEN ln[row][4] := ex1::float8 / fm; END IF;
-          ELSE
+          ELSIF kind = 2 THEN
             o := o || (CASE WHEN t = 3 THEN geotini._wkbhead(1, nx, 0) ELSE '' END || geotini._xnum(lng, f) || geotini._xnum(lat, f)
               || CASE WHEN nx > 0 THEN geotini._xnum(ex0, fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(ex1, fm) ELSE '' END);
+          ELSE
+            np := np + 1; ia[np] := lat; ib[np] := lng; ie0[np] := ex0; ie1[np] := ex1;
           END IF;
           CONTINUE WHEN t = 0;
 
@@ -2527,7 +1580,7 @@ BEGIN
             cnt := least(16, n - i);
             IF NOT split THEN
               r := geotini._rparam(w, pos, nbits, k1, width, kmax, -2);
-              IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+              IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
               k := r[1]; pos := r[2]; k1 := greatest(k, 0);
               mask := 0;
               IF k = -1 THEN
@@ -2540,7 +1593,7 @@ BEGIN
                 IF k = -1 THEN
                   IF ((mask >> (cnt - 1 - j)) & 1) = 1 THEN
                     r := geotini._rpair(w, pos, nbits, 0, 0, maxbits);
-                    IF r[4] <> 0 THEN code := geotini._errname(r[4]); RETURN; END IF;
+                    IF r[4] <> 0 THEN code := geotini._errcode(r[4]); RETURN; END IF;
                     z1 := r[1]; z2 := r[2]; pos := r[3];
                     IF z1 = 0 THEN
                       IF z2 >= maxval THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
@@ -2549,7 +1602,7 @@ BEGIN
                   END IF;
                 ELSIF k >= 0 THEN
                   r := geotini._rpair(w, pos, nbits, k, k, maxbits);
-                  IF r[4] <> 0 THEN code := geotini._errname(r[4]); RETURN; END IF;
+                  IF r[4] <> 0 THEN code := geotini._errcode(r[4]); RETURN; END IF;
                   z1 := r[1]; z2 := r[2]; pos := r[3];
                 END IF;
                 ra := geotini._unzig(z1); rb := geotini._unzig(z2);
@@ -2561,6 +1614,7 @@ BEGIN
                   END IF;
                   lat := lat + da; lng := lng + db;
                   IF abs(lat) > 1125899906842624 OR abs(lng) > 1125899906842624 THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
+                  IF lat < -2147483648 OR lat > 2147483647 OR lng < -2147483648 OR lng > 2147483647 THEN needwide := true; END IF;
                 ELSE
                   IF md = 0 THEN da := ra; db := rb; ELSE da := geotini._i32(va + ra); db := geotini._i32(vb + rb); END IF;
                   IF md = 1 THEN va := da; vb := db;
@@ -2583,19 +1637,19 @@ BEGIN
               kb1 := k1; kb2 := k2;
               IF hask1 THEN
                 r := geotini._rparam(w, pos, nbits, k1, 5, 24, 0);
-                IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+                IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
                 kb1 := r[1]; pos := r[2]; k1 := kb1;
               END IF;
               IF hask2 THEN
                 r := geotini._rparam(w, pos, nbits, k2, 5, 24, -1);
-                IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+                IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
                 kb2 := r[1]; pos := r[2]; k2 := greatest(kb2, 0);
               END IF;
               FOR j IN 0 .. cnt - 1 LOOP
                 idx := i + j;
                 IF idx = 0 THEN
                   r := geotini._rpair(w, pos, nbits, kb1, kb1, 32);
-                  IF r[4] <> 0 THEN code := geotini._errname(r[4]); RETURN; END IF;
+                  IF r[4] <> 0 THEN code := geotini._errcode(r[4]); RETURN; END IF;
                   pos := r[3]; da := geotini._unzig(r[1]); db := geotini._unzig(r[2]);
                   IF md = 3 THEN
                     da1 := da; db1 := db;
@@ -2611,30 +1665,30 @@ BEGIN
                   ea := 0; eb := 0;
                   IF kb2 >= 0 THEN
                     r := geotini._rpair(w, pos, nbits, kb2, kb2, 32);
-                    IF r[4] <> 0 THEN code := geotini._errname(r[4]); RETURN; END IF;
+                    IF r[4] <> 0 THEN code := geotini._errcode(r[4]); RETURN; END IF;
                     pos := r[3]; ea := geotini._unzig(r[1]); eb := geotini._unzig(r[2]);
                   END IF;
                   IF m = 4 THEN
                     pda := geotini._i32(-da1); pdb := geotini._i32(-db1);
                   ELSE
                     IF nextv = 1 THEN cw := swv; cs2 := sv; ELSE cw := swu; cs2 := su; END IF;
-                    IF cw <> 0 THEN pa := cs2 >> 4; pb := 256; ELSE pa := 256; pb := cs2 >> 4; END IF;
-                    wb := (c2s * pb + 128) >> 8; den := pa * pa + wb * pb;
+                    IF cw <> 0 THEN xa := cs2 >> 4; xb := 256; ELSE xa := 256; xb := cs2 >> 4; END IF;
+                    wb := (c2s * xb + 128) >> 8; den := xa * xa + wb * xb;
                     IF den <= 0 THEN pda := 0; pdb := 0;
                     ELSE
-                      num := geotini._i32(lat0 - lat) * pa + geotini._i32(lng0 - lng) * wb;
-                      pda := geotini._i32((num * pa) / den); pdb := geotini._i32((num * pb) / den);
+                      num := geotini._i32(lat0 - lat) * xa + geotini._i32(lng0 - lng) * wb;
+                      pda := geotini._i32((num * xa) / den); pdb := geotini._i32((num * xb) / den);
                     END IF;
                   END IF;
                   da := geotini._i32(pda + ea); db := geotini._i32(pdb + eb);
                 ELSE
                   IF kb2 < 0 THEN
                     r := geotini._rsingle(w, pos, nbits, kb1, 32);
-                    IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+                    IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
                     z1 := r[1]; z2 := 0; pos := r[2];
                   ELSE
                     r := geotini._rpair(w, pos, nbits, kb1, kb2, 32);
-                    IF r[4] <> 0 THEN code := geotini._errname(r[4]); RETURN; END IF;
+                    IF r[4] <> 0 THEN code := geotini._errcode(r[4]); RETURN; END IF;
                     z1 := r[1]; z2 := r[2]; pos := r[3];
                   END IF;
                   err := geotini._unzig(z2);
@@ -2643,7 +1697,7 @@ BEGIN
                     dmaj := geotini._unzig(z1);
                     dmin := geotini._i32(geotini._pred(dmaj, cs2) + err);
                     IF cw <> 0 THEN da := dmin; db := dmaj; ELSE da := dmaj; db := dmin; END IF;
-                    -- orthoUpdate: which axis was that, and the longest wall.
+                    -- Which axis that was, and the longest wall.
                     IF nextv = 1 THEN ow := swu; os := su; ELSE ow := swv; os := sv; END IF;
                     IF ow <> 0 THEN oerr := geotini._i32(da - geotini._pred(db, os));
                     ELSE oerr := geotini._i32(db - geotini._pred(da, os)); END IF;
@@ -2660,7 +1714,7 @@ BEGIN
                       dmaj := geotini._i32(spm + geotini._unzig(z1));
                     ELSE
                       u := CASE WHEN (z1 & 7) = 7 THEN ~(z1 >> 3) ELSE z1 - (z1 >> 3) END;
-                      dmaj := geotini._i32((u # sg) - sg);
+                      dmaj := geotini._i32((geotini._i32(u) # sg) - sg);
                     END IF;
                     dmin := geotini._i32(geotini._pred(dmaj, ss) + err);
                     IF ssw <> 0 THEN da := dmin; db := dmaj; ELSE da := dmaj; db := dmin; END IF;
@@ -2676,7 +1730,14 @@ BEGIN
                     IF spm <> 0 THEN sg := spm >> 31; END IF;
                   END IF;
                 END IF;
-                lat := geotini._i32(lat + da); lng := geotini._i32(lng + db);
+                -- Split steps are 32-bit; a wide string adds them exactly.
+                IF wide THEN
+                  lat := lat + da; lng := lng + db;
+                  IF abs(lat) > 1125899906842624 OR abs(lng) > 1125899906842624 THEN code := 'OUT_OF_RANGE'; RETURN; END IF;
+                  IF lat < -2147483648 OR lat > 2147483647 OR lng < -2147483648 OR lng > 2147483647 THEN needwide := true; END IF;
+                ELSE
+                  lat := geotini._i32(lat + da); lng := geotini._i32(lng + db);
+                END IF;
                 bla[j] := lat; blb[j] := lng;
               END LOOP;
             END IF;
@@ -2684,14 +1745,14 @@ BEGIN
             -- The block's extra coordinates (SPEC.md section 11).
             FOR j IN 0 .. nx - 1 LOOP
               r := geotini._rparam(w, pos, nbits, CASE WHEN j = 0 THEN ke0 ELSE ke1 END, 6, 52, -1);
-              IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+              IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
               ke := r[1]; pos := r[2];
               IF j = 0 THEN ke0 := greatest(ke, 0); ELSE ke1 := greatest(ke, 0); END IF;
               FOR idx IN 0 .. cnt - 1 LOOP
                 IF ke < 0 THEN z1 := 0;
                 ELSE
                   r := geotini._rsingle(w, pos, nbits, ke, 53);
-                  IF r[3] <> 0 THEN code := geotini._errname(r[3]); RETURN; END IF;
+                  IF r[3] <> 0 THEN code := geotini._errcode(r[3]); RETURN; END IF;
                   z1 := r[1]; pos := r[2];
                 END IF;
                 rv := geotini._unzig(z1);
@@ -2708,6 +1769,12 @@ BEGIN
             END LOOP;
 
             -- Write the block's points.
+            IF kind = 1 AND row + cnt > cap THEN
+              -- Grow the rows, at most to the whole line: twice as many, so
+              -- copying them costs as much as writing them once.
+              j := least(rows, greatest(cap * 2, row + cnt));
+              ln := ln || array_fill(0::float8, ARRAY[j - cap, 2 + nx]); cap := j;
+            END IF;
             FOR j IN 0 .. cnt - 1 LOOP
               IF kind = 0 THEN
                 pts := pts || ('[' || geotini._jnum(blb[j], f, prec, ef) || ',' || geotini._jnum(bla[j], f, prec, ef)
@@ -2718,32 +1785,45 @@ BEGIN
                 ln[row][1] := bla[j]::float8 / f; ln[row][2] := blb[j]::float8 / f;
                 IF nx > 0 THEN ln[row][3] := be0[j]::float8 / fz; END IF;
                 IF nx > 1 THEN ln[row][4] := be1[j]::float8 / fm; END IF;
-              ELSE
+              ELSIF kind = 2 THEN
                 o := o || (CASE WHEN t = 3 THEN geotini._wkbhead(1, nx, 0) ELSE '' END || geotini._xnum(blb[j], f) || geotini._xnum(bla[j], f)
                   || CASE WHEN nx > 0 THEN geotini._xnum(be0[j], fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(be1[j], fm) ELSE '' END);
+              ELSE
+                np := np + 1; ia[np] := bla[j]; ib[np] := blb[j];
+                ie0[np] := CASE WHEN nx > 0 THEN be0[j] ELSE 0 END; ie1[np] := CASE WHEN nx > 1 THEN be1[j] ELSE 0 END;
               END IF;
             END LOOP;
             i := i + 16;
           END LOOP;
 
+          -- An open path can't end on its first point (SPEC.md section 6).
+          IF closed = 0 AND (pkind = 0 OR (pkind = 1 AND open)) AND m >= 2
+             AND lat = p0a AND lng = p0b AND ex0 = p0e0 AND ex1 = p0e1 THEN
+            code := 'NON_CANONICAL'; RETURN;
+          END IF;
           -- A closed path repeats its first point.
           IF closed = 1 THEN
             IF kind = 0 THEN
               pts := pts || pts[1];
             ELSIF kind = 1 THEN
+              IF row + 1 > cap THEN ln := ln || array_fill(0::float8, ARRAY[rows - cap, 2 + nx]); cap := rows; END IF;
               row := row + 1;
               ln[row][1] := p0a::float8 / f; ln[row][2] := p0b::float8 / f;
               IF nx > 0 THEN ln[row][3] := p0e0::float8 / fz; END IF;
               IF nx > 1 THEN ln[row][4] := p0e1::float8 / fm; END IF;
-            ELSE
+            ELSIF kind = 2 THEN
               o := o || (geotini._xnum(p0b, f) || geotini._xnum(p0a, f)
                 || CASE WHEN nx > 0 THEN geotini._xnum(p0e0, fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(p0e1, fm) ELSE '' END);
+            ELSE
+              np := np + 1; ia[np] := p0a; ib[np] := p0b; ie0[np] := p0e0; ie1[np] := p0e1;
             END IF;
           END IF;
           IF kind = 0 THEN o := o || ('[' || array_to_string(pts, ',') || ']'); END IF;
         END LOOP;
         IF kind = 0 AND t IN (2, 5) THEN o := o || ']'::text; END IF;
       END LOOP;
+      -- A mode that predicted nothing must be 0 (SPEC.md section 4).
+      IF t <> 0 AND md <> 0 AND steps = gsteps THEN code := 'NON_CANONICAL'; RETURN; END IF;
       IF kind = 0 THEN o := o || CASE WHEN t IN (4, 5) THEN ']}' ELSE '}' END; END IF;
     END IF;
     EXIT geometries WHEN kind = 1;
@@ -2762,10 +1842,17 @@ BEGIN
     END LOOP;
   END LOOP geometries;
 
-  -- At most 5 bits of zero padding may follow (SPEC.md section 13).
+  -- Options the string didn't need are another spelling of it (SPEC.md
+  -- section 13), then at most 5 bits of zero padding may follow.
+  IF wide AND NOT needwide THEN code := 'NON_CANONICAL'; RETURN; END IF;
+  IF open AND NOT openring THEN code := 'NON_CANONICAL'; RETURN; END IF;
+  IF hz AND NOT started THEN code := 'NON_CANONICAL'; RETURN; END IF;
+  IF steps = 0 AND (zpred = 1 OR mpred = 1) THEN code := 'NON_CANONICAL'; RETURN; END IF;
   IF nbits - pos > 5 THEN code := 'TRAILING_DATA'; RETURN; END IF;
   IF nbits > pos AND geotini._rd(w, pos, (nbits - pos)::integer) <> 0 THEN code := 'TRAILING_DATA'; RETURN; END IF;
-  IF kind = 1 THEN line := coalesce(ln, '{}'); ELSE txt := array_to_string(o, ''); END IF;
+  IF kind = 1 THEN line := coalesce(ln, '{}');
+  ELSIF kind <> 3 THEN txt := array_to_string(o, ''); END IF;
+  ndims := CASE WHEN started THEN 2 + nx ELSE 0 END;
 END $$;
 
 -- ---------------------------------------------------------------- input: GeoJSON
@@ -2796,7 +1883,7 @@ BEGIN
 END $$;
 
 -- A GeoJSON geometry object as the encoders' program and positions (see
--- geotini._fast). Every position of the geometry, collections included,
+-- geotini._canon_q). Every position of the geometry, collections included,
 -- must have the same number of values.
 CREATE OR REPLACE FUNCTION geotini._from_json(j jsonb,
   OUT g integer[], OUT xs float8[], OUT ys float8[], OUT zs float8[], OUT ms float8[], OUT dims integer)
@@ -3129,18 +2216,31 @@ END $$;
 
 -- ---------------------------------------------------------------- the SQL API
 
--- The options of every encoder, checked in the same order as the native
--- extension: precision, favor, then the Z and M precisions. Returns favor
--- as 0 (default), 1 ('speed') or 2 ('size').
-CREATE OR REPLACE FUNCTION geotini._options(p integer, zp integer, mp integer, favor text) RETURNS integer
+-- The options of every encoder, checked in this order: precision, favor,
+-- the Z and M precisions, then checksum. Returns the check: 0 none, 1
+-- short, 2 full. 'false' and 'true' are the same as 'none' and 'full', the
+-- values JavaScript's checksum takes. favor is checked and then makes no
+-- difference: every setting writes the canonical string.
+CREATE OR REPLACE FUNCTION geotini._options(p integer, zp integer, mp integer, favor text, checksum text) RETURNS integer
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE fv integer;
+DECLARE c integer;
 BEGIN
   IF p NOT BETWEEN 0 AND 15 THEN PERFORM geotini._raise('INVALID_PRECISION', false); END IF;
-  fv := CASE favor WHEN 'default' THEN 0 WHEN 'speed' THEN 1 WHEN 'size' THEN 2 END;
-  IF fv IS NULL THEN PERFORM geotini._raise('INVALID_OPTION', false); END IF;
+  IF favor NOT IN ('default', 'size', 'speed') THEN PERFORM geotini._raise('INVALID_OPTION', false); END IF;
   IF zp NOT BETWEEN -1 AND 15 OR mp NOT BETWEEN -1 AND 15 THEN PERFORM geotini._raise('INVALID_PRECISION', false); END IF;
-  RETURN fv;
+  c := CASE checksum WHEN 'none' THEN 0 WHEN 'false' THEN 0 WHEN 'short' THEN 1 WHEN 'full' THEN 2 WHEN 'true' THEN 2 END;
+  IF c IS NULL THEN PERFORM geotini._raise('INVALID_OPTION', false); END IF;
+  RETURN c;
+END $$;
+
+-- A decoder's limit (SPEC.md section 14): a number from 0 up, or -1 for no
+-- limit. cap is this implementation's own: 2^28 characters, as in
+-- JavaScript, and none on positions.
+CREATE OR REPLACE FUNCTION geotini._limit(v bigint, cap bigint) RETURNS bigint
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+BEGIN
+  IF v < -1 THEN PERFORM geotini._raise('INVALID_OPTION', false); END IF;
+  RETURN CASE WHEN v = -1 THEN cap ELSE least(v, cap) END;
 END $$;
 
 CREATE OR REPLACE FUNCTION geotini.geotini_version() RETURNS text
@@ -3148,20 +2248,21 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini._version() || '
 COMMENT ON FUNCTION geotini.geotini_version() IS 'The geotini version and which implementation is installed: plpgsql or native.';
 
 CREATE OR REPLACE FUNCTION geotini.geotini_encode(geojson jsonb, "precision" integer DEFAULT 5,
-  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum boolean DEFAULT false, favor text DEFAULT 'default')
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE fv integer := geotini._options($2, $3, $4, $6); r record;
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
 BEGIN
   r := geotini._from_json($1);
-  RETURN geotini._encode(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2, $3, $4, $5, fv, false);
+  RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode(jsonb, integer, integer, integer, boolean, text) IS
-  'Encodes a GeoJSON geometry. z_precision and m_precision of -1 mean the main precision; favor is default, size or speed.';
+COMMENT ON FUNCTION geotini.geotini_encode(jsonb, integer, integer, integer, text, text) IS
+  'Encodes a GeoJSON geometry. z_precision and m_precision of -1 mean the main precision; checksum is none, short or full.';
 
 CREATE OR REPLACE FUNCTION geotini.geotini_encode(geojson text, "precision" integer DEFAULT 5,
-  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum boolean DEFAULT false, favor text DEFAULT 'default')
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE fv integer := geotini._options($2, $3, $4, $6); r record;
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
 BEGIN
   -- Text that isn't JSON: the code the native extension gives, where
   -- PostgreSQL can tell without an exception block (16 and later).
@@ -3169,67 +2270,122 @@ BEGIN
     IF NOT pg_input_is_valid($1, 'jsonb') THEN PERFORM geotini._raise('INVALID_GEOJSON', false); END IF;
   END IF;
   r := geotini._from_json($1::jsonb);
-  RETURN geotini._encode(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2, $3, $4, $5, fv, false);
+  RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode(text, integer, integer, integer, boolean, text) IS
+COMMENT ON FUNCTION geotini.geotini_encode(text, integer, integer, integer, text, text) IS
   'Encodes GeoJSON given as text.';
 
 CREATE OR REPLACE FUNCTION geotini.geotini_encode_wkb(wkb bytea, "precision" integer DEFAULT 5,
-  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum boolean DEFAULT false, favor text DEFAULT 'default')
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE fv integer := geotini._options($2, $3, $4, $6); r record;
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
 BEGIN
   r := geotini._from_wkb($1);
-  RETURN geotini._encode(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2, $3, $4, $5, fv, false);
+  RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode_wkb(bytea, integer, integer, integer, boolean, text) IS
+COMMENT ON FUNCTION geotini.geotini_encode_wkb(bytea, integer, integer, integer, text, text) IS
   'Encodes WKB or EWKB, in either byte order. The SRID is dropped.';
 
 CREATE OR REPLACE FUNCTION geotini.geotini_encode_line(points float8[], "precision" integer DEFAULT 5,
-  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum boolean DEFAULT false, favor text DEFAULT 'default')
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE fv integer := geotini._options($2, $3, $4, $6); r record;
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
 BEGIN
   r := geotini._from_rows($1);
-  RETURN geotini._encode(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2, $3, $4, $5, fv, true);
+  RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode_line(float8[], integer, integer, integer, boolean, text) IS
+COMMENT ON FUNCTION geotini.geotini_encode_line(float8[], integer, integer, integer, text, text) IS
   'Encodes [lat, lng(, z(, m))] rows, in polyline order, as a LineString.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_decode(s text) RETURNS jsonb
+CREATE OR REPLACE FUNCTION geotini.geotini_decode(s text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode($1, 0, 0);
+DECLARE r record := geotini._decode(s, 0, 0, checksum, geotini._limit(max_length, 268435456),
+  geotini._limit(max_positions, 9223372036854775807));
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.txt::jsonb;
 END $$;
-COMMENT ON FUNCTION geotini.geotini_decode(text) IS 'Decodes a string to a GeoJSON geometry.';
+COMMENT ON FUNCTION geotini.geotini_decode(text, boolean, bigint, bigint) IS
+  'Decodes a string to a GeoJSON geometry. checksum => true refuses a string without a check; -1 is no limit.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_try_decode(s text) RETURNS jsonb
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode(s text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode($1, 0, 0);
+DECLARE r record := geotini._decode(s, 0, 0, checksum, geotini._limit(max_length, 268435456),
+  geotini._limit(max_positions, 9223372036854775807));
 BEGIN
   RETURN r.txt::jsonb;
 END $$;
-COMMENT ON FUNCTION geotini.geotini_try_decode(text) IS 'Like geotini_decode, but NULL for a string that isn''t valid.';
+COMMENT ON FUNCTION geotini.geotini_try_decode(text, boolean, bigint, bigint) IS
+  'Like geotini_decode, but NULL for a string it refuses.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_line(s text) RETURNS float8[]
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line(s text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode($1, 1, 0);
+DECLARE r record := geotini._decode(s, 1, 0, checksum, geotini._limit(max_length, 268435456),
+  geotini._limit(max_positions, 9223372036854775807));
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.line;
 END $$;
-COMMENT ON FUNCTION geotini.geotini_decode_line(text) IS 'Decodes a LineString to [lat, lng(, z(, m))] rows.';
+COMMENT ON FUNCTION geotini.geotini_decode_line(text, boolean, bigint, bigint) IS
+  'Decodes a LineString to [lat, lng(, z(, m))] rows.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb(s text, srid integer DEFAULT 0) RETURNS bytea
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb(s text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode($1, 2, $2);
+DECLARE r record := geotini._decode(s, 2, srid, checksum, geotini._limit(max_length, 268435456),
+  geotini._limit(max_positions, 9223372036854775807));
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN decode(r.txt, 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_decode_wkb(text, integer) IS
+COMMENT ON FUNCTION geotini.geotini_decode_wkb(text, integer, boolean, bigint, bigint) IS
   'Decodes a string to big-endian EWKB, with the SRID when it''s above 0.';
+
+-- The canonical string (SPEC.md section 16.5) at the string's own
+-- precisions and kind of check.
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical(s text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(s, 3, 0, checksum, geotini._limit(max_length, 268435456),
+  geotini._limit(max_positions, 9223372036854775807));
+BEGIN
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  RETURN geotini._canon_q(r.prog, r.ia, r.ib, r.ie0, r.ie1, r.ndims, r.prec, r.zp, r.mp, r.chk);
+END $$;
+COMMENT ON FUNCTION geotini.geotini_canonical(text, boolean, bigint, bigint) IS
+  'The canonical string for what s decodes to, at its own precisions and kind of check. s is canonical when this returns s.';
+
+-- The canonical string at a target: what geotini_encode writes, with these
+-- options, for the geometry s decodes to. Nothing is taken from s but its
+-- geometry. The options are checked before s is read: the decoder's, then
+-- the target's.
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical(s text, to_precision integer, to_z_precision integer DEFAULT -1,
+  to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE
+  ml bigint := geotini._limit(max_length, 268435456); mpos bigint := geotini._limit(max_positions, 9223372036854775807);
+  c integer := geotini._options(to_precision, to_z_precision, to_m_precision, 'size', to_checksum);
+  r record; f float8; fz float8; fm float8; xs float8[]; ys float8[]; zs float8[]; ms float8[];
+BEGIN
+  r := geotini._decode(s, 3, 0, checksum, ml, mpos);
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  -- The doubles the string decodes to, then encoded at the target.
+  f := geotini._powf(r.prec); fz := geotini._powf(r.zp); fm := geotini._powf(r.mp);
+  SELECT coalesce(array_agg(b::float8 / f ORDER BY o), '{}'), coalesce(array_agg(a::float8 / f ORDER BY o), '{}'),
+         coalesce(array_agg(z::float8 / fz ORDER BY o), '{}'), coalesce(array_agg(m::float8 / fm ORDER BY o), '{}')
+    INTO xs, ys, zs, ms FROM unnest(r.ia, r.ib, r.ie0, r.ie1) WITH ORDINALITY u(a, b, z, m, o);
+  RETURN geotini._canon(r.prog, xs, ys, zs, ms, r.ndims, to_precision,
+    CASE WHEN to_z_precision < 0 THEN to_precision ELSE to_z_precision END,
+    CASE WHEN to_m_precision < 0 THEN to_precision ELSE to_m_precision END, c);
+END $$;
+COMMENT ON FUNCTION geotini.geotini_canonical(text, integer, integer, integer, text, boolean, bigint, bigint) IS
+  'The canonical string for what s decodes to, at the precisions and check given: one string per geometry at those settings.';
 
 COMMIT;
