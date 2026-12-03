@@ -27,6 +27,11 @@ try:
     from geotini import _native
 except ImportError:  # pragma: no cover - the pure-only runs
     _native = None
+# A compiled module without canonical() is from before format v1's release
+# candidate: it reads and writes the old format, so it isn't compared until
+# the compiled layers are ported.
+if _native is not None and not hasattr(_native, 'canonical'):
+    _native = None
 
 try:
     import numpy
