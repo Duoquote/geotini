@@ -97,11 +97,18 @@ export interface EncodeOptions {
   /**
    * Add a check of the string, so that decoding refuses a damaged copy with
    * code `CHECKSUM`. `true` adds the full CRC-32C, 6 characters, which
-   * catches every wrong character. `'short'` adds 12 bits of it in 2
-   * characters, which misses about 1 damaged string in 4,096. A string with
-   * a check takes the 3-character header, so at precision 5 to 7 the short
-   * check costs 4 or 5 characters in all and the full one 8 or 9. Default
-   * false.
+   * catches every single wrong character. `'short'` adds 12 bits of it in
+   * 2 characters. That catches every single wrong character in a string of
+   * up to 24 characters, and in longer ones it let about 1 damaged string
+   * in 25,000 through (SPEC.md section 12 has the rates by kind of damage).
+   *
+   * A string with a check takes the 3-character header. So at precision 5
+   * to 7 with no other option the short check costs 4 or 5 characters in
+   * all and the full one 8 or 9, now and then one less. Any other string
+   * gets exactly 2 or 6 longer.
+   *
+   * A check only protects when the reader requires it: decode with
+   * `{ checksum: true }`. Default false.
    */
   checksum?: boolean | 'short';
   /**
@@ -116,8 +123,11 @@ export interface EncodeOptions {
    * 17 times as long.
    *
    * The default picks predictors from samples and parameters from estimates.
-   * `'speed'` skips the costly predictors, for strings about 3% larger.
-   * What these two write can change between releases.
+   * `'speed'` skips the costly predictors. How much larger its strings get
+   * depends on the data: nothing on points, up to 2.5% on GPS tracks, 2 to
+   * 4% on OpenStreetMap buildings and streets, and 11 to 23% on driving
+   * routes from a routing engine. What these two write can change between
+   * releases.
    *
    * Wide strings (precision above 7, coordinates off the globe or past 32
    * bits) and strings with Z or M are always written by the canonical

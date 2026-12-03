@@ -8,7 +8,7 @@ geotini turns a whole GeoJSON geometry into one short string you can put in a UR
 U6-EgwypdYOSOLEubRTJXU
 ```
 
-That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJSON, 22 characters of geotini. The string only uses `A-Z a-z 0-9 - _`, so it needs no escaping in a URL, a filename or a QR code.
+That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJSON, 22 characters of geotini. The string only uses `A-Z a-z 0-9 - _`, so it needs no escaping in a URL or a QR code.
 
 ## Implementations
 
@@ -36,11 +36,19 @@ For PostgreSQL there's a native extension over the Rust crate, for 15 to 19, and
 
 None of them is published yet. Each folder has its own README with the API.
 
-More languages can follow. Each one lives in its own folder under `src/` and has to pass the same conformance vectors (below) before it's listed here.
+Today only the JavaScript package implements the format as SPEC.md has it. The format got its last changes just before the freeze, and the other six still read and write the draft from before, so they don't pass the current vectors. Go, for one, refuses `4AC0c`, an empty Point with the short check, as a string from a later version, and reads `4ABFBQ` as `[-170, -80]` where it's `[0, 0]` now. We're porting them next, and none of them gets published before it passes every vector.
+
+More languages can follow. Each one lives in its own folder under `src/` and has to pass the same conformance vectors (below) before it's published.
 
 ## How small
 
-I measured it on 125 sets of geometries that weren't used while designing the format: OpenStreetMap buildings, courtyards, streets, routes and points of interest from ten cities, Natural Earth countries, lakes, rivers and coastlines, and some synthetic city blocks and parcels, 53,814 geometries in all. Sizes are relative to minified GeoJSON at the same precision, and "gzip" and "brotli" compress each format the same way:
+I measured it on 57 sets of geometries that weren't used while designing the format, 25,344 geometries in all:
+
+- OpenStreetMap buildings, courtyards, streets and points of interest from five cities: Prague, Milan, Buenos Aires, New York and Seoul. Also lakes and woods in Algonquin Park, and public transport routes in Wellington.
+- 16 Natural Earth layers, from countries, coastlines and rivers to ports and reefs.
+- 15 synthetic sets: parcels, city blocks, a campus, trails and the like.
+
+Every set is encoded at precision 5 and 6, and some at 3 or 7 as well, which makes 125 measurements. The table is the geometric mean of their ratios. Sizes are relative to minified GeoJSON at the same precision, and "gzip" and "brotli" compress each format the same way:
 
 | Format | Raw | gzip | brotli |
 |---|--:|--:|--:|
@@ -52,13 +60,15 @@ I measured it on 125 sets of geometries that weren't used while designing the fo
 
 So geotini is about 6.5 times smaller than GeoJSON as plain text, and a bit smaller than TWKB even when TWKB stays binary. Compression closes most of the gap, though. If the data goes over HTTP with brotli anyway, geotini saves about a third against GeoJSON, not 85%. Where it really pays off is where nothing compresses the text: a URL, a query parameter, a QR code, a database column.
 
-Single lines, against Google's encoded polyline on 24,182 lines (GPS tracks, routes, building outlines): 0.615 of the size raw, 0.749 with gzip, 0.830 with brotli. A Point at precision 5 is 9 characters, where a Google polyline takes 10 and GeoJSON about 50.
+Single lines, against Google's encoded polyline on 35 sets of lines (GPS tracks, routes, building outlines), about 12,800 lines, most sets at two precisions: 0.615 of the size raw, 0.749 with gzip, 0.830 with brotli.
+
+A Point at precision 5 is 9 characters where most people live, and 10 west of 140° W, east of 171.09° E or south of 65° S. That's Hawaii, most of Alaska, New Zealand, Fiji and Antarctica, a quarter of the longitude and latitude grid. A Google polyline takes 10 for a point, and GeoJSON about 50.
 
 ## When to use it
 
 Use it when a geometry has to live in text: share links that open a map at a drawn area, state in a URL, QR codes, a column in a table, a log line, a cache key.
 
-For a cache key, or anywhere else two strings get compared, use the canonical string. The format defines one canonical encoder, and every implementation has it, so two programs that encode the same polygon with it produce the same link. Each implementation also has a `canonical` function that turns any valid string into that one. The default encoders are faster and their strings decode to the same numbers, but they're free to differ between languages and releases.
+For a cache key, or anywhere else two strings get compared, use the canonical string at settings you pick once. The format defines one canonical encoder, and every implementation has it, so two programs that encode the same polygon with it at the same precision produce the same link. Each implementation also has a `canonical` function that turns any valid string into that one. The settings are part of it: the same Point at precision 5 and at precision 6, or with and without a check, is two different canonical strings, so a key needs them fixed by the application and not taken from whatever string arrived. The default encoders are faster and their strings decode to the same numbers, but they're free to differ between languages and releases.
 
 Don't use it when the other side expects Google's encoded polyline. Routing engines, the Google Maps APIs, OSRM, Valhalla and most map tools read Google polylines and nothing else; for those, use [polytini](https://github.com/Duoquote/polytini), which I wrote for exactly that. geotini is its own format, and nothing outside this project reads it yet.
 
@@ -70,7 +80,7 @@ polytini encodes and decodes Google's polyline format: one line, no structure, a
 
 ## The format
 
-[SPEC.md](SPEC.md) describes the format completely, with worked examples bit by bit: how to decode a string, the one canonical encoder, and which strings a decoder must refuse. It's a release candidate. No further change is planned, and it's frozen for good when the JavaScript package reaches 1.0. [vectors/](vectors) has the conformance suite every implementation must pass: about 8,900 cases of strings to decode, invalid strings with their error codes, and inputs with the canonical string for each. [reimpl/](reimpl) is a decoder in Python that was written from the spec alone, and passes them.
+[SPEC.md](SPEC.md) describes the format completely, with worked examples bit by bit: how to decode a string, the one canonical encoder, and which strings a decoder must refuse. It's a release candidate. No further change is planned, and it's frozen for good when the JavaScript package reaches 1.0. [vectors/](vectors) has the conformance suite every implementation must pass: about 9,400 cases of strings to decode, invalid strings with their error codes, and inputs with the canonical string for each. [reimpl/](reimpl) is a decoder in Python that was written from the spec alone, and passes them.
 
 ## License
 

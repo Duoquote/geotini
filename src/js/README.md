@@ -10,7 +10,7 @@ npm i @duoquote/geotini
 deno add jsr:@duoquote/geotini
 ```
 
-It's ESM with TypeScript types. On Node, `require('@duoquote/geotini')` works too, since Node 22 can require an ES module.
+It's ESM with TypeScript types. `require('@duoquote/geotini')` works too on Node 22.12 and newer, which can require an ES module. Node 22.0 to 22.11 need `import`.
 
 ## Usage
 
@@ -26,9 +26,13 @@ decode('TKxjLqBqz8AWAhCAYVzz5RyEHA');
 //   [[0.0002, 0.0002], [0.0004, 0.0002], [0.0004, 0.0004], [0.0002, 0.0002]] ] }
 
 encode(track, { precision: 6, zPrecision: 1 });  // [lng, lat, elevation] at 0.1 m
-encode(geometry, { checksum: true });            // a CRC-32C at the end, and a damaged copy is refused
 encode(geometry, { favor: 'size' });             // the canonical string, the same in every implementation
+
+const checked = encode(geometry, { checksum: true });  // a CRC-32C at the end
+decode(checked, { checksum: true });                   // refuses a damaged copy, and a string without a check
 ```
+
+Use the last two together. A string says in its first characters whether it has a check, so damage there can turn it into a string without one, and plain `decode(checked)` would read that as if nothing had happened. `{ checksum: true }` on `decode` refuses every string that has no check.
 
 For a single line in polyline order, `[lat, lng]`, there's `encodeLine` and `decodeLine`:
 
@@ -44,28 +48,45 @@ decodeLine('JXO9tgHjZgAJOtsCSe-KJgFAo4');                           // [[38.5, -
 | Function | Does |
 |---|---|
 | `encode(geometry, options?)` | A GeoJSON geometry (or a Feature's geometry) to a string. `[lng, lat]`, then `z` and `m`. |
-| `decode(str, options?)` | A string back to a GeoJSON geometry. The precision travels in the string. `{ checksum: true }` refuses a string that has no check. |
+| `decode(str, options?)` | A string back to a GeoJSON geometry. The precision travels in the string. `checksum: true` refuses a string that has no check, and `maxLength` and `maxPositions` limit how long a string may be and how much it may hold. |
 | `encodeLine(points, options?)` | `[lat, lng]` points to a LineString string, the same one `encode` writes for that LineString. `[lat, lng, z]` and `[lat, lng, z, m]` work too, with the same options as `encode`. |
-| `decodeLine(str, options?)` | A LineString string to `[lat, lng]` points. Other types throw `WRONG_TYPE`. |
-| `canonical(str)` | The canonical string for the geometry `str` decodes to. One string per geometry, for keys and comparisons. |
+| `decodeLine(str, options?)` | A LineString string to `[lat, lng]` points, with the options of `decode`. Other types throw `WRONG_TYPE`. |
+| `canonical(str, options?)` | The canonical string for the geometry `str` decodes to: at the settings `str` has, or at the ones in `options.to`. It reads `str` with the options of `decode`. |
 | `GeotiniError` | What decoding throws, with a `code`. |
 
 Options are a precision number, or `{ precision, zPrecision, mPrecision, checksum, favor }`:
 
 - `precision` is the number of decimals kept, from 0 to 15. The default is 5, about a metre. 6 is about 10 cm, 7 about a centimetre. Rounding is half away from zero, the same as Google's polyline algorithm, so the decoded numbers are exactly what [polytini](https://github.com/Duoquote/polytini) gives for the same points.
-- `zPrecision` and `mPrecision` are the decimals for the third and fourth values. They default to `precision`. A Unix time in seconds needs `mPrecision: 0`, because values past 2^50 after rounding are refused.
-- `checksum: true` adds a CRC-32C at the end, and `checksum: 'short'` adds 12 bits of it. A string with a check takes the 3-character header, so at precision 5 to 7 the full check costs 8 or 9 characters and the short one 4 or 5. It's worth it when strings get typed or copied by hand. In a test with random edits (a character changed, dropped, added or swapped, or the string cut), 31% of the damaged strings without a check still decoded, to a different geometry. With the short check 0.02% did, and with the full one 0.05%.
-- `favor` picks the encoder. `'size'` is the format's canonical encoder: it tries every predictor and every parameter, and its strings are about 1% smaller than the default's, but it takes 5 to 17 times as long. `'speed'` skips the costly predictors, for a faster encode and strings 3 to 4% larger. All three decode the same way.
+- `zPrecision` and `mPrecision` are the decimals for the third and fourth values. They default to `precision`. A value whose rounded integer passes 2^50 is refused, so a Unix time in seconds fits with up to 5 decimals: it works at the default precision, and at `precision: 6` `encode` throws unless you set `mPrecision`. For whole seconds use `mPrecision: 0`, which also makes the string shorter.
+- `checksum: true` adds a CRC-32C at the end, 6 characters, and `checksum: 'short'` adds 12 bits of it, 2 characters. A string with a check also takes the 3-character header. So at precision 5, 6 or 7 with no other option the full check costs 8 or 9 characters in all and the short one 4 or 5, now and then one less. It's worth it when strings get typed or copied by hand. Without a check, 68% of our test strings with one wrong character still decoded. The full check catches every single wrong character. The short one catches all of them in a string of up to 24 characters, and over all kinds of damage it let about 1 string in 25,000 through.
+- `favor` picks the encoder. `'size'` is the format's canonical encoder: it tries every predictor and every parameter, and its strings are about 1% smaller than the default's, but it takes 5 to 17 times as long. `'speed'` skips the costly predictors for a faster encode, and what that costs in size depends on the data: nothing on points, up to 2.5% on GPS tracks, 2 to 4% on OpenStreetMap buildings and streets, 8% on transit routes, and 11 to 23% on driving routes from a routing engine. All three decode the same way.
 
-Almost all of the damaged strings that got past a check had lost the check itself. The header says whether a check follows, so an edit to the first characters can turn it into a header without one. If every string you read was written with a check, say so: `decode(str, { checksum: true })` refuses a string that has none. With that, none of 920,000 damaged strings got past the full check, and 28 got past the short one.
+A check only protects when `decode` requires it. The header says whether a check follows, so an edit to the first characters can turn it into a header without one. That's how every damaged string got past the full check in our test, 531 of 7.4 million. With `decode(str, { checksum: true })` none did, and 277 of 7.1 million got past the short check, each by a chance match of its 12 bits. `node scripts/damage.js` prints the whole table by kind of damage, and SPEC.md section 12 has it.
 
-Decoding is strict. A string that isn't valid throws a `GeotiniError` whose `code` says why: `TRUNCATED`, `BAD_CHARACTER`, `TRAILING_DATA`, `CHECKSUM`, `NON_CANONICAL`, `OUT_OF_RANGE`, `UNSUPPORTED_VERSION` and a few more, listed in SPEC.md section 14. The codes are the same in every implementation of the format. A decoder also never produces more than 24 points per character, so a forged string can't make it allocate gigabytes. That's still 24 million points for a megabyte, so if you decode strings from strangers, check the length first. `decode` itself only refuses strings longer than 2^28 characters, with `LIMIT_EXCEEDED`.
+Decoding is strict. A string that isn't valid throws a `GeotiniError` whose `code` says why: `TRUNCATED`, `BAD_CHARACTER`, `TRAILING_DATA`, `CHECKSUM`, `NON_CANONICAL`, `OUT_OF_RANGE`, `UNSUPPORTED_VERSION` and a few more, listed in SPEC.md section 14. The codes are the same in every implementation of the format.
 
-## One string per geometry
+## Limits
+
+A string can't expand without bound, but it can expand a lot: up to 24 positions per character. A valid string of a million characters can hold 24 million positions, and decoding one took 1.8 GB of arrays on Node. So `decode`, `decodeLine` and `canonical` have two limits, and a string over either is refused with `LIMIT_EXCEEDED` before the work is done:
+
+- `maxLength` is the most characters a string may have. The default is 2^24, about 16.7 million.
+- `maxPositions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, because those take memory even when they're empty. The default is 2^20, about a million. A string says how many points each line has before the points come, so one that holds too much is refused at that count.
+
+```js
+decode(str, { maxLength: 4096, maxPositions: 1000 });  // a string from a URL
+decode(big, { maxPositions: 5_000_000 });              // a large geometry of your own
+decode(big, { maxPositions: Infinity });               // no limit
+```
+
+With the defaults one call builds at most about 95 MB on Node and Deno and 115 MB on Bun, whatever the string is. I picked them so that real geometries don't meet them. The largest geometry in the datasets we measure with has 11,573 positions and the longest line 100,000, a tenth of the default. A real geometry takes 1 to 6 characters a position, so one of a million positions is 1 to 7 million characters, under half the default length. For strings from strangers the defaults are still generous, so set both to what your application expects. A string longer than 2^28 characters is refused whatever `maxLength` says, because the decoder keeps bit positions in 32-bit integers.
+
+The adapters below decode with the default limits and don't take these options yet. To read with other limits, call `decode` yourself and give the map library the GeoJSON.
+
+## Canonical strings
 
 An encoder has a few choices: which predictor a geometry uses, and which Rice parameter each block of 16 points gets. So two valid strings can decode to the same geometry, and the default encoder may choose differently in a later release. Nothing else about a string is free. A decoder refuses any other second spelling with `NON_CANONICAL`.
 
-When the string itself is the key, use the canonical one. The format defines one canonical encoder down to the last bit, and here it's `favor: 'size'`. For the same geometry and options it writes the same string on every runtime, in every implementation and in every release: the [conformance vectors](https://github.com/Duoquote/geotini/tree/main/vectors) pin about 1,600 of its strings byte for byte. `canonical(str)` gives that string for any valid string, at the precision the string has:
+When the string itself is the key, use the canonical one. The format defines one canonical encoder down to the last bit, and here it's `favor: 'size'`. For the same geometry and the same settings it writes the same string on every runtime, in every implementation and in every release: the [conformance vectors](https://github.com/Duoquote/geotini/tree/main/vectors) pin about 1,700 of its strings byte for byte. `canonical(str)` gives that string for any valid string:
 
 ```js
 import { encode, canonical } from '@duoquote/geotini';
@@ -76,13 +97,27 @@ canonical(a) === b;                            // true
 canonical(b) === b;                            // true: b is canonical
 ```
 
-Two canonical strings at the same precision are equal exactly when their geometries are. So use them for cache keys, for sets that drop duplicates, and when two programs have to arrive at the same link. The canonical encoder doesn't always write the shortest possible string, by the way. It picks the cheapest parameter block by block, and now and then a dearer one would have paid off later.
+The settings are part of the string, though: the precision of the coordinates, of Z and of M, and the kind of check. `canonical(str)` keeps the ones `str` came with. So the same Point written at precision 5 and at precision 6, or with and without a check, has different canonical strings: 48 of them for a plain Point, and 12,288 for one with Z and M. That's fine for strings you wrote yourself at one setting. For strings from elsewhere a key has to be one string per geometry, so fix the settings in your application and pass them as `to`:
+
+```js
+const KEY = { precision: 6 };                // decided once, for every key
+canonical(a, { to: KEY }) === canonical(b, { to: KEY });  // true exactly when a and b hold the same geometry at 6 decimals
+
+// a string from outside: require its check, limit it, and write the key
+canonical(str, { checksum: true, maxPositions: 100_000, to: KEY });
+```
+
+`canonical(str, { to })` is `encode(decode(str), { ...to, favor: 'size' })`. So `to` takes what `encode` takes, a precision or an object, and anything left out is `encode`'s default and not the string's own value: the key above has no check, whatever `str` had. It throws a `RangeError` when the geometry doesn't fit the target, for example a coordinate too large for the precision. A lower precision rounds, so two geometries that only differ below it get the same key.
+
+`canonical` runs the slow encoder: about half a microsecond per position here, so 0.4 to 0.6 seconds for a string that holds the default limit of a million positions, and 60 ms for a line of 100,000. Where strangers can call it, set `maxPositions` to what you expect.
+
+The canonical encoder doesn't always write the shortest possible string, by the way. It picks the cheapest parameter block by block, and now and then a dearer one would have paid off later.
 
 `encodeLine(points)` and `encode` of the LineString with the same positions write the same string, at every setting.
 
 ## The reference codec
 
-`@duoquote/geotini/reference` is the same format written as plainly as I could, one bit at a time, following SPEC.md section by section. It's what the tests check the default codec against. It decodes the same strings to the same numbers and refuses the same strings with the same codes, and it's smaller (10.2 KB gzipped against 28.1 KB), but it's several times slower. Its encoder is the canonical encoder written the plain way, so it writes what `favor: 'size'` writes. It also has `inspect(str)`, which returns a string's header fields and coding choices next to its geometry, a `{ mode }` option to force a predictor, and a `trace` callback that prints each field's bits. `scripts/example.js` uses it to print SPEC.md's worked examples.
+`@duoquote/geotini/reference` is the same format written as plainly as I could, one bit at a time, following SPEC.md section by section. It's what the tests check the default codec against. It decodes the same strings to the same numbers and refuses the same strings with the same codes, and it's smaller (10.8 KB gzipped against 29.0 KB), but it's several times slower. Its encoder is the canonical encoder written the plain way, so it writes what `favor: 'size'` writes. It also has `inspect(str)`, which returns a string's header fields and coding choices next to its geometry, a `{ mode }` option to force a predictor, and a `trace` callback that prints each field's bits. `scripts/example.js` uses it to print SPEC.md's worked examples.
 
 I made the fast codec the default because it's the one measured against everything else. If bundle size matters more to you than speed and you only decode, the reference is the smaller choice.
 
@@ -92,16 +127,16 @@ Gzipped, bundled with esbuild:
 
 | Import | Size |
 |---|--:|
-| everything | 28,087 B |
-| `import { decode }` | 11,927 B |
-| `import { encode }` | 16,086 B |
-| `@duoquote/geotini/reference` | 10,241 B |
+| everything | 28,960 B |
+| `import { decode }` | 12,497 B |
+| `import { encode }` | 16,188 B |
+| `@duoquote/geotini/reference` | 10,846 B |
 
 It's large for a codec because the decoder has a separate loop for each predictor with no function calls inside, which is what made it fast on V8. `encode` is two encoders: the fast one, and the canonical one that also writes every wide string and every string with Z or M.
 
 Decoding a geometry took 0.15 to 0.16 of the time `JSON.parse` takes for the same geometry as GeoJSON on Node 25 and Deno 2.5, and 0.30 on Bun 1.4.3. Encoding took 0.75 to 0.81 of `JSON.stringify`'s time, and 0.51 to 0.55 with `favor: 'speed'`. A single line decodes at about the speed of a Google polyline with polytini: 1.02 to 1.12 of its time by default and 0.93 to 1.04 with strings written using `favor: 'speed'`. All of these are medians of paired runs in fresh processes on one Windows machine.
 
-`favor: 'size'` is the slow one. Against the default encoder it took 5 times as long on buildings, 11 times on country outlines and 17 times on GPS tracks, on all three runtimes. Its strings also decode a bit slower, up to 20% on buildings and about 2% on tracks, because the smallest predictor isn't always the fastest one to decode. Strings with Z or M and wide strings always come from that encoder, at about 0.4 microseconds per point for 3D tracks and 0.5 for buildings at 8 decimals.
+`favor: 'size'` is the slow one. Against the default encoder it took 5 times as long on buildings, 11 times on country outlines and 17 times on GPS tracks, on all three runtimes. Its strings also decode slower on most data, because the smallest predictor isn't always the fastest one to decode: 10 to 16% on buildings and country outlines and 3 to 17% on GPS tracks on Node, and up to 19% on Bun. Driving routes decode as fast either way. Strings with Z or M and wide strings always come from that encoder, at about 0.4 microseconds per point for 3D tracks and 0.5 for buildings at 8 decimals.
 
 ## Adapters
 
@@ -194,7 +229,7 @@ npm run test:bun
 npm run test:deno
 ```
 
-The suite checks the conformance vectors, exactness against polytini by `Object.is`, every geometry type and predictor mode, every refusal rule with its code, decompression bombs, canonical form on every valid string it can make, and 30,000 random plus mutated and cut strings on which the default and reference codecs must agree.
+The suite checks the conformance vectors, exactness against polytini by `Object.is`, every geometry type and predictor mode, every refusal rule with its code, decompression bombs, the two limits and what they count, canonical form on every valid string it can make, and 30,000 random plus mutated and cut strings on which the default and reference codecs must agree, with the limits and without.
 
 ## License
 
