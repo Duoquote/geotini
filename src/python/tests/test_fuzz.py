@@ -6,6 +6,7 @@ spec decoder must return the same one. And each string goes through again
 with decoder options drawn for it: a required check and the two limits.
 """
 
+import os
 import random
 import unittest
 
@@ -14,7 +15,8 @@ from geotini import _dec, _ref
 
 from .helpers import ALPHABET, diff, load, ref_options
 
-ROUNDS = 4000
+# GEOTINI_FUZZ=100000 for a longer run.
+ROUNDS = int(os.environ.get('GEOTINI_FUZZ') or 4000)
 INF = float('inf')
 
 

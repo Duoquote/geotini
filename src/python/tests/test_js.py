@@ -45,6 +45,8 @@ def _node():
 
 NODE = _node()
 INF = float('inf')
+# GEOTINI_FUZZ=40000 for a run ten times as long.
+SCALE = max(1, int(os.environ.get('GEOTINI_FUZZ') or 4000) // 4000)
 
 
 def js(requests):
@@ -164,7 +166,7 @@ class AgainstJavaScript(unittest.TestCase):
         r = random.Random(0x15)
         requests = []
         mine = []
-        for _ in range(400):
+        for _ in range(400 * SCALE):
             g = rand_geometry(r, r.choice((2, 2, 2, 3, 4)))
             kw = rand_encode_options(r)
             size = outcome(_pure.encode, g, favor='size', **kw)
@@ -190,7 +192,7 @@ class AgainstJavaScript(unittest.TestCase):
         r = random.Random(0x16)
         requests = []
         mine = []
-        for _ in range(400):
+        for _ in range(400 * SCALE):
             dims = r.choice((2, 2, 2, 3, 4))
             pts = [[p[1], p[0]] + list(p[2:]) for p in rand_path(r, r.choice((0, 1, 2, 17, 18, 19, 64, 65, 120)),
                                                                dims, 90, r.random() < 0.2)]
@@ -211,7 +213,7 @@ class AgainstJavaScript(unittest.TestCase):
         alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
         requests = []
         mine = []
-        for _ in range(3000):
+        for _ in range(3000 * SCALE):
             t = ''.join(r.choice(alphabet) for _ in range(r.randrange(1, 40)))
             self.strings(r, t, requests, mine, False)
         self.compare(requests, mine)
