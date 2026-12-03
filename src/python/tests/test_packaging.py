@@ -80,7 +80,22 @@ class Packaging(unittest.TestCase):
         self.assertEqual(meta['author'], project['authors'][0]['name'])
         self.assertEqual(meta['project_urls'], project['urls'])
         self.assertEqual(meta['packages'], ['geotini'])
+        self.assertEqual(meta['extras_require'], project['optional-dependencies'])
         compile(mod['setup_py'](pure), 'setup.py', 'exec')
+
+    def test_extras(self):
+        # One extra per adapter module, and nothing required by the core.
+        try:
+            import tomllib
+        except ImportError:
+            self.skipTest('tomllib is Python 3.11 and newer')
+        project = tomllib.loads(_read('pyproject.toml'))['project']
+        self.assertNotIn('dependencies', project)
+        extras = project['optional-dependencies']
+        self.assertEqual(sorted(extras), ['django', 'duckdb', 'gdal', 'geoarrow', 'geopandas', 'polars', 'shapely'])
+        for name in ('shapely', 'geopandas', 'polars', 'geoarrow', 'duckdb', 'django'):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, 'geotini', name + '.py')), name)
+        self.assertTrue(os.path.exists(os.path.join(ROOT, 'geotini', 'ogr.py')))
 
 
 def _load(name):

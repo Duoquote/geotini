@@ -69,6 +69,103 @@ jobs:
         env:
           GEOTINI_EXPECT: pure
 
+  # The adapters (geotini.shapely and the rest), each with the oldest version
+  # of its library that README.md gives and with the newest, on Linux, and
+  # the newest of all of them on Windows and macOS. pip builds the package
+  # from src/python with the adapter's extra, so the wheel has the PyO3
+  # module and the extra's requirements resolve; the oldest versions are
+  # then pinned over it. The tests run from a copy, against the installed
+  # package: once with the compiled module, once with GEOTINI_PURE=1.
+  # GDAL is the adapters-gdal job below.
+  adapters:
+    name: adapters (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: shapely 2.0, os: ubuntu-latest, python: '3.9', extra: shapely,
+              pin: 'shapely==2.0.0 numpy<2', tests: test_shapely test_arrays }
+          - { name: shapely newest, os: ubuntu-latest, python: '3.13', extra: shapely,
+              tests: test_shapely test_arrays }
+          - { name: geopandas 0.14, os: ubuntu-latest, python: '3.9', extra: geopandas,
+              pin: 'geopandas==0.14.0 shapely==2.0.2 pandas==2.0.3 numpy<2', tests: test_geopandas test_shapely }
+          - { name: geopandas newest, os: ubuntu-latest, python: '3.13', extra: geopandas,
+              tests: test_geopandas test_shapely }
+          - { name: polars 1.0, os: ubuntu-latest, python: '3.9', extra: polars,
+              pin: 'polars==1.0.0 pyarrow==14.0.0 numpy<2', tests: test_polars test_arrays }
+          - { name: polars newest, os: ubuntu-latest, python: '3.13', extra: polars,
+              pin: polars-st, tests: test_polars test_arrays }
+          # pyarrow 14 without geoarrow-types: the storage arrays and to_field.
+          - { name: geoarrow pyarrow 14, os: ubuntu-latest, python: '3.9', extra: geoarrow,
+              pin: 'pyarrow==14.0.0 numpy<2', remove: geoarrow-types, tests: test_geoarrow test_arrays }
+          - { name: geoarrow newest, os: ubuntu-latest, python: '3.13', extra: geoarrow,
+              pin: geoarrow-pyarrow, tests: test_geoarrow test_arrays }
+          - { name: duckdb 1.1, os: ubuntu-latest, python: '3.9', extra: duckdb,
+              pin: 'duckdb==1.1.0 pyarrow==14.0.0 numpy<2', tests: test_duckdb }
+          - { name: duckdb newest, os: ubuntu-latest, python: '3.13', extra: duckdb, tests: test_duckdb }
+          # Ubuntu's GEOS and GDAL, for the GEOS half of the tests.
+          - { name: django 4.2, os: ubuntu-latest, python: '3.9', extra: django, pin: 'django==4.2.0',
+              apt: gdal-bin, tests: test_django }
+          - { name: django newest, os: ubuntu-latest, python: '3.13', extra: django, apt: gdal-bin,
+              tests: test_django }
+          - { name: newest on windows, os: windows-latest, python: '3.13',
+              extra: 'shapely,geopandas,polars,geoarrow,duckdb,django', pin: polars-st geoarrow-pyarrow,
+              tests: test_shapely test_geopandas test_polars test_geoarrow test_duckdb test_django test_arrays }
+          - { name: newest on macos, os: macos-latest, python: '3.13',
+              extra: 'shapely,geopandas,polars,geoarrow,duckdb,django', pin: polars-st geoarrow-pyarrow,
+              tests: test_shapely test_geopandas test_polars test_geoarrow test_duckdb test_django test_arrays }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: dtolnay/rust-toolchain@stable
+      - if: matrix.apt
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ${{ matrix.apt }}
+      - name: pip install the package with its extra, then the pinned versions
+        env:
+          # Through variables, so the shell never reads the < of numpy<2.
+          PIN: ${{ matrix.pin }}
+          REMOVE: ${{ matrix.remove }}
+        run: |
+          python -m pip install -q -U pip
+          python -m pip install ".[${{ matrix.extra }}]"
+          if [ -n "$PIN" ]; then python -m pip install $PIN; fi
+          if [ -n "$REMOVE" ]; then python -m pip uninstall -y $REMOVE; fi
+          python -m pip list
+      - name: The adapter tests, compiled and pure
+        env:
+          GEOTINI_VECTORS: ${{ github.workspace }}/vectors
+        run: |
+          work="$RUNNER_TEMP/work" && mkdir -p "$work" && cp -r tests "$work/"
+          cd "$work"
+          python -c "import geotini; print(geotini.implementation); assert geotini.implementation == 'native'"
+          mods=""; for t in ${{ matrix.tests }} test_wkb test_imports; do mods="$mods tests.$t"; done
+          # -v so the log shows which tests ran and which skipped.
+          python -m unittest -v $mods
+          GEOTINI_PURE=1 python -m unittest $mods
+
+  # geotini.ogr against GDAL's own Docker images: 3.1, the oldest the
+  # adapter supports, and the newest. The module needs no numpy and no
+  # compiled code, so the tests run on the source tree with pure Python.
+  adapters-gdal:
+    name: adapters (gdal ${{ matrix.gdal }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { gdal: '3.1', image: 'osgeo/gdal:ubuntu-small-3.1.3' }
+          - { gdal: newest, image: 'ghcr.io/osgeo/gdal:ubuntu-small-latest' }
+    steps:
+      - uses: actions/checkout@v7
+      - working-directory: .
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo/src/python -e PYTHONDONTWRITEBYTECODE=1 ${{ matrix.image }} \
+            sh -c 'python3 -c "from osgeo import gdal; import sys; print(gdal.__version__, sys.version)" &&
+                   python3 -m unittest -v tests.test_ogr tests.test_wkb'
+
   # The pure package on 3.1 to 3.9, which setup-python doesn't have on the
   # current Ubuntu runners: the suite from the source tree, then the pure
   # wheel and the sdist, each installed with the newest pip that version

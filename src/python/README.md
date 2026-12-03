@@ -28,7 +28,7 @@ geotini.encode(geometry, checksum=True)            # 6 more characters, and a da
 geotini.decode(s, checksum=True)                   # and a string without a check is refused too
 ```
 
-`encode` takes a GeoJSON geometry as a dict, a Feature (it uses the Feature's geometry), or any object with `__geo_interface__`, so a Shapely geometry works directly. Lists and tuples both work for coordinates.
+`encode` takes a GeoJSON geometry as a dict, a Feature (it uses the Feature's geometry), or any object with `__geo_interface__`, so a Shapely geometry works directly, and so do Fiona's geometries and features. Lists and tuples both work for coordinates. Two things `__geo_interface__` can't do: a GeoSeries or GeoDataFrame gives a FeatureCollection, which isn't one geometry (use the [GeoPandas adapter](#geopandas)), and a Shapely geometry with M but no Z lists M where Z goes, so `encode` would take it for Z ([`geotini.shapely`](#shapely) reads M as M).
 
 For a single line in polyline order, `[lat, lng]`, there's `encode_line` and `decode_line`:
 
@@ -85,6 +85,173 @@ Each rounded value has to fit in 2^50, or `encode` raises `ValueError`. At preci
 A decoder never produces more than 24 points per character, and it checks every count before it builds anything, so a forged string can't make it allocate a huge list. That bound is large, though: a valid string of a megabyte can hold 24 million positions. The default `max_positions` keeps one call to about a million, and lower limits are better for strings from elsewhere.
 
 
+## Adapters
+
+The package has optional modules for the libraries geometries usually live in. Each one imports its library when you import the module, and not before: `import geotini` loads none of them, and the core keeps no dependencies (`tests/test_imports.py` checks it). An extra installs what a module needs:
+
+```sh
+pip install "geotini[shapely]"    # or geopandas, polars, geoarrow, duckdb, gdal, django
+```
+
+| Module | Converts | Extra | Oldest versions |
+|---|---|---|---|
+| [`geotini.shapely`](#shapely) | Shapely geometries, one or a numpy array | `shapely` | Shapely 2.0 |
+| [`geotini.geopandas`](#geopandas) | GeoSeries and GeoDataFrame columns | `geopandas` | GeoPandas 0.14 |
+| [`geotini.polars`](#polars) | Polars columns, as expressions | `polars` | Polars 1.0, pyarrow 14 |
+| [`geotini.geoarrow`](#geoarrow) | GeoArrow arrays in pyarrow, native or WKB | `geoarrow` | pyarrow 14 |
+| [`geotini.duckdb`](#duckdb) | SQL functions on a DuckDB connection | `duckdb` | DuckDB 1.1, pyarrow 14 |
+| [`geotini.ogr`](#gdal-and-ogr) | `osgeo.ogr.Geometry` | `gdal` | GDAL 3.1 |
+| [`geotini.django`](#django-and-geodjango) | GEOS geometries, and a model field | `django` | Django 4.2 |
+
+The adapters run on the Pythons their libraries do, which is 3.9 and newer for these versions (3.8 for some). CI tests each one with its oldest version above and the newest, on Linux, and the newest of all but GDAL on Windows and macOS.
+
+What they have in common:
+
+- Everything that reads strings takes `decode`'s options, `checksum`, `max_length` and `max_positions`. Set them for strings from elsewhere, the same as with `decode`.
+- A refused string raises `GeotiniError` with its code. The column functions also set `index` on the error: the position of the string in the column.
+- Missing values stay missing: `None`, NaN, pandas' `NA` and Arrow or SQL nulls.
+- Z is kept everywhere. M is kept where the other side holds it; where it doesn't, a string with M raises `ValueError` unless you pass `m='drop'`, so nothing is lost without asking. A geotini string can't hold M without Z, so encoding an XYM geometry raises `ValueError` too, unless `m='drop'`.
+- A geotini ring can be open, or shorter than 4 positions. Shapely closes an open ring and pads a short one, so it comes back with more positions than it went in with, and GeoDjango's GEOS refuses a ring that isn't closed. WKB, OGR, GeoArrow, Polars and DuckDB keep a ring as it is.
+- To compare strings, or use them as keys, compare `canonical(s, to=...)` with `to` fixed by your application, the same as without an adapter. The Polars namespace and the DuckDB functions have `canonical`, and the Django field writes the canonical string.
+
+The column functions go through `encode_ragged` and `decode_ragged`, the batch functions of the compiled module: a column of one geometry type is converted in one call into Rust, in the layout of Shapely's `to_ragged_array`, which is also GeoArrow's. A column with several types is sorted by type first, from each string's header, so each type takes one call and every geometry keeps its own type. GeometryCollections have no ragged layout and go one at a time. Without the compiled module the same functions loop over the scalar ones, with the same results.
+
+### Shapely
+
+```python
+from geotini.shapely import to_shapely, from_shapely, decode_array, encode_array
+
+g = to_shapely(s)                       # a Shapely geometry
+s = from_shapely(g, precision=6)
+geoms = decode_array(strings)           # a numpy array of geometries
+strings = encode_array(geoms, precision=6)
+```
+
+`decode_array` and `encode_array` take any sequence or numpy array and keep its shape. They give what a loop over `to_shapely` and `from_shapely` gives, built with `shapely.from_ragged_array` and `to_ragged_array`. A LinearRing is written as a LineString.
+
+M needs Shapely 2.1 and GEOS 3.12 (`geotini.shapely.HAS_M` says whether you have them). With older ones a string with M raises `ValueError`, unless `m='drop'`. `from_shapely` reads geometries through WKB, so it keeps M apart from Z, which `__geo_interface__` doesn't.
+
+I didn't add Shapely 1.8. It has no array functions, so the adapter would be a loop, its last release was in 2022, and it has no wheels for Python 3.12 and newer. Its geometries still work with `geotini.encode`, through `__geo_interface__`, and `shapely.geometry.shape(geotini.decode(s))` goes the other way.
+
+### GeoPandas
+
+```python
+import geotini.geopandas                       # adds the .geotini accessor
+from geotini.geopandas import from_geotini, read, write
+
+gdf.geotini.encode(precision=6)                # a Series of str, same index
+series = from_geotini(df['shape'], crs=4326)   # a GeoSeries
+gdf = read(pd.read_csv('parcels.csv'), 'shape', crs=4326)
+write(gdf, 'shape').to_csv('parcels.csv', index=False)
+```
+
+A geotini string has no CRS, so the reader has to know it: `from_geotini` and `read` take `crs`, and `encode` doesn't write one anywhere. The format is made for longitude and latitude (EPSG:4326 or OGC:CRS84), in the `[lng, lat]` order GeoPandas keeps. Projected coordinates work too, but the precision is in the CRS's units (precision 2 is a centimetre in metres), and the first position gets no short form, so the strings are longer.
+
+### Polars
+
+```python
+import polars as pl
+import geotini.polars                          # registers the namespace
+
+df.with_columns(wkb=pl.col('shape').geotini.decode())         # Binary, ISO WKB
+df.with_columns(shape=pl.col('wkb').geotini.encode(precision=6))
+df.with_columns(key=pl.col('shape').geotini.canonical(to=6))
+```
+
+`decode` writes `'wkb'` (the default, a Binary column), `'geojson'` (a String column) or `'geoarrow'`: GeoArrow's native layout as Polars types, `Array(Float64, 2)` for a Point, a List of those for a LineString, and so on. In an expression, `'geoarrow'` needs `geometry_type` and `dim`, because Polars needs the type before it runs. `encode` takes any of the three back, WKB as ISO WKB or EWKB. There's a `.geotini` namespace on Series too, with the same methods.
+
+polars-st keeps its geometries as WKB in Binary columns, so its columns encode as they are, and a decoded column goes straight into its functions (`st.geom('wkb')`). I didn't test geopolars. Its columns are GeoArrow, which `encode` takes through the nested lists.
+
+Each method runs once per batch of rows, with `map_batches`. I considered a native Polars plugin in Rust and decided against it for now. Decoding 100,000 buildings into the nested lists takes 52 ms through `map_batches`, of which 32 ms is the Rust decoder itself, so a plugin could save 20 ms at most there. The WKB paths have more room (111 ms to decode the same buildings to WKB), but a batch WKB function in the compiled module would speed those up for every adapter at once, which a plugin wouldn't. A plugin would also need wheels of its own, built against one version of Polars' Rust crates, so they'd have to follow Polars' releases. If the WKB paths turn out to matter more than that, I'll look at it again.
+
+### GeoArrow
+
+```python
+from geotini.geoarrow import to_geoarrow, from_geoarrow, to_field
+
+arr = to_geoarrow(strings)                     # geoarrow.polygon, say, interleaved
+arr = to_geoarrow(strings, encoding='wkb')     # geoarrow.wkb
+strings = from_geoarrow(arr)                   # a pyarrow string array
+```
+
+With `geoarrow-types` installed (`geoarrow-pyarrow` brings it), the arrays have its extension types, so they keep their type through Parquet, IPC and the libraries that read GeoArrow. Without it they're the storage arrays, and `to_field(name, arr, crs=...)` gives the field with the GeoArrow extension metadata to put them in a table.
+
+The native layout holds one geometry type: a column of Polygons and MultiPolygons becomes `geoarrow.multipolygon`, and a GeometryCollection or a mix of other types raises `ValueError`, which `encoding='wkb'` avoids. The coordinates are `xy`, `xyz` or `xyzm`. `from_geoarrow` takes the extension arrays, interleaved or separated coordinates, and storage arrays, which need `geometry_type` when the nesting could be two types (LineString or MultiPoint, Polygon or MultiLineString).
+
+### DuckDB
+
+```python
+import duckdb
+import geotini.duckdb
+
+con = duckdb.connect()
+geotini.duckdb.register(con, encode={'precision': 6}, to=6)
+con.sql("SELECT geotini_encode(ST_AsWKB(geom)) FROM buildings")
+con.sql("SELECT ST_GeomFromWKB(geotini_decode(shape)) FROM parcels")
+```
+
+`register` adds five functions, as vectorized arrow UDFs: DuckDB hands each a batch of 2,048 rows as a pyarrow array.
+
+- `geotini_encode(BLOB)`: WKB (ISO or EWKB), or GeoJSON text as a BLOB. A string literal turns into a BLOB on its own.
+- `geotini_encode_geojson(VARCHAR)`: GeoJSON text, for a VARCHAR column.
+- `geotini_decode(VARCHAR)`: ISO WKB, for `ST_GeomFromWKB`. Where GEOMETRY is a built-in type (DuckDB 2.0 here), `::GEOMETRY` works too, and `geom::BLOB` goes the other way.
+- `geotini_decode_geojson(VARCHAR)`: GeoJSON text.
+- `geotini_canonical(VARCHAR)`: the canonical string, at `to` when `register` got one.
+
+DuckDB's Python functions have one signature per name, so the options are set when you register them: `encode` is `encode`'s options, `decode` is `decode`'s for every function that reads a string. For another set, register again with another `prefix`.
+
+### GDAL and OGR
+
+```python
+from geotini.ogr import to_ogr, from_ogr
+
+geom = to_ogr(s, srs=srs)       # an osgeo.ogr.Geometry, srs optional
+s = from_ogr(geom, precision=6)
+```
+
+Both go through ISO WKB, so Z and M come through, and an open ring stays open. Curves (CircularString, CompoundCurve, CurvePolygon and the rest) have no GeoJSON form, so `from_ogr` raises `ValueError` for them; `geom.GetLinearGeometry()` makes lines of a curve first. The `gdal` extra builds GDAL's bindings against the GDAL on the machine, which needs its headers, so it's often easier to take both from conda-forge or the system's packages. The module needs nothing else, numpy included.
+
+### Django and GeoDjango
+
+```python
+from geotini.django import GeotiniField, to_geos, from_geos
+
+class Parcel(models.Model):
+    shape = GeotiniField(precision=6, srid=4326)      # GEOSGeometry values
+    outline = GeotiniField(geometry='geojson')        # GeoJSON dict values
+
+Parcel.objects.filter(shape=geom)
+```
+
+`GeotiniField` is a `TextField`, so it works on any database, SQLite included, without a spatial one. It writes the canonical string at its own settings (`favor='size'`), so one geometry is always the same text in the column, and `filter(shape=geom)`, `unique=True` and `GROUP BY` compare geometries. It takes a GEOSGeometry, a GeoJSON dict or Feature, anything with `__geo_interface__`, or a geotini string, which it writes again as the canonical one. `checksum` is what it writes with, and also makes it require a check when it reads; `max_positions` limits what it reads.
+
+With `geometry='geojson'` the field needs nothing but Django. GEOS geometries need GeoDjango's libraries: `to_geos`, `from_geos` and a field with `geometry='geos'` (the default) use the GEOS library, and importing `django.contrib.gis.geos` loads GDAL's too, because Django's GEOS module imports its GDAL one. So both have to be installed, even though only GEOS does the work. Django's GEOS geometries have no M: a string with M raises `ValueError` there unless `m='drop'`, and a GeoJSON field keeps it. GEOS also refuses a ring that isn't closed and a line of one position, so `to_geos` raises `ValueError` for those.
+
+### Speed
+
+Milliseconds for a whole column on one Windows machine, CPython 3.12 with the compiled module, the median of 5 runs of `bench/bench_adapters.py`. The data is synthetic: 100,000 building footprints of 5 and 7 positions, and 10,000 GPS tracks of 100 points, at precision 6. The loop does the same work one geometry at a time through the scalar functions: `to_shapely` and `from_shapely` for Shapely and GeoPandas, `decode` and `encode` into dicts for GeoArrow's native layout, the scalar function in `map_elements` for Polars, and a per-row Python UDF for DuckDB.
+
+| ms | buildings | loop | | tracks | loop | |
+|---|--:|--:|--:|--:|--:|--:|
+| Shapely `decode_array` | 152 | 1,841 | 12x | 47 | 679 | 14x |
+| Shapely `encode_array` | 186 | 1,645 | 8.9x | 75 | 517 | 6.9x |
+| GeoPandas `from_geotini` | 153 | 2,118 | 14x | 40 | 530 | 13x |
+| GeoPandas `.geotini.encode()` | 188 | 1,944 | 10x | 70 | 497 | 7.1x |
+| GeoArrow `to_geoarrow`, native | 56 | 613 | 11x | 29 | 937 | 33x |
+| GeoArrow `from_geoarrow`, native | 43 | 168 | 3.9x | 59 | 98 | 1.7x |
+| GeoArrow `to_geoarrow`, WKB | 146 | 416 | 2.8x | 55 | 181 | 3.3x |
+| GeoArrow `from_geoarrow`, WKB | 219 | 647 | 3.0x | 89 | 223 | 2.5x |
+| Polars `decode()`, WKB | 111 | 361 | 3.3x | 76 | 276 | 3.6x |
+| Polars `encode()`, WKB | 213 | 577 | 2.7x | 123 | 237 | 1.9x |
+| Polars `decode('geoarrow')` | 52 | 645 | 12x | 25 | 936 | 38x |
+| Polars `canonical(to=6)` | 308 | 301 | 1.0x | 206 | 207 | 1.0x |
+| DuckDB `geotini_decode` | 114 | 412 | 3.6x | 65 | 199 | 3.1x |
+| DuckDB `geotini_encode` | 194 | 630 | 3.3x | 122 | 263 | 2.2x |
+
+The machine was running other work, and between two runs the ratios moved by up to 20%, so take the times as rough. Encoding a Shapely array is also 12 times faster than passing each geometry to `geotini.encode` through `__geo_interface__` (221 against 2,536 ms for the buildings).
+
+The native layout gains the most, because no Python object is made per coordinate: of the 56 ms for the buildings, 29 ms is the Rust decoder itself. The WKB columns gain 2 to 4 times. Their headers and coordinates are placed with numpy (`geotini/_wkbcol.py`), so they don't need Shapely, but each geometry still becomes one Python `bytes`. `canonical` has no batch path and is as fast as the loop: the compiled `canonical` already stays in Rust for the whole string, and decoding a column with `decode_ragged` and writing it again with the canonical encoder came out the same or slower, because the canonical encoder is most of the time either way.
+
 ## Compiled and pure
 
 There are two implementations in the package. `geotini._native` is compiled from the Rust crate in `src/rust`, and `geotini/_pure.py` is plain Python. `import geotini` uses the compiled one when it's there, and the pure one otherwise:
@@ -135,7 +302,7 @@ python build_cext.py --inplace         # or the module into geotini/, to run the
 
 The pure wheel and the sdist come from `python build_pure.py` (it needs Python 3.11 or newer and `pip install build`), which writes them to `dist/` the same way CI does.
 
-Both compiled modules also have two batch functions, `encode_ragged` and `decode_ragged`, for the Shapely, GeoPandas and GeoArrow adapters I'm planning. They take and return a column of geometries as flat buffers, in the layout of Shapely's `to_ragged_array`. They're not public API yet and may change, but `help(geotini._native.encode_ragged)` describes them.
+Both compiled modules also have two batch functions, `encode_ragged` and `decode_ragged`, which the [adapters](#adapters) use for columns. They take and return a column of geometries as flat buffers, in the layout of Shapely's `to_ragged_array`. They're not public API and may change, but `help(geotini._native.encode_ragged)` describes them.
 
 ## Old Pythons
 
@@ -220,5 +387,7 @@ python -m unittest
 ```
 
 The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, with the decoder options some of them carry and the canonical string of each valid one, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, check that forged counts are refused before anything is allocated, and count what each vector holds against `max_positions`. With `node` on the path, `tests/test_js.py` runs random geometries and damaged strings through both codecs of the JavaScript package in `src/js` and compares every string, value and error code with the pure module's. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, the compiled one against JavaScript too, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. For tests copied out of the source tree, `GEOTINI_JS` names `src/js/src`. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
+
+The adapter tests (`tests/test_shapely.py`, `test_geopandas.py`, `test_polars.py`, `test_geoarrow.py`, `test_duckdb.py`, `test_ogr.py` and `test_django.py`) run when their library is installed and skip otherwise. They round-trip the vectors' geometries through each library, both ways, wherever the library can hold them, and check every column function against a loop over the scalar ones, with and without the compiled module. `tests/test_imports.py` checks in a fresh process that `import geotini` loads none of them. CI runs each with the oldest version of its library the [table](#adapters) gives and with the newest; GDAL runs in the `osgeo/gdal` Docker images, and Django's GEOS tests with Ubuntu's GEOS and GDAL.
 
 MIT license.
