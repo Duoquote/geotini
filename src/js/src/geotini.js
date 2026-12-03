@@ -1024,7 +1024,7 @@ function decodePath(d, mode, kind, geo, f, prec) {
   if (p > SEND) throw err(T);
   if (kind === 0 || (kind === 1 && OPEN)) { closed = (d.getInt32(p >> 3) << (p & 7)) >>> 31; SP = p + 1; open = closed ^ 1; if (kind === 1 && open) OPENED = 1; }
   const m = readCount(d);
-  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', SP); LOW++; return []; }
+  if (m === 0) { if (SP > SEND) throw err(T); if (closed) throw err('EMPTY_CLOSED_PATH', SP); LOW++; return []; }
   const isSplit = mode === 2 || mode === 3 || mode === 5;
   if (m - 1 > (isSplit ? SEND - SP : 4 * (SEND - SP))) throw err(T);
   if (WIDE | NX) { STEPS += m - 1; if (m === 1) LOW++; return slowPath(d, mode, m, closed, open, geo, f, prec); }
@@ -1116,7 +1116,7 @@ function pathCounted(d, mode, kind, geo, f, prec) {
   if (p > SEND) throw err(T);
   if (kind === 0 || (kind === 1 && OPEN)) { closed = (d.getInt32(p >> 3) << (p & 7)) >>> 31; SP = p + 1; open = closed ^ 1; if (kind === 1 && open) OPENED = 1; }
   const m = readCount(d);
-  if (m === 0) { if (closed) throw err('EMPTY_CLOSED_PATH', SP); if (--LEFT < 0) throw over(1); LOW++; return []; }
+  if (m === 0) { if (SP > SEND) throw err(T); if (closed) throw err('EMPTY_CLOSED_PATH', SP); if (--LEFT < 0) throw over(1); LOW++; return []; }
   const isSplit = mode === 2 || mode === 3 || mode === 5;
   if (m - 1 > (isSplit ? SEND - SP : 4 * (SEND - SP))) throw err(T);
   if ((LEFT -= m + closed + 1) < 0) throw over(1);

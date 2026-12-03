@@ -1160,6 +1160,11 @@ for (const [kind, string, code, why, options] of AUDIT_INVALID) if (kind !== 'li
   addInvalid(pt, 'a line is asked for and the string is a Point: WRONG_TYPE comes before any count', 'WRONG_TYPE', cap(0), 'line');
   addInvalid(pt, 'a check is required and missing: CHECKSUM comes before any count', CS, { maxPositions: 0, checksum: true });
   addInvalid(b64('1111'), 'a reserved header comes before any count', UV, cap(0));
+  // A count of 0 whose bits run past the end is TRUNCATED, not charged to the
+  // budget first (a fast decoder once did that).
+  addInvalid('5gYAB', 'a cut path count of 0 under a tight limit: TRUNCATED comes before the count is charged', TR, cap(1), 'geometry');
+  addInvalid('pJE', 'the same inside a collection', TR, cap(2), 'geometry');
+  addInvalid('Pk', 'the same for a ring count', TR, cap(1), 'geometry');
   // A count comes before the read behind it. With the limit reached, a string
   // that ends right there is LIMIT_EXCEEDED, and TRUNCATED only when the
   // limit allows one more. A decoder that counted after the read passed
