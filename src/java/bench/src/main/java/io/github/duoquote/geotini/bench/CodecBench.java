@@ -3,6 +3,7 @@ package io.github.duoquote.geotini.bench;
 import io.github.duoquote.geotini.Coords;
 import io.github.duoquote.geotini.Decoder;
 import io.github.duoquote.geotini.Encoder;
+import io.github.duoquote.geotini.Favor;
 import io.github.duoquote.geotini.FlatLine;
 import io.github.duoquote.geotini.Geometry;
 import io.github.duoquote.geotini.LineString;
@@ -50,6 +51,7 @@ import org.openjdk.jmh.infra.Blackhole;
 public class CodecBench {
   static final int POSITIONS = 100_000;
   static final Options OPTS = Options.precision(6);
+  static final Options SIZE = Options.builder().precision(6).favor(Favor.SIZE).build();
 
   Encoder enc;
   Decoder dec;
@@ -222,6 +224,32 @@ public class CodecBench {
     for (Geometry g : multis) bh.consume(enc.encode(g, OPTS));
   }
 
+  // ------------------------------------------------------------------ canonical encoder (Favor.SIZE)
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeShortLinesSize(Blackhole bh) {
+    for (double[] l : shortFlat) bh.consume(enc.encodeLineFlat(l, 2, SIZE));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeLongLinesSize(Blackhole bh) {
+    for (double[] l : longFlat) bh.consume(enc.encodeLineFlat(l, 2, SIZE));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeBuildingsSize(Blackhole bh) {
+    for (Geometry g : buildings) bh.consume(enc.encode(g, SIZE));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeMultiPolygonsSize(Blackhole bh) {
+    for (Geometry g : multis) bh.consume(enc.encode(g, SIZE));
+  }
+
   /** Characters per position for each set, printed once so the sizes go with the times. */
   public static void main(String[] args) {
     CodecBench b = new CodecBench();
@@ -233,6 +261,19 @@ public class CodecBench {
     for (String s : b.multiStrings) chars[3] += s.length();
     String[] names = {"short", "long", "buildings", "multi"};
     for (int i = 0; i < 4; i++) System.out.printf("%-10s %.2f characters per position%n", names[i], chars[i] / (double) POSITIONS);
+    // The same with the canonical encoder.
+    long[] size = new long[4];
+    for (double[] l : b.shortFlat) size[0] += b.enc.encodeLineFlat(l, 2, SIZE).length();
+    for (double[] l : b.longFlat) size[1] += b.enc.encodeLineFlat(l, 2, SIZE).length();
+    for (Geometry g : b.buildings) size[2] += b.enc.encode(g, SIZE).length();
+    for (Geometry g : b.multis) size[3] += b.enc.encode(g, SIZE).length();
+    for (int i = 0; i < 4; i++) System.out.printf("%-10s %.2f characters per position with Favor.SIZE%n", names[i], size[i] / (double) POSITIONS);
+    // A hash of the strings, to tell whether two builds decode the same strings.
+    long h = 0;
+    for (String[] set : new String[][] {b.shortStrings, b.longStrings, b.buildingStrings, b.multiStrings}) {
+      for (String s : set) h = h * 31 + s.hashCode();
+    }
+    System.out.println("strings: " + Long.toHexString(h));
     FlatLine f = b.dec.decodeLineFlat(b.longStrings[0]);
     System.out.println("check: " + f.size() + " points in the first long line");
   }

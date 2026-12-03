@@ -1,6 +1,7 @@
 package io.github.duoquote.geotini.jts;
 
 import io.github.duoquote.geotini.Coords;
+import io.github.duoquote.geotini.DecodeOptions;
 import io.github.duoquote.geotini.Geometry;
 import io.github.duoquote.geotini.GeometryCollection;
 import io.github.duoquote.geotini.Geotini;
@@ -95,6 +96,22 @@ public final class GeotiniJts {
    */
   public static org.locationtech.jts.geom.Geometry decode(String s, GeometryFactory factory) {
     return toJts(Geotini.decode(s), factory);
+  }
+
+  /**
+   * Decodes a string into a JTS geometry made by the given factory, with
+   * decoder options: a required check, and limits on the length of the
+   * string and on what it holds. Set the limits for strings from outside.
+   *
+   * @param s the string
+   * @param options the decoder's options, or null for the defaults
+   * @param factory the factory
+   * @return the geometry
+   * @throws io.github.duoquote.geotini.GeotiniException with the code of the
+   *     first rule the string breaks, or {@code LIMIT_EXCEEDED}
+   */
+  public static org.locationtech.jts.geom.Geometry decode(String s, DecodeOptions options, GeometryFactory factory) {
+    return toJts(Geotini.decode(s, options), factory);
   }
 
   // ------------------------------------------------------------------ to JTS
