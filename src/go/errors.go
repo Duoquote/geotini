@@ -15,13 +15,13 @@ const (
 	CodeBadHeader                          // BAD_HEADER
 	CodeNonCanonical                       // NON_CANONICAL
 	CodeChecksum                           // CHECKSUM
-	CodeBadMode                            // BAD_MODE
 	CodeCountTooLarge                      // COUNT_TOO_LARGE
 	CodeOutOfRange                         // OUT_OF_RANGE
 	CodeEmptyClosedPath                    // EMPTY_CLOSED_PATH
 	CodeTooDeep                            // TOO_DEEP
 	CodeTrailingData                       // TRAILING_DATA
 	CodeWrongType                          // WRONG_TYPE
+	CodeLimitExceeded                      // LIMIT_EXCEEDED
 )
 
 var codeNames = [...]string{
@@ -32,13 +32,13 @@ var codeNames = [...]string{
 	"BAD_HEADER",
 	"NON_CANONICAL",
 	"CHECKSUM",
-	"BAD_MODE",
 	"COUNT_TOO_LARGE",
 	"OUT_OF_RANGE",
 	"EMPTY_CLOSED_PATH",
 	"TOO_DEEP",
 	"TRAILING_DATA",
 	"WRONG_TYPE",
+	"LIMIT_EXCEEDED",
 }
 
 var codeText = [...]string{
@@ -48,14 +48,14 @@ var codeText = [...]string{
 	"the string is from a later version of the format",
 	"the header is inconsistent",
 	"a field is not in its shortest form",
-	"the checksum does not match",
-	"the predictor mode is not allowed in a wide string",
-	"a count is too large for the rest of the string",
+	"the check does not match, or a required check is missing",
+	"a count has more leading zeros than the format allows",
 	"a value is out of range",
 	"a closed path has no points",
 	"geometry collections are nested more than 32 deep",
 	"there is data after the geometry",
 	"the string is not a LineString",
+	"the string is longer, or holds more, than the decoder was told to take",
 }
 
 // String returns the code's name as SPEC.md spells it, such as "OUT_OF_RANGE".
@@ -66,8 +66,8 @@ func (c Code) String() string {
 	return "UNKNOWN"
 }
 
-// Error is the error Decode, DecodeLine and DecodeLinePositions return for a
-// string they refuse. Compare it with errors.Is against the Err variables,
+// Error is the error Decode, DecodeLine, DecodeLinePositions, Canonical and
+// the methods of DecodeOptions return for a string they refuse. Compare it with errors.Is against the Err variables,
 // or get the code with errors.As:
 //
 //	var gerr geotini.Error
@@ -92,13 +92,13 @@ var (
 	ErrBadHeader          error = Error{CodeBadHeader}
 	ErrNonCanonical       error = Error{CodeNonCanonical}
 	ErrChecksum           error = Error{CodeChecksum}
-	ErrBadMode            error = Error{CodeBadMode}
 	ErrCountTooLarge      error = Error{CodeCountTooLarge}
 	ErrOutOfRange         error = Error{CodeOutOfRange}
 	ErrEmptyClosedPath    error = Error{CodeEmptyClosedPath}
 	ErrTooDeep            error = Error{CodeTooDeep}
 	ErrTrailingData       error = Error{CodeTrailingData}
 	ErrWrongType          error = Error{CodeWrongType}
+	ErrLimitExceeded      error = Error{CodeLimitExceeded}
 )
 
 // codeErrs holds the boxed errors, so a refusal doesn't allocate.
@@ -110,13 +110,13 @@ var codeErrs = [...]error{
 	ErrBadHeader,
 	ErrNonCanonical,
 	ErrChecksum,
-	ErrBadMode,
 	ErrCountTooLarge,
 	ErrOutOfRange,
 	ErrEmptyClosedPath,
 	ErrTooDeep,
 	ErrTrailingData,
 	ErrWrongType,
+	ErrLimitExceeded,
 }
 
 func (c Code) err() error { return codeErrs[c] }
@@ -124,7 +124,10 @@ func (c Code) err() error { return codeErrs[c] }
 // Encoding errors. The encoders wrap these with details, so test them with
 // errors.Is.
 var (
-	// ErrInvalidOptions means a precision outside 0 to 15.
+	// ErrInvalidOptions means an option that isn't one of its values: a
+	// precision outside 0 to 15, an unknown Favor or Checksum, a negative
+	// limit, or FavorSpeed as the target of CanonicalTo. It's never a
+	// refusal of the string, which isn't looked at.
 	ErrInvalidOptions = errors.New("geotini: invalid options")
 	// ErrInvalidGeometry means input the format can't hold: a coordinate
 	// that isn't finite or is past 2^50 after rounding, a position without

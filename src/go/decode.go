@@ -2,6 +2,8 @@ package geotini
 
 import (
 	"encoding/binary"
+	"fmt"
+	"math"
 	"math/bits"
 	"sync"
 )
@@ -17,43 +19,55 @@ const (
 // calls; a bigger one is left to the garbage collector.
 const keepBytes = 1 << 20
 
-// How much a count sizes up front. The bounds rule lets a refused string pass
-// a count at every level at once: 32 nested collections of 1.5 million
-// members each fit in a megabyte, and so does a path of 24 million points,
-// before any of them is read. So a collection or a polygon sizes at most
-// reserveParts parts, a MultiLineString or MultiPolygon at most reserveParts
-// or one per 32 bits left, and a path at most reservePoints positions or one
-// per 2 bits left; the slices grow with the elements that are really there.
-// Real strings take more bits than that per part and per point, so they keep
-// their exact size: growing cost 6% on lines of 200,000 points.
+// How much a count sizes up front (SPEC.md section 15). The bounds rule lets
+// a refused string pass a count at every level at once: 32 nested
+// collections of 1.5 million members each fit in a megabyte, and so does a
+// path of 24 million points, before any of them is read. So a collection or
+// a polygon sizes at most reserveParts parts, a MultiLineString or
+// MultiPolygon at most reserveParts or one per 32 bits left, and a path at
+// most reservePoints positions or one value per bit left (2, 3 or 4 values
+// a position); the slices grow with the elements that are really there.
+// Real strings take more bits than that per part and per value, so they
+// keep their exact size: growing cost 6% on lines of 200,000 points.
 const (
 	reserveParts  = 1 << 10
 	reservePoints = 1 << 16
 )
 
 type decoder struct {
-	r       reader
-	prec    int
-	f       float64
-	wide    bool
-	open    bool
-	nx      int
-	xf      [2]float64
-	xpred   [2]bool
-	started bool
-	lat     int64
-	lng     int64
-	k1, k2  int
-	xv      [2]int64
-	xk      [2]int
-	stride  int
-	size    int // values in the path being decoded, the closing copy included
-	latIdx  int
-	lngIdx  int
-	store   []byte
-	flat    []float64
-	slab    []float64  // backing values for the geometry being decoded
-	pslab   []Position // backing positions for it
+	r        reader
+	prec     int
+	f        float64
+	wide     bool
+	open     bool
+	check    int // 0 none, 1 short, 2 full (SPEC.md section 12)
+	nx       int
+	xp       [2]int
+	xf       [2]float64
+	xpred    [2]bool
+	started  bool
+	lat      int64
+	lng      int64
+	k1, k2   int
+	xv       [2]int64
+	xk       [2]int
+	stride   int
+	size     int // values in the path being decoded, the closing copy included
+	latIdx   int
+	lngIdx   int
+	steps    int  // block-coded points of every path so far (SPEC.md section 4)
+	needWide bool // whether the string needed wide (SPEC.md section 13)
+	openRing bool // whether a ring was open
+	// The caller's options. counting is false for a string too short to
+	// pass maxPositions, which isn't counted at all; budget is what the
+	// string may still hold.
+	needCheck bool
+	counting  bool
+	budget    int
+	store     []byte
+	flat      []float64
+	slab      []float64  // backing values for the geometry being decoded
+	pslab     []Position // backing positions for it
 }
 
 var decoderPool = sync.Pool{New: func() any { return new(decoder) }}
@@ -69,6 +83,30 @@ func putDecoder(d *decoder) {
 	}
 	d.r.buf, d.slab, d.pslab = nil, nil, nil
 	decoderPool.Put(d)
+}
+
+// begin applies the caller's limits to s before anything of it is read
+// (SPEC.md section 14): its length first of all, and whether it has to be
+// counted against maxPositions. Nothing holds more than 4 positions per
+// bit, so a string of at most maxPositions/24 characters can't pass the
+// limit, and isn't counted.
+func (d *decoder) begin(s string, l limits) Code {
+	if len(s) > l.maxLen || len(s) > maxChars {
+		return CodeLimitExceeded
+	}
+	d.needCheck = l.needCheck
+	d.counting = int64(len(s))*24 > int64(l.maxPos)
+	d.budget = l.maxPos
+	return 0
+}
+
+// take counts n against maxPositions.
+func (d *decoder) take(n int) Code {
+	d.budget -= n
+	if d.budget < 0 {
+		return CodeLimitExceeded
+	}
+	return 0
 }
 
 // load checks every character of s and decodes it into d.store, with 16
@@ -125,18 +163,20 @@ func (r *reader) clearFrom(p int) {
 	clear(r.buf[i+1:])
 }
 
-// header reads the header and the checksum (SPEC.md sections 3 and 12) and
-// sets up the carried state. line is true for DecodeLine.
+// header reads the header and verifies the check (SPEC.md sections 3 and
+// 12), in the order section 3 gives, and sets up the carried state. line is
+// true for DecodeLine.
 func (d *decoder) header(s string, line bool) (int, Code) {
 	if c := d.load(s); c != 0 {
 		return 0, c
 	}
 	r := &d.r
-	d.wide, d.open, d.nx, d.started = false, false, 0, false
+	d.wide, d.open, d.check, d.nx, d.started = false, false, 0, 0, false
 	d.lat, d.lng = 0, 0
-	d.xv, d.xk = [2]int64{}, [2]int{}
+	d.xv, d.xk, d.xpred = [2]int64{}, [2]int{}, [2]bool{}
+	d.steps, d.openRing = 0, false
 	var typ, prec int
-	var cs, hasZ, hasM bool
+	var hasZ, hasM bool
 	b, c := r.bit()
 	if c != 0 {
 		return 0, c
@@ -181,74 +221,105 @@ func (d *decoder) header(s string, line bool) (int, Code) {
 		} else if b == 1 {
 			return 0, CodeUnsupportedVersion
 		}
-		t, c := r.read(3)
+		// The extended header: all 13 bits are read before any is judged,
+		// and a check is verified before anything else in them is.
+		h, c := r.read(13)
 		if c != 0 {
 			return 0, c
 		}
-		if t == 7 {
+		typ, prec = int(h>>10), int(h>>6&15)
+		d.wide, d.open, hasZ, hasM = h&32 != 0, h&16 != 0, h&8 != 0, h&4 != 0
+		d.check = int(h & 3)
+		if d.check == 3 {
 			return 0, CodeUnsupportedVersion
 		}
-		typ = int(t)
-		p, c := r.read(4)
-		if c != 0 {
-			return 0, c
+		if d.check == 0 && d.needCheck {
+			return 0, CodeChecksum
 		}
-		prec = int(p)
-		o, c := r.read(6)
-		if c != 0 {
-			return 0, c
+		if d.check != 0 {
+			if c := d.verify(s); c != 0 {
+				return 0, c
+			}
 		}
-		if o&1 != 0 {
+		if typ == 7 || hasM && !hasZ {
 			return 0, CodeUnsupportedVersion
 		}
-		if o == 0 && prec >= 5 && prec <= 7 {
-			return 0, CodeNonCanonical
-		}
-		if o&12 == 4 {
-			return 0, CodeBadHeader
-		}
-		d.wide, d.open = o&32 != 0, o&16 != 0
-		hasZ, hasM, cs = o&8 != 0, o&4 != 0, o&2 != 0
 		if prec > 7 && !d.wide {
 			return 0, CodeBadHeader
 		}
+		if h&63 == 0 && prec >= 5 && prec <= 7 {
+			return 0, CodeNonCanonical
+		}
+		if d.open && (typ == 0 || typ == 1 || typ == 3 || typ == 4) {
+			return 0, CodeNonCanonical
+		}
+	}
+	if d.check == 0 && d.needCheck {
+		return 0, CodeChecksum
 	}
 	if line && typ != 1 {
 		return 0, CodeWrongType
-	}
-	if cs {
-		if len(s) < 9 {
-			return 0, CodeTruncated
-		}
-		body := len(s) - 6
-		at := body * 6
-		save := r.pos
-		r.pos = at
-		sum, _ := r.read(36)
-		if uint32(sum>>4) != crc32c(s[:body]) || sum&15 != 0 {
-			return 0, CodeChecksum
-		}
-		r.pos = save
-		r.end = at
-		r.clearFrom(at)
 	}
 	if hasZ {
 		v, c := r.read(5)
 		if c != 0 {
 			return 0, c
 		}
-		d.xf[0], d.xpred[0], d.nx = pow10[v>>1], v&1 != 0, 1
+		d.xp[0], d.xf[0], d.xpred[0], d.nx = int(v>>1), pow10[v>>1], v&1 != 0, 1
 	}
 	if hasM {
 		v, c := r.read(5)
 		if c != 0 {
 			return 0, c
 		}
-		d.xf[1], d.xpred[1], d.nx = pow10[v>>1], v&1 != 0, 2
+		d.xp[1], d.xf[1], d.xpred[1], d.nx = int(v>>1), pow10[v>>1], v&1 != 0, 2
 	}
 	d.prec, d.f = prec, pow10[prec]
 	d.k1, d.k2 = ki[prec], 0
+	d.needWide = prec > 7
 	return typ, 0
+}
+
+// verify checks the check at the end of s, 2 characters for the short one
+// and 6 for the full one, and makes the string end where it starts.
+func (d *decoder) verify(s string) Code {
+	r := &d.r
+	tail := 6
+	if d.check == 1 {
+		tail = 2
+	}
+	if len(s) < 3+tail {
+		return CodeTruncated
+	}
+	body := len(s) - tail
+	at := body * 6
+	save := r.pos
+	r.pos = at
+	crc := crc32c(s[:body])
+	if d.check == 1 {
+		if sum, _ := r.read(12); uint32(sum) != crc>>20 {
+			return CodeChecksum
+		}
+	} else if sum, _ := r.read(36); uint32(sum>>4) != crc || sum&15 != 0 {
+		return CodeChecksum
+	}
+	r.pos = save
+	r.end = at
+	r.clearFrom(at)
+	return 0
+}
+
+// end makes the checks of SPEC.md section 13 after the geometry: options
+// the string didn't need, then the padding.
+func (d *decoder) end() Code {
+	switch {
+	case d.wide && !d.needWide,
+		d.open && !d.openRing,
+		d.nx > 0 && !d.started,
+		d.steps == 0 && (d.xpred[0] || d.xpred[1]):
+		return CodeNonCanonical
+	}
+	return d.r.finish()
 }
 
 // position reads a position (SPEC.md section 7) into the carried state.
@@ -266,6 +337,9 @@ func (d *decoder) position() Code {
 				return c
 			}
 			d.lat, d.lng = unzig64(a), unzig64(b)
+			if abs64(d.lat) > 90*pow10i[d.prec] || abs64(d.lng) > 180*pow10i[d.prec] {
+				d.needWide = true // off the globe: no code in an ordinary string
+			}
 		} else {
 			lat, c := r.anchor(&anchors[d.prec][0])
 			if c != 0 {
@@ -325,8 +399,13 @@ func (d *decoder) position() Code {
 			return CodeOutOfRange
 		}
 	}
-	if d.wide && (abs64(d.lat) > limit50 || abs64(d.lng) > limit50) {
-		return CodeOutOfRange
+	if d.wide {
+		if abs64(d.lat) > limit50 || abs64(d.lng) > limit50 {
+			return CodeOutOfRange
+		}
+		if !fits32(d.lat) || !fits32(d.lng) {
+			d.needWide = true
+		}
 	}
 	return 0
 }
@@ -373,13 +452,16 @@ func (d *decoder) putPoint(flat []float64, o int) {
 // otherwise, and how many points there are, the closing copy included.
 func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 	r := &d.r
-	closed := false
+	closed, hasBit := false, false
 	if kind == kindLine || kind == kindRing && d.open {
 		b, c := r.bit()
 		if c != 0 {
 			return nil, 0, c
 		}
-		closed = b == 1
+		closed, hasBit = b == 1, true
+		if kind == kindRing && !closed {
+			d.openRing = true
+		}
 	} else if kind == kindRing {
 		closed = true
 	}
@@ -391,21 +473,36 @@ func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 		if closed {
 			return nil, 0, CodeEmptyClosedPath
 		}
+		if d.counting {
+			if c := d.take(1); c != 0 {
+				return nil, 0, c
+			}
+		}
 		return dst[:0], 0, 0
 	}
+	// The bounds rule (SPEC.md section 15): a split step takes at least a
+	// bit, and a paired block of up to 16 points at least 4.
 	split := mode == 2 || mode == 3 || mode == 5
 	left := r.end - r.pos
-	if split && m-1 > left || !split && m-1 > 4*left {
-		return nil, 0, CodeCountTooLarge
+	if split && m-1 > left || !split && int64(m-1) > 4*int64(left) {
+		return nil, 0, CodeTruncated
 	}
 	total := m
 	if closed {
 		total++
 	}
+	// The path counts before anything is reserved for it: itself, and its
+	// positions with the closing copy.
+	if d.counting {
+		if c := d.take(1 + total); c != 0 {
+			return nil, 0, c
+		}
+	}
+	d.steps += m - 1
 	size := total * d.stride
 	d.size = size
 	first := size
-	if total > reservePoints && 2*m > left {
+	if total > reservePoints && int64(d.stride)*int64(m) > int64(left) {
 		first = reservePoints * d.stride
 	}
 	var flat []float64
@@ -420,6 +517,7 @@ func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 	if c := d.position(); c != 0 {
 		return nil, 0, c
 	}
+	lat0, lng0, xv0 := d.lat, d.lng, d.xv
 	d.putPoint(flat, 0)
 	if m > 1 {
 		switch {
@@ -432,6 +530,10 @@ func (d *decoder) path(mode, kind int, dst []float64) ([]float64, int, Code) {
 		}
 		if c != 0 {
 			return nil, 0, c
+		}
+		// An open path that ends where it started is written closed.
+		if hasBit && !closed && d.lat == lat0 && d.lng == lng0 && d.xv == xv0 {
+			return nil, 0, CodeNonCanonical
 		}
 	}
 	if len(flat) < size {
@@ -660,6 +762,9 @@ func (d *decoder) pairedWide(mode int, flat []float64, m int) ([]float64, Code) 
 			if abs64(d.lat) > limit50 || abs64(d.lng) > limit50 {
 				return nil, CodeOutOfRange
 			}
+			if !fits32(d.lat) || !fits32(d.lng) {
+				d.needWide = true
+			}
 			d.putPoint(flat, i+j+1)
 		}
 		if d.nx > 0 {
@@ -698,11 +803,13 @@ func (o *orthoFrame) set(ua, ub int32) {
 }
 
 // split decodes the m-1 points after the first in modes 2, 3 and 5
-// (SPEC.md sections 8.3, 9.3 and 9.4).
+// (SPEC.md sections 8.3, 9.3 and 9.4). The steps are 32-bit in every
+// string; a wide one adds them to the position exactly (section 10).
 func (d *decoder) split(mode int, flat []float64, m int, closed bool) ([]float64, Code) {
 	r := &d.r
 	n := m - 1
-	lat, lng := int32(d.lat), int32(d.lng)
+	wide := d.wide
+	lat, lng := d.lat, d.lng
 	lat0, lng0 := lat, lng
 	closingK2 := mode == 3 && closed && m >= 4
 	// slope state
@@ -788,7 +895,9 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) ([]float64
 					wB := (int64(c2s)*pB + 128) >> 8
 					denom := pA*pA + wB*pB
 					if denom > 0 {
-						num := int64(lat0-lat)*pA + int64(lng0-lng)*wB
+						// What's left to close, wrapped to 32 bits: in a
+						// wide string the exact difference can pass them.
+						num := int64(int32(lat0-lat))*pA + int64(int32(lng0-lng))*wB
 						pda, pdb = int32(num*pA/denom), int32(num*pB/denom)
 					}
 				}
@@ -873,8 +982,19 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) ([]float64
 					}
 				}
 			}
-			lat += da
-			lng += db
+			if wide {
+				lat += int64(da)
+				lng += int64(db)
+				if abs64(lat) > limit50 || abs64(lng) > limit50 {
+					return nil, CodeOutOfRange
+				}
+				if !fits32(lat) || !fits32(lng) {
+					d.needWide = true
+				}
+			} else {
+				lat = int64(int32(lat) + da)
+				lng = int64(int32(lng) + db)
+			}
 			at := (idx + 1) * d.stride
 			flat[at+d.latIdx] = float64(lat) / d.f
 			flat[at+d.lngIdx] = float64(lng) / d.f
@@ -885,7 +1005,7 @@ func (d *decoder) split(mode int, flat []float64, m int, closed bool) ([]float64
 			}
 		}
 	}
-	d.lat, d.lng = int64(lat), int64(lng)
+	d.lat, d.lng = lat, lng
 	return flat, 0
 }
 
@@ -941,6 +1061,11 @@ func (d *decoder) geoPath(mode, kind int) ([]Position, Code) {
 
 func (d *decoder) polygon(mode int) ([][]Position, Code) {
 	r := &d.r
+	if d.counting {
+		if c := d.take(1); c != 0 {
+			return nil, c
+		}
+	}
 	n := 1
 	b, c := r.bit()
 	if c != 0 {
@@ -968,7 +1093,7 @@ func (d *decoder) polygon(mode int) ([][]Position, Code) {
 // parts is how many parts of a MultiLineString or MultiPolygon to size up
 // front, with left bits left: all n when there's room for 32 bits each.
 func parts(n, left int) int {
-	if n > reserveParts && 32*n > left {
+	if n > reserveParts && int64(n)*32 > int64(left) {
 		return reserveParts
 	}
 	return n
@@ -976,6 +1101,13 @@ func parts(n, left int) int {
 
 func (d *decoder) body(t, depth int) (Geometry, Code) {
 	r := &d.r
+	// Every geometry counts where it begins, a collection before its depth
+	// is judged.
+	if d.counting {
+		if c := d.take(1); c != 0 {
+			return nil, c
+		}
+	}
 	switch t {
 	case 0:
 		b, c := r.bit()
@@ -984,6 +1116,11 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 		}
 		if b == 0 {
 			return Point{Coordinates: Position{}}, 0
+		}
+		if d.counting {
+			if c := d.take(1); c != 0 {
+				return nil, c
+			}
 		}
 		if c := d.position(); c != 0 {
 			return nil, c
@@ -1020,19 +1157,27 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 	if c != 0 {
 		return nil, c
 	}
-	if d.wide && (mode == 2 || mode == 3 || mode == 5) {
-		return nil, CodeBadMode
-	}
+	before := d.steps
+	var g Geometry
 	switch t {
 	case 1:
 		ps, c := d.geoPath(mode, kindLine)
-		return LineString{Coordinates: ps}, c
+		if c != 0 {
+			return nil, c
+		}
+		g = LineString{Coordinates: ps}
 	case 2:
 		rings, c := d.polygon(mode)
-		return Polygon{Coordinates: rings}, c
+		if c != 0 {
+			return nil, c
+		}
+		g = Polygon{Coordinates: rings}
 	case 3:
 		ps, c := d.geoPath(mode, kindPoints)
-		return MultiPoint{Coordinates: ps}, c
+		if c != 0 {
+			return nil, c
+		}
+		g = MultiPoint{Coordinates: ps}
 	case 4:
 		n, c := r.bounded()
 		if c != 0 {
@@ -1046,7 +1191,7 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 			}
 			lines = append(lines, line)
 		}
-		return MultiLineString{Coordinates: lines}, 0
+		g = MultiLineString{Coordinates: lines}
 	default:
 		n, c := r.bounded()
 		if c != 0 {
@@ -1060,8 +1205,132 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 			}
 			polys = append(polys, poly)
 		}
-		return MultiPolygon{Coordinates: polys}, 0
+		g = MultiPolygon{Coordinates: polys}
 	}
+	// A mode predicts steps; one with none to predict must be 0 (SPEC.md
+	// section 4).
+	if mode != 0 && d.steps == before {
+		return nil, CodeNonCanonical
+	}
+	return g, 0
+}
+
+func (d *decoder) decode(s string, l limits) (Geometry, Code) {
+	d.slab, d.pslab = nil, nil
+	if c := d.begin(s, l); c != 0 {
+		return nil, c
+	}
+	t, c := d.header(s, false)
+	if c != 0 {
+		return nil, c
+	}
+	d.stride, d.latIdx, d.lngIdx = 2+d.nx, 1, 0
+	g, c := d.body(t, 0)
+	if c != 0 {
+		return nil, c
+	}
+	if c := d.end(); c != 0 {
+		return nil, c
+	}
+	return g, 0
+}
+
+// line decodes a LineString string into d.flat, latitude first, and returns
+// the number of points. It counts and refuses exactly as decode does.
+func (d *decoder) line(s string, l limits) (int, Code) {
+	if c := d.begin(s, l); c != 0 {
+		return 0, c
+	}
+	if _, c := d.header(s, true); c != 0 {
+		return 0, c
+	}
+	d.stride, d.latIdx, d.lngIdx = 2+d.nx, 0, 1
+	if d.counting {
+		if c := d.take(1); c != 0 {
+			return 0, c
+		}
+	}
+	mode, c := d.r.mode()
+	if c != 0 {
+		return 0, c
+	}
+	if d.flat == nil {
+		d.flat = make([]float64, 0, 64)
+	}
+	flat, total, c := d.path(mode, kindLine, d.flat[:0])
+	if c != 0 {
+		return 0, c
+	}
+	d.flat = flat
+	if mode != 0 && d.steps == 0 {
+		return 0, CodeNonCanonical
+	}
+	if c := d.end(); c != 0 {
+		return 0, c
+	}
+	return total, 0
+}
+
+// ---------------------------------------------------------------- API
+
+// The decoder's limits by default (SPEC.md section 14), and the value of
+// a limit that takes anything.
+const (
+	DefaultMaxLength    = 1 << 24 // 16,777,216 characters
+	DefaultMaxPositions = 1 << 20 // 1,048,576 positions
+	NoLimit             = math.MaxInt
+)
+
+// maxChars is the most characters this decoder reads whatever the caller
+// asks: past it, bit positions and the bounds rule's products wouldn't fit
+// an int on a 32-bit platform. It's 2^26 there and 2^58 on 64-bit ones.
+const maxChars = math.MaxInt >> 5
+
+// DecodeOptions are what a caller asks of a decoder (SPEC.md sections 12 and
+// 14). The zero value is the defaults: no check required, at most
+// DefaultMaxLength characters and DefaultMaxPositions positions. Its
+// methods decode with these options; Decode and the other functions of the
+// package are the same with the zero value.
+type DecodeOptions struct {
+	// RequireChecksum refuses a string that has no check, short or full,
+	// with CHECKSUM. A program that writes its strings with a check should
+	// read them this way: damage to the first characters can turn a string
+	// with a check into one without.
+	RequireChecksum bool
+	// MaxLength is the most characters a string may have, and MaxPositions
+	// the most it may hold: its positions, the first one of a closed path
+	// again, and one for each path, polygon and geometry, counted as
+	// SPEC.md section 14 says. A string over either is refused with
+	// LIMIT_EXCEEDED. Nil is the default, Limit(n) a limit of n from 0 up,
+	// and Limit(NoLimit) none. A negative limit is an error.
+	MaxLength    *int
+	MaxPositions *int
+}
+
+// Limit returns a pointer to n, for DecodeOptions.MaxLength and
+// MaxPositions.
+func Limit(n int) *int { return &n }
+
+type limits struct {
+	needCheck      bool
+	maxLen, maxPos int
+}
+
+var defaultLimits = limits{maxLen: DefaultMaxLength, maxPos: DefaultMaxPositions}
+
+func (o *DecodeOptions) limits() (limits, error) {
+	l := defaultLimits
+	l.needCheck = o.RequireChecksum
+	if o.MaxLength != nil {
+		l.maxLen = *o.MaxLength
+	}
+	if o.MaxPositions != nil {
+		l.maxPos = *o.MaxPositions
+	}
+	if l.maxLen < 0 || l.maxPos < 0 {
+		return l, fmt.Errorf("%w: MaxLength and MaxPositions must be 0 or more", ErrInvalidOptions)
+	}
+	return l, nil
 }
 
 // Decode turns a geotini string back into a geometry, with positions in
@@ -1072,10 +1341,24 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 //
 // A string that breaks a rule of the format is refused with an Error whose
 // Code says which rule (SPEC.md section 14). Decode never panics, and its
-// output is at most 24 points per character of input.
+// output is at most 24 points per character of input. It takes the default
+// limits; DecodeOptions sets others.
 func Decode(s string) (Geometry, error) {
+	return decodeGeometry(s, defaultLimits)
+}
+
+// Decode is the package's Decode with these options.
+func (o DecodeOptions) Decode(s string) (Geometry, error) {
+	l, err := o.limits()
+	if err != nil {
+		return nil, err
+	}
+	return decodeGeometry(s, l)
+}
+
+func decodeGeometry(s string, l limits) (Geometry, error) {
 	d := getDecoder()
-	g, c := d.decode(s)
+	g, c := d.decode(s, l)
 	putDecoder(d)
 	if c != 0 {
 		return nil, c.err()
@@ -1083,58 +1366,26 @@ func Decode(s string) (Geometry, error) {
 	return g, nil
 }
 
-func (d *decoder) decode(s string) (Geometry, Code) {
-	d.slab, d.pslab = nil, nil
-	t, c := d.header(s, false)
-	if c != 0 {
-		return nil, c
-	}
-	d.stride, d.latIdx, d.lngIdx = 2+d.nx, 1, 0
-	g, c := d.body(t, 0)
-	if c != 0 {
-		return nil, c
-	}
-	if c := d.r.finish(); c != 0 {
-		return nil, c
-	}
-	return g, 0
-}
-
-// line decodes a LineString string into d.flat, latitude first, and returns
-// the number of points.
-func (d *decoder) line(s string) (int, Code) {
-	if _, c := d.header(s, true); c != 0 {
-		return 0, c
-	}
-	d.stride, d.latIdx, d.lngIdx = 2+d.nx, 0, 1
-	mode, c := d.r.mode()
-	if c != 0 {
-		return 0, c
-	}
-	if d.wide && (mode == 2 || mode == 3 || mode == 5) {
-		return 0, CodeBadMode
-	}
-	if d.flat == nil {
-		d.flat = make([]float64, 0, 64)
-	}
-	flat, total, c := d.path(mode, kindLine, d.flat[:0])
-	if c != 0 {
-		return 0, c
-	}
-	d.flat = flat
-	if c := d.r.finish(); c != 0 {
-		return 0, c
-	}
-	return total, 0
-}
-
 // DecodeLine decodes a LineString string into [lat, lng] points, the
 // polyline order. Any other geometry type is refused with WRONG_TYPE. Z and
 // M values, if the string has them, are left out; DecodeLinePositions keeps
 // them.
 func DecodeLine(s string) ([][2]float64, error) {
+	return decodeLine(s, defaultLimits)
+}
+
+// DecodeLine is the package's DecodeLine with these options.
+func (o DecodeOptions) DecodeLine(s string) ([][2]float64, error) {
+	l, err := o.limits()
+	if err != nil {
+		return nil, err
+	}
+	return decodeLine(s, l)
+}
+
+func decodeLine(s string, l limits) ([][2]float64, error) {
 	d := getDecoder()
-	total, c := d.line(s)
+	total, c := d.line(s, l)
 	if c != 0 {
 		putDecoder(d)
 		return nil, c.err()
@@ -1157,8 +1408,22 @@ func DecodeLine(s string) ([][2]float64, error) {
 // DecodeLinePositions is DecodeLine with Z and M kept: each position is
 // latitude, longitude, then Z and M when the string has them.
 func DecodeLinePositions(s string) ([]Position, error) {
+	return decodeLinePositions(s, defaultLimits)
+}
+
+// DecodeLinePositions is the package's DecodeLinePositions with these
+// options.
+func (o DecodeOptions) DecodeLinePositions(s string) ([]Position, error) {
+	l, err := o.limits()
+	if err != nil {
+		return nil, err
+	}
+	return decodeLinePositions(s, l)
+}
+
+func decodeLinePositions(s string, l limits) ([]Position, error) {
 	d := getDecoder()
-	total, c := d.line(s)
+	total, c := d.line(s, l)
 	if c != 0 {
 		putDecoder(d)
 		return nil, c.err()

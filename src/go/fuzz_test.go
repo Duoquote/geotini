@@ -31,7 +31,7 @@ func addVectorStrings(f *testing.F) {
 func decodeWithPrecisions(s string) (Geometry, [3]int, Code) {
 	d := getDecoder()
 	defer putDecoder(d)
-	g, c := d.decode(s)
+	g, c := d.decode(s, defaultLimits)
 	if c != 0 {
 		return nil, [3]int{}, c
 	}
@@ -239,7 +239,7 @@ func FuzzEncode(f *testing.F) {
 		s := &byteSource{b: data}
 		dims := 2 + s.u8()%3
 		prec := s.u8() % 16
-		opts := Options{Precision: prec, Favor: Favor(s.u8() % 3), Checksum: s.u8()%4 == 0}
+		opts := Options{Precision: prec, Favor: Favor(s.u8() % 3), Checksum: Checksum(s.u8() % 3)}
 		zp, mp := prec, prec
 		if s.u8()%2 == 0 {
 			zp = s.u8() % 16
@@ -278,7 +278,7 @@ func FuzzEncodeLine(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s := &byteSource{b: data}
 		prec := s.u8() % 16
-		opts := Options{Precision: prec, Favor: Favor(s.u8() % 3), Checksum: s.u8()%4 == 0}
+		opts := Options{Precision: prec, Favor: Favor(s.u8() % 3), Checksum: Checksum(s.u8() % 3)}
 		last := [4]float64{float64(int8(s.u8())) / 2, float64(int8(s.u8())), 0, 0}
 		ps := s.path(2, &last)
 		pts := make([][2]float64, len(ps))

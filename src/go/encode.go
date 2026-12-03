@@ -8,23 +8,48 @@ import (
 	"sync"
 )
 
-// Favor picks one of the three normative encoders (SPEC.md section 16).
-// All three write strings that decode to the same numbers.
+// Favor picks an encoder. Every one writes a valid string that decodes to
+// the same numbers; they differ in the coding choices they make (SPEC.md
+// section 16.3), so in length and in speed.
 type Favor uint8
 
 const (
-	// FavorDefault is the default encoder.
+	// FavorDefault is the default encoder, the JavaScript package's: it
+	// picks a predictor mode from samples and Rice parameters from
+	// estimates. Its strings are about 1% longer than FavorSize's, and
+	// what it writes may change between releases.
 	FavorDefault Favor = iota
-	// FavorSize tries harder for a smaller string: about 1% smaller, and a
-	// slower encode.
+	// FavorSize is the canonical encoder of SPEC.md section 16.4: for a
+	// geometry and its options, one string, the same in every
+	// implementation of the format. It's slower. Wide strings and strings
+	// with Z or M always come from it.
 	FavorSize
-	// FavorSpeed encodes faster, with strings 3 to 4% larger.
+	// FavorSpeed encodes faster, with strings 3 to 4% longer than the
+	// default's. What it writes may change between releases.
 	FavorSpeed
+)
+
+// Checksum is the check a string ends in (SPEC.md section 12): a CRC-32C
+// of its characters, so a damaged copy is refused instead of decoding to
+// some other geometry. A reader that expects a check should require it,
+// with DecodeOptions.RequireChecksum.
+type Checksum uint8
+
+const (
+	// ChecksumNone writes no check.
+	ChecksumNone Checksum = iota
+	// ChecksumShort writes the 12 most significant bits of the CRC in 2
+	// more characters.
+	ChecksumShort
+	// ChecksumFull writes all 32 bits of the CRC in 6 more characters.
+	ChecksumFull
 )
 
 // Options are the encoding options. The zero value is precision 0, whole
 // degrees, which is rarely what you want: Precision 5 keeps about a metre,
 // like Google's polyline format, 6 about 10 cm and 7 about a centimetre.
+// (In JavaScript, a precision that's left out is 5; a Go int can't be left
+// out.)
 type Options struct {
 	// Precision is the number of decimals kept for longitude and latitude,
 	// 0 to 15. Rounding is half away from zero.
@@ -33,9 +58,9 @@ type Options struct {
 	// Nil means the same as Precision. Prec makes the pointer.
 	ZPrecision *int
 	MPrecision *int
-	// Checksum adds a CRC-32C in 6 more characters, so a damaged copy of
-	// the string is refused instead of decoding to something else.
-	Checksum bool
+	// Checksum is the check the string ends in: ChecksumNone (the zero
+	// value), ChecksumShort or ChecksumFull.
+	Checksum Checksum
 	// Favor picks the encoder.
 	Favor Favor
 }
@@ -43,6 +68,8 @@ type Options struct {
 // Prec returns a pointer to p, for Options.ZPrecision and MPrecision.
 func Prec(p int) *int { return &p }
 
+// resolve checks the options: a value that's given must be one of its
+// values, and is never read as a default.
 func (o *Options) resolve() (prec, zp, mp int, err error) {
 	prec, zp, mp = o.Precision, o.Precision, o.Precision
 	if o.ZPrecision != nil {
@@ -56,6 +83,9 @@ func (o *Options) resolve() (prec, zp, mp int, err error) {
 	}
 	if o.Favor > FavorSpeed {
 		return 0, 0, 0, fmt.Errorf("%w: unknown Favor %d", ErrInvalidOptions, o.Favor)
+	}
+	if o.Checksum > ChecksumFull {
+		return 0, 0, 0, fmt.Errorf("%w: unknown Checksum %d", ErrInvalidOptions, o.Checksum)
 	}
 	return prec, zp, mp, nil
 }
@@ -72,13 +102,15 @@ var (
 	clearMin = 0.02
 	seventh  = 1.0 / 7
 	roundH   = 0.49999999999999994
+	// i32h: a coordinate whose |x * 10^p| is below it rounds into 32 bits,
+	// which the fast encoders need.
+	i32h = 2147483647.5
 )
 
 const (
 	sampleMin = 64
 	sampleMax = 160
 	slopeFrom = 4
-	noCost    = 1 << 50
 )
 
 // invN[n] is ceil(65536 / n).
@@ -103,7 +135,6 @@ type encoder struct {
 	st [8]int32    // predictor state carried between blocks
 	ls [6]int      // bit lengths of the last block, per mode (3 is the slope minor axis)
 
-	over, fail bool
 	eopen      int
 	estart     bool
 	elat, elng int32
@@ -117,6 +148,8 @@ type encoder struct {
 	orSteps    int
 	hm, hl, hr int
 	bad        bool // a count past the format's limit
+
+	canon canon // the canonical encoder's state
 }
 
 var encoderPool = sync.Pool{New: func() any {
@@ -137,6 +170,9 @@ func putEncoder(e *encoder) {
 	}
 	if cap(e.ps) > keepBytes/8 {
 		e.ps, e.pm, e.pc = nil, nil, nil
+	}
+	if c := &e.canon; cap(c.ca) > keepBytes/8 || cap(c.r1) > keepBytes/8 || cap(c.paths) > keepBytes/32 {
+		e.canon = canon{}
 	}
 	encoderPool.Put(e)
 }
@@ -164,8 +200,8 @@ func paramCost(k, pk int) int {
 }
 
 // quantize rounds a scaled pair the way the JavaScript fast paths do. It
-// fails for anything the fast paths leave to the general encoder: NaN,
-// infinities and values past about 2^31.
+// fails for anything the fast paths leave to the canonical encoder: NaN,
+// infinities and integers outside 32 bits.
 //
 // The products are converted explicitly: the Go spec lets a compiler fuse
 // x*f + roundH into one multiply-add without rounding the product, and on
@@ -175,7 +211,7 @@ func paramCost(k, pk int) int {
 func quantize(x, y, f float64) (int32, int32, bool) {
 	x = float64(x * f)
 	y = float64(y * f)
-	if !(float64(x*x)+float64(y*y) < 4.6e18) {
+	if !(math.Abs(x) < i32h && math.Abs(y) < i32h) {
 		return 0, 0, false
 	}
 	return roundJS(x), roundJS(y), true
@@ -463,16 +499,7 @@ func (e *encoder) slopeValues(i, cnt int, isFirst bool) {
 		ez := zig32(ev)
 		z[128+j] = ez
 		lm += 32 - clz(ez)
-		u := (dM ^ g) - g
-		if u < -536870912 {
-			e.over = true
-		}
-		var fz uint32
-		if u < 0 {
-			fz = uint32((^u)*8 + 7)
-		} else {
-			fz = uint32(u) + uint32(int32(float64(u)*seventh))
-		}
+		fz := fold7(dM, g)
 		z[96+j] = fz
 		l2 += 32 - clz(fz)
 		lz := zig32(dM - pM)
@@ -497,6 +524,22 @@ func (e *encoder) slopeValues(i, cnt int, isFirst bool) {
 	}
 	e.st[4], e.st[5], e.st[6], e.st[7] = sw, s, g, pM
 	e.ls[2], e.ls[5], e.ls[3] = l2, l5, lm
+}
+
+// fold7 is the fold of SPEC.md section 9.3, of the major step dM made
+// positive when it keeps its direction g. Below -2^29 it's the fold of
+// u + 2^32, which the decoder wraps back. The default encoder divides by 7
+// with a double, like JavaScript's.
+func fold7(dM, g int32) uint32 {
+	u := (dM ^ g) - g
+	switch {
+	case u < -536870912:
+		w := uint32(u)
+		return w + w/7
+	case u < 0:
+		return uint32((^u)*8 + 7)
+	}
+	return uint32(u) + uint32(int32(float64(u)*seventh))
 }
 
 // ---------------------------------------------------------------- Rice parameters
@@ -532,9 +575,8 @@ func (e *encoder) quickBits(off, n, length int, isPaired, allowZero bool) int {
 	return n*(k+1) + ca
 }
 
-// chooseK picks a block's Rice parameter: by estimate (mf 0, the default),
-// by a cheaper estimate (mf 1, speed) or exactly (mf 2, size). The cost
-// goes to kbits.
+// chooseK picks a block's Rice parameter: by estimate (mf 0, the default)
+// or by a cheaper estimate (mf 1, speed). The cost goes to kbits.
 func (e *encoder) chooseK(off, n, pk, length int, isPaired, allowZeroMinor bool, mf int) int {
 	z := &e.z
 	end := off + n
@@ -546,12 +588,19 @@ func (e *encoder) chooseK(off, n, pk, length int, isPaired, allowZeroMinor bool,
 			cK0 = 2 * pk
 		}
 		cK0 += n
-		if isPaired && pk <= 2 && 2*(pk+2) < cK0 {
-			e.kbits = 2 * (pk + 2)
+		c2, c1 := 13, 13 // -2 and -1 in the long form past what the short one reaches
+		if pk <= 2 {
+			c2 = 2 * (pk + 2)
+		}
+		if pk <= 3 {
+			c1 = 2 * (pk + 1)
+		}
+		if isPaired && c2 < cK0 {
+			e.kbits = c2
 			return -2
 		}
-		if allowZeroMinor && pk <= 3 && 2*(pk+1) < cK0 {
-			e.kbits = 2 * (pk + 1)
+		if allowZeroMinor && c1 < cK0 {
+			e.kbits = c1
 			return -1
 		}
 		e.kbits = cK0
@@ -561,16 +610,6 @@ func (e *encoder) chooseK(off, n, pk, length int, isPaired, allowZeroMinor bool,
 	k0 := ((length+n>>1)*invN[n])>>16 - 1
 	k0 = min(max(k0, 0), kMaxNarrow-1)
 	switch mf {
-	case 2:
-		for k := 0; k <= kMaxNarrow; k++ {
-			c := paramCost(k, pk) + n*(k+1)
-			for i := off; i < end && c < best; i++ {
-				c += cls(z[i] >> uint(k))
-			}
-			if c < best {
-				best, bk = c, k
-			}
-		}
 	case 1:
 		ca, cb := 0, 0
 		for i := off; i < end; i++ {
@@ -630,7 +669,7 @@ func (e *encoder) chooseK(off, n, pk, length int, isPaired, allowZeroMinor bool,
 			}
 		}
 	}
-	if isPaired && pk <= 2 && (mf == 2 || length <= n>>1>>1) {
+	if isPaired && pk <= 2 && length <= n>>1>>1 {
 		cnt := n >> 1
 		cSp := 2*(pk+1) + cnt
 		for i := 0; i < cnt && cSp < best; i++ {
@@ -643,11 +682,7 @@ func (e *encoder) chooseK(off, n, pk, length int, isPaired, allowZeroMinor bool,
 			}
 			cSp += 2 + cls(a) + cls(b)
 		}
-		extra := 3
-		if mf == 2 {
-			extra = 0
-		}
-		if cSp+extra < best {
+		if cSp+3 < best {
 			best, bk = cSp, -1
 		}
 	}
@@ -745,7 +780,7 @@ func (e *encoder) emitOrthoBlock(cnt, i, n int, closingK2 bool, rk1, rk2 int) {
 // worth trying. It's double arithmetic in JavaScript, so it is here too.
 func (e *encoder) orthoHope(at, m, prec int) bool {
 	qa, qb := e.qa, e.qb
-	c2 := float64(cos2Spec(qa[at], prec)) * (1.0 / 4096)
+	c2 := float64(cos2Spec(int64(qa[at]), prec)) * (1.0 / 4096)
 	d := func(t int, q []int32) int64 { return int64(q[t+1]) - int64(q[t]) }
 	da1, db1 := d(at, qa), d(at, qb)
 	da2, db2 := d(at+1, qa), d(at+1, qb)
@@ -777,7 +812,7 @@ func (e *encoder) orthoPath(at, m, closed, prec, ck1, ck2, mf int, emit, quickOn
 	n := m - 1
 	lat0, lng0 := qa[at], qb[at]
 	var fr orthoFrame
-	fr.c2 = cos2Spec(lat0, prec)
+	fr.c2 = cos2Spec(int64(lat0), prec)
 	c2s := fr.c2 >> 4
 	if m == 4 && closed == 1 {
 		e.orSteps = 3
@@ -1004,33 +1039,28 @@ func (e *encoder) slopeHope(i, end int, warm bool) {
 	}
 }
 
-// pickModeGeo picks one predictor mode for the paths first to last-1.
+// pickModeGeo picks one predictor mode for the paths first to last-1, from
+// samples, for the default and speed encoders.
 func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
-	exact, speed := favor == FavorSize, favor == FavorSpeed
+	speed := favor == FavorSpeed
 	mf := 0
-	if exact {
-		mf = 2
-	} else if speed {
+	if speed {
 		mf = 1
 	}
 	ps, pm, pc := e.ps, e.pm, e.pc
 	total, hasClosed4, pts := 0, false, 0
-	e.over = false
 	for t := first; t < last; t++ {
 		if pm[t] > 1 {
 			total += pm[t] - 1
 		}
-		if pc[t] == 1 && pm[t] >= 4 && (exact || pm[t] <= 64 && e.orthoHope(ps[t], pm[t], prec)) {
+		if pc[t] == 1 && pm[t] >= 4 && pm[t] <= 64 && e.orthoHope(ps[t], pm[t], prec) {
 			hasClosed4 = true
 		}
 	}
 	if total == 0 {
 		return 0
 	}
-	sample := total
-	if !exact {
-		sample = max(sampleMin, min(sampleMax, total>>2))
-	}
+	sample := max(sampleMin, min(sampleMax, total>>2))
 	win := e.win[:0]
 	if sample >= total {
 		for t := first; t < last; t++ {
@@ -1065,9 +1095,8 @@ func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
 	e.win = win
 
 	one := last-first == 1 && pm[first]-1 <= blockSize
-	withEma := !speed && (exact || total >= 48)
+	withEma := !speed && total >= 48
 	c0, c1, c4, l0, l1 := 2, 2, 4, 0, 0
-	k0, k1, k4 := e.ek1, e.ek1, e.ek1
 	for w := 0; w < len(win); w += 3 {
 		start, end, inside := win[w], win[w+1], win[w+2] == 1
 		e.st[0], e.st[1], e.st[2], e.st[3] = 0, 0, 0, 0
@@ -1077,30 +1106,19 @@ func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
 		for i := start; i < end; i += blockSize {
 			cnt := min(blockSize, end-i)
 			e.pairedValues(i, cnt, !inside && i == start, withEma)
-			switch {
-			case one && !exact:
+			if one {
 				l0, l1 = e.ls[0], e.ls[1]
-			case exact:
-				k0 = e.chooseK(0, cnt<<1, k0, e.ls[0], true, false, 2)
-				c0 += e.kbits
-				k0 = max(k0, 0)
-				k1 = e.chooseK(32, cnt<<1, k1, e.ls[1], true, false, 2)
-				c1 += e.kbits
-				k1 = max(k1, 0)
-				k4 = e.chooseK(64, cnt<<1, k4, e.ls[4], true, false, 2)
-				c4 += e.kbits
-				k4 = max(k4, 0)
-			default:
-				c0 += e.quickBits(0, cnt<<1, e.ls[0], true, false) + 1
-				c1 += e.quickBits(32, cnt<<1, e.ls[1], true, false) + 1
-				if withEma {
-					c4 += e.quickBits(64, cnt<<1, e.ls[4], true, false) + 1
-				}
+				continue
+			}
+			c0 += e.quickBits(0, cnt<<1, e.ls[0], true, false) + 1
+			c1 += e.quickBits(32, cnt<<1, e.ls[1], true, false) + 1
+			if withEma {
+				c4 += e.quickBits(64, cnt<<1, e.ls[4], true, false) + 1
 			}
 		}
 	}
 	coord, best := 0, 0
-	if one && !exact {
+	if one {
 		lc, lo := l0, l1
 		if l1 < l0 {
 			coord, lc, lo = 1, l1, l0
@@ -1123,11 +1141,7 @@ func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
 		if c1 < best {
 			best, coord = c1, 1
 		}
-		factor := 1.0
-		if !exact {
-			factor = 1 - emaMin
-		}
-		if withEma && float64(c4) < float64(best)*factor {
+		if withEma && float64(c4) < float64(best)*(1-emaMin) {
 			best, coord = c4, 4
 		}
 	}
@@ -1137,19 +1151,16 @@ func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
 
 	bestSplit, splitMode := 1e9, -1
 	if hasClosed4 {
-		budget := 32
-		if exact {
-			budget = 1_000_000_000
-		}
+		const budget = 32
 		co, ok1, ok2, checked := 0, e.ek1, e.ek2, 0
 		for t := first; t < last && checked < budget; t++ {
 			if pm[t] <= 1 {
 				continue
 			}
-			co += e.orthoPath(ps[t], pm[t], pc[t], prec, ok1, ok2, mf, false, !exact, budget-checked)
+			co += e.orthoPath(ps[t], pm[t], pc[t], prec, ok1, ok2, mf, false, true, budget-checked)
 			ok1, ok2 = e.rk1, e.rk2
 			checked += e.orSteps
-			if !exact && checked >= 16 && int64(co)*int64(pts) > int64(best)*int64(checked) {
+			if checked >= 16 && int64(co)*int64(pts) > int64(best)*int64(checked) {
 				break
 			}
 		}
@@ -1161,23 +1172,18 @@ func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
 		}
 	}
 
-	if exact || pts+1 >= slopeFrom {
-		hope := true
-		if !exact {
-			e.hm, e.hl, e.hr = 0, 0, 0
-			for w := 0; w < len(win); w += 3 {
-				e.slopeHope(win[w], win[w+1], win[w+2] == 1)
-			}
-			h := 1 - hope0
-			if one {
-				h = 1 - hope1
-			}
-			hope = float64(min(e.hl, e.hm)+e.hr+3*pts) < float64(best)*h
+	if pts+1 >= slopeFrom {
+		e.hm, e.hl, e.hr = 0, 0, 0
+		for w := 0; w < len(win); w += 3 {
+			e.slopeHope(win[w], win[w+1], win[w+2] == 1)
 		}
-		if hope {
+		h := 1 - hope0
+		if one {
+			h = 1 - hope1
+		}
+		if float64(min(e.hl, e.hm)+e.hr+3*pts) < float64(best)*h {
 			z := &e.z
 			c2, c5 := 2, 4
-			sk2, sk5, sm2, sm5 := e.ek1, e.ek1, e.ek2, e.ek2
 			for w := 0; w < len(win); w += 3 {
 				start, end, inside := win[w], win[w+1], win[w+2] == 1
 				e.st[4], e.st[5], e.st[6], e.st[7] = -1, 0, 0, 0
@@ -1188,63 +1194,29 @@ func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
 					cnt := min(blockSize, end-i)
 					firstBlk := !inside && i == start
 					e.slopeValues(i, cnt, firstBlk)
-					switch {
-					case firstBlk:
+					if firstBlk {
 						z0a, z0b := z[96], z[128]
 						l0ab := 64 - clz(z0a) - clz(z0b)
 						z[144], z[145] = z0a, z0b
 						for j := 1; j < cnt; j++ {
 							z[145+j] = z[96+j]
 						}
-						if exact {
-							sk2 = e.chooseK(144, cnt+1, sk2, e.ls[2]+l0ab, false, false, 2)
-							c2 += e.kbits
-						} else {
-							c2 += e.quickBits(144, cnt+1, e.ls[2]+l0ab, false, false) + 1
-						}
+						c2 += e.quickBits(144, cnt+1, e.ls[2]+l0ab, false, false) + 1
 						for j := 1; j < cnt; j++ {
 							z[145+j] = z[112+j]
 						}
-						if exact {
-							sk5 = e.chooseK(144, cnt+1, sk5, e.ls[5]+l0ab, false, false, 2)
-							c5 += e.kbits
-						} else {
-							c5 += e.quickBits(144, cnt+1, e.ls[5]+l0ab, false, false) + 1
-						}
+						c5 += e.quickBits(144, cnt+1, e.ls[5]+l0ab, false, false) + 1
 						if cnt > 1 {
-							if exact {
-								sm2 = e.chooseK(129, cnt-1, sm2, e.ls[3], false, true, 2)
-								c2 += e.kbits
-								sm2 = max(sm2, 0)
-								sm5 = e.chooseK(129, cnt-1, sm5, e.ls[3], false, true, 2)
-								c5 += e.kbits
-								sm5 = max(sm5, 0)
-							} else {
-								cm := e.quickBits(129, cnt-1, e.ls[3], false, true) + 1
-								c2 += cm
-								c5 += cm
-							}
+							cm := e.quickBits(129, cnt-1, e.ls[3], false, true) + 1
+							c2 += cm
+							c5 += cm
 						}
-					case exact:
-						sk2 = e.chooseK(96, cnt, sk2, e.ls[2], false, false, 2)
-						c2 += e.kbits
-						sk5 = e.chooseK(112, cnt, sk5, e.ls[5], false, false, 2)
-						c5 += e.kbits
-						sm2 = e.chooseK(128, cnt, sm2, e.ls[3], false, true, 2)
-						c2 += e.kbits
-						sm2 = max(sm2, 0)
-						sm5 = e.chooseK(128, cnt, sm5, e.ls[3], false, true, 2)
-						c5 += e.kbits
-						sm5 = max(sm5, 0)
-					default:
+					} else {
 						cm := e.quickBits(128, cnt, e.ls[3], false, true) + 2
 						c2 += e.quickBits(96, cnt, e.ls[2], false, false) + cm
 						c5 += e.quickBits(112, cnt, e.ls[5], false, false) + cm
 					}
 				}
-			}
-			if e.over {
-				c2 = noCost
 			}
 			if float64(c2) < bestSplit {
 				bestSplit, splitMode = float64(c2), 2
@@ -1254,12 +1226,9 @@ func (e *encoder) pickModeGeo(first, last, prec int, favor Favor) int {
 			}
 		}
 	}
-	thresh := 0.0
-	if !exact {
-		thresh = slopeMin
-		if splitMode == 3 {
-			thresh = orthoMin
-		}
+	thresh := slopeMin
+	if splitMode == 3 {
+		thresh = orthoMin
 	}
 	if splitMode >= 0 && bestSplit < float64(best)*(1-thresh) {
 		return splitMode
@@ -1303,15 +1272,11 @@ func (e *encoder) putPathBlocks(at, m, closed, mode, prec, mf int) {
 		z1Off, stIdx = 112, 5
 	}
 	e.st[4], e.st[5], e.st[6], e.st[7] = -1, 0, 0, 0
-	e.over = false
 	k1, k2 := e.ek1, e.ek2
 	for i := at + 1; i < end; i += blockSize {
 		cnt := min(blockSize, end-i)
 		firstBlk := i == at+1
 		e.slopeValues(i, cnt, firstBlk)
-		if !isLin && e.over {
-			e.fail = true
-		}
 		if firstBlk {
 			z0a, z0b := z[96], z[128]
 			l0ab := 64 - clz(z0a) - clz(z0b)
@@ -1397,9 +1362,7 @@ func (e *encoder) putRingsGeo(n, mode, prec, mf int) {
 
 func (e *encoder) emitGeo(g Geometry, prec int, favor Favor) {
 	mf := 0
-	if favor == FavorSize {
-		mf = 2
-	} else if favor == FavorSpeed {
+	if favor == FavorSpeed {
 		mf = 1
 	}
 	w := &e.w
@@ -1552,7 +1515,6 @@ func (e *encoder) shortEncode(ring bool, n, prec int, favor Favor) bool {
 		}
 		if slope && !(sm == 3 && bestSplit < float64(best)*0.94) && float64(min(hl, hm)+hr+3*cnt) < float64(best)*(1-hope1) {
 			e.st[4], e.st[5], e.st[6], e.st[7] = -1, 0, 0, 0
-			e.over = false
 			e.slopeValues(1, cnt, true)
 			z0a, z0b := z[96], z[128]
 			l0ab := 64 - clz(z0a) - clz(z0b)
@@ -1562,10 +1524,7 @@ func (e *encoder) shortEncode(ring bool, n, prec int, favor Favor) bool {
 			}
 			cm := e.quickBits(129, cnt-1, e.ls[3], false, true) + 1
 			skm = e.qbK
-			c2 := float64(noCost)
-			if !e.over {
-				c2 = float64(2 + e.quickBits(144, cnt+1, e.ls[2]+l0ab, false, false) + 1 + cm)
-			}
+			c2 := float64(2 + e.quickBits(144, cnt+1, e.ls[2]+l0ab, false, false) + 1 + cm)
 			sk2 = e.qbK
 			for j := 1; j < cnt; j++ {
 				z[145+j] = z[112+j]
@@ -1701,7 +1660,6 @@ func (e *encoder) streamLine(n, prec int, favor Favor) bool {
 		}
 		if float64(min(e.hl, e.hm)+e.hr+3*pts) < float64(best)*(1-hope0) {
 			c2, c5 := 2, 4
-			e.over = false
 			for w := 0; w < len(win); w += 3 {
 				start, inside := win[w], win[w+2] == 1
 				e.st[4], e.st[5], e.st[6], e.st[7] = -1, 0, 0, 0
@@ -1727,9 +1685,6 @@ func (e *encoder) streamLine(n, prec int, favor Favor) bool {
 					c2 += e.quickBits(96, blockSize, e.ls[2], false, false) + cm
 					c5 += e.quickBits(112, blockSize, e.ls[5], false, false) + cm
 				}
-			}
-			if e.over {
-				c2 = noCost
 			}
 			sm, sb := 2, c2
 			if c5 < c2 {
@@ -1825,15 +1780,12 @@ func (e *encoder) streamLine(n, prec int, favor Favor) bool {
 			if isLin {
 				mz = zig32(dM - pM)
 			} else {
-				u := (dM ^ g) - g
-				if u < -536870912 {
+				// Like JavaScript's streaming encoder, which leaves such a
+				// line to the geometry path.
+				if (dM^g)-g < -536870912 {
 					return false
 				}
-				if u < 0 {
-					mz = uint32((^u)*8 + 7)
-				} else {
-					mz = uint32(u) + uint32(int32(float64(u)*seventh))
-				}
+				mz = fold7(dM, g)
 			}
 			if firstBlk {
 				z[145+j] = mz
@@ -1879,54 +1831,70 @@ func (e *encoder) streamLine(n, prec int, favor Favor) bool {
 }
 
 // fastGeo is fastEncodeGeo: the geometry path for everything collected in
-// qa and qb. It returns false when the first position is off the globe.
-func (e *encoder) fastGeo(g Geometry, prec int, checksum bool, favor Favor, isLine bool) bool {
+// qa and qb. It returns false when the first position is off the globe,
+// for the canonical encoder to write the string wide.
+func (e *encoder) fastGeo(g Geometry, prec int, check Checksum, favor Favor, isLine bool) bool {
 	mf := 0
-	if favor == FavorSize {
-		mf = 2
-	} else if favor == FavorSpeed {
+	if favor == FavorSpeed {
 		mf = 1
 	}
 	if len(e.qa) > 0 && !onGlobe(e.qa[0], e.qb[0], prec) {
 		return false
 	}
-	for {
-		e.pi, e.estart, e.fail, e.bad = 0, false, false, false
-		typ := 1
-		if !isLine {
-			typ = typeIndex(g)
-		}
-		var o uint64
-		if e.eopen == 1 {
-			o |= 16
-		}
-		if checksum {
-			o |= 2
-		}
-		e.w.putHeader(typ, prec, o, 0, false, 0, false)
-		e.ek1, e.ek2 = ki[prec], 0
-		if isLine {
-			md := 0
-			if e.pm[0] > 1 {
-				md = e.pickModeGeo(0, 1, prec, favor)
-			}
-			e.w.putMode(md)
-			e.putPathGeo(0, kindLine, md, prec, mf)
-		} else {
-			e.emitGeo(g, prec, favor)
-		}
-		if !e.fail {
-			return true
-		}
-		favor = FavorSpeed
+	e.pi, e.estart, e.bad = 0, false, false
+	typ := 1
+	if !isLine {
+		typ = typeIndex(g)
 	}
+	o := uint64(check)
+	if e.eopen == 1 {
+		o |= 16
+	}
+	e.w.putHeader(typ, prec, o, 0, false, 0, false)
+	e.ek1, e.ek2 = ki[prec], 0
+	if isLine {
+		md := 0
+		if e.pm[0] > 1 {
+			md = e.pickModeGeo(0, 1, prec, favor)
+		}
+		e.w.putMode(md)
+		e.putPathGeo(0, kindLine, md, prec, mf)
+	} else {
+		e.emitGeo(g, prec, favor)
+	}
+	return true
 }
 
-// finish turns the written bits into the string.
-func (e *encoder) finish(checksum bool) string {
+// lineFast is JavaScript's lineFast: the fast encoders for the one path
+// collected in qa and qb, whichever function the line came through, so
+// that EncodeLine(points) and Encode of the LineString write the same
+// string. It returns false when the line needs the canonical encoder.
+func (e *encoder) lineFast(n, prec int, check Checksum, favor Favor) (string, bool) {
+	if prec >= 5 && check == ChecksumNone {
+		if n > 0 && n <= 18 {
+			if e.shortEncode(false, n, prec, favor) {
+				return e.finish(ChecksumNone), true
+			}
+		} else if n > 64 {
+			if e.streamLine(n, prec, favor) {
+				return e.finish(ChecksumNone), true
+			}
+		}
+	}
+	if !e.fastGeo(nil, prec, check, favor, true) {
+		return "", false
+	}
+	if e.bad {
+		return "", false
+	}
+	return e.finish(check), true
+}
+
+// finish turns the written bits into the string, with its check.
+func (e *encoder) finish(check Checksum) string {
 	e.text = e.w.text(e.text[:0])
-	if checksum {
-		e.text = appendChecksum(e.text)
+	if check != ChecksumNone {
+		e.text = appendChecksum(e.text, check)
 	}
 	return string(e.text)
 }
@@ -1934,9 +1902,10 @@ func (e *encoder) finish(checksum bool) string {
 var errTooManyPoints = fmt.Errorf("%w: more than %d points in a path, or parts in a geometry", ErrInvalidGeometry, maxCount)
 
 // Encode writes a geometry as a geotini string. Positions are GeoJSON
-// order: longitude, latitude, then Z and M. The output is byte for byte
-// what the JavaScript implementation writes for the same input and
-// options, for each Favor.
+// order: longitude, latitude, then Z and M. With FavorSize the string is
+// the canonical one of SPEC.md section 16.4, byte for byte what every
+// implementation writes for the same input and options; the other two
+// encoders write what the JavaScript package's do today.
 //
 // It refuses input the format can't hold with an error wrapping
 // ErrInvalidGeometry, and bad options with ErrInvalidOptions.
@@ -1951,92 +1920,56 @@ func Encode(g Geometry, opts Options) (string, error) {
 	}
 	e := getEncoder()
 	defer putEncoder(e)
-	if prec < 8 {
+	if prec < 8 && opts.Favor != FavorSize {
 		e.resetCollect()
 		if e.collect(g, 0, pow10[prec]) {
-			if prec >= 5 && !opts.Checksum && opts.Favor != FavorSize {
-				switch g := g.(type) {
-				case LineString:
-					if n := len(g.Coordinates); n > 0 && n <= 17 && e.shortEncode(false, n, prec, opts.Favor) {
-						return e.finish(false), nil
-					}
-				case Polygon:
-					if len(g.Coordinates) == 1 {
-						if n := len(g.Coordinates[0]); n > 1 && n <= 18 && e.shortEncode(true, n, prec, opts.Favor) {
-							return e.finish(false), nil
-						}
+			check := opts.Checksum
+			switch g := g.(type) {
+			case LineString:
+				if s, ok := e.lineFast(len(g.Coordinates), prec, check, opts.Favor); ok {
+					return s, nil
+				}
+				return e.canonical(g, prec, zp, mp, check)
+			case Polygon:
+				if prec >= 5 && check == ChecksumNone && len(g.Coordinates) == 1 {
+					if n := len(g.Coordinates[0]); n > 1 && n <= 18 && e.shortEncode(true, n, prec, opts.Favor) {
+						return e.finish(ChecksumNone), nil
 					}
 				}
 			}
-			if e.fastGeo(g, prec, opts.Checksum, opts.Favor, false) {
+			if e.fastGeo(g, prec, check, opts.Favor, false) {
 				if e.bad {
 					return "", errTooManyPoints
 				}
-				return e.finish(opts.Checksum), nil
+				return e.finish(check), nil
 			}
 		}
 	}
-	return e.slowEncode(g, prec, zp, mp, opts.Checksum)
+	return e.canonical(g, prec, zp, mp, opts.Checksum)
 }
 
 // EncodeLine writes [lat, lng] points, the polyline order, as a LineString
-// string. It is JavaScript's encodeLine: for a few lines it picks a
-// different predictor than Encode would for the same points, and both
-// strings decode the same.
+// string: the same string Encode writes for the LineString of those
+// positions, at every setting.
 func EncodeLine(points [][2]float64, opts Options) (string, error) {
-	prec, _, _, err := opts.resolve()
+	prec, zp, mp, err := opts.resolve()
 	if err != nil {
 		return "", err
 	}
 	e := getEncoder()
 	defer putEncoder(e)
-	if prec < 8 {
-		if s, ok := e.encodeLineFast(points, prec, opts); ok {
-			return s, nil
-		}
-	}
-	coords := make([]Position, len(points))
-	flat := make([]float64, 2*len(points))
-	for i, p := range points {
-		flat[2*i], flat[2*i+1] = p[1], p[0]
-		coords[i] = flat[2*i : 2*i+2 : 2*i+2]
-	}
-	return e.slowEncode(LineString{Coordinates: coords}, prec, prec, prec, opts.Checksum)
-}
-
-func (e *encoder) encodeLineFast(points [][2]float64, prec int, opts Options) (string, bool) {
-	n := len(points)
-	if n == 0 {
-		var o uint64
-		if opts.Checksum {
-			o = 2
-		}
-		e.w.putHeader(1, prec, o, 0, false, 0, false)
-		e.w.put(7, 8)
-		return e.finish(opts.Checksum), true
-	}
-	e.resetCollect()
-	if !e.addLine(points, pow10[prec]) {
-		return "", false
-	}
-	if prec >= 5 && !opts.Checksum && opts.Favor != FavorSize {
-		if n <= 18 {
-			if e.shortEncode(false, n, prec, opts.Favor) {
-				return e.finish(false), true
-			}
-		} else if n > 64 {
-			if e.streamLine(n, prec, opts.Favor) {
-				return e.finish(false), true
+	if prec < 8 && opts.Favor != FavorSize {
+		e.resetCollect()
+		if e.addLine(points, pow10[prec]) {
+			if s, ok := e.lineFast(len(points), prec, opts.Checksum, opts.Favor); ok {
+				return s, nil
 			}
 		}
 	}
-	if e.fastGeo(nil, prec, opts.Checksum, opts.Favor, true) {
-		if e.bad {
-			return "", false
-		}
-		return e.finish(opts.Checksum), true
+	if points == nil {
+		points = [][2]float64{}
 	}
-	return "", false
+	return e.canonicalLine(nil, points, prec, zp, mp, opts.Checksum)
 }
 
 // EncodeLinePositions is EncodeLine for positions in [lat, lng, z, m]
@@ -2060,17 +1993,7 @@ func EncodeLinePositions(points []Position, opts Options) (string, error) {
 		}
 		return EncodeLine(pts, opts)
 	}
-	coords := make([]Position, len(points))
-	for i, p := range points {
-		if len(p) < 2 {
-			return "", fmt.Errorf("%w: a position needs at least 2 values", ErrInvalidGeometry)
-		}
-		q := make(Position, len(p))
-		copy(q, p)
-		q[0], q[1] = p[1], p[0]
-		coords[i] = q
-	}
 	e := getEncoder()
 	defer putEncoder(e)
-	return e.slowEncode(LineString{Coordinates: coords}, prec, zp, mp, opts.Checksum)
+	return e.canonicalLine(points, nil, prec, zp, mp, opts.Checksum)
 }

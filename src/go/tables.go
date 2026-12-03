@@ -40,6 +40,11 @@ type anchor struct {
 // anchors[p][0] is latitude, anchors[p][1] longitude, for precisions 0 to 7.
 var anchors [8][2]anchor
 
+// shortFrom is where the short codes of the first position start, in whole
+// degrees of latitude and longitude, for precisions 0 to 7 (SPEC.md
+// section 7).
+var shortFrom = [8][2]int64{{-10, -10}, {29, -5}, {-65, -125}, {-15, -10}, {23, -10}, {-65, -140}, {-15, -30}, {19, -10}}
+
 var crcTab [256]uint32
 
 func init() {
@@ -54,20 +59,10 @@ func init() {
 	}
 	for p := 0; p < 8; p++ {
 		f := pow10i[p]
-		offA, offB := 90*f, 180*f
-		switch p {
-		case 5:
-			offA, offB = 65*f, 140*f
-		case 6:
-			offA, offB = 15*f, 30*f
-		}
 		for axis, max := range [2]int64{90 * f, 180 * f} {
 			n := 2*max + 1
 			b := bits.Len64(uint64(n)) - 1
-			off := offA
-			if axis == 1 {
-				off = offB
-			}
+			off := -shortFrom[p][axis] * f
 			anchors[p][axis] = anchor{n: n, t: int64(1)<<(b+1) - n, off: off, max: max, b: b}
 		}
 	}
@@ -85,7 +80,8 @@ func init() {
 }
 
 // crc32c is CRC-32C (Castagnoli) of the bytes of s. hash/crc32 would need a
-// []byte, and converting the string would allocate.
+// []byte, and converting the string would allocate. The full check is all
+// 32 bits, the short one the 12 most significant (SPEC.md section 12).
 func crc32c(s string) uint32 {
 	crc := ^uint32(0)
 	for i := 0; i < len(s); i++ {
@@ -116,6 +112,10 @@ func abs64(v int64) int64 {
 
 func abs32(v int32) int64 { return abs64(int64(v)) }
 
+// fits32 reports whether v is an int32: an ordinary integer of SPEC.md
+// section 10. -2^31 is one, 2^31 isn't.
+func fits32(v int64) bool { return v == int64(int32(v)) }
+
 // div32 divides with truncation toward zero, and div32(a, 0) = 0. Go's
 // int32 division already gives math.MinInt32 for MinInt32 / -1.
 func div32(a, b int32) int32 {
@@ -141,13 +141,17 @@ func divSlope(a, b int32) int32 {
 	return div32(a<<12, b)
 }
 
-// cos2Spec is the ortho scale of SPEC.md section 9.4, in exact integers.
-// The decoder uses it.
-func cos2Spec(lat0 int32, prec int) int32 {
-	u := abs32(lat0) * 256 / (90 * pow10i[prec])
-	if u > 256 {
-		u = 256
+// cos2Spec is the ortho scale of SPEC.md section 9.4, in exact integers:
+// 4096 cos^2 of the latitude a path starts at, or 4096 when that isn't a
+// latitude, past 90 degrees, and the path is taken as planar. lat0 is the
+// exact integer, within 2^50, so |lat0| * 256 fits an int64.
+func cos2Spec(lat0 int64, prec int) int32 {
+	d := 90 * pow10i[prec]
+	a := abs64(lat0)
+	if a > d {
+		return 4096
 	}
+	u := a * 256 / d
 	i := u >> 4
 	if i >= 16 {
 		return 16

@@ -25,7 +25,7 @@ func ExampleEncode_zAndChecksum() {
 		{13.4051, 52.5203, 35.1},
 		{13.4056, 52.5207, 35.8},
 	}}
-	s, err := geotini.Encode(track, geotini.Options{Precision: 6, ZPrecision: geotini.Prec(1), Checksum: true})
+	s, err := geotini.Encode(track, geotini.Options{Precision: 6, ZPrecision: geotini.Prec(1), Checksum: geotini.ChecksumFull})
 	if err != nil {
 		panic(err)
 	}

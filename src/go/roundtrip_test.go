@@ -180,7 +180,7 @@ func TestRoundTripAllTypes(t *testing.T) {
 		g := &gen{r: r, dims: []int{2, 2, 2, 3, 4}[r.IntN(5)]}
 		geom := g.geometry(0)
 		prec := []int{5, 6, 7, r.IntN(12)}[r.IntN(4)]
-		opts := Options{Precision: prec, Checksum: r.IntN(3) == 0, Favor: Favor(r.IntN(3))}
+		opts := Options{Precision: prec, Checksum: Checksum(r.IntN(3)), Favor: Favor(r.IntN(3))}
 		zp, mp := prec, prec
 		if g.dims > 2 && r.IntN(2) == 0 {
 			zp = r.IntN(8)
@@ -242,7 +242,7 @@ func TestRoundTripLines(t *testing.T) {
 			pts[j] = [2]float64{p[1], p[0]}
 		}
 		prec := []int{5, 6, 7, r.IntN(12)}[r.IntN(4)]
-		opts := Options{Precision: prec, Checksum: r.IntN(3) == 0, Favor: Favor(r.IntN(3))}
+		opts := Options{Precision: prec, Checksum: Checksum(r.IntN(3)), Favor: Favor(r.IntN(3))}
 		s, err := EncodeLine(pts, opts)
 		if err != nil {
 			t.Fatalf("encode %d: %v", i, err)
@@ -289,67 +289,87 @@ func TestLineWithZ(t *testing.T) {
 	}
 }
 
+// specExamples are the strings of SPEC.md sections 20 and 21, each the
+// canonical one for its geometry and settings.
+var specExamples = []struct {
+	s, geojson string
+	opts       Options
+}{
+	{"A", `{"type":"Point","coordinates":[]}`, Options{Precision: 5}},
+	{"Cxl1A1Z-A", `{"type":"Point","coordinates":[0,0]}`, Options{Precision: 5}},
+	{"D2QXD4XuAA", `{"type":"Point","coordinates":[-180,-90]}`, Options{Precision: 5}},
+	{"wvwfrf5qsDv8", `{"type":"Point","coordinates":[180,90]}`, Options{Precision: 7}},
+	{"DZqSC6hPP", `{"type":"Point","coordinates":[13.40495,52.52001]}`, Options{Precision: 5}},
+	{"HAZGCClk6a", `{"type":"Point","coordinates":[13.404954,52.520008]}`, Options{Precision: 6}},
+	{"4EBt5mwg", `{"type":"Point","coordinates":[13.4,52.5]}`, Options{Precision: 2}},
+	{"4LBbvrwgDd9eEA", `{"type":"Point","coordinates":[500,500]}`, Options{Precision: 5}},
+	{"4MQLAZGCClk6aKrI", `{"type":"Point","coordinates":[13.404954,52.520008,34.5]}`, Options{Precision: 6, ZPrecision: Prec(1)}},
+	{"4MFgMjBBSydNAh6svhg", `{"type":"Point","coordinates":[13.404954,52.520008]}`, Options{Precision: 6, Checksum: ChecksumFull}},
+	{"4MDgMjBBSydNArK", `{"type":"Point","coordinates":[13.404954,52.520008]}`, Options{Precision: 6, Checksum: ChecksumShort}},
+	{"IQ", `{"type":"LineString","coordinates":[]}`, Options{Precision: 5}},
+	{"ISzHfA1yYg", `{"type":"LineString","coordinates":[[1,2]]}`, Options{Precision: 5}},
+	{"IyzHfA1yYg", `{"type":"LineString","coordinates":[[1,2],[1,2]]}`, Options{Precision: 5}},
+	{"IUxl1A1Z-Aeg", `{"type":"LineString","coordinates":[[0,0],[0.00001,0.00001]]}`, Options{Precision: 5}},
+	{"4lAse_qGNkbvrwmTAACAAKJHC", `{"type":"LineString","coordinates":[[500000.25,5340000.5],[500012.75,5340007],[500025.25,5340013.5],[500037.75,5340020]]}`, Options{Precision: 2}},
+	{"QQ", `{"type":"Polygon","coordinates":[]}`, Options{Precision: 5}},
+	{"TcscPQarw4FggA4", `{"type":"Polygon","coordinates":[[[-0.1,51.5],[-0.0996,51.5],[-0.0996,51.5003],[-0.1,51.5003],[-0.1,51.5]]]}`, Options{Precision: 5}},
+	{"5Khq2MuoGrPwABFoAAIagMNQA", `{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1]]]}`, Options{Precision: 5}},
+	{"kUljLqBqz8AmHg", `{"type":"MultiLineString","coordinates":[[[0,0]],[[0.00001,-0.00002]]]}`, Options{Precision: 5}},
+	{"pA", `{"type":"GeometryCollection","geometries":[]}`, Options{Precision: 5}},
+	{"pQsx3wNcmICKAElhqAhqA", `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[1,2],[3,4]]}]}`, Options{Precision: 5}},
+	{"JXO9tgHjZgAJOtsCSe-KJgFAo4", `{"type":"LineString","coordinates":[[-120.2,38.5],[-120.95,40.7],[-126.453,43.252]]}`, Options{Precision: 5}},
+	{"TKxjLqBqz8ABYgECRc8-ULQIUA", `{"type":"Polygon","coordinates":[[[0,0],[0.001,0],[0.001,0.001],[0,0.001],[0,0]],[[0.0002,0.0002],[0.0004,0.0002],[0.0004,0.0004],[0.0002,0.0002]]]}`, Options{Precision: 5}},
+	{"bVutuzxsmyoBYgEPHJye0tAkZA", `{"type":"MultiPolygon","coordinates":[[[[2.3522,48.8566],[2.3532,48.8566],[2.3532,48.8572],[2.3522,48.8566]]],[[[2.3541,48.857],[2.3546,48.857],[2.3546,48.8575],[2.3541,48.8575],[2.3541,48.857]]]]}`, Options{Precision: 5}},
+}
+
 func TestDecodeExamples(t *testing.T) {
-	// SPEC.md section 21.
-	cases := map[string]string{
-		"A":                          `{"type":"Point","coordinates":[]}`,
-		"Cxl1A1Z-A":                  `{"type":"Point","coordinates":[0,0]}`,
-		"D2QXD4XuAA":                 `{"type":"Point","coordinates":[-180,-90]}`,
-		"w__________8":               `{"type":"Point","coordinates":[180,90]}`,
-		"DZqSC6hPP":                  `{"type":"Point","coordinates":[13.40495,52.52001]}`,
-		"HAZGCClk6a":                 `{"type":"Point","coordinates":[13.404954,52.520008]}`,
-		"4EB3qpcY":                   `{"type":"Point","coordinates":[13.4,52.5]}`,
-		"4LBbvrwgDd9eEA":             `{"type":"Point","coordinates":[500,500]}`,
-		"4MQLAZGCClk6aKrI":           `{"type":"Point","coordinates":[13.404954,52.520008,34.5]}`,
-		"4MFgMjBBSydNAh6svhg":        `{"type":"Point","coordinates":[13.404954,52.520008]}`,
-		"IQ":                         `{"type":"LineString","coordinates":[]}`,
-		"ISzHfA1yYg":                 `{"type":"LineString","coordinates":[[1,2]]}`,
-		"IyzHfA1yYg":                 `{"type":"LineString","coordinates":[[1,2],[1,2]]}`,
-		"IUxl1A1Z-Aeg":               `{"type":"LineString","coordinates":[[0,0],[0.00001,0.00001]]}`,
-		"QQ":                         `{"type":"Polygon","coordinates":[]}`,
-		"TcscPQarw4FggA4":            `{"type":"Polygon","coordinates":[[[-0.1,51.5],[-0.0996,51.5],[-0.0996,51.5003],[-0.1,51.5003],[-0.1,51.5]]]}`,
-		"5Khq2MuoGrPwABFoAAIagMNQA":  `{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1]]]}`,
-		"kUljLqBqz8AmHg":             `{"type":"MultiLineString","coordinates":[[[0,0]],[[0.00001,-0.00002]]]}`,
-		"pA":                         `{"type":"GeometryCollection","geometries":[]}`,
-		"pQsx3wNcmICKAElhqAhqA":      `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[1,2],[3,4]]}]}`,
-		"JXO9tgHjZgAJOtsCSe-KJgFAo4": `{"type":"LineString","coordinates":[[-120.2,38.5],[-120.95,40.7],[-126.453,43.252]]}`,
-		"TKxjLqBqz8ABYgECRc8-ULQIUA": `{"type":"Polygon","coordinates":[[[0,0],[0.001,0],[0.001,0.001],[0,0.001],[0,0]],[[0.0002,0.0002],[0.0004,0.0002],[0.0004,0.0004],[0.0002,0.0002]]]}`,
-		"bVutuzxsmyoBYgEPHJye0tAkZA": `{"type":"MultiPolygon","coordinates":[[[[2.3522,48.8566],[2.3532,48.8566],[2.3532,48.8572],[2.3522,48.8566]]],[[[2.3541,48.857],[2.3546,48.857],[2.3546,48.8575],[2.3541,48.8575],[2.3541,48.857]]]]}`,
-	}
-	for s, want := range cases {
-		got, err := Decode(s)
+	for _, c := range specExamples {
+		got, err := Decode(c.s)
 		if err != nil {
-			t.Errorf("%s: %v", s, err)
+			t.Errorf("%s: %v", c.s, err)
 			continue
 		}
 		j, _ := json.Marshal(got)
-		if string(j) != want {
-			t.Errorf("%s: %s, want %s", s, j, want)
+		if string(j) != c.geojson {
+			t.Errorf("%s: %s, want %s", c.s, j, c.geojson)
+		}
+		if s, err := Canonical(c.s); err != nil || s != c.s {
+			t.Errorf("Canonical(%s): %q (%v)", c.s, s, err)
+		}
+	}
+	// SPEC.md section 21: second spellings of strings above, refused now.
+	for _, s := range []string{"4KQI", "JSzHfA1yYg", "IWxl1A1Z-ABJU", "43xoQ"} {
+		if _, err := Decode(s); !errors.Is(err, ErrNonCanonical) {
+			t.Errorf("%s: %v, want NON_CANONICAL", s, err)
 		}
 	}
 }
 
 func TestEncodeExamples(t *testing.T) {
-	enc := func(g Geometry, prec int) string {
-		s, err := Encode(g, Options{Precision: prec})
+	for _, c := range specExamples {
+		g, err := UnmarshalGeometry([]byte(c.geojson))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s
-	}
-	if s := enc(Point{Coordinates: Position{13.40495, 52.52001}}, 5); s != "DZqSC6hPP" {
-		t.Errorf("point: %s", s)
+		opts := c.opts
+		opts.Favor = FavorSize
+		if s, err := Encode(g, opts); err != nil || s != c.s {
+			t.Errorf("%s: Encode gives %q (%v)", c.geojson, s, err)
+		}
 	}
 	line := [][2]float64{{38.5, -120.2}, {40.7, -120.95}, {43.252, -126.453}}
-	if s, _ := EncodeLine(line, Options{Precision: 5}); s != "JXO9tgHjZgAJOtsCSe-KJgFAo4" {
+	if s, _ := EncodeLine(line, Options{Precision: 5, Favor: FavorSize}); s != "JXO9tgHjZgAJOtsCSe-KJgFAo4" {
 		t.Errorf("line: %s", s)
 	}
-	poly := Polygon{Coordinates: [][]Position{
-		{{0, 0}, {0.001, 0}, {0.001, 0.001}, {0, 0.001}, {0, 0}},
-		{{0.0002, 0.0002}, {0.0004, 0.0002}, {0.0004, 0.0004}, {0.0002, 0.0002}},
-	}}
-	if s := enc(poly, 5); s != "TKxjLqBqz8AWAhCAYVzz5RyEHA" { // SPEC.md 20.3 shows the reference encoder's string
-		t.Errorf("polygon: %s", s)
+	// SPEC.md 20.3: the default encoder picks other parameters for the
+	// polygon. Its string is valid, and Canonical makes it the one above.
+	poly, _ := UnmarshalGeometry([]byte(specExamples[23].geojson))
+	s, err := Encode(poly, Options{Precision: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Canonical(s); err != nil || c != "TKxjLqBqz8ABYgECRc8-ULQIUA" {
+		t.Errorf("Canonical(%q) = %q (%v)", s, c, err)
 	}
 }
 
@@ -407,7 +427,7 @@ func TestErrors(t *testing.T) {
 	if _, err := DecodeLine("DZqSC6hPP"); !errors.Is(err, ErrWrongType) {
 		t.Errorf("DecodeLine of a Point: %v", err)
 	}
-	for c := CodeTruncated; c <= CodeWrongType; c++ {
+	for c := CodeTruncated; c <= CodeLimitExceeded; c++ {
 		if c.String() == "UNKNOWN" || codeErrs[c].(Error).Code != c {
 			t.Errorf("code %d", c)
 		}
@@ -438,6 +458,8 @@ func TestErrors(t *testing.T) {
 		{Point{Coordinates: Position{1, 2}}, Options{Precision: -1}, ErrInvalidOptions},
 		{Point{Coordinates: Position{1, 2}}, Options{Precision: 5, ZPrecision: Prec(16)}, ErrInvalidOptions},
 		{Point{Coordinates: Position{1, 2}}, Options{Precision: 5, Favor: 9}, ErrInvalidOptions},
+		{Point{Coordinates: Position{1, 2}}, Options{Precision: 5, Checksum: 3}, ErrInvalidOptions},
+		{Point{Coordinates: Position{1, 2}}, Options{Precision: 5, MPrecision: Prec(-1)}, ErrInvalidOptions},
 	}
 	for i, b := range bad {
 		if _, err := Encode(b.g, b.opts); !errors.Is(err, b.want) {
@@ -464,49 +486,3 @@ func TestErrors(t *testing.T) {
 	}
 }
 
-// TestFormerQuirks covers two places where the JavaScript encoder once
-// differed from SPEC.md, both fixed there: the strings are the JavaScript
-// encoder's, and each decodes back to its input.
-func TestFormerQuirks(t *testing.T) {
-	// 1. Lines take ZPrecision and MPrecision like any geometry.
-	line := []Position{{1, 2, 3}, {4, 5, 6}, {1, 2, 3}}
-	s, err := EncodeLinePositions(line, Options{Precision: 5, ZPrecision: Prec(2)})
-	if err != nil || s != "4qQQ0yWqA2KzAKlgAkSk-Ak-BAASs" {
-		t.Errorf("EncodeLinePositions with ZPrecision: %q (%v)", s, err)
-	}
-	if got, err := DecodeLinePositions(s); err != nil || !samePath(got, line) {
-		t.Errorf("decode %q: %v (%v)", s, got, err)
-	}
-	// 2. At precision 0, the ortho scale of a ring whose first latitude is
-	//    past 7.5e8 is SPEC.md section 9.4's, with no 32-bit wrap, so these
-	//    rectangles survive the round trip.
-	rect := func(w, h float64) MultiPolygon {
-		return MultiPolygon{Coordinates: [][][]Position{
-			{{{0, 0}, {10, 0}, {10, 10}, {0, 10}, {0, 0}}},
-			{{{1000, 8e8}, {1000 + w, 8e8}, {1003 + w, 8e8 + h}, {1003, 8e8 + h}, {1000, 8e8}}},
-		}}
-	}
-	for _, q := range []struct {
-		w, h float64
-		s    string
-	}{
-		{1000, 400, "6gBq5S0sCyIZz6-vB_YAAAfQAE4gDoIGQG"},
-		{7000, 3000, "6gBq5S0sCyIZz6-vB_YAAAfQAGYgANYIF3Aw"},
-		{123, 4567, "6gBq5S0sCyIZz6-vB_YAAAfQgBIBGyAA7hxgA"},
-	} {
-		g := rect(q.w, q.h)
-		s, err := Encode(g, Options{Precision: 0})
-		if err != nil || s != q.s {
-			t.Errorf("encode %v x %v: %q (%v), want %q", q.w, q.h, s, err, q.s)
-		}
-		back, err := Decode(q.s)
-		if err != nil || !sameGeometry(back, g) {
-			t.Errorf("decode %q: %v (%v)", q.s, back, err)
-		}
-	}
-	for _, lat := range []int32{754974719, 754974720, 1e9, 1509949439, 1509949440, 2147483647, -2147483648} {
-		if c := cos2Spec(lat, 0); c != 16 {
-			t.Errorf("cos2Spec(%d, 0) = %d, want 16", lat, c)
-		}
-	}
-}
