@@ -27,23 +27,69 @@ func addVectorStrings(f *testing.F) {
 	}
 }
 
-// decodeWithPrecisions is Decode plus the precisions the string carries.
-func decodeWithPrecisions(s string) (Geometry, [3]int, Code) {
+// decodeWithSettings is Decode plus the settings the string carries: its
+// precisions and its kind of check.
+func decodeWithSettings(s string, o DecodeOptions) (Geometry, Options, Code) {
+	l, err := o.limits()
+	if err != nil {
+		panic(err)
+	}
 	d := getDecoder()
 	defer putDecoder(d)
-	g, c := d.decode(s, defaultLimits)
+	g, c := d.decode(s, l)
 	if c != 0 {
-		return nil, [3]int{}, c
+		return nil, Options{}, c
 	}
-	p := [3]int{d.prec, d.prec, d.prec}
-	for x := 0; x < d.nx; x++ {
-		for i, f := range pow10 {
-			if f == d.xf[x] {
-				p[1+x] = i
+	opts := Options{Precision: d.prec, ZPrecision: Prec(d.prec), MPrecision: Prec(d.prec), Checksum: Checksum(d.check)}
+	if d.nx > 0 {
+		opts.ZPrecision = Prec(d.xp[0])
+	}
+	if d.nx > 1 {
+		opts.MPrecision = Prec(d.xp[1])
+	}
+	return g, opts, 0
+}
+
+// held is what a decoded geometry counts against maxPositions (SPEC.md
+// section 14): its positions, the closing copies included, and each path,
+// polygon and geometry.
+func held(g Geometry) int {
+	switch g := deref(g).(type) {
+	case Point:
+		return 1 + len(g.Coordinates)/max(len(g.Coordinates), 1)
+	case MultiPoint:
+		return 2 + len(g.Coordinates)
+	case LineString:
+		return 2 + len(g.Coordinates)
+	case MultiLineString:
+		n := 1
+		for _, l := range g.Coordinates {
+			n += 1 + len(l)
+		}
+		return n
+	case Polygon:
+		n := 2
+		for _, r := range g.Coordinates {
+			n += 1 + len(r)
+		}
+		return n
+	case MultiPolygon:
+		n := 1
+		for _, p := range g.Coordinates {
+			n++
+			for _, r := range p {
+				n += 1 + len(r)
 			}
 		}
+		return n
+	case GeometryCollection:
+		n := 1
+		for _, m := range g.Geometries {
+			n += held(m)
+		}
+		return n
 	}
-	return g, p, 0
+	return 0
 }
 
 // walkPositions calls f for every position of g.
@@ -91,13 +137,17 @@ func walkPositions(g Geometry, f func(Position)) {
 func FuzzDecode(f *testing.F) {
 	addVectorStrings(f)
 	f.Fuzz(func(t *testing.T, s string) {
-		g, precs, c := decodeWithPrecisions(s)
+		g, opts, c := decodeWithSettings(s, DecodeOptions{})
 		_, err1 := DecodeLine(s)
 		_, err2 := DecodeLinePositions(s)
 		if !errors.Is(err1, err2) && !(err1 == nil && err2 == nil) {
 			t.Fatalf("DecodeLine %v, DecodeLinePositions %v", err1, err2)
 		}
+		canon, err := Canonical(s)
 		if c != 0 {
+			if !errors.Is(err, c.err()) {
+				t.Fatalf("Decode %v, Canonical %v", c.err(), err)
+			}
 			return
 		}
 		n := 0
@@ -105,21 +155,85 @@ func FuzzDecode(f *testing.F) {
 		if n > 25*len(s)+2 {
 			t.Fatalf("%d points from %d characters", n, len(s))
 		}
-		// Encoding the decoded geometry at the string's precisions gives a
-		// string that decodes to the same numbers.
-		opts := Options{Precision: precs[0], ZPrecision: Prec(precs[1]), MPrecision: Prec(precs[2])}
-		s2, err := Encode(g, opts)
+		// The canonical string is what FavorSize writes at the string's
+		// settings, it's its own canonical string, and it decodes to the
+		// same numbers. So does what the other encoders write.
 		if err != nil {
-			t.Fatalf("re-encoding %q: %v", s, err)
+			t.Fatalf("Canonical(%q): %v", s, err)
 		}
-		g2, err := Decode(s2)
-		if err != nil {
-			t.Fatalf("decoding re-encoded %q: %v", s2, err)
+		if c2, err := Canonical(canon); err != nil || c2 != canon {
+			t.Fatalf("Canonical(%q) = %q, and of that %q (%v)", s, canon, c2, err)
 		}
-		if !sameGeometry(g, g2) {
-			a, _ := json.Marshal(g)
-			b, _ := json.Marshal(g2)
-			t.Fatalf("%q -> %s\nre-encoded %q -> %s", s, a, s2, b)
+		for _, f := range []Favor{FavorSize, FavorDefault, FavorSpeed} {
+			opts.Favor = f
+			s2, err := Encode(g, opts)
+			if err != nil {
+				t.Fatalf("re-encoding %q: %v", s, err)
+			}
+			if f == FavorSize && s2 != canon {
+				t.Fatalf("%q: Canonical %q, FavorSize %q", s, canon, s2)
+			}
+			g2, err := Decode(s2)
+			if err != nil {
+				t.Fatalf("decoding re-encoded %q: %v", s2, err)
+			}
+			if !sameGeometry(g, g2) {
+				a, _ := json.Marshal(g)
+				b, _ := json.Marshal(g2)
+				t.Fatalf("%q -> %s\nre-encoded %q -> %s", s, a, s2, b)
+			}
+		}
+	})
+}
+
+// FuzzDecodeOptions checks the decoder options against the string decoded
+// without them: a limit refuses exactly the strings that hold more, or are
+// longer, than it allows, and changes nothing else, and a required check
+// refuses exactly the strings without one.
+func FuzzDecodeOptions(f *testing.F) {
+	for i, c := range loadVectors[decodeCase](f, "decode.json") {
+		f.Add(c.String, uint32(i%40), uint32(len(c.String)-i%3), i%5 == 0)
+	}
+	for i, c := range loadVectors[invalidCase](f, "invalid.json") {
+		f.Add(c.String, uint32(i%40), uint32(len(c.String)+1-i%3), i%5 == 0)
+	}
+	f.Fuzz(func(t *testing.T, s string, maxPos, maxLen uint32, require bool) {
+		none := DecodeOptions{MaxLength: Limit(NoLimit), MaxPositions: Limit(NoLimit)}
+		g, opts, c := decodeWithSettings(s, none)
+		o := DecodeOptions{RequireChecksum: require, MaxPositions: Limit(int(maxPos)), MaxLength: Limit(int(maxLen))}
+		_, _, c2 := decodeWithSettings(s, o)
+		switch {
+		case len(s) > int(maxLen):
+			if c2 != CodeLimitExceeded {
+				t.Fatalf("%q at maxLength %d: %v", s, maxLen, c2)
+			}
+		case require && c == 0 && opts.Checksum == ChecksumNone:
+			if c2 != CodeChecksum {
+				t.Fatalf("%q without a check, one required: %v", s, c2)
+			}
+		case require && c != 0:
+			// Refused either way; a required check can come first.
+			if c2 == 0 {
+				t.Fatalf("%q: %v without options, accepted with %+v", s, c, o)
+			}
+		case c == 0:
+			if h := held(g); h > int(maxPos) {
+				if c2 != CodeLimitExceeded {
+					t.Fatalf("%q holds %d, at maxPositions %d: %v", s, h, maxPos, c2)
+				}
+			} else if c2 != 0 {
+				t.Fatalf("%q holds %d, at maxPositions %d: %v", s, h, maxPos, c2)
+			}
+		default:
+			if c2 != c && c2 != CodeLimitExceeded {
+				t.Fatalf("%q: %v without options, %v with %+v", s, c, c2, o)
+			}
+		}
+		// Through DecodeLine, a LineString counts the same.
+		if _, err := (DecodeOptions{MaxPositions: Limit(int(maxPos))}).DecodeLine(s); c == 0 && err == nil {
+			if l, ok := g.(LineString); ok && len(l.Coordinates)+2 > int(maxPos) {
+				t.Fatalf("%q: a line of %d positions passes maxPositions %d", s, len(l.Coordinates), maxPos)
+			}
 		}
 	})
 }
@@ -267,6 +381,16 @@ func FuzzEncode(f *testing.F) {
 			a, _ := json.Marshal(got)
 			b, _ := json.Marshal(want)
 			t.Fatalf("%+v %q:\n got %s\nwant %s", opts, str, a, b)
+		}
+		// Whatever the encoder, the canonical string is FavorSize's.
+		size := opts
+		size.Favor = FavorSize
+		canon, err := Encode(g, size)
+		if err != nil {
+			t.Fatalf("FavorSize: %v", err)
+		}
+		if c, err := Canonical(str); err != nil || c != canon {
+			t.Fatalf("%+v: Canonical(%q) = %q (%v), FavorSize %q", opts, str, c, err, canon)
 		}
 	})
 }
