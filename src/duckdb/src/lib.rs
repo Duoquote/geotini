@@ -344,7 +344,13 @@ fn encode(input: Input, v: &VectorCollection, output: Vector<'_, Unknown>, n: us
             In::Blob(r) => r.get(row)?.map(geo::read_wkb),
             In::Geom(r) => r.get(row)?.map(geo::read_wkb),
         };
-        let (Some(g), Some(o)) = (g, opts.get(row)?) else {
+        // NULL in gives NULL out before the options are looked at, as a
+        // STRICT function does in PostgreSQL.
+        let Some(g) = g else {
+            w.set_null(row)?;
+            continue;
+        };
+        let Some(o) = opts.get(row)? else {
             w.set_null(row)?;
             continue;
         };
@@ -367,7 +373,13 @@ fn encode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> R
     let mut encoder = codec::Encoder::new();
     let mut s = String::new();
     for row in 0..n {
-        let (Some(line), Some(o)) = (rows.get(row)?, opts.get(row)?) else {
+        // NULL in gives NULL out before the options are looked at, as a
+        // STRICT function does in PostgreSQL.
+        let Some(line) = rows.get(row)? else {
+            w.set_null(row)?;
+            continue;
+        };
+        let Some(o) = opts.get(row)? else {
             w.set_null(row)?;
             continue;
         };
@@ -406,7 +418,13 @@ fn decode_text(kind: Kind, v: &VectorCollection, output: Vector<'_, Unknown>, n:
     let mut opts = DecoderArgs::new(v, 1)?;
     let mut text = String::new();
     for row in 0..n {
-        let (Some(s), Some(o)) = (strings.get(row)?, opts.get(row)?) else {
+        // NULL in gives NULL out before the options are looked at, as a
+        // STRICT function does in PostgreSQL.
+        let Some(s) = strings.get(row)? else {
+            w.set_null(row)?;
+            continue;
+        };
+        let Some(o) = opts.get(row)? else {
             w.set_null(row)?;
             continue;
         };
@@ -435,7 +453,13 @@ fn decode_wkb(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Re
     DECODER.with(|d| {
         let mut d = d.borrow_mut();
         for row in 0..n {
-            let (Some(s), Some(o)) = (strings.get(row)?, opts.get(row)?) else {
+            // NULL in gives NULL out before the options are looked at, as a
+            // STRICT function does in PostgreSQL.
+            let Some(s) = strings.get(row)? else {
+                w.set_null(row)?;
+                continue;
+            };
+            let Some(o) = opts.get(row)? else {
                 w.set_null(row)?;
                 continue;
             };
@@ -461,7 +485,13 @@ fn decode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> R
     DECODER.with(|d| -> Result<()> {
         let mut d = d.borrow_mut();
         for row in 0..n {
-            let (Some(s), Some(o)) = (strings.get(row)?, opts.get(row)?) else {
+            // NULL in gives NULL out before the options are looked at, as a
+            // STRICT function does in PostgreSQL.
+            let Some(s) = strings.get(row)? else {
+                rows.push(None);
+                continue;
+            };
+            let Some(o) = opts.get(row)? else {
                 rows.push(None);
                 continue;
             };
@@ -522,13 +552,12 @@ fn canonical(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Res
     let to_c = v.get_vector_at::<String>(4)?.reader()?;
     let mut opts = DecoderArgs::new(v, 5)?;
     for row in 0..n {
-        let (Some(s), Some(o), Some(z), Some(m), Some(c)) = (
-            strings.get(row)?,
-            opts.get(row)?,
-            to_z.get(row)?,
-            to_m.get(row)?,
-            to_c.get(row)?,
-        ) else {
+        let Some(s) = strings.get(row)? else {
+            w.set_null(row)?;
+            continue;
+        };
+        let (Some(o), Some(z), Some(m), Some(c)) = (opts.get(row)?, to_z.get(row)?, to_m.get(row)?, to_c.get(row)?)
+        else {
             w.set_null(row)?;
             continue;
         };

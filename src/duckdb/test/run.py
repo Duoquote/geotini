@@ -341,6 +341,10 @@ def per_statement(c, failures):
         ('SELECT geotini_encode(NULL::VARCHAR, 99)', (), None),
         ('SELECT geotini_encode(?, NULL)', (pt,), None),
         ('SELECT geotini_decode(NULL)', (), None),
+        # NULL in, NULL out, before the options are looked at.
+        ('SELECT geotini_decode(NULL, max_length := -5)', (), None),
+        ('SELECT geotini_encode(NULL::VARCHAR, 99)', (), None),
+        ("SELECT geotini_canonical(NULL, 99, to_checksum := 'crc')", (), None),
         ("SELECT geotini_decode('DZqSC6hPP', max_length := -1, max_positions := -1)", (), point5),
         ("SELECT geotini_decode('DZqSC6hPP', max_length := 9, max_positions := 2)", (), point5),
         ("SELECT geotini_decode('DZqSC6hPP')::JSON->>'type'", (), 'Point'),

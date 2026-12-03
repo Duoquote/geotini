@@ -1,0 +1,103 @@
+# CI for the DuckDB extension in src/duckdb, a native extension on DuckDB's
+# C API v2 over the Rust crate in src/rust. It runs when the extension, the
+# crate, the shared vectors, the JavaScript package it's compared with, or
+# the spec change.
+#
+# - rust: formatting, clippy and the unit tests, on stable and on 1.88, the
+#   oldest Rust duckdb-neo builds with. src/duckdb/src/geo.rs must be the
+#   same file as src/sqlite/src/geo.rs.
+# - test: builds geotini.duckdb_extension for DuckDB 2.0.1 on Linux, macOS
+#   and Windows, x86_64 and arm64, loads it into the duckdb Python package
+#   of the same version, and runs every vector through SQL, with 1,500
+#   random geometries compared with the JavaScript package. Then every
+#   vector through DuckDB's spatial extension, which INSTALL fetches from
+#   DuckDB's repository. Uploads each platform's extension as an artifact.
+#
+# The extension loads only into DuckDB 2.0.1, the release duckdb-neo
+# 0.20001.0 was made for; README.md has the version policy.
+name: duckdb
+
+on:
+  push:
+    paths: ['src/duckdb/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
+  pull_request:
+    paths: ['src/duckdb/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  DUCKDB_VERSION: '2.0.1'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/duckdb
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: geo.rs is the same in src/duckdb and src/sqlite
+        run: cmp src/geo.rs ../sqlite/src/geo.rs
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --release --locked
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.88'
+      - run: cargo +1.88 test --release --locked
+
+  test:
+    name: test (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux_amd64, runner: ubuntu-24.04 }
+          - { platform: linux_arm64, runner: ubuntu-24.04-arm }
+          - { platform: osx_amd64, runner: macos-15-intel }
+          - { platform: osx_arm64, runner: macos-latest }
+          - { platform: windows_amd64, runner: windows-latest }
+          - { platform: windows_arm64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: python -m pip install "duckdb==$DUCKDB_VERSION"
+      - name: Build geotini.duckdb_extension
+        run: |
+          python src/duckdb/scripts/build.py --platform ${{ matrix.platform }}
+          test "$(python -c 'import duckdb; print(duckdb.execute("PRAGMA platform").fetchone()[0])')" = "${{ matrix.platform }}"
+      - name: Every vector and the comparison with JavaScript
+        run: |
+          python src/duckdb/test/run.py --ext src/duckdb/build/release/geotini.duckdb_extension \
+            --jsdiff 1500 --seed "$GITHUB_RUN_ID"
+      - name: Every vector through DuckDB's spatial extension
+        run: python src/duckdb/test/spatial.py --ext src/duckdb/build/release/geotini.duckdb_extension
+      - name: Package
+        run: |
+          dist=dist/geotini-duckdb-${{ env.DUCKDB_VERSION }}-${{ matrix.platform }}
+          mkdir -p "$dist"
+          cp src/duckdb/build/release/geotini.duckdb_extension src/duckdb/README.md src/duckdb/LICENSE \
+            src/duckdb/CHANGELOG.md "$dist/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: geotini-duckdb-${{ env.DUCKDB_VERSION }}-${{ matrix.platform }}
+          path: dist/geotini-duckdb-${{ env.DUCKDB_VERSION }}-${{ matrix.platform }}
+          if-no-files-found: error

@@ -143,6 +143,7 @@ def main():
     ap.add_argument('--rounds', type=int, default=7)
     ap.add_argument('--threads', type=int, default=1)
     ap.add_argument('--scale', type=float, default=1.0)
+    ap.add_argument('--sets', default='points,polygons,lines')
     ap.add_argument('--lock', help='hold this lock directory while timing')
     args = ap.parse_args()
 
@@ -154,6 +155,7 @@ def main():
 
     rnd = random.Random(7)
     sets = [('points', points, 200000), ('polygons', polygons, 50000), ('lines', lines, 5000)]
+    sets = [s for s in sets if s[0] in args.sets.split(',')]
     counts = {}
     for t, make, n in sets:
         n = int(n * args.scale)
