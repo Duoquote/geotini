@@ -10,27 +10,33 @@ import java.util.Arrays;
  * allocation per string when decoding many of them.
  *
  * <p>A {@code Decoder} is not thread-safe: use one per thread, or the static
- * methods of {@link Geotini}, which make a new one per call. The geometries
- * and arrays it returns are new on every call and never shared with it.
+ * methods of {@link Geotini}, which keep one per thread. The geometries and
+ * arrays it returns are new on every call and never shared with it.
  *
  * <p>Every refusal is a {@link GeotiniException} with the code SPEC.md section
- * 14 gives for the string, whatever was decoded before. Nothing else is ever
- * thrown for any string, and the output is at most 24 points per character.
+ * 14 gives for the string and the {@link DecodeOptions}, whatever was decoded
+ * before. Nothing else is ever thrown for any string, and the output is at
+ * most 24 points per character.
  */
 public final class Decoder {
-  /** The longest string a decoder takes: its bit positions must fit an int with room to spare. */
+  /**
+   * The longest string a decoder takes, whatever its options: its bit
+   * positions must fit an int with room to spare. A longer one is refused
+   * with LIMIT_EXCEEDED.
+   */
   static final int MAX_CHARS = 357_913_920;
 
   /**
-   * How much a count sizes up front. The bounds rule lets a refused string
-   * pass a count at every level at once: 32 nested collections of 1.5
-   * million members each fit in a megabyte, and so does a path of 24 million
-   * points, before any of them is read. So a collection or a polygon sizes at
-   * most RESERVE_PARTS parts, a MultiLineString or MultiPolygon at most
-   * RESERVE_PARTS or one per 32 bits left, and a path at most RESERVE_POINTS
-   * positions or one per 2 bits left; the arrays grow with the elements that
+   * How much a count sizes up front (SPEC.md section 15). The bounds rule
+   * lets a refused string pass a count at every level at once: 32 nested
+   * collections of 1.5 million members each fit in a megabyte, and so does a
+   * path of 24 million points, before any of them is read. So a collection
+   * or a polygon sizes at most RESERVE_PARTS parts, a MultiLineString or
+   * MultiPolygon at most RESERVE_PARTS or one per 32 bits left, and a path at
+   * most RESERVE_POINTS positions or one value per bit left (a position is 2
+   * values, 3 with Z, 4 with Z and M); the arrays grow with the elements that
    * are really there. Real strings take more bits than that per part and per
-   * point, so they keep their exact size.
+   * value, so they keep their exact size.
    */
   private static final int RESERVE_PARTS = 1 << 10;
 
@@ -55,13 +61,20 @@ public final class Decoder {
   private int pos;
   private int end;
 
+  // The header.
   private int prec;
   private double f;
   private boolean wide;
   private boolean open;
   private int nx;
+  private int check;
+  /** The six option bits of an extended header, 0 for a short one. */
+  private int opts;
+  private final int[] xp = new int[2];
   private final double[] xf = new double[2];
   private final boolean[] xpred = new boolean[2];
+
+  // State carried through the string (SPEC.md section 4).
   private boolean started;
   private long lat;
   private long lng;
@@ -70,13 +83,25 @@ public final class Decoder {
   private final long[] xv = new long[2];
   private final int[] xk = new int[2];
   private final long[] ve = new long[2];
+
+  // What the end of the string is judged by (SPEC.md section 13): the
+  // block-coded points so far, whether the string needed wide, and whether a
+  // ring was open.
+  private long steps;
+  private boolean needWide;
+  private boolean openRing;
+
+  // The caller's options for this call, and what the string has counted
+  // against maxPositions so far (SPEC.md section 14).
+  private boolean needCheck;
+  private long maxPositions;
+  private long counted;
+
   private int stride;
   /** Values in the path being decoded, the closing copy included. */
   private int size;
   private int latIdx;
   private int lngIdx;
-  /** The points in the last path, the closing copy included. */
-  private int total;
 
   /** Creates a decoder. */
   public Decoder() {}
@@ -136,14 +161,22 @@ public final class Decoder {
     return (int) (w >>> (64 - n)) - 8;
   }
 
-  /** A container count, with the bounds rule (SPEC.md section 15). */
+  /** A container count, with the bounds rule (SPEC.md section 15): every part takes at least 4 bits. */
   private int bounded() {
     int n = count();
-    if (n * 4 > end - pos) throw err(Code.COUNT_TOO_LARGE);
+    if (4L * n > end - pos) throw err(Code.TRUNCATED);
     return n;
   }
 
-  /** A Rice parameter (SPEC.md section 8.1). */
+  /** Adds n to what the string holds, against maxPositions (SPEC.md section 14). */
+  private void hold(long n) {
+    if ((counted += n) > maxPositions) throw err(Code.LIMIT_EXCEEDED);
+  }
+
+  /**
+   * A Rice parameter (SPEC.md section 8.1). The long form's codes kMax + 1
+   * and kMax + 2 are -1 and -2.
+   */
   private int param(int prev, int width, int kMax, int minT) {
     long w = peek();
     int z = Long.numberOfLeadingZeros(w);
@@ -152,14 +185,19 @@ public final class Decoder {
       if (pos + z + 1 > end) throw err(Code.TRUNCATED);
       pos += z + 1;
       k = prev + ((z >>> 1) ^ -(z & 1));
+      if (k > kMax) throw err(Code.OUT_OF_RANGE);
     } else {
       if (pos + 8 + width > end) throw err(Code.TRUNCATED);
       pos += 8 + width;
       k = (int) ((w << 8) >>> (64 - width));
+      if (k > kMax) {
+        if (k > kMax + 2) throw err(Code.OUT_OF_RANGE);
+        k = kMax - k;
+      }
       int d = k - prev;
       if (d < 0 ? -2 * d - 1 < 8 : 2 * d < 8) throw err(Code.NON_CANONICAL);
     }
-    if (k < minT || k > kMax) throw err(Code.OUT_OF_RANGE);
+    if (k < minT) throw err(Code.OUT_OF_RANGE);
     return k;
   }
 
@@ -259,8 +297,18 @@ public final class Decoder {
     return (q << k) | fl;
   }
 
-  /** The end of the string (SPEC.md section 13). */
+  /**
+   * The end of the string (SPEC.md section 13): the options the string
+   * didn't need, in order, then the padding.
+   */
   private void finish() {
+    // A short header has no option to judge: one test for most strings.
+    if (opts != 0) {
+      if (wide && !needWide) throw err(Code.NON_CANONICAL);
+      if (open && !openRing) throw err(Code.NON_CANONICAL);
+      if (nx > 0 && !started) throw err(Code.NON_CANONICAL);
+      if (steps == 0 && ((nx > 0 && xpred[0]) || (nx > 1 && xpred[1]))) throw err(Code.NON_CANONICAL);
+    }
     int left = end - pos;
     if (left > 5) throw err(Code.TRAILING_DATA);
     if (left > 0 && (peek() >>> (64 - left)) != 0) throw err(Code.TRAILING_DATA);
@@ -269,13 +317,15 @@ public final class Decoder {
   // ------------------------------------------------------------------ header
 
   /**
-   * Checks every character of s and turns it into bits. Four characters at a
-   * time make 24 bits, which go into the words without a branch per bit.
+   * Checks the length and every character of s and turns it into bits. Four
+   * characters at a time make 24 bits, which go into the words without a
+   * branch per bit.
    */
-  private void load(String s) {
+  private void load(String s, long maxLength) {
     int n = s.length();
+    // The length is judged first of all, before any character is looked at.
+    if (n > maxLength || n > MAX_CHARS) throw err(Code.LIMIT_EXCEEDED);
     if (n == 0) throw err(Code.TRUNCATED);
-    if (n > MAX_CHARS) throw err(Code.INPUT_TOO_LONG);
     int need = (int) ((n * 6L + 63) >>> 6) + 2;
     if (words.length < need) words = new long[need + (need >> 2)];
     long[] wd = words;
@@ -330,20 +380,55 @@ public final class Decoder {
     Arrays.fill(words, i + 1, words.length, 0L);
   }
 
-  /** Reads the header and the checksum (SPEC.md sections 3 and 12). Returns the type. */
-  private int header(String s, boolean line) {
-    load(s);
+  /**
+   * Verifies the check in the last tail characters of s against the CRC-32C
+   * of the characters before them (SPEC.md section 12). From then on the
+   * string ends where the check starts.
+   */
+  private void verify(String s, int tail) {
+    int n = s.length();
+    if (n < 3 + tail) throw err(Code.TRUNCATED);
+    int body = n - tail;
+    int at = body * 6;
+    int crc = crc32c(s, body);
+    int save = pos;
+    pos = at;
+    if (tail == 6) {
+      long sum = read(36);
+      if ((int) (sum >>> 4) != crc || (sum & 15) != 0) throw err(Code.CHECKSUM);
+    } else {
+      if (read(12) != crc >>> 20) throw err(Code.CHECKSUM);
+    }
+    pos = save;
+    end = at;
+    clearFrom(at);
+  }
+
+  /**
+   * Takes the options, reads the header and verifies the check (SPEC.md
+   * sections 3 and 12), and resets the carried state. Returns the type.
+   */
+  private int header(String s, boolean line, DecodeOptions o) {
+    if (o == null) o = DecodeOptions.DEFAULT;
+    needCheck = o.requireChecksum();
+    maxPositions = o.maxPositions();
+    counted = 0;
+    load(s, o.maxLength());
     wide = false;
     open = false;
     nx = 0;
+    check = 0;
+    opts = 0;
+    xpred[0] = xpred[1] = false;
     started = false;
     lat = 0;
     lng = 0;
     xv[0] = xv[1] = 0;
     xk[0] = xk[1] = 0;
+    steps = 0;
+    openRing = false;
     int typ;
     int p;
-    boolean cs = false;
     boolean hasZ = false;
     boolean hasM = false;
     if (bit() == 0) {
@@ -368,42 +453,38 @@ public final class Decoder {
       p = 7;
     } else {
       if (bit() == 1) throw err(Code.UNSUPPORTED_VERSION);
-      int t = (int) read(3);
-      if (t == 7) throw err(Code.UNSUPPORTED_VERSION);
-      typ = t;
-      p = (int) read(4);
-      int o = (int) read(6);
-      if ((o & 1) != 0) throw err(Code.UNSUPPORTED_VERSION);
-      if (o == 0 && p >= 5 && p <= 7) throw err(Code.NON_CANONICAL);
-      if ((o & 12) == 4) throw err(Code.BAD_HEADER);
-      wide = (o & 32) != 0;
-      open = (o & 16) != 0;
-      hasZ = (o & 8) != 0;
-      hasM = (o & 4) != 0;
-      cs = (o & 2) != 0;
+      // The extended header: all 13 bits are read before any is judged, and
+      // the check, when there is one, is verified before the other fields.
+      int h = (int) read(13);
+      typ = h >>> 10;
+      p = (h >>> 6) & 15;
+      opts = h & 63;
+      check = opts & 3;
+      if (check == 3) throw err(Code.UNSUPPORTED_VERSION);
+      if (check == 0 && needCheck) throw err(Code.CHECKSUM);
+      if (check != 0) verify(s, check == 2 ? 6 : 2);
+      if (typ == 7) throw err(Code.UNSUPPORTED_VERSION);
+      wide = (opts & 32) != 0;
+      open = (opts & 16) != 0;
+      hasZ = (opts & 8) != 0;
+      hasM = (opts & 4) != 0;
+      if (hasM && !hasZ) throw err(Code.UNSUPPORTED_VERSION);
       if (p > 7 && !wide) throw err(Code.BAD_HEADER);
+      if (opts == 0 && p >= 5 && p <= 7) throw err(Code.NON_CANONICAL);
+      if (open && (typ == 0 || typ == 1 || typ == 3 || typ == 4)) throw err(Code.NON_CANONICAL);
     }
+    if (needCheck && check == 0) throw err(Code.CHECKSUM);
     if (line && typ != 1) throw err(Code.WRONG_TYPE);
-    if (cs) {
-      if (s.length() < 9) throw err(Code.TRUNCATED);
-      int body = s.length() - 6;
-      int at = body * 6;
-      int save = pos;
-      pos = at;
-      long sum = read(36);
-      if ((int) (sum >>> 4) != crc32c(s, body) || (sum & 15) != 0) throw err(Code.CHECKSUM);
-      pos = save;
-      end = at;
-      clearFrom(at);
-    }
     if (hasZ) {
       int v = (int) read(5);
+      xp[0] = v >> 1;
       xf[0] = POW10[v >> 1];
       xpred[0] = (v & 1) != 0;
       nx = 1;
     }
     if (hasM) {
       int v = (int) read(5);
+      xp[1] = v >> 1;
       xf[1] = POW10[v >> 1];
       xpred[1] = (v & 1) != 0;
       nx = 2;
@@ -412,10 +493,17 @@ public final class Decoder {
     f = POW10[p];
     k1 = KI[p];
     k2 = 0;
+    needWide = p > 7;
     return typ;
   }
 
   // ------------------------------------------------------------------ positions
+
+  /** Range checks of a point of a wide string (SPEC.md section 10). */
+  private void wideRange(long a, long b) {
+    if (Math.abs(a) > LIMIT50 || Math.abs(b) > LIMIT50) throw err(Code.OUT_OF_RANGE);
+    if (a != (int) a || b != (int) b) needWide = true;
+  }
 
   /** Reads a position (SPEC.md section 7) into the carried state. */
   private void position() {
@@ -426,6 +514,8 @@ public final class Decoder {
         long b = sized();
         lat = unzig64(a);
         lng = unzig64(b);
+        long fi = POW10I[prec];
+        if (Math.abs(lat) > 90 * fi || Math.abs(lng) > 180 * fi) needWide = true;
       } else {
         long a = anchor(2 * prec);
         long b = anchor(2 * prec + 1);
@@ -451,7 +541,7 @@ public final class Decoder {
       xv[x] += unzig64(z);
       if (Math.abs(xv[x]) > LIMIT50) throw err(Code.OUT_OF_RANGE);
     }
-    if (wide && (Math.abs(lat) > LIMIT50 || Math.abs(lng) > LIMIT50)) throw err(Code.OUT_OF_RANGE);
+    if (wide) wideRange(lat, lng);
   }
 
   /** One rotated truncated binary coordinate. */
@@ -478,38 +568,51 @@ public final class Decoder {
   // ------------------------------------------------------------------ paths
 
   /**
-   * Decodes one path (SPEC.md section 6) into a new array, stride values per
-   * point, and leaves the number of points, the closing copy included, in
-   * total.
+   * Decodes one path (SPEC.md section 6) into a new array of stride values
+   * per point, the closing copy included, or null for an empty path.
    */
   private double[] path(int mode, int kind) {
-    boolean closed;
-    if (kind == KIND_LINE || (kind == KIND_RING && open)) closed = bit() == 1;
-    else closed = kind == KIND_RING;
+    boolean hasBit = kind == KIND_LINE || (kind == KIND_RING && open);
+    boolean closed = hasBit ? bit() == 1 : kind == KIND_RING;
+    if (kind == KIND_RING && !closed) openRing = true;
     int m = count();
     if (m == 0) {
       if (closed) throw err(Code.EMPTY_CLOSED_PATH);
-      total = 0;
+      hold(1);
       return null;
     }
     boolean split = mode == 2 || mode == 3 || mode == 5;
     long left = end - pos;
-    if (split ? m - 1 > left : m - 1 > 4 * left) throw err(Code.COUNT_TOO_LARGE);
+    if (split ? m - 1 > left : m - 1 > 4 * left) throw err(Code.TRUNCATED);
     int tot = closed ? m + 1 : m;
+    // The path counts before anything is sized for it: itself, and its
+    // positions with the first one again at the end of a closed path.
+    hold(1 + (long) tot);
     size = tot * stride;
-    double[] flat = new double[tot > RESERVE_POINTS && 2L * m > left ? RESERVE_POINTS * stride : size];
+    double[] flat = new double[tot > RESERVE_POINTS && (long) stride * m > left ? RESERVE_POINTS * stride : size];
     position();
     putPoint(flat, 0);
     if (m > 1) {
+      steps += m - 1;
       ve[0] = ve[1] = 0;
-      if (split) flat = split(mode, flat, m, closed);
-      else if (wide) flat = pairedWide(mode, flat, m);
-      else flat = paired(mode, flat, m);
+      if (hasBit && !closed) {
+        // An open path that ends on its first point is written closed.
+        long lat0 = lat, lng0 = lng, x0 = xv[0], x1 = xv[1];
+        flat = blocks(mode, flat, m, false);
+        if (lat == lat0 && lng == lng0 && xv[0] == x0 && xv[1] == x1) throw err(Code.NON_CANONICAL);
+      } else {
+        flat = blocks(mode, flat, m, closed);
+      }
     }
     if (flat.length < size) flat = grow(flat, size);
     if (closed) System.arraycopy(flat, 0, flat, m * stride, stride);
-    total = tot;
     return flat;
+  }
+
+  /** The m - 1 points after the first, in the loop of the mode and the string's kind. */
+  private double[] blocks(int mode, double[] flat, int m, boolean closed) {
+    if (mode == 2 || mode == 3 || mode == 5) return wide ? split(mode, flat, m, closed) : splitNarrow(mode, flat, m, closed);
+    return wide ? pairedWide(mode, flat, m) : paired(mode, flat, m);
   }
 
   /**
@@ -646,7 +749,7 @@ public final class Decoder {
     return flat;
   }
 
-  /** paired for wide strings: exact integers, 53-bit values, a range check per point. */
+  /** paired for wide strings: exact integers, 53-bit values, range checks per point. */
   private double[] pairedWide(int mode, double[] flat, int m) {
     long va = 0;
     long vb = 0;
@@ -691,13 +794,14 @@ public final class Decoder {
             va = da;
             vb = db;
           } else {
+            // floor((va + da) / 2), negative sums included.
             va = (va + da) >> 1;
             vb = (vb + db) >> 1;
           }
         }
         lat += da;
         lng += db;
-        if (Math.abs(lat) > LIMIT50 || Math.abs(lng) > LIMIT50) throw err(Code.OUT_OF_RANGE);
+        wideRange(lat, lng);
         int at = (i + j + 1) * stride;
         flat[at + latIdx] = lat / f;
         flat[at + lngIdx] = lng / f;
@@ -737,13 +841,17 @@ public final class Decoder {
     }
   }
 
-  /** The m - 1 points after the first in modes 2, 3 and 5 (SPEC.md sections 8.3, 9.3 and 9.4). */
+  /**
+   * The m - 1 points after the first in modes 2, 3 and 5 (SPEC.md sections
+   * 8.3, 9.3 and 9.4). The steps are 32-bit in every string; a wide string
+   * only adds them to the position exactly.
+   */
   private double[] split(int mode, double[] flat, int m, boolean closed) {
     int n = m - 1;
-    int la = (int) lat;
-    int ln = (int) lng;
-    final int lat0 = la;
-    final int lng0 = ln;
+    long la = lat;
+    long ln = lng;
+    final long lat0 = la;
+    final long lng0 = ln;
     boolean closingK2 = mode == 3 && closed && m >= 4;
     // slope state
     boolean sw = true;
@@ -765,6 +873,8 @@ public final class Decoder {
       if ((i + 1 + cnt) * stride > flat.length) flat = grow(flat, (i + 1 + cnt) * stride);
       int bk1 = k1;
       int bk2 = k2;
+      // Only a block that holds just the closing corner has no k1, and only
+      // the block of a path with one step has no k2.
       if (!(closingK2 && i == n - 1)) {
         bk1 = param(k1, 5, KMAX_NARROW, 0);
         k1 = bk1;
@@ -820,6 +930,181 @@ public final class Decoder {
             long wB = (c2s * pB + 128) >> 8;
             long denom = pA * pA + wB * pB;
             if (denom > 0) {
+              // What's left to close, wrapped to 32 bits; exact integers
+              // after that, truncated toward zero.
+              long num = (long) (int) (lat0 - la) * pA + (long) (int) (lng0 - ln) * wB;
+              pda = (int) (num * pA / denom);
+              pdb = (int) (num * pB / denom);
+            }
+          }
+          da = pda + ea;
+          db = pdb + eb;
+        } else {
+          long z1;
+          long z2 = 0;
+          if (bk2 < 0) {
+            z1 = single(bk1, 32);
+          } else {
+            pair(bk1, bk2, 32);
+            z1 = pz1;
+            z2 = pz2;
+          }
+          int ev = unzig32(z2);
+          if (mode == 3) {
+            boolean fsw = nextV ? fswV : fswU;
+            int fs = nextV ? fsV : fsU;
+            boolean osw = nextV ? fswU : fswV;
+            int os = nextV ? fsU : fsV;
+            int dM = unzig32(z1);
+            int dm = ((dM * fs + 2048) >> 12) + ev;
+            da = fsw ? dm : dM;
+            db = fsw ? dM : dm;
+            int oM = osw ? db : da;
+            int om = osw ? da : db;
+            int oerr = om - ((oM * os + 2048) >> 12);
+            boolean stayed = abs32(ev) <= abs32(oerr);
+            boolean wasU = nextV ? !stayed : stayed;
+            nextV = wasU;
+            long ada = abs32(da);
+            long adb = abs32(db);
+            if (ada < 262144 && adb < 262144 && ada + adb > maxL1) {
+              maxL1 = ada + adb;
+              if (wasU) setFrame(da, db);
+              else setFrame(db, -div32(da << 12, fc2));
+            }
+          } else {
+            int dM;
+            if (mode == 5) {
+              dM = pM + unzig32(z1);
+            } else {
+              int u = (int) z1;
+              int uf = (u & 7) == 7 ? ~(u >>> 3) : u - (u >>> 3);
+              dM = (uf ^ g) - g;
+            }
+            int dm = ((dM * s + 2048) >> 12) + ev;
+            da = sw ? dm : dM;
+            db = sw ? dM : dm;
+            pM = dM;
+            if (abs32(dm) > abs32(dM)) {
+              sw = !sw;
+              s = divSlope(dM, dm);
+              pM = dm;
+            } else if (ev != 0 && dM != 0) {
+              int ds = divSlope(ev, dM);
+              if (abs32(dM) < 4) ds >>= 1;
+              s += ds;
+            }
+            if (pM != 0) g = pM >> 31;
+          }
+        }
+        la += da;
+        ln += db;
+        wideRange(la, ln);
+        int at = (idx + 1) * stride;
+        flat[at + latIdx] = la / f;
+        flat[at + lngIdx] = ln / f;
+      }
+      if (nx > 0) extras(flat, i + 1, cnt);
+    }
+    lat = la;
+    lng = ln;
+    return flat;
+  }
+
+  /**
+   * split for ordinary strings: the same loop with positions in 32 bits,
+   * wrapping. Kept apart from the wide one, which adds steps exactly in 64
+   * bits. With one loop for both, and the open-path and end checks on every
+   * string, building polygons decoded 4 to 9% slower than before the format
+   * change (JMH, 3 paired runs); apart, the median is within 5% either way
+   * on every benchmark set, inside the noise of the machine they ran on.
+   */
+  private double[] splitNarrow(int mode, double[] flat, int m, boolean closed) {
+    int n = m - 1;
+    int la = (int) lat;
+    int ln = (int) lng;
+    final int lat0 = la;
+    final int lng0 = ln;
+    boolean closingK2 = mode == 3 && closed && m >= 4;
+    // slope state
+    boolean sw = true;
+    int s = 0;
+    int g = 0;
+    int pM = 0;
+    // ortho state
+    int c2s = 0;
+    if (mode == 3) {
+      fc2 = cos2Spec(lat0, prec);
+      c2s = fc2 >> 4;
+    }
+    long maxL1 = 0;
+    boolean nextV = true;
+    int da1 = 0;
+    int db1 = 0;
+    for (int i = 0; i < n; i += BLOCK) {
+      int cnt = Math.min(BLOCK, n - i);
+      if ((i + 1 + cnt) * stride > flat.length) flat = grow(flat, (i + 1 + cnt) * stride);
+      int bk1 = k1;
+      int bk2 = k2;
+      // Only a block that holds just the closing corner has no k1, and only
+      // the block of a path with one step has no k2.
+      if (!(closingK2 && i == n - 1)) {
+        bk1 = param(k1, 5, KMAX_NARROW, 0);
+        k1 = bk1;
+      }
+      if (!(i == 0 && n == 1)) {
+        bk2 = param(k2, 5, KMAX_NARROW, -1);
+        k2 = Math.max(bk2, 0);
+      }
+      for (int j = 0; j < cnt; j++) {
+        int idx = i + j;
+        int da;
+        int db;
+        if (idx == 0) {
+          pair(bk1, bk1, 32);
+          da = unzig32(pz1);
+          db = unzig32(pz2);
+          if (mode == 3) {
+            da1 = da;
+            db1 = db;
+            setFrame(da, db);
+            maxL1 = abs32(da) + abs32(db);
+            nextV = true;
+          } else {
+            sw = abs32(db) >= abs32(da);
+            int dM = sw ? db : da;
+            int dm = sw ? da : db;
+            s = 0;
+            pM = dM;
+            g = 0;
+            if (dM != 0) {
+              s = divSlope(dm, dM);
+              g = dM >> 31;
+            }
+          }
+        } else if (closingK2 && idx == n - 1) {
+          int ea = 0;
+          int eb = 0;
+          if (bk2 >= 0) {
+            pair(bk2, bk2, 32);
+            ea = unzig32(pz1);
+            eb = unzig32(pz2);
+          }
+          int pda = 0;
+          int pdb = 0;
+          if (m == 4) {
+            pda = -da1;
+            pdb = -db1;
+          } else {
+            boolean fsw = nextV ? fswV : fswU;
+            int fs = nextV ? fsV : fsU;
+            long pA = fsw ? fs >> 4 : 256;
+            long pB = fsw ? 256 : fs >> 4;
+            long wB = (c2s * pB + 128) >> 8;
+            long denom = pA * pA + wB * pB;
+            if (denom > 0) {
+              // What's left to close, wrapped to 32 bits; exact integers
+              // after that, truncated toward zero.
               long num = (long) (lat0 - la) * pA + (long) (lng0 - ln) * wB;
               pda = (int) (num * pA / denom);
               pdb = (int) (num * pB / denom);
@@ -906,6 +1191,7 @@ public final class Decoder {
   }
 
   private Polygon polygon(int mode) {
+    hold(1);
     int n = 1;
     if (bit() == 0) {
       n = bounded();
@@ -920,8 +1206,10 @@ public final class Decoder {
   }
 
   private Geometry body(int t, int depth) {
+    hold(1);
     if (t == 0) {
       if (bit() == 0) return Point.empty();
+      hold(1);
       position();
       double[] p = new double[stride];
       putPoint(p, 0);
@@ -940,14 +1228,18 @@ public final class Decoder {
       return new GeometryCollection(Geometry.<Geometry>wrap(members));
     }
     int mode = mode();
-    if (wide && (mode == 2 || mode == 3 || mode == 5)) throw err(Code.BAD_MODE);
+    long before = steps;
+    Geometry g;
     switch (t) {
       case 1:
-        return new LineString(geoPath(mode, KIND_LINE));
+        g = new LineString(geoPath(mode, KIND_LINE));
+        break;
       case 2:
-        return polygon(mode);
+        g = polygon(mode);
+        break;
       case 3:
-        return new MultiPoint(geoPath(mode, KIND_POINTS));
+        g = new MultiPoint(geoPath(mode, KIND_POINTS));
+        break;
       case 4: {
         int n = bounded();
         Coords[] lines = new Coords[parts(n)];
@@ -955,7 +1247,8 @@ public final class Decoder {
           if (i == lines.length) lines = Arrays.copyOf(lines, more(i, n));
           lines[i] = geoPath(mode, KIND_LINE);
         }
-        return new MultiLineString(Geometry.<Coords>wrap(lines));
+        g = new MultiLineString(Geometry.<Coords>wrap(lines));
+        break;
       }
       default: {
         int n = bounded();
@@ -964,9 +1257,12 @@ public final class Decoder {
           if (i == polys.length) polys = Arrays.copyOf(polys, more(i, n));
           polys[i] = polygon(mode);
         }
-        return new MultiPolygon(Geometry.<Polygon>wrap(polys));
+        g = new MultiPolygon(Geometry.<Polygon>wrap(polys));
       }
     }
+    // A mode that predicted nothing must be 0 (SPEC.md section 4).
+    if (mode != 0 && steps == before) throw err(Code.NON_CANONICAL);
+    return g;
   }
 
   /** How many parts of a MultiLineString or MultiPolygon to size up front: all n when there's room for 32 bits each. */
@@ -984,7 +1280,7 @@ public final class Decoder {
    * longitude, latitude, then Z and M when the string has them. Each number
    * is the integer in the string divided by 10^precision, one correctly
    * rounded division, so the doubles are exactly what every other
-   * implementation returns.
+   * implementation returns. The default {@link DecodeOptions} apply.
    *
    * @param s the string
    * @return the geometry
@@ -992,7 +1288,21 @@ public final class Decoder {
    * @throws NullPointerException if s is null
    */
   public Geometry decode(String s) {
-    int t = header(s, false);
+    return decode(s, DecodeOptions.DEFAULT);
+  }
+
+  /**
+   * {@link #decode(String)} with options: a required check, and limits on
+   * the length of the string and on what it holds.
+   *
+   * @param s the string
+   * @param options the options, or null for the defaults
+   * @return the geometry
+   * @throws GeotiniException with the code of the first rule the string breaks
+   * @throws NullPointerException if s is null
+   */
+  public Geometry decode(String s, DecodeOptions options) {
+    int t = header(s, false, options);
     stride = 2 + nx;
     latIdx = 1;
     lngIdx = 0;
@@ -1002,14 +1312,16 @@ public final class Decoder {
   }
 
   /** Decodes a LineString string, latitude first, and returns its flat values. */
-  private double[] line(String s) {
-    header(s, true);
+  private double[] line(String s, DecodeOptions options) {
+    header(s, true, options);
     stride = 2 + nx;
     latIdx = 0;
     lngIdx = 1;
+    // The line is a geometry like any other, and counts as one.
+    hold(1);
     int mode = mode();
-    if (wide && (mode == 2 || mode == 3 || mode == 5)) throw err(Code.BAD_MODE);
     double[] flat = path(mode, KIND_LINE);
+    if (mode != 0 && steps == 0) throw err(Code.NON_CANONICAL);
     finish();
     return flat == null ? new double[0] : flat;
   }
@@ -1024,7 +1336,19 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the string breaks
    */
   public double[][] decodeLine(String s) {
-    double[] flat = line(s);
+    return decodeLine(s, DecodeOptions.DEFAULT);
+  }
+
+  /**
+   * {@link #decodeLine(String)} with options.
+   *
+   * @param s the string
+   * @param options the options, or null for the defaults
+   * @return one array per point
+   * @throws GeotiniException with the code of the first rule the string breaks
+   */
+  public double[][] decodeLine(String s, DecodeOptions options) {
+    double[] flat = line(s, options);
     int st = stride;
     int n = flat.length / st;
     double[][] out = new double[n][];
@@ -1045,8 +1369,29 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the string breaks
    */
   public FlatLine decodeLineFlat(String s) {
-    double[] flat = line(s);
+    return decodeLineFlat(s, DecodeOptions.DEFAULT);
+  }
+
+  /**
+   * {@link #decodeLineFlat(String)} with options.
+   *
+   * @param s the string
+   * @param options the options, or null for the defaults
+   * @return the values, latitude first, and their dimension
+   * @throws GeotiniException with the code of the first rule the string breaks
+   */
+  public FlatLine decodeLineFlat(String s, DecodeOptions options) {
+    double[] flat = line(s, options);
     return new FlatLine(flat, stride);
+  }
+
+  /** The settings of the string decoded last, for canonical(): precision, Z and M precisions, and check. */
+  Options settings() {
+    Options.Builder b = Options.builder().precision(prec).favor(Favor.SIZE)
+        .checksum(check == 2 ? Checksum.FULL : check == 1 ? Checksum.SHORT : Checksum.NONE);
+    if (nx > 0) b.zPrecision(xp[0]);
+    if (nx > 1) b.mPrecision(xp[1]);
+    return b.build();
   }
 
   /** Shrinks the internal buffer if a long string made it large. */
