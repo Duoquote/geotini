@@ -40,7 +40,7 @@ SQLite and DuckDB get the same SQL functions as PostgreSQL, as extensions over t
 
 None of them is published yet. Each folder has its own README with the API.
 
-Today only the JavaScript package implements the format as SPEC.md has it. The format got its last changes just before the freeze, and the other six still read and write the draft from before, so they don't pass the current vectors. Go, for one, refuses `4AC0c`, an empty Point with the short check, as a string from a later version, and reads `4ABFBQ` as `[-170, -80]` where it's `[0, 0]` now. We're porting them next, and none of them gets published before it passes every vector.
+All of them implement the format as SPEC.md has it and pass every conformance vector. Each one is also checked against the JavaScript package on random and damaged strings in its CI.
 
 More languages can follow. Each one lives in its own folder under `src/` and has to pass the same conformance vectors (below) before it's published.
 
