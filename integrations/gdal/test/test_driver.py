@@ -331,6 +331,18 @@ class Tools(Base):
                 checked += len(lines)
         self.assertGreater(checked, 4300)
 
+    def test_cache(self):
+        """GEOTINI_OGR_CACHE_MB=0 decodes each string again when it's read:
+        the same features either way."""
+        p = G.encode({'type': 'Point', 'coordinates': [1, 2]})
+        lines = [c['string'] for c in load('decode.json') if c['kind'] == 'geometry' and not c.get('options')
+                 and c['geometry']['type'] in ('Point', 'MultiPoint')] + [p, 'x!']
+        path = self.file('c.geotini', lines)
+        a = run('ogrinfo', '-al', '-q', path)
+        b = run('ogrinfo', '-al', '-q', path, env={'GEOTINI_OGR_CACHE_MB': '0'})
+        self.assertEqual(a, b)
+        self.assertIn('MULTIPOINT', a)
+
     def test_ogr2geotini(self):
         gpkg = os.path.join(self.tmp, 'm.gpkg')
         ds = ogr.GetDriverByName('GPKG').CreateDataSource(gpkg)

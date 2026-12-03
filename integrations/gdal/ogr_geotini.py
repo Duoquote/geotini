@@ -55,6 +55,9 @@ HEADER = '#geotini'
 # needs a newer reader is never read wrong.
 HEADER_KEYS = ('crs', 'checksum')
 ERROR_FIELD = 'geotini_error'
+# What a layer keeps of its decoded strings between the type scan and the
+# reads (_Reader), in MB: 1,000,000 buildings take about 120.
+CACHE_BYTES = int(os.environ.get('GEOTINI_OGR_CACHE_MB', '256')) * 1024 * 1024
 TYPES = ('Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon', 'GeometryCollection')
 _MULTI = {'Point': 'MultiPoint', 'LineString': 'MultiLineString', 'Polygon': 'MultiPolygon'}
 # GDAL's open flags (gdal.OF_UPDATE, gdal.OF_VECTOR).
@@ -233,49 +236,69 @@ def geometry_type(types, z, m):
 
 
 class _Reader(object):
-    """What a layer needs to turn its strings into OGR features."""
+    """What a layer needs to turn its strings into OGR features.
+
+    The type scan decodes every string, so it keeps what it got, the WKB of
+    each, up to CACHE_BYTES, and reading the features then decodes nothing
+    again. The cache lives as long as the layer, which helps QGIS: it reads
+    a layer again each time the map is drawn. An entry holds its string, so
+    a source that changed under it is decoded again.
+    """
 
     def __init__(self, options):
         self.read = {'checksum': options.get('checksum', False), 'max_length': options.get('max_length'),
                      'max_positions': options.get('max_positions')}
         self.promote = False
         self.dims = 2
+        self.cache = {}
+        self.cached = 0
 
-    def geometry(self, s):
-        """(WKB or None, error code or None) for one string."""
+    def raw(self, s):
+        """(geometry type, values per position, WKB, error code) for one
+        string, as it is: all None for a missing or empty one."""
         if s is None or s == '':
-            return None, None
+            return None, None, None, None
         try:
             g = geotini.decode(s, **self.read)
         except GeotiniError as e:
-            return None, e.code
+            return None, None, None, e.code
         if _empty_point_in_multipoint(g):
             # OGR reads no empty Point inside a MultiPoint from WKB, and
             # would leave the feature without a geometry, unsaid.
-            return None, 'UNSUPPORTED_GEOMETRY'
-        if self.promote and g['type'] in _MULTI:
-            g = {'type': _MULTI[g['type']], 'coordinates': [g['coordinates']]}
-        if self.dims > 2 and _dims(g) not in (0, self.dims):
-            g = _pad(g, self.dims)
-        return _wkb.dumps(g), None
+            return None, None, None, 'UNSUPPORTED_GEOMETRY'
+        return g['type'], _dims(g), _wkb.dumps(g), None
 
-    def scan(self, strings, wanted):
+    def geometry(self, key, s):
+        """(WKB or None, error code or None) for the string s of feature key."""
+        hit = self.cache.get(key)
+        t, d, wkb, code = hit[1] if hit is not None and hit[0] == s else self.raw(s)
+        if wkb is None:
+            return None, code
+        if (self.promote and t in _MULTI) or (self.dims > 2 and d not in (0, self.dims)):
+            g = geotini.decode(s, **self.read)
+            if self.promote and t in _MULTI:
+                g = {'type': _MULTI[t], 'coordinates': [g['coordinates']]}
+            if self.dims > 2 and d not in (0, self.dims):
+                g = _pad(g, self.dims)
+            wkb = _wkb.dumps(g)
+        return wkb, None
+
+    def scan(self, items, wanted):
         """Sets the layer's geometry type: from GEOMETRY_TYPE, or from the
-        strings when it's AUTO. Returns the OGR type name."""
+        strings, (key, string) pairs, when it's AUTO. Returns the OGR type
+        name."""
         if wanted.upper() != 'AUTO':
             return wanted
         types, z, m = set(), False, False
-        for s in strings:
-            if not s:
-                continue
-            try:
-                g = geotini.decode(s, **self.read)
-            except GeotiniError:
-                continue
-            types.add(g['type'])
-            d = _dims(g)
-            z = z or d >= 3
-            m = m or d == 4
+        for key, s in items:
+            r = self.raw(s)
+            if r[0] is not None:
+                types.add(r[0])
+                z = z or r[1] >= 3
+                m = m or r[1] == 4
+            if self.cached < CACHE_BYTES and s:
+                self.cache[key] = (s, r)
+                self.cached += 100 + len(s) + (len(r[2]) if r[2] else 0)
         name = geometry_type(types, z, m)
         self.promote = len(types) > 1 and len(set(_MULTI.get(t, t) for t in types)) == 1
         self.dims = 4 if m else 3 if z else 2
@@ -319,9 +342,9 @@ class FileLayer(BaseLayer):
 
     def _strings(self):
         count = 0
-        for _, s in self._lines():
+        for n, s in self._lines():
             count += 1
-            yield s
+            yield n, s
         self.count = count
 
     def test_capability(self, cap):
@@ -338,7 +361,7 @@ class FileLayer(BaseLayer):
 
     def __iter__(self):
         for n, s in self._lines():
-            wkb, code = self.reader.geometry(s)
+            wkb, code = self.reader.geometry(n, s)
             yield {'type': 'OGRFeature', 'id': n, 'fields': {'geotini': s, ERROR_FIELD: code},
                    'geometry_fields': {'': wkb}}
 
@@ -387,7 +410,7 @@ class SourceLayer(BaseLayer):
     def _strings(self):
         self.inner.ResetReading()
         for f in self.inner:
-            yield f.GetFieldAsString(self.index) if f.IsFieldSetAndNotNull(self.index) else None
+            yield f.GetFID(), f.GetFieldAsString(self.index) if f.IsFieldSetAndNotNull(self.index) else None
 
     def test_capability(self, cap):
         if cap == BaseLayer.StringsAsUTF8:
@@ -416,7 +439,7 @@ class SourceLayer(BaseLayer):
                 else:
                     values[name] = f.GetField(i)
             s = values[self.names[self.index]]
-            wkb, code = self.reader.geometry(s)
+            wkb, code = self.reader.geometry(f.GetFID(), s)
             values[ERROR_FIELD] = code
             yield {'type': 'OGRFeature', 'id': f.GetFID(), 'fields': values, 'geometry_fields': {'': wkb}}
 
