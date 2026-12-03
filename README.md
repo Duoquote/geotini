@@ -40,7 +40,7 @@ SQLite and DuckDB get the same SQL functions as PostgreSQL, as extensions over t
 
 None of them is published yet. Each folder has its own README with the API.
 
-All of them implement the format as SPEC.md has it and pass every conformance vector. Each one is also checked against the JavaScript package on random and damaged strings in its CI.
+All of them implement the format as SPEC.md has it and pass every conformance vector. Most of them are also compared with the JavaScript package on random and damaged strings.
 
 More languages can follow. Each one lives in its own folder under `src/` and has to pass the same conformance vectors (below) before it's published.
 
