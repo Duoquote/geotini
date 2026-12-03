@@ -60,12 +60,20 @@ INF = float('inf')
 SCALE = max(1, int(os.environ.get('GEOTINI_FUZZ') or 4000) // 4000)
 
 
+# Requests per Node process. Node can't build a reply string over 512 MB,
+# which a long run (GEOTINI_FUZZ=200000) passed in one batch.
+CHUNK = 20000
+
+
 def js(requests):
-    p = subprocess.Popen([NODE, BRIDGE, SRC], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    out = p.communicate(json.dumps(requests).encode('utf-8'))[0]
-    if p.returncode:
-        raise AssertionError('node exited with %d' % p.returncode)
-    return json.loads(out.decode('utf-8'))
+    results = []
+    for i in range(0, len(requests), CHUNK):
+        p = subprocess.Popen([NODE, BRIDGE, SRC], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        out = p.communicate(json.dumps(requests[i:i + CHUNK]).encode('utf-8'))[0]
+        if p.returncode:
+            raise AssertionError('node exited with %d' % p.returncode)
+        results.extend(json.loads(out.decode('utf-8')))
+    return results
 
 
 def outcome(fn, *args, **kw):
