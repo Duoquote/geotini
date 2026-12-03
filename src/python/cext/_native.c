@@ -5,9 +5,11 @@
  * It's the compiled module for the Pythons the PyO3 one (../native) can't
  * serve: CPython 3.3 to 3.8, and platforms PyO3 has no wheel for (32-bit
  * Windows). Both are built from the same Rust crate and must behave the
- * same in every observable way: the same strings, the same dicts, lists and
- * floats back (keys in the same order), geotini._error.GeotiniError with the
- * same codes, and TypeError or ValueError for the same bad input. The input
+ * same in every observable way: the same canonical strings, the same dicts,
+ * lists and floats back (keys in the same order), geotini._error.GeotiniError
+ * with the same codes, and TypeError or ValueError for the same bad input or
+ * option, in the same order. The default and 'speed' encoders aren't
+ * normative: their strings must decode to the same numbers. The input
  * walk below is a port of ../native/src/input.rs, which matches the pure
  * encoder (geotini/_enc.py) check for check; tests/test_native.py compares
  * all three.
@@ -32,7 +34,9 @@
  * functions), which skip JSON entirely. A GeometryCollection has no ragged
  * layout, so it goes through the GeoJSON text functions; numbers are
  * written and read with PyOS_double_to_string and PyOS_string_to_double,
- * which round-trip every double exactly and ignore the C locale.
+ * which round-trip every double exactly and ignore the C locale. The
+ * decoders take the decoder options of geotini/_pure.py, passed on as
+ * geotini_decode_options, and canonical() is geotini_canonical().
  */
 #define PY_SSIZE_T_CLEAN
 #ifndef Py_LIMITED_API
@@ -79,7 +83,8 @@ static PyObject *OrderedDict;    /* collections.OrderedDict before 3.6, else NUL
 static PyObject *Real;           /* numbers.Real, imported on first use */
 static PyObject *Mapping;        /* collections.abc.Mapping, imported on first use */
 static PyObject *S_TYPE[7], *S_FEATURE, *S_type, *S_coordinates, *S_geometries, *S_geometry, *S_geo_interface, *S_get,
-    *S_index, *S_tobytes;
+    *S_index, *S_tobytes, *S_short, *S_size, *S_speed, *S_precision, *S_z_precision, *S_m_precision, *S_checksum,
+    *S_favor;
 
 /* ------------------------------------------------------------ small vectors */
 
@@ -197,7 +202,11 @@ static void raise_status(int32_t code) {
         PyErr_SetString(PyExc_ValueError, geotini_error_message(code));
 }
 
-static int is_decode_code(int32_t code) { return code >= GEOTINI_TRUNCATED && code <= GEOTINI_WRONG_TYPE; }
+/* The codes of SPEC.md section 14: 1 to 14 but 7, which was BAD_MODE in
+ * drafts of the format and is retired. */
+static int is_decode_code(int32_t code) {
+    return code >= GEOTINI_TRUNCATED && code <= GEOTINI_LIMIT_EXCEEDED && code != 7;
+}
 
 /* A dict {'type': name, key: value}, in that order: an OrderedDict before
  * 3.6. Steals value. */
@@ -228,28 +237,15 @@ static int str_eq(PyObject *s, PyObject *name) {
     return r;
 }
 
-/* An interned str for a name of the argument tables below, made once. */
-static PyObject *arg_name(const char *s) {
-    static struct {
-        const char *c;
-        PyObject *o;
-    } cache[32];
-    int i;
-    for (i = 0; i < 32 && cache[i].c; i++)
-        if (cache[i].c == s) return cache[i].o;
-    if (i == 32) return NULL; /* the tables have fewer names than that */
-    cache[i].o = PyUnicode_InternFromString(s);
-    if (cache[i].o) cache[i].c = s;
-    return cache[i].o;
-}
-
 /* ------------------------------------------------------------ argument parsing
  *
  * Python-style arguments: the first npos names may be given by position,
  * the rest only by keyword; the first nreq are required. out[i] is a
- * borrowed reference, or NULL when the argument wasn't given. */
-static int parse_args(const char *fn, PyObject *args, PyObject *kw, const char *const *names, int nnames, int npos,
-                      int nreq, PyObject **out) {
+ * borrowed reference, or NULL when the argument wasn't given. keys is the
+ * function's own table of interned names, as many as names, filled on first
+ * use and kept for the life of the process. */
+static int parse_args(const char *fn, PyObject *args, PyObject *kw, const char *const *names, PyObject **keys,
+                      int nnames, int npos, int nreq, PyObject **out) {
     Py_ssize_t n = PyTuple_Size(args), pos = 0;
     PyObject *k, *v;
     int i;
@@ -259,16 +255,14 @@ static int parse_args(const char *fn, PyObject *args, PyObject *kw, const char *
         return -1;
     }
     for (i = 0; i < n; i++) out[i] = PyTuple_GetItem(args, i);
-    if (kw) {
+    if (kw && PyDict_Size(kw) > 0) {
+        for (i = 0; i < nnames; i++)
+            if (!keys[i] && !(keys[i] = PyUnicode_InternFromString(names[i]))) return -1;
         while (PyDict_Next(kw, &pos, &k, &v)) {
             int found = -1;
             if (PyUnicode_Check(k)) {
                 for (i = 0; i < nnames; i++) {
-                    PyObject *name = arg_name(names[i]);
-                    if (!name) {
-                        if (!PyErr_Occurred()) PyErr_SetString(PyExc_SystemError, "geotini: too many argument names");
-                        return -1;
-                    }
+                    PyObject *name = keys[i];
                     if (str_eq(k, name)) {
                         found = i;
                         break;
@@ -318,8 +312,29 @@ static int precision_of(PyObject *v, const char *name, int def) {
     return -1;
 }
 
-/* The encoding options, checked in the order _options checks them, then
- * bool(checksum). */
+/* isinstance(v, str) and v == name, for an interned name: 1 or 0, -1 with
+ * an exception set. */
+static int is_str(PyObject *v, PyObject *name) {
+    if (v == name) return 1;
+    if (!PyUnicode_Check(v)) return 0;
+    return PyObject_RichCompareBool(v, name, Py_EQ);
+}
+
+/* _check of _enc.py: None or False for no check, True for the full one,
+ * 'short' for the short one. Anything else is a ValueError, 0 and 1
+ * included. A geotini_checksum value, or -1. */
+static int checksum_of(PyObject *v) {
+    int r;
+    if (!v || v == Py_None || v == Py_False) return GEOTINI_CHECKSUM_NONE;
+    if (v == Py_True) return GEOTINI_CHECKSUM_FULL;
+    if ((r = is_str(v, S_short)) < 0) return -1;
+    if (r) return GEOTINI_CHECKSUM_SHORT;
+    raise_repr(PyExc_ValueError, "checksum must be False, True or 'short', got ", v);
+    return -1;
+}
+
+/* The encoding options, checked in the order _options checks them: the
+ * precisions, the check, then favor. */
 static int options_of(PyObject *precision, PyObject *zp, PyObject *mp, PyObject *checksum, PyObject *favor,
                       geotini_options *o) {
     int p, z, m, c;
@@ -330,36 +345,92 @@ static int options_of(PyObject *precision, PyObject *zp, PyObject *mp, PyObject 
     o->precision = p;
     o->z_precision = z;
     o->m_precision = m;
+    if ((c = checksum_of(checksum)) < 0) return -1;
+    o->checksum = c;
     if (favor && favor != Py_None) {
-        PyObject *s = PyUnicode_FromString("size"), *f = PyUnicode_FromString("speed");
         int is_size, is_speed = 0;
-        if (!s || !f) {
-            Py_XDECREF(s);
-            Py_XDECREF(f);
-            return -1;
-        }
-        is_size = PyObject_RichCompareBool(favor, s, Py_EQ);
-        if (is_size == 0) is_speed = PyObject_RichCompareBool(favor, f, Py_EQ);
-        Py_DECREF(s);
-        Py_DECREF(f);
+        is_size = is_str(favor, S_size);
+        if (is_size == 0) is_speed = is_str(favor, S_speed);
         if (is_size < 0 || is_speed < 0) return -1;
         if (is_size)
             o->favor = GEOTINI_FAVOR_SIZE;
         else if (is_speed)
             o->favor = GEOTINI_FAVOR_SPEED;
         else {
-            PyObject *r = repr_of(favor);
-            if (r) {
-                PyErr_Format(PyExc_ValueError, "favor must be None, 'size' or 'speed', got %U", r);
-                Py_DECREF(r);
-            }
+            raise_repr(PyExc_ValueError, "favor must be None, 'size' or 'speed', got ", favor);
             return -1;
         }
     }
-    c = 0;
-    if (checksum && (c = PyObject_IsTrue(checksum)) < 0) return -1;
-    o->checksum = c;
     return 0;
+}
+
+/* _limit of _dec.py: None for the default, float('inf') for no limit
+ * (GEOTINI_NO_LIMIT), or an int (not a bool) from 0 up. Anything else is a
+ * ValueError. 0 or -1. */
+static int limit_of(PyObject *v, const char *name, uint64_t def, uint64_t *out) {
+    if (!v || v == Py_None) {
+        *out = def;
+        return 0;
+    }
+    if (PyFloat_CheckExact(v) && PyFloat_AsDouble(v) == HUGE_VAL) {
+        *out = GEOTINI_NO_LIMIT;
+        return 0;
+    }
+    if (PyLong_Check(v) && !PyBool_Check(v)) {
+        unsigned long long n = PyLong_AsUnsignedLongLong(v);
+        if (!(n == (unsigned long long)-1 && PyErr_Occurred())) {
+            *out = (uint64_t)n;
+            return 0;
+        }
+        if (!PyErr_ExceptionMatches(PyExc_OverflowError)) return -1;
+        PyErr_Clear();
+        /* Past 2^64, or below 0: an int past 2^64 limits nothing a string
+         * can hold either. */
+        {
+            PyObject *zero = PyLong_FromLong(0);
+            int neg;
+            if (!zero) return -1;
+            neg = PyObject_RichCompareBool(v, zero, Py_LT);
+            Py_DECREF(zero);
+            if (neg < 0) return -1;
+            if (!neg) {
+                *out = GEOTINI_NO_LIMIT;
+                return 0;
+            }
+        }
+    }
+    {
+        PyObject *r = repr_of(v);
+        if (r) {
+            PyErr_Format(PyExc_ValueError,
+                         "%s must be an integer from 0 up, float('inf') for no limit, or None for the default, got %U",
+                         name, r);
+            Py_DECREF(r);
+        }
+    }
+    return -1;
+}
+
+/* decode_options of _dec.py: the decoder's options, checked in this order.
+ * checksum None or False requires no check, True or 'short' a check of
+ * either kind. Sets *use to 0 when every option was left out, so the
+ * caller can pass NULL for the defaults. 0 or -1. */
+static int decode_options_of(PyObject *checksum, PyObject *max_length, PyObject *max_positions,
+                             geotini_decode_options *o, int *use) {
+    geotini_decode_options_init(o);
+    *use = checksum || max_length || max_positions;
+    if (!*use) return 0;
+    if (checksum && checksum != Py_None && checksum != Py_False) {
+        int r = checksum == Py_True ? 1 : is_str(checksum, S_short);
+        if (r < 0) return -1;
+        if (!r) {
+            raise_repr(PyExc_ValueError, "checksum must be False, True or 'short', got ", checksum);
+            return -1;
+        }
+        o->require_checksum = 1;
+    }
+    if (limit_of(max_length, "max_length", GEOTINI_DEFAULT_MAX_LENGTH, &o->max_length) < 0) return -1;
+    return limit_of(max_positions, "max_positions", GEOTINI_DEFAULT_MAX_POSITIONS, &o->max_positions);
 }
 
 /* ------------------------------------------------------------ the input walk
@@ -368,7 +439,9 @@ static int options_of(PyObject *precision, PyObject *zp, PyObject *mp, PyObject 
  * depth first; the first position that isn't a list or tuple of 2 to 4
  * values, or has a different number of values than the first one, is a
  * TypeError, and the first value that isn't a finite number, or rounds past
- * 2^50, is a ValueError. At precision 7 and below its fast paths also take
+ * 2^50, is a ValueError, latitude first, then longitude, Z and M.
+ * encode_line walks its points the same way, as the LineString's path. At
+ * precision 7 and below, except with favor 'size', its fast paths also take
  * "loose" positions (anything with len() == 2 and [0], [1], like a numpy
  * row) when the whole input passes their own check; Conv remembers the first
  * loose position and finish() applies that rule at the end. */
@@ -377,7 +450,7 @@ enum { OK = 0, FAIL_TYPE, FAIL_VALUE, FAIL_PY };
 
 typedef struct {
     double f, xf[2];
-    int loose_ok;      /* precision 7 and below */
+    int loose_ok;      /* precision 7 and below, not favor 'size' */
     Py_ssize_t dims;   /* values per position, from the first one; 0 before it */
     PyObject *first_loose; /* strong reference */
     int fast_ok;
@@ -396,7 +469,7 @@ static void conv_init(Conv *cv, const geotini_options *o) {
     cv->f = POW[o->precision];
     cv->xf[0] = POW[o->z_precision];
     cv->xf[1] = POW[o->m_precision];
-    cv->loose_ok = o->precision < 8;
+    cv->loose_ok = o->precision < 8 && o->favor != GEOTINI_FAVOR_SIZE;
     cv->fast_ok = 1;
 }
 
@@ -539,19 +612,22 @@ static int js_position(Conv *cv, Py_ssize_t n) {
     return cputs(&cv->js, P[n]);
 }
 
-/* prep_pos on a list or tuple: 2 to 4 values, as many as the first
- * position, each a finite number, appended in the order given. line says
- * the order is [lat, lng]. */
+/* _Canon.pos on a list or tuple: 2 to 4 values, as many as the first
+ * position, each a finite number, checked latitude first, then longitude, Z
+ * and M, and appended in the order given. line says the order is [lat,
+ * lng]. */
 static int strict(Conv *cv, PyObject *c, int line) {
-    Py_ssize_t n = seq_len(c), i;
+    static const int ORDER[2][4] = {{1, 0, 2, 3}, {0, 1, 2, 3}};
+    Py_ssize_t n = seq_len(c), k;
     size_t at = cv->coords.n;
+    double vals[4];
     if (n < 0) return fail_py(cv);
     if (n < 2 || n > 4) return fail_repr(cv, FAIL_TYPE, "Invalid position: ", c);
     if (cv->dims && cv->dims != n) return fail_msg(cv, FAIL_TYPE, "Positions have different numbers of values");
     cv->dims = n;
-    for (i = 0; i < n; i++) {
+    for (k = 0; k < n; k++) {
         double v = 0;
-        int r;
+        int r, i = ORDER[line != 0][k];
         PyObject *x = seq_item(c, i);
         if (!x) return fail_py(cv);
         r = num(x, &v);
@@ -569,8 +645,10 @@ static int strict(Conv *cv, PyObject *c, int line) {
             return -1;
         }
         Py_DECREF(x);
-        if (dpush(&cv->coords, v) < 0) return fail_py(cv);
+        vals[i] = v;
     }
+    for (k = 0; k < n; k++)
+        if (dpush(&cv->coords, vals[k]) < 0) return fail_py(cv);
     cv->positions++;
     if (n != 2)
         cv->fast_ok = 0;
@@ -941,12 +1019,13 @@ static int js_numbers(Conv *cv, cvec *out) {
  *        checksum=False, favor=None) */
 static PyObject *py_encode(PyObject *self, PyObject *args, PyObject *kw) {
     static const char *const names[] = {"geometry", "precision", "z_precision", "m_precision", "checksum", "favor"};
+    static PyObject *keys[6];
     PyObject *a[6], *g = NULL, *out = NULL;
     geotini_options o;
     Conv cv;
     int r, ty = -1;
     (void)self;
-    if (parse_args("encode", args, kw, names, 6, 6, 1, a) < 0) return NULL;
+    if (parse_args("encode", args, kw, names, keys, 6, 6, 1, a) < 0) return NULL;
     if (options_of(a[1], a[2], a[3], a[4], a[5], &o) < 0) return NULL;
     g = a[0];
     Py_INCREF(g);
@@ -1049,94 +1128,38 @@ done_g:
     return out;
 }
 
+static int line_item(Conv *cv, PyObject *c, void *arg) {
+    (void)arg;
+    return is_array(c) ? strict(cv, c, 1) : loose(cv, c, 1, NULL);
+}
+
 /* The argument of encode_line: [[lat, lng], ...], as flat values in the
- * order given, and their dimension. Two passes, like encode_line: every
- * point's shape (a list or tuple of 2 values or more) is checked before any
- * value is. */
+ * order given, and their dimension. The points are walked as the path of a
+ * LineString is, with latitude first. */
 static int line_input(Conv *cv, PyObject *points, int *dim) {
-    Py_ssize_t n, i;
-    PyObject **strict_items = NULL;
-    dvec loose_vals = {NULL, 0, 0};
-    size_t li = 0;
-    int r = 0;
+    int r;
     if (!is_array(points)) {
         PyErr_SetString(PyExc_TypeError, "Expected a list of [lat, lng] points");
         return -1;
     }
-    n = seq_len(points);
-    if (n < 0) return -1;
-    strict_items = (PyObject **)calloc((size_t)(n ? n : 1), sizeof(PyObject *));
-    if (!strict_items) {
-        PyErr_NoMemory();
-        return -1;
-    }
-    /* Pass one: shapes, and the loose points' values. A NULL in
-     * strict_items is a loose point. */
-    for (i = 0; i < n && r == 0; i++) {
-        PyObject *p = seq_item(points, i);
-        if (!p) {
-            r = fail_py(cv);
-            break;
-        }
-        if (is_array(p)) {
-            Py_ssize_t m = seq_len(p);
-            if (m < 0)
-                r = fail_py(cv);
-            else if (m < 2)
-                r = fail_repr(cv, FAIL_TYPE, "Invalid point: ", p);
-            else
-                strict_items[i] = p, p = NULL;
-        } else if (loose(cv, p, 1, &loose_vals) < 0) {
-            if (cv->fail == FAIL_TYPE) {
-                PyErr_Clear();
-                fail_repr(cv, FAIL_TYPE, "Invalid point: ", p);
-            }
-            r = -1;
-        }
-        Py_XDECREF(p);
-    }
-    /* Pass two sees the points in order, so the first point and the
-     * dimension are counted again from the start. */
-    if (r == 0) {
-        cv->dims = 0;
-        cv->has_first = 0;
-        cv->fast_ok = 1;
-        cv->positions = 0;
-        for (i = 0; i < n && r == 0; i++) {
-            if (strict_items[i]) {
-                r = strict(cv, strict_items[i], 1);
-            } else {
-                double lat = loose_vals.v[li], lng = loose_vals.v[li + 1];
-                li += 2;
-                if (cv->dims && cv->dims != 2) cv->fast_ok = 0;
-                cv->dims = 2;
-                fast(cv, lat, lng);
-                cv->positions++;
-                if (dpush(&cv->coords, lat) < 0 || dpush(&cv->coords, lng) < 0) r = fail_py(cv);
-            }
-        }
-    }
-    for (i = 0; i < n; i++) Py_XDECREF(strict_items[i]);
-    free(strict_items);
-    free(loose_vals.v);
+    r = each(cv, points, line_item, NULL);
+    if (r == 0 && cv->coords.n % (size_t)(cv->dims ? cv->dims : 2) != 0)
+        r = fail_msg(cv, FAIL_TYPE, "Positions have different numbers of values");
     if (finish(cv, r) < 0) return -1;
     *dim = cv->dims ? (int)cv->dims : 2;
-    if (cv->coords.n % (size_t)(*dim) != 0) {
-        PyErr_SetString(PyExc_TypeError, "Positions have different numbers of values");
-        return -1;
-    }
     return 0;
 }
 
 /* encode_line(points, precision=5, ...) */
 static PyObject *py_encode_line(PyObject *self, PyObject *args, PyObject *kw) {
     static const char *const names[] = {"points", "precision", "z_precision", "m_precision", "checksum", "favor"};
+    static PyObject *keys[6];
     PyObject *a[6], *out = NULL;
     geotini_options o;
     Conv cv;
     int dim;
     (void)self;
-    if (parse_args("encode_line", args, kw, names, 6, 6, 1, a) < 0) return NULL;
+    if (parse_args("encode_line", args, kw, names, keys, 6, 6, 1, a) < 0) return NULL;
     if (options_of(a[1], a[2], a[3], a[4], a[5], &o) < 0) return NULL;
     conv_init(&cv, &o);
     if (line_input(&cv, a[0], &dim) == 0) {
@@ -1387,31 +1410,24 @@ static PyObject *json_value(Json *j, int depth) {
     }
 }
 
-/* decode(s) */
-static PyObject *py_decode(PyObject *self, PyObject *args, PyObject *kw) {
-    static const char *const names[] = {"s"};
-    PyObject *a[1], *held, *out = NULL;
-    const char *text;
-    size_t n;
+/* A string decoded to the dict the pure decoder returns. o is NULL for the
+ * default decoder options. */
+static PyObject *decode_text(const char *text, size_t n, const geotini_decode_options *o) {
+    PyObject *out = NULL;
     geotini_ragged r;
     int32_t st;
     PyThreadState *ts = NULL;
-    (void)self;
-    if (parse_args("decode", args, kw, names, 1, 1, 1, a) < 0) return NULL;
-    held = text_of(a[0]);
-    if (!held) return NULL;
-    text = PyBytes_AsString(held);
-    n = (size_t)PyBytes_Size(held);
     if (n >= DETACH_CHARS) ts = PyEval_SaveThread();
-    st = geotini_decode_ragged(&text, &n, 1, GEOTINI_AUTO, 0, &r, NULL);
+    st = geotini_decode_ragged_with(&text, &n, 1, GEOTINI_AUTO, 0, o, &r, NULL);
     if (ts) PyEval_RestoreThread(ts);
     if (st == GEOTINI_WRONG_TYPE) {
         /* One string, its own type and dimension: only a
          * GeometryCollection gets here, which has no ragged layout. */
         char *json = NULL;
         size_t jn = 0;
+        ts = NULL;
         if (n >= DETACH_CHARS) ts = PyEval_SaveThread();
-        st = geotini_decode_geojson(text, n, &json, &jn);
+        st = geotini_decode_geojson_with(text, n, o, &json, &jn);
         if (ts) PyEval_RestoreThread(ts);
         if (st == GEOTINI_OK) {
             Json j;
@@ -1432,27 +1448,50 @@ static PyObject *py_decode(PyObject *self, PyObject *args, PyObject *kw) {
     } else {
         raise_status(st);
     }
+    return out;
+}
+
+static const char *const DECODE_NAMES[] = {"s", "checksum", "max_length", "max_positions"};
+
+/* decode(s, *, checksum=False, max_length=None, max_positions=None) */
+static PyObject *py_decode(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[4];
+    PyObject *a[4], *held, *out = NULL;
+    geotini_decode_options o;
+    int use;
+    (void)self;
+    if (parse_args("decode", args, kw, DECODE_NAMES, keys, 4, 1, 1, a) < 0) return NULL;
+    held = text_of(a[0]);
+    if (!held) return NULL;
+    if (decode_options_of(a[1], a[2], a[3], &o, &use) == 0)
+        out = decode_text(PyBytes_AsString(held), (size_t)PyBytes_Size(held), use ? &o : NULL);
     Py_DECREF(held);
     return out;
 }
 
-/* decode_line(s) */
+/* decode_line(s, *, checksum=False, max_length=None, max_positions=None) */
 static PyObject *py_decode_line(PyObject *self, PyObject *args, PyObject *kw) {
-    static const char *const names[] = {"s"};
-    PyObject *a[1], *held, *out = NULL;
+    static PyObject *keys[4];
+    PyObject *a[4], *held, *out = NULL;
     const char *text;
     size_t n;
+    geotini_decode_options o;
     geotini_line line;
     int32_t st;
+    int use;
     PyThreadState *ts = NULL;
     (void)self;
-    if (parse_args("decode_line", args, kw, names, 1, 1, 1, a) < 0) return NULL;
+    if (parse_args("decode_line", args, kw, DECODE_NAMES, keys, 4, 1, 1, a) < 0) return NULL;
     held = text_of(a[0]);
     if (!held) return NULL;
+    if (decode_options_of(a[1], a[2], a[3], &o, &use) < 0) {
+        Py_DECREF(held);
+        return NULL;
+    }
     text = PyBytes_AsString(held);
     n = (size_t)PyBytes_Size(held);
     if (n >= DETACH_CHARS) ts = PyEval_SaveThread();
-    st = geotini_decode_line(text, n, &line);
+    st = geotini_decode_line_with(text, n, use ? &o : NULL, &line);
     if (ts) PyEval_RestoreThread(ts);
     if (st == GEOTINI_OK)
         out = rows(line.coords, line.len, line.dim);
@@ -1461,6 +1500,163 @@ static PyObject *py_decode_line(PyObject *self, PyObject *args, PyObject *kw) {
     else
         raise_status(st);
     geotini_free_line(&line);
+    Py_DECREF(held);
+    return out;
+}
+
+/* target of _enc.py: what canonical() takes as to. A precision from 0 to 15
+ * (and no check), or a mapping with only the keys of encode()'s options,
+ * whose favor may only be None or 'size'; missing keys take encode()'s
+ * defaults. Anything else is a ValueError. 0 or -1. */
+static int target_of(PyObject *to, geotini_options *o) {
+    int r = is_mapping(to);
+    if (r < 0) return -1;
+    if (r) {
+        PyObject *iter = PyObject_GetIter(to), *k, *favor, *v[4] = {NULL, NULL, NULL, NULL};
+        PyObject *const names[5] = {S_precision, S_z_precision, S_m_precision, S_checksum, S_favor};
+        int i;
+        if (!iter) return -1;
+        while ((k = PyIter_Next(iter)) != NULL) {
+            int known = 0;
+            /* k in _TARGET_KEYS compares each name with k. */
+            for (i = 0; i < 5 && !known; i++) {
+                if ((known = PyObject_RichCompareBool(names[i], k, Py_EQ)) < 0) break;
+            }
+            if (known <= 0) {
+                if (known == 0) raise_repr(PyExc_ValueError, "to takes precision, z_precision, m_precision and checksum, not ", k);
+                Py_DECREF(k);
+                Py_DECREF(iter);
+                return -1;
+            }
+            Py_DECREF(k);
+        }
+        Py_DECREF(iter);
+        if (PyErr_Occurred()) return -1;
+        favor = get(to, S_favor);
+        if (!favor) return -1;
+        r = favor == Py_None ? 1 : is_str(favor, S_size);
+        if (r == 0) raise_repr(PyExc_ValueError, "canonical writes with favor 'size', got ", favor);
+        Py_DECREF(favor);
+        if (r <= 0) return -1;
+        for (i = 0; i < 4; i++)
+            if (!(v[i] = get(to, names[i]))) break;
+        r = i == 4 ? options_of(v[0], v[1], v[2], v[3], NULL, o) : -1;
+        for (i = 0; i < 4; i++) Py_XDECREF(v[i]);
+        o->favor = GEOTINI_FAVOR_SIZE;
+        return r;
+    }
+    if (PyLong_Check(to) && !PyBool_Check(to)) {
+        long long p = PyLong_AsLongLong(to);
+        if (p == -1 && PyErr_Occurred())
+            PyErr_Clear();
+        else if (p >= 0 && p <= 15) {
+            geotini_options_init(o);
+            o->precision = o->z_precision = o->m_precision = (int32_t)p;
+            o->favor = GEOTINI_FAVOR_SIZE;
+            return 0;
+        }
+    }
+    raise_repr(PyExc_ValueError, "to must be a precision from 0 to 15 or a dict of the options of encode, got ", to);
+    return -1;
+}
+
+/* The first value in decoded coordinates that rounds past 2^50 at these
+ * scales, depth first and in each position latitude, longitude, Z, then M,
+ * as the pure encoder checks them. A borrowed float, or NULL. */
+static PyObject *first_too_large(PyObject *c, const double sc[4]) {
+    static const int ORDER[4] = {1, 0, 2, 3};
+    Py_ssize_t n = PyList_Check(c) ? PyList_Size(c) : 0, i;
+    if (n > 0 && PyFloat_Check(PyList_GetItem(c, 0))) {
+        int k;
+        for (k = 0; k < 4; k++) {
+            PyObject *x;
+            double a, fl;
+            if ((i = ORDER[k]) >= n) continue;
+            x = PyList_GetItem(c, i);
+            a = fabs(PyFloat_AsDouble(x) * sc[i]);
+            fl = floor(a);
+            if ((a - fl >= 0.5 ? fl + 1.0 : fl) > LIMIT) return x;
+        }
+        return NULL;
+    }
+    for (i = 0; i < n; i++) {
+        PyObject *x = first_too_large(PyList_GetItem(c, i), sc);
+        if (x) return x;
+    }
+    return NULL;
+}
+
+/* The same in a decoded geometry, a new reference to a float, or NULL with
+ * or without an exception set. */
+static PyObject *geometry_too_large(PyObject *g, const double sc[4]) {
+    PyObject *m = get(g, S_geometries), *x = NULL;
+    Py_ssize_t i;
+    if (!m) return NULL;
+    if (m != Py_None) {
+        for (i = 0; !x && i < PyList_Size(m); i++) x = geometry_too_large(PyList_GetItem(m, i), sc);
+        Py_DECREF(m);
+        return x;
+    }
+    Py_DECREF(m);
+    if (!(m = get(g, S_coordinates))) return NULL;
+    x = first_too_large(m, sc);
+    Py_XINCREF(x);
+    Py_DECREF(m);
+    return x;
+}
+
+static const char *const CANONICAL_NAMES[] = {"s", "to", "checksum", "max_length", "max_positions"};
+
+/* canonical(s, *, to=None, checksum=False, max_length=None, max_positions=None) */
+static PyObject *py_canonical(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[5];
+    PyObject *a[5], *held, *out = NULL;
+    geotini_decode_options o;
+    geotini_options t;
+    const char *text;
+    char *s = NULL;
+    size_t n, sn = 0;
+    int32_t st;
+    int use, has_to;
+    PyThreadState *ts = NULL;
+    (void)self;
+    if (parse_args("canonical", args, kw, CANONICAL_NAMES, keys, 5, 1, 1, a) < 0) return NULL;
+    held = text_of(a[0]);
+    if (!held) return NULL;
+    has_to = a[1] && a[1] != Py_None;
+    if (decode_options_of(a[2], a[3], a[4], &o, &use) < 0 || (has_to && target_of(a[1], &t) < 0)) {
+        Py_DECREF(held);
+        return NULL;
+    }
+    text = PyBytes_AsString(held);
+    n = (size_t)PyBytes_Size(held);
+    if (n >= DETACH_CHARS) ts = PyEval_SaveThread();
+    st = geotini_canonical(text, n, use ? &o : NULL, has_to ? &t : NULL, &s, &sn);
+    if (ts) PyEval_RestoreThread(ts);
+    if (st == GEOTINI_OK) {
+        out = str_of(s, sn);
+    } else if (is_decode_code(st)) {
+        raise_geotini(st, -1);
+    } else if (st == GEOTINI_COORDINATE_TOO_LARGE && has_to) {
+        /* A geometry the target can't hold: the pure encoder's ValueError,
+         * which names the value. */
+        PyObject *g = decode_text(text, n, use ? &o : NULL), *x = NULL;
+        double sc[4];
+        sc[0] = sc[1] = POW[t.precision];
+        sc[2] = POW[t.z_precision < 0 ? t.precision : t.z_precision];
+        sc[3] = POW[t.m_precision < 0 ? t.precision : t.m_precision];
+        if (g) x = geometry_too_large(g, sc);
+        if (x) {
+            raise_repr(PyExc_ValueError, "Coordinate too large: ", x);
+            Py_DECREF(x);
+        } else if (!PyErr_Occurred()) {
+            raise_status(st);
+        }
+        Py_XDECREF(g);
+    } else {
+        raise_status(st);
+    }
+    geotini_free_string(s);
     Py_DECREF(held);
     return out;
 }
@@ -1680,6 +1876,7 @@ static void batch_error(int32_t st, size_t index) {
  *               z_precision=None, m_precision=None, checksum=False,
  *               favor=None) */
 static PyObject *py_encode_ragged(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[9];
     static const char *const names[] = {"geometry_type", "coords",      "offsets",  "dim",  "precision",
                                         "z_precision",   "m_precision", "checksum", "favor"};
     PyObject *a[9], *out = NULL;
@@ -1698,7 +1895,7 @@ static PyObject *py_encode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
     PyThreadState *ts;
     (void)self;
     memset(lev, 0, sizeof lev);
-    if (parse_args("encode_ragged", args, kw, names, 9, 3, 2, a) < 0) return NULL;
+    if (parse_args("encode_ragged", args, kw, names, keys, 9, 3, 2, a) < 0) return NULL;
     if (options_of(a[4], a[5], a[6], a[7], a[8], &o) < 0) return NULL;
     if ((ty = parse_type(a[0])) < 0) return NULL;
     d = opt_size(a[3]);
@@ -1811,25 +2008,30 @@ static PyObject *view(const void *v, size_t n, size_t size, const char *code) {
     return r;
 }
 
-/* decode_ragged(strings, geometry_type=None, dim=None)
+/* decode_ragged(strings, geometry_type=None, dim=None, *, checksum=False,
+ *               max_length=None, max_positions=None)
  *     -> (geometry_type, dim, coords, offsets) */
 static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) {
-    static const char *const names[] = {"strings", "geometry_type", "dim"};
-    PyObject *a[3], *iter = NULL, *x, *out = NULL, **held = NULL;
+    static const char *const names[] = {"strings", "geometry_type", "dim", "checksum", "max_length", "max_positions"};
+    static PyObject *keys[6];
+    PyObject *a[6], *iter = NULL, *x, *out = NULL, **held = NULL;
     const char **texts = NULL;
     size_t *lens = NULL, count = 0, cap = 0, i, eidx = GEOTINI_NO_INDEX;
     int ty = GEOTINI_AUTO;
     Py_ssize_t d = 0;
     geotini_ragged r;
+    geotini_decode_options o;
     int32_t st;
+    int use;
     PyThreadState *ts;
     (void)self;
-    if (parse_args("decode_ragged", args, kw, names, 3, 3, 1, a) < 0) return NULL;
+    if (parse_args("decode_ragged", args, kw, names, keys, 6, 3, 1, a) < 0) return NULL;
     if (a[1] && a[1] != Py_None && (ty = parse_type(a[1])) < 0) return NULL;
     if (a[2] && a[2] != Py_None) {
         d = opt_size(a[2]);
         if (d == -1 || dim_check(d) < 0) return NULL;
     }
+    if (decode_options_of(a[3], a[4], a[5], &o, &use) < 0) return NULL;
     iter = PyObject_GetIter(a[0]);
     if (!iter) return NULL;
     while ((x = PyIter_Next(iter)) != NULL) {
@@ -1860,14 +2062,14 @@ static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
     }
     if (PyErr_Occurred()) goto done;
     ts = PyEval_SaveThread();
-    st = geotini_decode_ragged(texts, lens, count, ty, (int32_t)d, &r, &eidx);
+    st = geotini_decode_ragged_with(texts, lens, count, ty, (int32_t)d, use ? &o : NULL, &r, &eidx);
     PyEval_RestoreThread(ts);
     if (st != GEOTINI_OK) {
         geotini_info info;
         /* Given no type, the library refuses a GeometryCollection with
          * WRONG_TYPE; the PyO3 module calls it a ValueError of its own. */
         if (st == GEOTINI_WRONG_TYPE && ty == GEOTINI_AUTO && eidx < count &&
-            geotini_peek(texts[eidx], lens[eidx], &info) == GEOTINI_OK &&
+            geotini_peek_with(texts[eidx], lens[eidx], use ? &o : NULL, &info) == GEOTINI_OK &&
             info.geometry_type == GEOTINI_GEOMETRYCOLLECTION) {
             PyObject *t, *v, *tb, *ix;
             PyErr_Format(PyExc_ValueError, "item %zu: a GeometryCollection has no ragged layout", eidx);
@@ -1924,14 +2126,22 @@ static PyMethodDef methods[] = {
      "Encode a GeoJSON geometry (a dict, a Feature or anything with\n__geo_interface__) as a geotini string. "
      "Same as geotini._pure.encode."},
     {"decode", (PyCFunction)(void (*)(void))py_decode, METH_VARARGS | METH_KEYWORDS,
-     "decode(s)\n--\n\nDecode a geotini string to a GeoJSON geometry dict. Raises GeotiniError.\n"
+     "decode(s, *, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "Decode a geotini string to a GeoJSON geometry dict. Raises GeotiniError.\n"
      "Same as geotini._pure.decode."},
     {"encode_line", (PyCFunction)(void (*)(void))py_encode_line, METH_VARARGS | METH_KEYWORDS,
      "encode_line(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None)\n--\n\n"
      "Encode [[lat, lng], ...] points as a geotini LineString. Same as\ngeotini._pure.encode_line."},
     {"decode_line", (PyCFunction)(void (*)(void))py_decode_line, METH_VARARGS | METH_KEYWORDS,
-     "decode_line(s)\n--\n\nDecode a geotini LineString to [[lat, lng], ...]. Raises GeotiniError,\n"
+     "decode_line(s, *, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "Decode a geotini LineString to [[lat, lng], ...]. Raises GeotiniError,\n"
      "with code WRONG_TYPE for any other type. Same as geotini._pure.decode_line."},
+    {"canonical", (PyCFunction)(void (*)(void))py_canonical, METH_VARARGS | METH_KEYWORDS,
+     "canonical(s, *, to=None, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "The canonical string for the geometry s decodes to (SPEC.md section\n"
+     "16.5): at the string's own precisions and kind of check, or at the\n"
+     "settings of to (a precision, or a dict of encode()'s options). Same as\n"
+     "geotini._pure.canonical."},
     {"encode_ragged", (PyCFunction)(void (*)(void))py_encode_ragged, METH_VARARGS | METH_KEYWORDS,
      "encode_ragged(geometry_type, coords, offsets=(), *, dim=None, precision=5,\n"
      "              z_precision=None, m_precision=None, checksum=False, favor=None)\n\n"
@@ -1948,14 +2158,16 @@ static PyMethodDef methods[] = {
      "Raises ValueError for bad offsets or a coordinate that can't be encoded;\n"
      "its index attribute is the geometry that failed."},
     {"decode_ragged", (PyCFunction)(void (*)(void))py_decode_ragged, METH_VARARGS | METH_KEYWORDS,
-     "decode_ragged(strings, geometry_type=None, dim=None)\n"
+     "decode_ragged(strings, geometry_type=None, dim=None, *, checksum=False,\n"
+     "              max_length=None, max_positions=None)\n"
      "    -> (geometry_type, dim, coords, offsets)\n\n"
      "Decode many strings into one array in Shapely's to_ragged_array layout.\n\n"
      "strings is any iterable of str. geometry_type and dim pick the array;\n"
      "left out, they come from the strings' headers: their common type (a mix\n"
      "of X and MultiX gives MultiX) and their largest dimension. With no\n"
      "strings that's ('Point', 2). An empty geometry fits an array of any\n"
-     "dimension.\n\n"
+     "dimension. checksum, max_length and max_positions are those of decode(),\n"
+     "for each string on its own.\n\n"
      "Returns the type name, the dimension, coords as a flat float64\n"
      "memoryview of interleaved positions (numpy.asarray(coords).reshape(-1,\n"
      "dim) gives to_ragged_array's shape), and a tuple of int64 memoryviews,\n"
@@ -1968,8 +2180,9 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef moduledef = {
     PyModuleDef_HEAD_INIT, "geotini._native",
     "geotini's compiled module: the Rust crate through libgeotini, its C interface.\n\n"
-    "geotini/__init__.py takes encode, decode, encode_line and decode_line from\n"
-    "here when it imports. They behave like the ones in geotini._pure.",
+    "geotini/__init__.py takes encode, decode, encode_line, decode_line and\n"
+    "canonical from here when it imports. They behave like the ones in\n"
+    "geotini._pure.",
     -1, methods, NULL, NULL, NULL, NULL};
 
 static PyObject *intern(const char *s) { return PyUnicode_InternFromString(s); }
@@ -1983,7 +2196,10 @@ PyMODINIT_FUNC PyInit__native(void) {
     if (!(S_FEATURE = intern("Feature")) || !(S_type = intern("type")) || !(S_coordinates = intern("coordinates")) ||
         !(S_geometries = intern("geometries")) || !(S_geometry = intern("geometry")) ||
         !(S_geo_interface = intern("__geo_interface__")) || !(S_get = intern("get")) || !(S_index = intern("index")) ||
-        !(S_tobytes = intern("tobytes")))
+        !(S_tobytes = intern("tobytes")) || !(S_short = intern("short")) || !(S_size = intern("size")) ||
+        !(S_speed = intern("speed")) || !(S_precision = intern("precision")) ||
+        !(S_z_precision = intern("z_precision")) || !(S_m_precision = intern("m_precision")) ||
+        !(S_checksum = intern("checksum")) || !(S_favor = intern("favor")))
         return NULL;
     hex = PySys_GetObject("hexversion"); /* borrowed */
     version = hex ? PyLong_AsLong(hex) : 0;
