@@ -867,6 +867,33 @@ def read(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positi
     return out, (prec, xprec[0] if has_z else prec, xprec[1] if has_m else prec, check)
 
 
+def settings(s):
+    """The precisions and the kind of check in the header of a valid string:
+    (precision, z precision, m precision, check), the z and m precisions
+    the precision when the string has no Z or M."""
+    v = 0
+    for ch in s[:5]:
+        v = (v << 6) | _ALPHABET.index(ch)
+    v <<= 6 * (5 - len(s[:5]))
+
+    def bits(at, n):
+        return (v >> (30 - at - n)) & ((1 << n) - 1)
+
+    if not bits(0, 1):
+        prec = 5 + bits(3, 1)
+    elif not bits(1, 1):
+        prec = 5 + bits(4, 1) if bits(2, 2) < 3 else 7
+    elif not bits(2, 1):
+        prec = 7
+    else:
+        prec = bits(7, 4)
+        o = bits(11, 6)
+        zp = bits(17, 4) if o & 8 else prec
+        mp = bits(22, 4) if o & 4 else prec
+        return prec, zp, mp, o & 3
+    return prec, prec, prec, 0
+
+
 def decode(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positions=DEFAULT_MAX_POSITIONS):
     """Decode s into a GeoJSON geometry, or with line=True into [lat, lng] points.
 
