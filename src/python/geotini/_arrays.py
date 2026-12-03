@@ -212,19 +212,37 @@ def degenerate(name, coords, offsets):
     return bad if bad.any() else None
 
 
+def _reindex(e, where):
+    """e, whose index is into a sublist, with the index into the column."""
+    i = getattr(e, 'index', None)
+    if i is not None:
+        try:
+            e.index = int(where[i])
+        except Exception:  # pragma: no cover
+            pass
+    return e
+
+
 def decode_wkb(strings, opts, where=None):
     """A list of str as a list of ISO WKB bytes, little-endian, the bytes
     _wkb.dumps writes for each geometry.
 
-    With the compiled module, each ragged group is decoded by decode_ragged
-    and written out by _wkbcol.write, with numpy; collections, and
-    everything without the compiled module, go through geotini.decode and
-    _wkb.dumps. An error's index is where[i] for strings[i] (i without
-    where).
+    With a compiled module that has decode_wkb_many, the strings go
+    straight to WKB in Rust, without a dict per geometry. With an older
+    one, each ragged group is decoded by decode_ragged and written out by
+    _wkbcol.write, with numpy. Collections then, and everything without the
+    compiled module, go through geotini.decode and _wkb.dumps. An error's
+    index is where[i] for strings[i] (i without where).
     """
     from geotini import _wkb, _wkbcol
     if where is None:
         where = np.arange(len(strings))
+    many = _wkb.native('decode_wkb_many')
+    if many is not None and all(type(s) is str for s in strings):
+        try:
+            return many(strings if type(strings) is list else list(strings), **opts)
+        except Exception as e:
+            raise _reindex(e, where)
     out = [None] * len(strings)
     ragged, scalar = groups(strings)
     for name, dim, idx in ragged:
@@ -381,10 +399,12 @@ def canonical_column(strings, to, opts, where=None):
 def encode_wkb(wkbs, opts, m='keep'):
     """A list of WKB (bytes, or None for missing) as a list of geotini strings.
 
-    With the compiled module, the WKB with the simple shape (little-endian
-    ISO WKB, one type per geometry, no collection) is read by
-    _wkbcol.read, with numpy, and each group of one type and dimension is
-    encoded by encode_ragged. The rest goes through the pure WKB reader
+    With a compiled module that has encode_wkb_many, the WKB is read and
+    encoded in Rust (geotini.wkb in the crate), without a dict per
+    geometry. With an older one, the WKB with the simple shape
+    (little-endian ISO WKB, one type per geometry, no collection) is read
+    by _wkbcol.read, with numpy, and each group of one type and dimension
+    is encoded by encode_ragged. The rest goes through the pure WKB reader
     and geotini.encode one at a time, which keeps every geometry exactly as
     the WKB has it and gives the errors. An error's index is its position
     in wkbs.
@@ -394,6 +414,12 @@ def encode_wkb(wkbs, opts, m='keep'):
     vals, where = split(wkbs)
     if not vals:
         return out
+    many = _wkb.native('encode_wkb_many')
+    if many is not None:
+        try:
+            return fill(len(wkbs), where, many(vals, m=m, **opts))
+        except Exception as e:
+            raise _reindex(e, where)
     nat = compiled()
     if nat is None:
         rest = np.arange(len(vals))
