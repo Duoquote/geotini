@@ -890,12 +890,18 @@ function slowPosition(d, prec) {
 // strings with Z decoded 2 to 3% slower on Node and Deno. The test is now
 // where the position changes, in slowPosition and slowPath, and only made
 // until it's known, which at precision 8 or more is from the header on.
+//
+// A position with Z or M is written at its final length, in a function of
+// its own to keep this one small. It used to be [a, b] with Z and M pushed
+// on, and an array that grows by push keeps room for 17 more numbers: 216
+// bytes a position on V8, where 3 values written at once take 80 and 4
+// take 88.
 function slowPoint(geo, f) {
   if (WIDE && !(SLAT >= -LIMIT && SLAT <= LIMIT && SLNG >= -LIMIT && SLNG <= LIMIT)) throw err(R, SP);
-  const pt = geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f];
-  for (let x = 0; x < NX; x++) pt.push(XV[x] / XF[x]);
-  return pt;
+  if (NX) return geo ? pointX(SLNG / f, SLAT / f) : pointX(SLAT / f, SLNG / f);
+  return geo ? [SLNG / f, SLAT / f] : [SLAT / f, SLNG / f];
 }
+function pointX(a, b) { return NX === 1 ? [a, b, XV[0] / XF[0]] : [a, b, XV[0] / XF[0], XV[1] / XF[1]]; }
 function slowPath(d, mode, m, closed, open, geo, f, prec) {
   const out = Array(m + closed <= RPT || 2 * m <= SEND - SP ? m + closed : RPT), wide = WIDE, maxBits = wide ? 53 : 32, maxVal = P2[maxBits] - 1;
   const isSplit = mode === 2 || mode === 3 || mode === 5, n = m - 1, ve = [0, 0];
