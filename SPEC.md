@@ -456,19 +456,28 @@ When the header says a check follows (section 3, step 2):
 2. Refuse with `CHECKSUM` if the bits don't match the CRC, or, for the full check, if any of the 4 trailing bits is 1.
 3. Decode the rest as a string that ends before the check. Reading into the check characters is reading past the end (`TRUNCATED`), and section 13 applies to the bits before them.
 
-**What they catch.** A change to one character changes 8 bits of what the CRC covers, and the full check sees every change of up to 32 bits in a row there, so whenever it's verified it catches every single wrong character, and every run of up to 4 wrong characters before the check. Beyond that it misses about 1 change in `2^32`. The short check keeps 12 of the 32 bits and so has no such guarantee: it misses about 1 change in 4,096, whatever the change is.
+**What they catch.** A change to one character changes 8 bits of what the CRC covers, and the full check sees every change of up to 32 bits in a row there. So whenever it's verified it catches every single wrong character, and every run of up to 4 wrong characters before the check. Beyond that it misses about 1 change in `2^32`.
 
-**Requiring a check.** The bits that say a check follows are in the header, and the check can't protect them from turning into a header without one: swap the first two characters of a checked string and the result starts with a short header. A decoder should let its caller say that a string must carry a check (in JavaScript, `decode(str, { checksum: true })`), and then refuse a string that has none with `CHECKSUM`, at the points section 3 gives. Either kind of check satisfies the requirement.
+The short check keeps 12 of the 32 bits, and its guarantee is smaller. One replaced character changes the CRC by an amount that depends only on the two characters and on how many characters follow before the check, and the 12 bits always change when fewer than 22 follow. So a short check that's verified catches every single replaced character in a string of up to 24 characters, the check included. Further from the check, and for every other kind of damage, a damaged string gets past when the 12 bits happen to match and what's left is still a valid string. The first is about 1 chance in 4,096 and the second depends on the damage, so the rate differs by kind. The table below has it.
 
-Measured on 655 strings of every type, with 200 random edits of each of seven kinds per string: a character replaced, dropped or added, two neighbours swapped, two characters replaced, a piece cut out, a cut at the end.
+**Requiring a check.** A check protects only when the decoder requires it. The bits that say a check follows are in the header, and the check can't protect them from turning into a header without one: swap the first two characters of a checked string and the result starts with a short header. A decoder should let its caller say that a string must carry a check (in JavaScript, `decode(str, { checksum: true })`), and then refuse a string that has none with `CHECKSUM`, at the points section 3 gives. Either kind of check satisfies the requirement. A program that writes its strings with a check should read them this way, always.
 
-| | damaged strings | still decode | and still decode when a check is required |
-|---|--:|--:|--:|
-| no check | 916,906 | 285,024 (31.09%) | |
-| short check | 925,333 | 174 (0.0188%) | 28 |
-| full check | 922,534 | 446 (0.0483%) | 0 |
+**Measured.** `src/js/scripts/damage.js` takes the 665 strings of the JavaScript test corpus that have fewer than 400 characters and writes each one without a check, with the short check and with the full one. It then damages each in every way there is of five kinds: every character replaced by each of the 63 others, every character dropped, each of the 64 characters added at every place, every two different neighbours swapped, and every cut. That's about 7 million damaged strings for each kind of check. How many of them still decode:
 
-Every one of the 446, and 146 of the 174, was a string whose damage had removed the check, most often by swapping two of its first characters. The other 28 passed the short check by chance.
+| Damage | No check | Short check | Short check, required | Full check | Full check, required |
+|---|--:|--:|--:|--:|--:|
+| One character replaced | 68.5% | 1 in 17,638 | 1 in 26,186 | 1 in 25,512 | none |
+| One character dropped | 22.5% | 2 of 54,034 | 2 of 54,034 | none | none |
+| One character added | 18.4% | 1 in 11,708 | 1 in 24,481 | 1 in 10,169 | none |
+| Two neighbours swapped | 60.5% | 6 of 51,875 | 2 of 51,875 | 30 of 54,503 | none |
+| Cut short | none | none | none | none | none |
+
+- Without a check, a typo usually gives another valid string, and it decodes to another geometry. Only a cut is always refused (section 14).
+- All 531 damaged strings that got past the full check had their damage in the first three characters, where it turned the header into one without a check. With the check required, none of 7.4 million got past.
+- With the short check required, 277 of 7.1 million got past, 1 in 25,502, each by a match of the 12 bits. Without the requirement another 223 got past by losing the check.
+- The nearest replaced character that the short check missed had 22 characters between it and the check, the bound given above.
+
+The first column depends on the strings. On 967 strings of real geometries, none longer than 90 characters, it was 69%, 19%, 12% and 56% from the top down, and on 500 cases of `vectors/encode.json` with random edits 45%, 3%, 3% and 35%.
 
 The check is for accidents: a truncated paste, a mangled URL. It isn't a signature (section 22).
 
