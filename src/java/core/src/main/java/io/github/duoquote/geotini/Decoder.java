@@ -68,6 +68,8 @@ public final class Decoder {
   private boolean open;
   private int nx;
   private int check;
+  /** The six option bits of an extended header, 0 for a short one. */
+  private int opts;
   private final int[] xp = new int[2];
   private final double[] xf = new double[2];
   private final boolean[] xpred = new boolean[2];
@@ -300,10 +302,13 @@ public final class Decoder {
    * didn't need, in order, then the padding.
    */
   private void finish() {
-    if (wide && !needWide) throw err(Code.NON_CANONICAL);
-    if (open && !openRing) throw err(Code.NON_CANONICAL);
-    if (nx > 0 && !started) throw err(Code.NON_CANONICAL);
-    if (steps == 0 && ((nx > 0 && xpred[0]) || (nx > 1 && xpred[1]))) throw err(Code.NON_CANONICAL);
+    // A short header has no option to judge: one test for most strings.
+    if (opts != 0) {
+      if (wide && !needWide) throw err(Code.NON_CANONICAL);
+      if (open && !openRing) throw err(Code.NON_CANONICAL);
+      if (nx > 0 && !started) throw err(Code.NON_CANONICAL);
+      if (steps == 0 && ((nx > 0 && xpred[0]) || (nx > 1 && xpred[1]))) throw err(Code.NON_CANONICAL);
+    }
     int left = end - pos;
     if (left > 5) throw err(Code.TRAILING_DATA);
     if (left > 0 && (peek() >>> (64 - left)) != 0) throw err(Code.TRAILING_DATA);
@@ -413,6 +418,7 @@ public final class Decoder {
     open = false;
     nx = 0;
     check = 0;
+    opts = 0;
     xpred[0] = xpred[1] = false;
     started = false;
     lat = 0;
@@ -452,7 +458,7 @@ public final class Decoder {
       int h = (int) read(13);
       typ = h >>> 10;
       p = (h >>> 6) & 15;
-      int opts = h & 63;
+      opts = h & 63;
       check = opts & 3;
       if (check == 3) throw err(Code.UNSUPPORTED_VERSION);
       if (check == 0 && needCheck) throw err(Code.CHECKSUM);
@@ -587,18 +593,26 @@ public final class Decoder {
     position();
     putPoint(flat, 0);
     if (m > 1) {
-      long lat0 = lat, lng0 = lng, x0 = xv[0], x1 = xv[1];
       steps += m - 1;
       ve[0] = ve[1] = 0;
-      if (split) flat = split(mode, flat, m, closed);
-      else if (wide) flat = pairedWide(mode, flat, m);
-      else flat = paired(mode, flat, m);
-      // An open path that ends on its first point is written closed.
-      if (hasBit && !closed && lat == lat0 && lng == lng0 && xv[0] == x0 && xv[1] == x1) throw err(Code.NON_CANONICAL);
+      if (hasBit && !closed) {
+        // An open path that ends on its first point is written closed.
+        long lat0 = lat, lng0 = lng, x0 = xv[0], x1 = xv[1];
+        flat = blocks(mode, flat, m, false);
+        if (lat == lat0 && lng == lng0 && xv[0] == x0 && xv[1] == x1) throw err(Code.NON_CANONICAL);
+      } else {
+        flat = blocks(mode, flat, m, closed);
+      }
     }
     if (flat.length < size) flat = grow(flat, size);
     if (closed) System.arraycopy(flat, 0, flat, m * stride, stride);
     return flat;
+  }
+
+  /** The m - 1 points after the first, in the loop of the mode and the string's kind. */
+  private double[] blocks(int mode, double[] flat, int m, boolean closed) {
+    if (mode == 2 || mode == 3 || mode == 5) return wide ? split(mode, flat, m, closed) : splitNarrow(mode, flat, m, closed);
+    return wide ? pairedWide(mode, flat, m) : paired(mode, flat, m);
   }
 
   /**
@@ -838,7 +852,6 @@ public final class Decoder {
     long ln = lng;
     final long lat0 = la;
     final long lng0 = ln;
-    final boolean wd = wide;
     boolean closingK2 = mode == 3 && closed && m >= 4;
     // slope state
     boolean sw = true;
@@ -984,14 +997,181 @@ public final class Decoder {
             if (pM != 0) g = pM >> 31;
           }
         }
-        if (wd) {
-          la += da;
-          ln += db;
-          wideRange(la, ln);
+        la += da;
+        ln += db;
+        wideRange(la, ln);
+        int at = (idx + 1) * stride;
+        flat[at + latIdx] = la / f;
+        flat[at + lngIdx] = ln / f;
+      }
+      if (nx > 0) extras(flat, i + 1, cnt);
+    }
+    lat = la;
+    lng = ln;
+    return flat;
+  }
+
+  /**
+   * split for ordinary strings: the same loop with positions in 32 bits,
+   * wrapping. Kept apart from the wide one, which adds steps exactly in 64
+   * bits. With one loop for both, and the open-path and end checks on every
+   * string, building polygons decoded 4 to 9% slower than before the format
+   * change (JMH, 3 paired runs); apart, the median is within 5% either way
+   * on every benchmark set, inside the noise of the machine they ran on.
+   */
+  private double[] splitNarrow(int mode, double[] flat, int m, boolean closed) {
+    int n = m - 1;
+    int la = (int) lat;
+    int ln = (int) lng;
+    final int lat0 = la;
+    final int lng0 = ln;
+    boolean closingK2 = mode == 3 && closed && m >= 4;
+    // slope state
+    boolean sw = true;
+    int s = 0;
+    int g = 0;
+    int pM = 0;
+    // ortho state
+    int c2s = 0;
+    if (mode == 3) {
+      fc2 = cos2Spec(lat0, prec);
+      c2s = fc2 >> 4;
+    }
+    long maxL1 = 0;
+    boolean nextV = true;
+    int da1 = 0;
+    int db1 = 0;
+    for (int i = 0; i < n; i += BLOCK) {
+      int cnt = Math.min(BLOCK, n - i);
+      if ((i + 1 + cnt) * stride > flat.length) flat = grow(flat, (i + 1 + cnt) * stride);
+      int bk1 = k1;
+      int bk2 = k2;
+      // Only a block that holds just the closing corner has no k1, and only
+      // the block of a path with one step has no k2.
+      if (!(closingK2 && i == n - 1)) {
+        bk1 = param(k1, 5, KMAX_NARROW, 0);
+        k1 = bk1;
+      }
+      if (!(i == 0 && n == 1)) {
+        bk2 = param(k2, 5, KMAX_NARROW, -1);
+        k2 = Math.max(bk2, 0);
+      }
+      for (int j = 0; j < cnt; j++) {
+        int idx = i + j;
+        int da;
+        int db;
+        if (idx == 0) {
+          pair(bk1, bk1, 32);
+          da = unzig32(pz1);
+          db = unzig32(pz2);
+          if (mode == 3) {
+            da1 = da;
+            db1 = db;
+            setFrame(da, db);
+            maxL1 = abs32(da) + abs32(db);
+            nextV = true;
+          } else {
+            sw = abs32(db) >= abs32(da);
+            int dM = sw ? db : da;
+            int dm = sw ? da : db;
+            s = 0;
+            pM = dM;
+            g = 0;
+            if (dM != 0) {
+              s = divSlope(dm, dM);
+              g = dM >> 31;
+            }
+          }
+        } else if (closingK2 && idx == n - 1) {
+          int ea = 0;
+          int eb = 0;
+          if (bk2 >= 0) {
+            pair(bk2, bk2, 32);
+            ea = unzig32(pz1);
+            eb = unzig32(pz2);
+          }
+          int pda = 0;
+          int pdb = 0;
+          if (m == 4) {
+            pda = -da1;
+            pdb = -db1;
+          } else {
+            boolean fsw = nextV ? fswV : fswU;
+            int fs = nextV ? fsV : fsU;
+            long pA = fsw ? fs >> 4 : 256;
+            long pB = fsw ? 256 : fs >> 4;
+            long wB = (c2s * pB + 128) >> 8;
+            long denom = pA * pA + wB * pB;
+            if (denom > 0) {
+              // What's left to close, wrapped to 32 bits; exact integers
+              // after that, truncated toward zero.
+              long num = (long) (lat0 - la) * pA + (long) (lng0 - ln) * wB;
+              pda = (int) (num * pA / denom);
+              pdb = (int) (num * pB / denom);
+            }
+          }
+          da = pda + ea;
+          db = pdb + eb;
         } else {
-          la = (int) la + da;
-          ln = (int) ln + db;
+          long z1;
+          long z2 = 0;
+          if (bk2 < 0) {
+            z1 = single(bk1, 32);
+          } else {
+            pair(bk1, bk2, 32);
+            z1 = pz1;
+            z2 = pz2;
+          }
+          int ev = unzig32(z2);
+          if (mode == 3) {
+            boolean fsw = nextV ? fswV : fswU;
+            int fs = nextV ? fsV : fsU;
+            boolean osw = nextV ? fswU : fswV;
+            int os = nextV ? fsU : fsV;
+            int dM = unzig32(z1);
+            int dm = ((dM * fs + 2048) >> 12) + ev;
+            da = fsw ? dm : dM;
+            db = fsw ? dM : dm;
+            int oM = osw ? db : da;
+            int om = osw ? da : db;
+            int oerr = om - ((oM * os + 2048) >> 12);
+            boolean stayed = abs32(ev) <= abs32(oerr);
+            boolean wasU = nextV ? !stayed : stayed;
+            nextV = wasU;
+            long ada = abs32(da);
+            long adb = abs32(db);
+            if (ada < 262144 && adb < 262144 && ada + adb > maxL1) {
+              maxL1 = ada + adb;
+              if (wasU) setFrame(da, db);
+              else setFrame(db, -div32(da << 12, fc2));
+            }
+          } else {
+            int dM;
+            if (mode == 5) {
+              dM = pM + unzig32(z1);
+            } else {
+              int u = (int) z1;
+              int uf = (u & 7) == 7 ? ~(u >>> 3) : u - (u >>> 3);
+              dM = (uf ^ g) - g;
+            }
+            int dm = ((dM * s + 2048) >> 12) + ev;
+            da = sw ? dm : dM;
+            db = sw ? dM : dm;
+            pM = dM;
+            if (abs32(dm) > abs32(dM)) {
+              sw = !sw;
+              s = divSlope(dM, dm);
+              pM = dm;
+            } else if (ev != 0 && dM != 0) {
+              int ds = divSlope(ev, dM);
+              if (abs32(dM) < 4) ds >>= 1;
+              s += ds;
+            }
+            if (pM != 0) g = pM >> 31;
+          }
         }
+        la += da;
+        ln += db;
         int at = (idx + 1) * stride;
         flat[at + latIdx] = la / f;
         flat[at + lngIdx] = ln / f;

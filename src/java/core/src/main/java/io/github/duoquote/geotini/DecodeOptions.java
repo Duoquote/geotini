@@ -11,10 +11,10 @@ package io.github.duoquote.geotini;
  * }</pre>
  *
  * <p>The defaults are no check required, 2^24 characters (16,777,216) and
- * 2^20 positions (1,048,576). With them, one call builds at most a few
- * hundred megabytes whatever the string. For strings from outside, set both
- * limits to what the application expects: the longest string it writes, and
- * its largest geometry.
+ * 2^20 positions (1,048,576), so no call builds more than about a million
+ * positions, paths and geometries, whatever the string. For strings from
+ * outside, set both limits to what the application expects: the longest
+ * string it writes, and its largest geometry.
  */
 public final class DecodeOptions {
   /** A limit that never refuses a string. */
