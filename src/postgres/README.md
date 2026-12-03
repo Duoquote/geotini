@@ -5,7 +5,7 @@ geotini encodes GeoJSON geometries as short, URL-safe strings and decodes them b
 - A native extension, `geotini`, written in Rust with [pgrx](https://github.com/pgcentralfoundation/pgrx) over the [Rust crate](../rust). It's the fast one. It runs on PostgreSQL 15 to 19.
 - `plpgsql/geotini.sql`, the same functions in plain PL/pgSQL. It runs on PostgreSQL 12 and newer, including managed services that don't let you install extensions: Amazon RDS and Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Supabase, Neon. You run one SQL file and that's it. I haven't tried it on each of those services, but it uses nothing beyond plain SQL and PL/pgSQL, which they all allow.
 
-Both write the same strings as the JavaScript package, byte for byte, for every encoder setting, and refuse the same broken strings with the same error codes (SPEC.md section 14). Both pass every case in [`vectors/`](../../vectors). There's an optional PostGIS part for each, which adds `geotini_encode(geometry)` and `geotini_decode_geometry(text)`.
+Both write the canonical string of SPEC.md section 16.4 byte for byte, the same one as the JavaScript package's `favor: 'size'`, and refuse the same broken strings with the same error codes (SPEC.md section 14). Both pass every case in [`vectors/`](../../vectors). There's an optional PostGIS part for each, which adds `geotini_encode(geometry)` and `geotini_decode_geometry(text)`.
 
 ```sql
 SELECT geotini.geotini_encode('{"type":"Point","coordinates":[13.40495,52.52001]}');
@@ -94,14 +94,32 @@ Every encoder takes the same options after the input:
 |---|---|---|
 | `precision` | 5 | Decimals kept, 0 to 15. 5 is about a metre, 6 about 10 cm, 7 about a centimetre. Rounding is half away from zero. |
 | `z_precision`, `m_precision` | -1 | Decimals for Z and M. -1 means the same as `precision`. |
-| `checksum` | false | Adds a CRC-32C in 6 more characters, so a damaged copy gets refused. |
-| `favor` | `'default'` | `'size'` for strings about 1% smaller and a slower encode, `'speed'` for a faster encode. |
+| `checksum` | `'none'` | `'full'` adds a CRC-32C in 6 more characters, `'short'` 12 bits of it in 2, so a damaged copy gets refused (SPEC.md section 12). `'false'` and `'true'` are the same as `'none'` and `'full'`, like JavaScript's `false` and `true`. |
+| `favor` | `'default'` | `'size'` writes the canonical string. In the native extension the default is a faster encoder whose strings are about 1% longer, and `'speed'` faster still. The PL/pgSQL version has only the canonical encoder, so every setting writes the canonical string there. |
 
 `precision` is a keyword in PostgreSQL, so it needs double quotes as a named argument:
 
 ```sql
-SELECT geotini.geotini_encode(geom, "precision" => 7, m_precision => 0, checksum => true) FROM tracks;
+SELECT geotini.geotini_encode(geom, "precision" => 7, m_precision => 0, checksum => 'full') FROM tracks;
 ```
+
+The decoders take three options after the string: `checksum`, `max_length` and `max_positions`. `checksum => true` refuses a string that carries no check, with `CHECKSUM`. A check in the header can't protect itself, so if you write your strings with one, read them this way. `max_length` (default 16,777,216 characters) and `max_positions` (default 1,048,576) are the limits of SPEC.md section 14: a string longer than that, or holding more, is refused with `LIMIT_EXCEEDED` before the work. Set them to what you expect from your own data. -1 means no limit. The PL/pgSQL version takes no string of more than 2^28 characters whatever `max_length` says, like the JavaScript package.
+
+```sql
+SELECT geotini.geotini_decode(s, checksum => true, max_positions => 10000) FROM inbox;
+```
+
+### Canonical strings
+
+The same geometry can be written as more than one valid string: with other coding choices, at another precision, with or without a check. `geotini_canonical(s)` gives the canonical string for what `s` decodes to, at its own precisions and kind of check, so `s` is canonical when it returns `s`. Give it a target and it writes the canonical string at the settings you fix instead. That's the one to use as a key, for deduplicating or caching strings that came from somewhere else (SPEC.md section 16.5):
+
+```sql
+SELECT geotini.geotini_canonical('TKxjLqBqz8AWAhCAYVzz5RyEHA');
+-- TKxjLqBqz8ABYgECRc8-ULQIUA
+SELECT DISTINCT geotini.geotini_canonical(s, to_precision => 6) FROM uploads;
+```
+
+The target options are `to_precision`, `to_z_precision`, `to_m_precision` and `to_checksum`, with the defaults of the encoders, and the decoder options work as above.
 
 ### Storing geometries as geotini
 
@@ -157,13 +175,17 @@ A geotini string has no SRID. `geotini_encode(geometry)` encodes the coordinates
 | `geotini_encode(geojson text, options...)` | text |
 | `geotini_encode_wkb(wkb bytea, options...)` | text: WKB or EWKB, either byte order, SRID dropped |
 | `geotini_encode_line(points float8[], options...)` | text: `[lat, lng(, z(, m))]` rows |
-| `geotini_decode(s text)` | jsonb, a GeoJSON geometry |
-| `geotini_try_decode(s text)` | jsonb, or NULL when the string isn't valid |
-| `geotini_decode_line(s text)` | float8[], `[lat, lng(, z(, m))]` rows; the string must be a LineString |
-| `geotini_decode_wkb(s text, srid int default 0)` | bytea, big-endian EWKB |
+| `geotini_decode(s text, decoder options...)` | jsonb, a GeoJSON geometry |
+| `geotini_try_decode(s text, decoder options...)` | jsonb, or NULL when the string is refused |
+| `geotini_decode_line(s text, decoder options...)` | float8[], `[lat, lng(, z(, m))]` rows; the string must be a LineString |
+| `geotini_decode_wkb(s text, srid int default 0, decoder options...)` | bytea, big-endian EWKB |
+| `geotini_canonical(s text, decoder options...)` | text, the canonical string at the string's own settings |
+| `geotini_canonical(s text, to_precision int, to_z_precision int default -1, to_m_precision int default -1, to_checksum text default 'none', decoder options...)` | text, the canonical string at the target |
 | `geotini_version()` | text |
 | `geotini_encode(geom geometry, options...)` | text (PostGIS part) |
-| `geotini_decode_geometry(s text, srid int default 4326)` | geometry (PostGIS part) |
+| `geotini_decode_geometry(s text, srid int default 4326, decoder options...)` | geometry (PostGIS part) |
+
+The encoder options are `"precision" int default 5, z_precision int default -1, m_precision int default -1, checksum text default 'none', favor text default 'default'`, and the decoder options `checksum boolean default false, max_length bigint default 16777216, max_positions bigint default 1048576`.
 
 The GeoJSON encoders take a geometry object: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon` with holes, `MultiPolygon` and `GeometryCollection`, nested up to 32 deep, empties included, with optional Z and M. A Feature isn't a geometry, so pass `feature -> 'geometry'`. All positions in one geometry need the same number of values. Curves, surfaces, TINs, triangles and XYM geometries have no GeoJSON form and get `UNSUPPORTED_GEOMETRY`, and so does a MultiPoint with an empty point in it.
 
@@ -177,7 +199,7 @@ DETAIL:  TRUNCATED
 HINT:  the string ends too early
 ```
 
-The decode codes are the ones in SPEC.md section 14, the same in every implementation. The encoders add their own: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE` (NaN or infinite), `COORDINATE_TOO_LARGE` (past 2^50 after rounding), `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec.
+The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add their own: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE` (NaN or infinite), `COORDINATE_TOO_LARGE` (past 2^50 after rounding), `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. An option that isn't one of its values, for an encoder or a decoder, is `INVALID_PRECISION` or `INVALID_OPTION` with `22023`, before the input is looked at.
 
 In PL/pgSQL, read the code with `GET STACKED DIAGNOSTICS d = PG_EXCEPTION_DETAIL`. To skip bad strings in a query instead, use `geotini_try_decode`, which returns NULL for them.
 
@@ -221,10 +243,12 @@ Bytes per position stored, for the same data:
 
 Everything runs in Docker; no local PostgreSQL is needed. The scripts in `test/`:
 
-- `run-vectors.sh` runs every case in `vectors/` through the SQL API of whichever form is installed in the database `psql` connects to. Encodes go through jsonb, GeoJSON text, WKB and, for lines, `float8[]` rows, and must match byte for byte. Decodes are compared bit for bit as jsonb numbers, `float8[]` values and WKB bytes. Every invalid string must raise its code from `geotini_decode`, `geotini_decode_line` and `geotini_decode_wkb`, and give NULL from `geotini_try_decode`.
+- `run-vectors.sh` runs every case in `vectors/` through the SQL API of whichever form is installed in the database `psql` connects to. Encodes go through jsonb, GeoJSON text, WKB and, for lines, `float8[]` rows, and must match byte for byte. Decodes are compared bit for bit as jsonb numbers, `float8[]` values and WKB bytes, and `geotini_canonical` must give each case's canonical string. Every invalid string must raise its code from `geotini_decode`, `geotini_decode_line`, `geotini_decode_wkb` and `geotini_canonical`, and give NULL from `geotini_try_decode`. A case's decoder options go to every decoder.
+- `limits.sql` checks the options of every function, the limits, `geotini_canonical` with a target, and decompression bombs: 1 MB strings whose count passes the bounds rule of SPEC.md section 15 and are refused right after it. Decoding one may grow the backend's peak memory by at most 64 MB, in 2, 3 and 4 dimensions. The PL/pgSQL version used to reserve rows for the whole count first, and peaked at 739 MB for such a string, 1,472 MB with Z and M. Now it's 13 to 17 MB.
+- `jsdiff.sh` compares the installed form with the JavaScript package through Node: `jsdiff.mjs` writes random geometries, their canonical strings, and the strings and damaged copies of them with what both JavaScript decoders and `canonical` give for each, with random decoder options and targets. `jsdiff.sql` checks every one.
 - `postgis.sql` checks round trips through PostGIS: exact geometries of every type come back byte-identical, empties keep their type, and 1,260 random geometries in 2, 3 and 4 dimensions decode to each ordinate rounded at its precision, Z and M included.
-- `differential.sh` installs the PL/pgSQL version as a second schema next to the native extension and compares the two on random geometries and damaged strings.
-- `plpgsql-docker.sh` runs the vectors, and the PostGIS round trips when the image has PostGIS, on `postgres:12` to `postgres:19` or the images you give it.
+- `differential.sh` installs the PL/pgSQL version as a second schema next to the native extension and compares the two on random geometries and damaged strings. The canonical strings must match byte for byte. With `favor` `'default'` or `'speed'` each may write another string, as long as its canonical string is the same. Every decoder runs with random options.
+- `plpgsql-docker.sh` runs the vectors, `limits.sql`, `jsdiff.sh` when Node is installed, and the PostGIS round trips when the image has PostGIS, on `postgres:12` to `postgres:19` or the images you give it.
 - `pgrx-test.sh` builds the extension for each PostgreSQL version and runs the vectors and the PostGIS round trips.
 - `bench.sh` gives the numbers above.
 
@@ -237,7 +261,7 @@ docker run --rm -v "$PWD:/repo" -e PG_VERSIONS="15 18" geotini-pgrx-dev sh /repo
 sh src/postgres/test/plpgsql-docker.sh
 ```
 
-CI (`.github/workflows/postgres.yml`) runs the `#[pg_test]`s, the vectors and the PostGIS round trips for the extension on PostgreSQL 15 to 19, the differential test on 18, and the PL/pgSQL version on 12 to 19 and three PostGIS images.
+CI (`.github/workflows/postgres.yml`) runs the `#[pg_test]`s, the vectors and the PostGIS round trips for the extension on PostgreSQL 15 to 19, the differential test on 18, and the PL/pgSQL version on 12 to 19 and three PostGIS images, with `limits.sql` and the comparison with JavaScript on each.
 
 ## License
 
