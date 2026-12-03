@@ -1,0 +1,234 @@
+"""The pure module against the JavaScript package, through Node.
+
+The JavaScript package in src/js is the reference implementation. On random
+geometries and lines (every type, Z and M, every precision, both kinds of
+check) and on damaged copies of their strings, under random decoder options,
+both of its codecs and the pure module must give the same strings, the same
+values and the same error codes: decode, decode_line, canonical with and
+without a target, and the canonical encoder. The default and 'speed'
+encoders aren't normative, so their strings aren't compared with
+JavaScript's (vectors/encode-informative.json is the parity check); they
+must decode to the canonical string's geometry, and their canonical
+string must be it.
+
+Skipped without node on the PATH or outside the source tree.
+"""
+
+import json
+import os
+import random
+import subprocess
+import unittest
+
+from geotini import _pure
+from geotini._error import GeotiniError
+
+from .helpers import diff
+from .test_native import damaged, rand_geometry, rand_path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, '..', '..', 'js', 'src')
+BRIDGE = os.path.join(HERE, 'js_bridge.mjs')
+
+
+def _node():
+    if not os.path.exists(os.path.join(SRC, 'reference.js')):
+        return None
+    try:
+        out = subprocess.check_output(['node', '--version'], stderr=subprocess.STDOUT)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    try:
+        major = int(out.decode().strip().lstrip('v').split('.')[0])
+    except ValueError:
+        return None
+    return 'node' if major >= 18 else None
+
+
+NODE = _node()
+INF = float('inf')
+# GEOTINI_FUZZ=40000 for a run ten times as long.
+SCALE = max(1, int(os.environ.get('GEOTINI_FUZZ') or 4000) // 4000)
+
+
+def js(requests):
+    p = subprocess.Popen([NODE, BRIDGE, SRC], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    out = p.communicate(json.dumps(requests).encode('utf-8'))[0]
+    if p.returncode:
+        raise AssertionError('node exited with %d' % p.returncode)
+    return json.loads(out.decode('utf-8'))
+
+
+def outcome(fn, *args, **kw):
+    """What JavaScript would report: {'ok': value}, {'code': code} or {'err': name}."""
+    try:
+        return {'ok': fn(*args, **kw)}
+    except GeotiniError as e:
+        return {'code': e.code}
+    except ValueError:
+        return {'err': 'RangeError'}
+    except TypeError:
+        return {'err': 'TypeError'}
+
+
+def js_encode_options(kw):
+    out = {}
+    for py, name in (('precision', 'precision'), ('z_precision', 'zPrecision'), ('m_precision', 'mPrecision'),
+                     ('checksum', 'checksum'), ('favor', 'favor')):
+        if kw.get(py) is not None:
+            out[name] = kw[py]
+    return out
+
+
+def js_decode_options(kw):
+    out = {}
+    for py, name in (('checksum', 'checksum'), ('max_length', 'maxLength'), ('max_positions', 'maxPositions')):
+        if py in kw:
+            out[name] = 'Infinity' if kw[py] == INF else kw[py]
+    if 'to' in kw:
+        to = kw['to']
+        out['to'] = to if isinstance(to, int) else js_encode_options(to)
+    return out
+
+
+def rand_encode_options(r):
+    kw = {'precision': r.choice((0, 1, 2, 3, 4, 5, 5, 5, 6, 6, 7, 7, 8, 9, 12, 15))}
+    if r.random() < 0.3:
+        kw['z_precision'] = r.randint(0, 15)
+    if r.random() < 0.3:
+        kw['m_precision'] = r.randint(0, 15)
+    c = r.random()
+    if c < 0.15:
+        kw['checksum'] = True
+    elif c < 0.3:
+        kw['checksum'] = 'short'
+    return kw
+
+
+def rand_decode_options(r, s):
+    k = r.random()
+    if k < 0.4:
+        return {}
+    kw = {}
+    if r.random() < 0.3:
+        kw['checksum'] = r.choice((True, 'short'))
+    if r.random() < 0.5:
+        kw['max_positions'] = r.choice((0, 1, 2, 3, 5, 10, 30, 100, 1000, INF))
+    if r.random() < 0.3:
+        kw['max_length'] = r.choice((0, 1, len(s) - 1, len(s), len(s) + 1, INF))
+        if kw['max_length'] != INF and kw['max_length'] < 0:
+            kw['max_length'] = 0
+    return kw
+
+
+def rand_target(r):
+    k = r.random()
+    if k < 0.3:
+        return r.randint(0, 9)
+    kw = rand_encode_options(r)
+    del kw['precision']
+    if r.random() < 0.7:
+        kw['precision'] = r.randint(0, 9)
+    return kw
+
+
+@unittest.skipIf(NODE is None, 'node 18 or newer and src/js are needed')
+class AgainstJavaScript(unittest.TestCase):
+    def compare(self, requests, mine):
+        got = js(requests)
+        self.assertEqual(len(got), len(requests))
+        for req, a, b in zip(requests, got, mine):
+            label = '%s %s %r' % (req['codec'], req['f'], req.get('s', req.get('g')))
+            self.assertEqual(sorted(a), sorted(b), '%s %s: js %r, python %r' % (label, req.get('options'), a, b))
+            if 'ok' in a:
+                d = diff(b['ok'], a['ok'])
+                self.assertEqual(d, '', '%s %s: %s' % (label, req.get('options'), d))
+            else:
+                self.assertEqual(a, b, '%s %s' % (label, req.get('options')))
+
+    def other_encoder(self, fn, g, favor, kw, size):
+        """The default or 'speed' encoder: it takes what the canonical one
+        takes, and its string decodes to the same geometry."""
+        o = outcome(fn, g, favor=favor, **kw)
+        self.assertEqual(sorted(o), sorted(size), (g, favor, kw))
+        if 'ok' in o:
+            self.assertEqual(_pure.canonical(o['ok']), size['ok'], (g, favor, kw))
+            self.assertEqual(diff(_pure.decode(o['ok']), _pure.decode(size['ok'])), '', (g, favor, kw))
+        else:
+            self.assertEqual(o, size)
+        return o
+
+    def strings(self, r, s, requests, mine, line):
+        """s and its damaged copies through every decoder, and canonical."""
+        for t in [s] + damaged(r, s):
+            for f in ('decode', 'decodeLine'):
+                kw = rand_decode_options(r, t)
+                fn = _pure.decode_line if f == 'decodeLine' else _pure.decode
+                b = outcome(fn, t, **kw)
+                for codec in ('fast', 'ref'):
+                    requests.append({'f': f, 'codec': codec, 's': t, 'options': js_decode_options(kw)})
+                    mine.append(b)
+            kw = rand_decode_options(r, t)
+            if r.random() < 0.5:
+                kw['to'] = rand_target(r)
+            b = outcome(_pure.canonical, t, **kw)
+            for codec in ('fast', 'ref'):
+                requests.append({'f': 'canonical', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
+                mine.append(b)
+
+    def test_random_geometries(self):
+        r = random.Random(0x15)
+        requests = []
+        mine = []
+        for _ in range(400 * SCALE):
+            g = rand_geometry(r, r.choice((2, 2, 2, 3, 4)))
+            kw = rand_encode_options(r)
+            size = outcome(_pure.encode, g, favor='size', **kw)
+            for codec in ('fast', 'ref'):
+                requests.append({'f': 'encode', 'codec': codec, 'g': g,
+                                 'options': js_encode_options(dict(kw, favor='size'))})
+                mine.append(size)
+            for favor in (None, 'speed'):
+                o = self.other_encoder(_pure.encode, g, favor, kw, size)
+                if 'ok' in o and o['ok'] != size['ok'] and favor is None:
+                    self.strings(r, o['ok'], requests, mine, False)
+            if 'ok' in size:
+                self.strings(r, size['ok'], requests, mine, False)
+        self.compare(requests, mine)
+
+    def test_random_lines(self):
+        r = random.Random(0x16)
+        requests = []
+        mine = []
+        for _ in range(400 * SCALE):
+            dims = r.choice((2, 2, 2, 3, 4))
+            pts = [[p[1], p[0]] + list(p[2:]) for p in rand_path(r, r.choice((0, 1, 2, 17, 18, 19, 64, 65, 120)),
+                                                               dims, 90, r.random() < 0.2)]
+            kw = rand_encode_options(r)
+            size = outcome(_pure.encode_line, pts, favor='size', **kw)
+            for codec in ('fast', 'ref'):
+                requests.append({'f': 'encodeLine', 'codec': codec, 'g': pts,
+                                 'options': js_encode_options(dict(kw, favor='size'))})
+                mine.append(size)
+            if 'ok' in size:
+                self.strings(r, size['ok'], requests, mine, True)
+            for favor in (None, 'speed'):
+                o = self.other_encoder(_pure.encode_line, pts, favor, kw, size)
+                if 'ok' in o and o['ok'] != size['ok'] and favor is None:
+                    self.strings(r, o['ok'], requests, mine, True)
+        self.compare(requests, mine)
+
+    def test_random_strings(self):
+        # Strings that are mostly refused, and some that decode.
+        r = random.Random(0x17)
+        alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+        requests = []
+        mine = []
+        for _ in range(3000 * SCALE):
+            t = ''.join(r.choice(alphabet) for _ in range(r.randrange(1, 40)))
+            self.strings(r, t, requests, mine, False)
+        self.compare(requests, mine)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover
 # cos2_int is the exact one of SPEC.md section 9.4: an integer floor, capped
 # at 256, never truncated to 32 bits. JavaScript's float division then `| 0`
 # below the cap gives the same u for every |lat0| an encoder accepts.
-from ._ref import crc32c, cos2_int, int_to_bytes
+from ._ref import ANCHOR_START, crc32c, cos2_int, int_to_bytes
 
 ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 _URLSAFE = bytes.maketrans(b'+/', b'-_')
@@ -43,6 +43,9 @@ MAXN = 134217719
 LIMIT = 1 << 50
 H = 0.49999999999999994
 INF = float('inf')
+# The fast encoders take a coordinate whose integer is within 32 bits:
+# |x * 10^p| below this rounds to at most 2^31 - 1.
+I32H = 2147483647.5
 
 M32 = 0xFFFFFFFF
 B32 = 0x80000000
@@ -72,11 +75,10 @@ QC6 = tuple(q if q < 6 else 2 * (q - 2).bit_length() + 2 for q in range(256))
 AN = [None] * 16
 for _p in range(8):
     _f = 10 ** _p
-    for _s, (_max, _off) in enumerate(((90 * _f, (65 if _p == 5 else 15 if _p == 6 else 90) * _f),
-                                       (180 * _f, (140 if _p == 5 else 30 if _p == 6 else 180) * _f))):
+    for _s, _max in enumerate((90 * _f, 180 * _f)):
         _n = 2 * _max + 1
         _b = _n.bit_length() - 1
-        AN[8 * _s + _p] = (_n, _b, (1 << (_b + 1)) - _n, _off)
+        AN[8 * _s + _p] = (_n, _b, (1 << (_b + 1)) - _n, -ANCHOR_START[_p][_s] * _f)
 AN = tuple(AN)
 
 
@@ -130,7 +132,7 @@ class _Enc(object):
     """Scratch state for one encode call: the JavaScript module globals."""
 
     __slots__ = ('acc', 'nb', 'parts', 'qa', 'qb', 'z', 'st', 'ls', 'ps', 'pm', 'pc',
-                 'over', 'eopen', 'estart', 'elat', 'elng', 'ek1', 'ek2', 'pi', 'fail', 'ready',
+                 'eopen', 'estart', 'elat', 'elng', 'ek1', 'ek2', 'pi', 'ready',
                  'or_n1', 'or_n2', 'or_k1', 'or_k2', 'or_steps', 'rk1', 'rk2', 'hm', 'hl', 'hr', 'small')
 
     def __init__(self):
@@ -149,11 +151,9 @@ class _Enc(object):
         self.ps = []
         self.pm = []
         self.pc = []
-        self.over = False
         self.eopen = self.estart = self.elat = self.elng = 0
         self.ek1 = self.ek2 = 0
         self.pi = 0
-        self.fail = False
         self.ready = 0
         self.or_n1 = self.or_n2 = self.or_k1 = self.or_k2 = self.or_steps = 0
         # True when every step between two coordinates is under 2^30, so the
@@ -202,7 +202,8 @@ class _Enc(object):
         if dz < 8:
             self.put(dz + 1, 1)
         else:
-            self.put(8 + width, k)
+            # The long form: -1 and -2 are the two codes above kMax.
+            self.put(8 + width, k if k >= 0 else (KWIDE if width == 6 else KMAX) - k)
 
     def put_header(self, typ, prec, o, zp, zpred, mp, mpred):
         self.clear()
@@ -324,10 +325,14 @@ class _Enc(object):
         self.acc = acc
         self.nb = nb
 
-    def add_sum(self, s):
+    def add_sum(self, s, kind):
+        """s and its check: kind 1, the 12 high bits of the CRC in 2 characters; 2, all 32 in 6."""
         c = crc32c(s.encode('ascii'))
         a = ALPHABET
-        return s + a[c >> 26] + a[(c >> 20) & 63] + a[(c >> 14) & 63] + a[(c >> 8) & 63] + a[(c >> 2) & 63] + a[(c << 4) & 63]
+        s += a[c >> 26] + a[(c >> 20) & 63]
+        if kind == 1:
+            return s
+        return s + a[(c >> 14) & 63] + a[(c >> 8) & 63] + a[(c >> 2) & 63] + a[(c << 4) & 63]
 
     # ------------------------------------------------------------ residuals and Rice parameters
 
@@ -579,9 +584,15 @@ class _Enc(object):
             z[128 + j] = ez
             lm += ez.bit_length()
             u = (((dM ^ g) - g + 0x80000000) & 0xFFFFFFFF) - 0x80000000
-            if u < -536870912:
-                self.over = True
-            fz = (((~u) * 8 + 7) if u < 0 else u + int(u * SEVENTH)) & 0xFFFFFFFF
+            if u >= 0:
+                fz = u + int(u * SEVENTH)
+            elif u >= -536870912:
+                fz = (~u) * 8 + 7
+            else:
+                # Below -2^29 the fold is that of u + 2^32, which the decoder
+                # wraps back.
+                w = u + 0x100000000
+                fz = w + w // 7
             z[96 + j] = fz
             l2 += fz.bit_length()
             d = ((dM - pm + 0x80000000) & 0xFFFFFFFF) - 0x80000000
@@ -645,70 +656,59 @@ class _Enc(object):
         qc = QC6
         end = off + n
         if ln == 0:
+            # -2 and -1 cost the short form, or the long one (13 bits) from a
+            # parameter the short form can't reach them from.
             ck0 = (1 if pk == 0 else 2 * pk if pk <= 4 else 13) + n
-            if is_paired and pk <= 2 and 2 * (pk + 2) < ck0:
-                return -2, 2 * (pk + 2)
-            if allow_zero_minor and pk <= 3 and 2 * (pk + 1) < ck0:
-                return -1, 2 * (pk + 1)
+            c2 = 2 * (pk + 2) if pk <= 2 else 13
+            c1 = 2 * (pk + 1) if pk <= 3 else 13
+            if is_paired and c2 < ck0:
+                return -2, c2
+            if allow_zero_minor and c1 < ck0:
+                return -1, c1
             return 0, ck0
         k0 = (((ln + (n >> 1)) * INV_N[n]) >> 16) - 1
         k0 = 0 if k0 < 0 else KMAX - 1 if k0 > KMAX - 1 else k0
-        if mf == 2:
-            best = 1000000000
-            bk = 0
-            for k in range(KMAX + 1):
-                q = 2 * (pk - k) - 1 if k < pk else 2 * (k - pk)
-                c = (q + 1 if q < 8 else 13) + n * (k + 1)
-                for i in range(off, end):
-                    if c >= best:
-                        break
-                    q = z[i] >> k
-                    c += qc[q] if q < 256 else 2 * (q - 2).bit_length() + 2
-                if c < best:
-                    best = c
-                    bk = k
-        else:
-            ca = cb = 0
-            al = total = 0
-            for i in range(off, end):
-                v = z[i]
-                al |= v
-                total += v
-                q = v >> k0
-                ca += qc[q] if q < 256 else 2 * (q - 2).bit_length() + 2
-                q >>= 1
-                cb += qc[q] if q < 256 else 2 * (q - 2).bit_length() + 2
-            q = 2 * (pk - k0) - 1 if k0 < pk else 2 * (k0 - pk)
-            ca += n * (k0 + 1) + (q + 1 if q < 8 else 13)
-            q = 2 * (pk - k0) - 3 if k0 + 1 < pk else 2 * (k0 + 1 - pk)
-            cb += n * (k0 + 2) + (q + 1 if q < 8 else 13)
-            if mf == 1:
-                if cb < ca:
-                    return k0 + 1, cb
-                return k0, ca
+        ca = cb = 0
+        al = total = 0
+        for i in range(off, end):
+            v = z[i]
+            al |= v
+            total += v
+            q = v >> k0
+            ca += qc[q] if q < 256 else 2 * (q - 2).bit_length() + 2
+            q >>= 1
+            cb += qc[q] if q < 256 else 2 * (q - 2).bit_length() + 2
+        q = 2 * (pk - k0) - 1 if k0 < pk else 2 * (k0 - pk)
+        ca += n * (k0 + 1) + (q + 1 if q < 8 else 13)
+        q = 2 * (pk - k0) - 3 if k0 + 1 < pk else 2 * (k0 + 1 - pk)
+        cb += n * (k0 + 2) + (q + 1 if q < 8 else 13)
+        if mf == 1:
             if cb < ca:
-                best = cb
-                bk = k0 + 1
-            else:
-                best = ca
-                bk = k0
-            if al >> (k0 + 4):
-                mean = total / n
-                kv = 0 if mean < 1 else int(mean).bit_length() - 1
-                if kv > KMAX:
-                    kv = KMAX
-                if kv > k0 + 1:
-                    q = 2 * (pk - kv) - 1 if kv < pk else 2 * (kv - pk)
-                    cb = n * (kv + 1) + (q + 1 if q < 8 else 13)
-                    for i in range(off, end):
-                        if cb >= best:
-                            break
-                        q = z[i] >> kv
-                        cb += qc[q] if q < 256 else 2 * (q - 2).bit_length() + 2
-                    if cb < best:
-                        best = cb
-                        bk = kv
-        if is_paired and pk <= 2 and (mf == 2 or ln <= (n >> 2)):
+                return k0 + 1, cb
+            return k0, ca
+        if cb < ca:
+            best = cb
+            bk = k0 + 1
+        else:
+            best = ca
+            bk = k0
+        if al >> (k0 + 4):
+            mean = total / n
+            kv = 0 if mean < 1 else int(mean).bit_length() - 1
+            if kv > KMAX:
+                kv = KMAX
+            if kv > k0 + 1:
+                q = 2 * (pk - kv) - 1 if kv < pk else 2 * (kv - pk)
+                cb = n * (kv + 1) + (q + 1 if q < 8 else 13)
+                for i in range(off, end):
+                    if cb >= best:
+                        break
+                    q = z[i] >> kv
+                    cb += qc[q] if q < 256 else 2 * (q - 2).bit_length() + 2
+                if cb < best:
+                    best = cb
+                    bk = kv
+        if is_paired and pk <= 2 and ln <= (n >> 2):
             cnt = n >> 1
             csp = 2 * (pk + 1) + cnt
             for i in range(cnt):
@@ -721,7 +721,7 @@ class _Enc(object):
                 b2 = b - 1 if a == 0 else b
                 csp += (2 + (qc[a] if a < 256 else 2 * (a - 2).bit_length() + 2)
                         + (qc[b2] if b2 < 256 else 2 * (b2 - 2).bit_length() + 2))
-            if csp + (0 if mf == 2 else 3) < best:
+            if csp + 3 < best:
                 best = csp
                 bk = -1
         return bk, best
@@ -999,26 +999,24 @@ class _Enc(object):
         st = self.st
         ls = self.ls
         z = self.z
-        exact = favor == 'size'
         speed = favor == 'speed'
-        mf = 2 if exact else 1 if speed else 0
+        mf = 1 if speed else 0
         total = 0
         has_closed4 = False
         pts = 0
-        self.over = False
         self.ready = 0
         for t in range(first, last):
             if pm[t] > 1:
                 total += pm[t] - 1
             # JavaScript tests every ring; orthoHope has no side effects, so
             # once one ring passes, the others can't change the answer.
-            if (not has_closed4 and pc[t] and pm[t] >= 4
-                    and (exact or (pm[t] <= 64 and self.ortho_hope(qa, qb, ps[t], pm[t], prec)))):
+            if (not has_closed4 and pc[t] and 4 <= pm[t] <= 64
+                    and self.ortho_hope(qa, qb, ps[t], pm[t], prec)):
                 has_closed4 = True
         if total == 0:
             return 0
 
-        sample = total if exact else max(SAMPLE_MIN, min(SAMPLE_MAX, total >> 2))
+        sample = max(SAMPLE_MIN, min(SAMPLE_MAX, total >> 2))
         win = []
         if sample >= total:
             for t in range(first, last):
@@ -1043,11 +1041,10 @@ class _Enc(object):
                 pts += stop - at
 
         one = last - first == 1 and pm[first] - 1 <= BLOCK
-        with_ema = not speed and (exact or total >= 48)
+        with_ema = not speed and total >= 48
         c0 = c1 = 2
         c4 = 4
         l0 = l1 = 0
-        k0 = k1 = k4 = self.ek1
         for start, end, inside in win:
             st[0] = st[1] = st[2] = st[3] = 0
             if inside:
@@ -1056,29 +1053,16 @@ class _Enc(object):
             while i < end:
                 cnt = end - i if end - i < BLOCK else BLOCK
                 self.paired_values(qa, qb, i, cnt, not inside and i == start, with_ema)
-                if one and not exact:
+                if one:
                     l0 = ls[0]
                     l1 = ls[1]
-                elif exact:
-                    k0, b = self.choose_k(0, cnt << 1, k0, ls[0], True, False, 2)
-                    c0 += b
-                    if k0 < 0:
-                        k0 = 0
-                    k1, b = self.choose_k(32, cnt << 1, k1, ls[1], True, False, 2)
-                    c1 += b
-                    if k1 < 0:
-                        k1 = 0
-                    k4, b = self.choose_k(64, cnt << 1, k4, ls[4], True, False, 2)
-                    c4 += b
-                    if k4 < 0:
-                        k4 = 0
                 else:
                     c0 += self.quick_bits(0, cnt << 1, ls[0], True, False)[0] + 1
                     c1 += self.quick_bits(32, cnt << 1, ls[1], True, False)[0] + 1
                     if with_ema:
                         c4 += self.quick_bits(64, cnt << 1, ls[4], True, False)[0] + 1
                 i += BLOCK
-        if one and not exact:
+        if one:
             self.ready = 1
             coord = 1 if l1 < l0 else 0
             if (l0 - l1 if coord else l1 - l0) > CLEAR * ((l1 if coord else l0) + 3 * pts):
@@ -1096,7 +1080,7 @@ class _Enc(object):
             if c1 < best:
                 best = c1
                 coord = 1
-            if with_ema and c4 < best * (1 if exact else 1 - EMA_MIN):
+            if with_ema and c4 < best * (1 - EMA_MIN):
                 best = c4
                 coord = 4
         if speed:
@@ -1105,7 +1089,7 @@ class _Enc(object):
         best_split = 1e9
         split_mode = -1
         if has_closed4:
-            budget = 1e9 if exact else 32
+            budget = 32
             co = 0
             ok1 = self.ek1
             ok2 = self.ek2
@@ -1115,11 +1099,11 @@ class _Enc(object):
                     break
                 if pm[t] <= 1:
                     continue
-                co += self.ortho_path(qa, qb, ps[t], pm[t], pc[t], prec, ok1, ok2, mf, False, not exact, budget - checked)
+                co += self.ortho_path(qa, qb, ps[t], pm[t], pc[t], prec, ok1, ok2, mf, False, True, budget - checked)
                 ok1 = self.rk1
                 ok2 = self.rk2
                 checked += self.or_steps
-                if not exact and checked >= 16 and co * pts > best * checked:
+                if checked >= 16 and co * pts > best * checked:
                     break
             if checked > 0:
                 sc = 3 + co * (pts / checked)
@@ -1127,18 +1111,13 @@ class _Enc(object):
                     best_split = sc
                     split_mode = 3
 
-        if exact or pts + 1 >= SLOPE_FROM:
-            hope = True
-            if not exact:
-                self.hm = self.hl = self.hr = 0
-                for start, end, inside in win:
-                    self.slope_hope(qa, qb, start, end, inside)
-                hope = (self.hl if self.hl < self.hm else self.hm) + self.hr + 3 * pts < best * (1 - (HOPE1 if one else HOPE))
-            if hope:
+        if pts + 1 >= SLOPE_FROM:
+            self.hm = self.hl = self.hr = 0
+            for start, end, inside in win:
+                self.slope_hope(qa, qb, start, end, inside)
+            if (self.hl if self.hl < self.hm else self.hm) + self.hr + 3 * pts < best * (1 - (HOPE1 if one else HOPE)):
                 c2 = 2
                 c5 = 4
-                sk2 = sk5 = self.ek1
-                sm2 = sm5 = self.ek2
                 for start, end, inside in win:
                     st[4] = -1
                     st[5] = st[6] = st[7] = 0
@@ -1157,59 +1136,26 @@ class _Enc(object):
                             z[145] = z0b
                             for j in range(1, cnt):
                                 z[145 + j] = z[96 + j]
-                            if exact:
-                                sk2, b = self.choose_k(144, cnt + 1, sk2, ls[2] + l0ab, False, False, 2)
-                                c2 += b
-                            else:
-                                c2 += self.quick_bits(144, cnt + 1, ls[2] + l0ab, False, False)[0] + 1
+                            c2 += self.quick_bits(144, cnt + 1, ls[2] + l0ab, False, False)[0] + 1
                             for j in range(1, cnt):
                                 z[145 + j] = z[112 + j]
-                            if exact:
-                                sk5, b = self.choose_k(144, cnt + 1, sk5, ls[5] + l0ab, False, False, 2)
-                                c5 += b
-                            else:
-                                c5 += self.quick_bits(144, cnt + 1, ls[5] + l0ab, False, False)[0] + 1
+                            c5 += self.quick_bits(144, cnt + 1, ls[5] + l0ab, False, False)[0] + 1
                             if cnt > 1:
-                                if exact:
-                                    sm2, b = self.choose_k(129, cnt - 1, sm2, ls[3], False, True, 2)
-                                    c2 += b
-                                    if sm2 < 0:
-                                        sm2 = 0
-                                    sm5, b = self.choose_k(129, cnt - 1, sm5, ls[3], False, True, 2)
-                                    c5 += b
-                                    if sm5 < 0:
-                                        sm5 = 0
-                                else:
-                                    cm = self.quick_bits(129, cnt - 1, ls[3], False, True)[0] + 1
-                                    c2 += cm
-                                    c5 += cm
-                        elif exact:
-                            sk2, b = self.choose_k(96, cnt, sk2, ls[2], False, False, 2)
-                            c2 += b
-                            sk5, b = self.choose_k(112, cnt, sk5, ls[5], False, False, 2)
-                            c5 += b
-                            sm2, b = self.choose_k(128, cnt, sm2, ls[3], False, True, 2)
-                            c2 += b
-                            if sm2 < 0:
-                                sm2 = 0
-                            sm5, b = self.choose_k(128, cnt, sm5, ls[3], False, True, 2)
-                            c5 += b
-                            if sm5 < 0:
-                                sm5 = 0
+                                cm = self.quick_bits(129, cnt - 1, ls[3], False, True)[0] + 1
+                                c2 += cm
+                                c5 += cm
                         else:
                             cm = self.quick_bits(128, cnt, ls[3], False, True)[0] + 2
                             c2 += self.quick_bits(96, cnt, ls[2], False, False)[0] + cm
                             c5 += self.quick_bits(112, cnt, ls[5], False, False)[0] + cm
                         i += BLOCK
-                if self.over:
-                    c2 = INF
                 if c2 < best_split:
                     best_split = c2
                     split_mode = 2
                 if c5 < best_split:
                     best_split = c5
                     split_mode = 5
-        thresh = 0 if exact else (ORTHO_MIN if split_mode == 3 else SLOPE_MIN)
+        thresh = ORTHO_MIN if split_mode == 3 else SLOPE_MIN
         return split_mode if split_mode >= 0 and best_split < best * (1 - thresh) else coord
 
     # ------------------------------------------------------------ collecting and writing a geometry
@@ -1309,7 +1255,6 @@ class _Enc(object):
         st_idx = 5 if is_lin else 2
         st[4] = -1
         st[5] = st[6] = st[7] = 0
-        self.over = False
         self.ready = 0
         k1 = self.ek1
         k2 = self.ek2
@@ -1319,8 +1264,6 @@ class _Enc(object):
             cnt = end - i if end - i < BLOCK else BLOCK
             first_blk = i == at + 1
             self.slope_values(qa, qb, i, cnt, first_blk)
-            if not is_lin and self.over:
-                self.fail = True
             if first_blk:
                 z0a = z[96]
                 z0b = z[128]
@@ -1401,7 +1344,7 @@ class _Enc(object):
         g = _geometry(g)
         t = g.get('type')
         c = g.get('coordinates')
-        mf = 2 if favor == 'size' else 1 if favor == 'speed' else 0
+        mf = 1 if favor == 'speed' else 0
         if t == 'Point':
             if len(c) == 0:
                 self.put(1, 0)
@@ -1510,7 +1453,7 @@ def _quantize_all(points, la, lo, f, qa=None, qb=None):
                     return None
             x *= f
             y *= f
-            if not (x * x + y * y < 4.6e18):
+            if not (-I32H < x < I32H and -I32H < y < I32H):
                 return None
             ax(int(x - 0.49999999999999994) if x < 0 else int(x + 0.49999999999999994))
             bx(int(y - 0.49999999999999994) if y < 0 else int(y + 0.49999999999999994))
@@ -1529,7 +1472,7 @@ def _quantize_point(pt, la, lo, f):
         return None
     x *= f
     y *= f
-    if not (x * x + y * y < 4.6e18):
+    if not (-I32H < x < I32H and -I32H < y < I32H):
         return None
     return x, y
 
@@ -1696,7 +1639,6 @@ def short_encode(e, points, ring, la, lo, prec, favor):
             st = e.st
             st[4] = -1
             st[5] = st[6] = st[7] = 0
-            e.over = False
             e.slope_values(qa, qb, 1, cnt, True)
             ls = e.ls
             z0a = z[96]
@@ -1708,12 +1650,8 @@ def short_encode(e, points, ring, la, lo, prec, favor):
                 z[145 + j] = z[96 + j]
             cm, skm = e.quick_bits(129, cnt - 1, ls[3], False, True)
             cm += 1
-            if e.over:
-                c2 = INF
-                sk2 = skm
-            else:
-                c2, sk2 = e.quick_bits(144, cnt + 1, ls[2] + l0ab, False, False)
-                c2 += 3 + cm
+            c2, sk2 = e.quick_bits(144, cnt + 1, ls[2] + l0ab, False, False)
+            c2 += 3 + cm
             for j in range(1, cnt):
                 z[145 + j] = z[112 + j]
             c5, sk5 = e.quick_bits(144, cnt + 1, ls[5] + l0ab, False, False)
@@ -1770,14 +1708,14 @@ def short_encode(e, points, ring, la, lo, prec, favor):
 
 # ---------------------------------------------------------------- long lines in one pass
 
-def stream_encode_line(e, points, prec, favor):
+def stream_encode_line(e, points, la, lo, prec, favor):
     n = len(points)
     f = POW[prec]
     speed = favor == 'speed'
     mf = 1 if speed else 0
     # JavaScript rounds each point as it goes and gives up (null) on a bad
     # one; rounding them all first gives up in the same cases.
-    q = _quantize_all(points, 0, 1, f)
+    q = _quantize_all(points, la, lo, f)
     if q is None:
         return None
     qa, qb = q
@@ -1830,7 +1768,6 @@ def stream_encode_line(e, points, prec, favor):
         if (e.hl if e.hl < e.hm else e.hm) + e.hr + 3 * pts < best * (1 - HOPE):
             c2 = 2
             c5 = 4
-            e.over = False
             for start, end, inside in win:
                 st[4] = -1
                 st[5] = st[6] = st[7] = 0
@@ -1854,8 +1791,6 @@ def stream_encode_line(e, points, prec, favor):
                     cm = e.quick_bits(128, BLOCK, ls[3], False, True)[0] + 2
                     c2 += e.quick_bits(96, BLOCK, ls[2], False, False)[0] + cm
                     c5 += e.quick_bits(112, BLOCK, ls[5], False, False)[0] + cm
-            if e.over:
-                c2 = INF
             sm = 5 if c5 < c2 else 2
             sb = c5 if c5 < c2 else c2
             if sb < best * (1 - SLOPE_MIN):
@@ -1978,83 +1913,115 @@ def stream_encode_line(e, points, prec, favor):
 
 # ---------------------------------------------------------------- whole geometries
 
-def fast_encode_geo(e, g, prec, checksum, favor, is_line):
+def fast_encode_geo(e, g, prec, check, favor, is_line, la=0, lo=1):
+    """The default and favor 'speed' encoders for a string that's ordinary and
+    2D, or None when it isn't: the canonical encoder writes it. check is 0, 1
+    (2 characters) or 2 (6). la and lo are where a line's points keep their
+    latitude and longitude."""
     f = POW[prec]
-    mf = 2 if favor == 'size' else 1 if favor == 'speed' else 0
-    while True:
-        e.reset()
-        if not (e.add_path(g, 0, 0, 1, f) if is_line else e.collect_geo(g, 0, f)):
-            return None
-        qa = e.qa
-        qb = e.qb
-        if qa and not (-90 * f <= qa[0] <= 90 * f and -180 * f <= qb[0] <= 180 * f):
-            return None
-        e.small = bool(qa) and max(qa) - min(qa) < 0x40000000 and max(qb) - min(qb) < 0x40000000
-        e.put_header(1 if is_line else TYPE_INDEX[_geometry(g).get('type')], prec,
-                     (e.eopen << 4) | (2 if checksum else 0), 0, 0, 0, 0)
-        e.ek1 = KI[prec]
-        e.ek2 = 0
-        if is_line:
-            md = e.pick_mode_geo(0, 1, prec, favor) if e.pm[0] > 1 else 0
-            e.put_mode(md)
-            e.put_path_geo(0, 0, md, prec, mf)
-        else:
-            e.emit_geo(g, prec, favor)
-        if not e.fail:
-            break
-        favor = 'speed'
+    mf = 1 if favor == 'speed' else 0
+    e.reset()
+    if not (e.add_path(g, 0, la, lo, f) if is_line else e.collect_geo(g, 0, f)):
+        return None
+    qa = e.qa
+    qb = e.qb
+    if qa and not (-90 * f <= qa[0] <= 90 * f and -180 * f <= qb[0] <= 180 * f):
+        return None
+    e.small = bool(qa) and max(qa) - min(qa) < 0x40000000 and max(qb) - min(qb) < 0x40000000
+    e.put_header(1 if is_line else TYPE_INDEX[_geometry(g).get('type')], prec, (e.eopen << 4) | check, 0, 0, 0, 0)
+    e.ek1 = KI[prec]
+    e.ek2 = 0
+    if is_line:
+        md = e.pick_mode_geo(0, 1, prec, favor) if e.pm[0] > 1 else 0
+        e.put_mode(md)
+        e.put_path_geo(0, 0, md, prec, mf)
+    else:
+        e.emit_geo(g, prec, favor)
     s = e.text()
-    return e.add_sum(s) if checksum else s
+    return e.add_sum(s, check) if check else s
 
 
-# ---------------------------------------------------------------- wide strings, Z and M, and errors
+# ---------------------------------------------------------------- canonical encoder (SPEC.md section 16.4)
+#
+# The encoder the format defines, and what favor='size' means. It also
+# writes every string the fast paths above don't: wide ones and ones with Z
+# or M. For each geometry it costs every mode exactly, block by block with
+# the carried parameters, and for each block every parameter; a tie goes to
+# the lowest. Integers only, so every implementation writes the same string.
 
 def _zig(v):
     return (v << 1) if v >= 0 else -(v << 1) - 1
 
 
-def _cost_big(z, k):
-    q = z >> k
-    return q + 1 + k if q < 6 else 2 * ((q - 2).bit_length() - 1) + 5 + k
+_bit_length = int.bit_length
 
 
-def _best_k_big(vals, pk, k_max, far, is_paired, allow_zero_minor):
-    n = len(vals)
-    all_zero = not any(vals)
+def _best_k(v, pk, k_max, far, kind):
+    """The parameter of a block of values after pk, and its bits: (k, bits).
+
+    kind 0: a paired block (every z1, then every z2), which can be -2 (all
+    zero) or -1 (sparse). kind 1: k1. kind 2: k2 or an extra coordinate,
+    which can be -1 (all zero). The cheapest parameter, the lowest of those
+    that cost the same.
+
+    Not every one is costed. A value of bit length L takes at least k + 1
+    bits at k, and at least 2L - k - 1, so with s the sum of the bit lengths
+    a block of n values takes more than n(k + 1) and more than 2s - n(k + 1).
+    Once one parameter near s / n is costed, those two bounds rule out most
+    of the others, as in the JavaScript canonical encoder.
+    """
+    n = len(v)
+    s = sum(map(_bit_length, v))
     best = INF
     bk = 0
-    if all_zero:
-        if allow_zero_minor and pk <= 3:
-            best = 2 * (pk + 1)
-            bk = -1
-        if is_paired and pk <= 2:
-            c = 2 * (pk + 2)
-            if c < best:
-                best = c
-                bk = -2
-    if is_paired and not all_zero and pk <= 2:
+    if s == 0:
+        if kind != 1:
+            bk = -1 if kind else -2
+            dz = 2 * (pk - bk) - 1
+            best = dz + 1 if dz < 8 else far
+    elif kind == 0:
         cnt = n >> 1
-        c = 2 * (pk + 1) + cnt
+        dz = 2 * pk + 1
+        c = (dz + 1 if dz < 8 else far) + cnt
         for i in range(cnt):
-            a = vals[i]
-            b = vals[cnt + i]
+            a = v[i]
+            b = v[cnt + i]
             if a or b:
-                c += _cost_big(a, 0) + _cost_big(b - 1 if a == 0 else b, 0)
-        if c < best:
-            best = c
-            bk = -1
+                if a == 0:
+                    b -= 1
+                # rbits(a, 0) + rbits(b, 0)
+                c += (a + 1 if a < 6 else 2 * (a - 2).bit_length() + 3) + (b + 1 if b < 6 else 2 * (b - 2).bit_length() + 3)
+        best = c
+        bk = -1
+    kg = s // n
+    if kg > k_max:
+        kg = k_max
+    dz = 2 * (pk - kg) - 1 if kg < pk else 2 * (kg - pk)
+    cg = dz + 1 if dz < 8 else far
+    for x in v:
+        q = x >> kg
+        cg += q + 1 + kg if q < 6 else 2 * (q - 2).bit_length() + 3 + kg
+    # kg or a parameter below it takes this over: nothing from here on is
+    # accepted unless it costs less than best.
+    if cg < best:
+        best = cg + 1
+    s2 = 2 * s
     for k in range(k_max + 1):
-        # Every value costs at least k + 1 bits and the parameter at least 1,
-        # so from here on no k can cost less than best: the answer is final.
-        if n * (k + 1) + 1 >= best:
+        low = n * (k + 1)
+        if low + 1 >= best:
             break
-        dz = 2 * (pk - k) - 1 if k < pk else 2 * (k - pk)
-        c = dz + 1 if dz < 8 else far
-        for v in vals:
-            if c >= best:
-                break
-            q = v >> k
-            c += q + 1 + k if q < 6 else 2 * (q - 2).bit_length() + 3 + k
+        if s2 - low + 1 >= best:
+            continue
+        if k == kg:
+            c = cg
+        else:
+            dz = 2 * (pk - k) - 1 if k < pk else 2 * (k - pk)
+            c = dz + 1 if dz < 8 else far
+            for x in v:
+                if c >= best:
+                    break
+                q = x >> k
+                c += q + 1 + k if q < 6 else 2 * (q - 2).bit_length() + 3 + k
         if c < best:
             best = c
             bk = k
@@ -2068,6 +2035,7 @@ def _round_half_up(w):
 
 
 def _quant(x, sc):
+    """x at scale sc, rounded half away from zero (SPEC.md section 17)."""
     v = _num(x)
     if v is None:
         raise ValueError('Invalid coordinate: %r' % (x,))
@@ -2077,7 +2045,7 @@ def _quant(x, sc):
     r = -_round_half_up(-v) if v < 0 else _round_half_up(v)
     if not (-LIMIT <= r <= LIMIT):
         raise ValueError('Coordinate too large: %r' % (x,))
-    return r
+    return int(r)
 
 
 def _list(v):
@@ -2086,45 +2054,70 @@ def _list(v):
     return v
 
 
-class _SlowPath(object):
-    __slots__ = ('kind', 'pts', 'closed', 'm')
+class _Canon(object):
+    """The canonical encoder for one geometry, or one line."""
 
-    def __init__(self, kind, pts, closed, m):
-        self.kind = kind
-        self.pts = pts
-        self.closed = closed
-        self.m = m
+    def __init__(self, e, prec, zp, mp, is_line):
+        self.e = e
+        self.prec = prec
+        self.f = POW[prec]
+        self.zp = zp
+        self.mp = mp
+        self.xf = (POW[zp], POW[mp])
+        self.la = 0 if is_line else 1
+        self.lo = 1 - self.la
+        # Every position, as integers, in the order they're written.
+        self.ca = []
+        self.cb = []
+        self.ce = ([], [])
+        self.dims = 0
+        self.big = False
+        self.open = 0
+        # The paths: (kind, at, closed, m). kind 0 a line, 1 a ring, 2 the
+        # points of a MultiPoint.
+        self.paths = []
 
-
-def slow_encode(e, g, prec, zp, mp, checksum):
-    f = POW[prec]
-    xf = (POW[zp], POW[mp])
-    state = {'dims': 0, 'big': 0, 'first': None, 'open': 0}
-
-    def prep_pos(c):
-        if c is None or not _is_array(c) or not (2 <= len(c) <= 4):
+    def pos(self, c):
+        if c is None or not _is_array(c) or not 2 <= len(c) <= 4:
             raise TypeError('Invalid position: %r' % (c,))
-        dims = state['dims']
-        if dims and dims != len(c):
+        n = len(c)
+        if self.dims and self.dims != n:
             raise TypeError('Positions have different numbers of values')
-        dims = state['dims'] = len(c)
-        q = [_quant(c[1], f), _quant(c[0], f)]
-        for x in range(2, dims):
-            q.append(_quant(c[x], xf[x - 2]))
-        state['big'] = max(state['big'], abs(q[0]), abs(q[1]))
-        if state['first'] is None:
-            state['first'] = q
-        return q
+        self.dims = n
+        f = self.f
+        a = _quant(c[self.la], f)
+        b = _quant(c[self.lo], f)
+        if not (-B32 <= a < B32 and -B32 <= b < B32):
+            self.big = True
+        self.ca.append(a)
+        self.cb.append(b)
+        if n > 2:
+            self.ce[0].append(_quant(c[2], self.xf[0]))
+            if n > 3:
+                self.ce[1].append(_quant(c[3], self.xf[1]))
+        return len(self.ca) - 1
 
-    def prep_path(coords, kind):
-        pts = [prep_pos(c) for c in _list(coords)]
-        n = len(pts)
-        closed = 1 if kind != 2 and n > 1 and pts[0] == pts[n - 1] else 0
+    def path(self, coords, kind):
+        """A line or ring whose last position repeats its first is closed, and
+        the repeat isn't written."""
+        at = len(self.ca)
+        for c in _list(coords):
+            self.pos(c)
+        n = len(self.ca) - at
+        e = at + n - 1
+        ca = self.ca
+        cb = self.cb
+        closed = 0
+        if kind != 2 and n > 1 and ca[at] == ca[e] and cb[at] == cb[e]:
+            dims = self.dims
+            ce = self.ce
+            if (dims < 3 or ce[0][at] == ce[0][e]) and (dims < 4 or ce[1][at] == ce[1][e]):
+                closed = 1
         if kind == 1 and not closed:
-            state['open'] = 1
-        return _SlowPath(kind, pts, closed, n - closed)
+            self.open = 1
+        self.paths.append((kind, at, closed, n - closed))
 
-    def prep(node, depth):
+    def prep(self, node, depth):
         node = _geometry(node)
         try:
             t = node.get('type') if node is not None else None
@@ -2136,253 +2129,518 @@ def slow_encode(e, g, prec, zp, mp, checksum):
         if typ == 6:
             if depth >= MAX_DEPTH:
                 raise ValueError('GeometryCollection nested more than 32 deep')
-            return (typ, [prep(m, depth + 1) for m in _list(node.get('geometries'))])
+            return (typ, [self.prep(m, depth + 1) for m in _list(node.get('geometries'))])
         c = _list(node.get('coordinates'))
         if typ == 0:
-            return (typ, prep_pos(c) if len(c) else None)
+            return (typ, self.pos(c) if len(c) else -1)
+        start = len(self.paths)
+        polys = None
         if typ == 1 or typ == 3:
-            return (typ, [prep_path(c, 0 if typ == 1 else 2)])
-        if typ == 4:
-            return (typ, [prep_path(x, 0) for x in c])
-
-        def rings(p):
-            return [prep_path(r, 1) for r in _list(p)]
-        return (typ, [rings(c)] if typ == 2 else [rings(p) for p in c])
-
-    tree = prep(g, 0)
-    dims = state['dims']
-    nx = dims - 2 if dims > 2 else 0
-    first = state['first']
-    wide = prec > 7 or state['big'] > 2147483647 or (
-        first is not None and (abs(first[0]) > 90 * f or abs(first[1]) > 180 * f))
-    kmax = KWIDE if wide else KMAX
-    width = 6 if wide else 5
-    far = 8 + width
-    open_rings = state['open']
-
-    all_paths = []
-
-    def collect(node):
-        typ, body = node
-        if typ == 0:
-            return
-        if typ == 6:
-            for member in body:
-                collect(member)
-        elif typ in (1, 3, 4):
-            all_paths.extend(body)
+            self.path(c, 0 if typ == 1 else 2)
+        elif typ == 4:
+            for part in c:
+                self.path(part, 0)
         else:
-            for rs in body:
-                all_paths.extend(rs)
-    collect(tree)
+            polys = []
+            for rings in ([c] if typ == 2 else c):
+                _list(rings)
+                for ring in rings:
+                    self.path(ring, 1)
+                polys.append(len(rings))
+        return (typ, (start, len(self.paths), polys))
 
-    xpred = [0, 0]
-    for d in range(nx):
-        c0 = c1 = 0
-        safe = True
-        for p in all_paths:
-            pv = 0
-            for i in range(1, p.m):
-                dv = p.pts[i][2 + d] - p.pts[i - 1][2 + d]
-                d2 = dv - pv
-                pv = dv
-                c0 += _zig(dv).bit_length()
-                if _zig(d2) >= (1 << 53):
-                    safe = False
-                c1 += _zig(d2).bit_length()
-        xpred[d] = 1 if safe and c1 < c0 else 0
+    def resid(self, p, mode, r1, r2):
+        """The values mode writes for the steps of path p, into r1 and r2. False
+        when it can't: a value of 2^53 or more in a wide string, or, for a split
+        mode in a wide string, a step outside 32 bits."""
+        kind, at, closed, m = p
+        a = self.ca
+        b = self.cb
+        wide = self.wide
+        del r1[:]
+        del r2[:]
+        p1 = r1.append
+        p2 = r2.append
+        if mode < 2 or mode == 4:
+            va = vb = 0
+            if wide:
+                top = 1 << 53
+                for i in range(at + 1, at + m):
+                    da = a[i] - a[i - 1]
+                    db = b[i] - b[i - 1]
+                    if mode == 0:
+                        ra = da
+                        rb = db
+                    else:
+                        ra = da - va
+                        rb = db - vb
+                        if mode == 1 or i == at + 1:
+                            va = da
+                            vb = db
+                        else:
+                            va = (va + da) >> 1
+                            vb = (vb + db) >> 1
+                    ra = (ra << 1) if ra >= 0 else -(ra << 1) - 1
+                    rb = (rb << 1) if rb >= 0 else -(rb << 1) - 1
+                    if ra >= top or rb >= top:
+                        return False
+                    p1(ra)
+                    p2(rb)
+                return True
+            if self.small:
+                # Every step under 2^30: no value leaves 32 bits, so nothing
+                # wraps, and the loops skip the wrapping.
+                if mode == 0:
+                    for i in range(at + 1, at + m):
+                        ra = a[i] - a[i - 1]
+                        rb = b[i] - b[i - 1]
+                        p1((ra << 1) ^ (ra >> 31))
+                        p2((rb << 1) ^ (rb >> 31))
+                elif mode == 1:
+                    for i in range(at + 1, at + m):
+                        da = a[i] - a[i - 1]
+                        db = b[i] - b[i - 1]
+                        ra = da - va
+                        rb = db - vb
+                        va = da
+                        vb = db
+                        p1((ra << 1) ^ (ra >> 31))
+                        p2((rb << 1) ^ (rb >> 31))
+                else:
+                    for i in range(at + 1, at + m):
+                        da = a[i] - a[i - 1]
+                        db = b[i] - b[i - 1]
+                        ra = da - va
+                        rb = db - vb
+                        if i == at + 1:
+                            va = da
+                            vb = db
+                        else:
+                            va = (va + da) >> 1
+                            vb = (vb + db) >> 1
+                        p1((ra << 1) ^ (ra >> 31))
+                        p2((rb << 1) ^ (rb >> 31))
+                return True
+            for i in range(at + 1, at + m):
+                da = ((a[i] - a[i - 1] + B32) & M32) - B32
+                db = ((b[i] - b[i - 1] + B32) & M32) - B32
+                if mode == 0:
+                    ra = da
+                    rb = db
+                else:
+                    ra = ((da - va + B32) & M32) - B32
+                    rb = ((db - vb + B32) & M32) - B32
+                    if mode == 1 or i == at + 1:
+                        va = da
+                        vb = db
+                    else:
+                        va = (((va + da + B32) & M32) - B32) >> 1
+                        vb = (((vb + db + B32) & M32) - B32) >> 1
+                p1(((ra << 1) ^ (ra >> 31)) & M32)
+                p2(((rb << 1) ^ (rb >> 31)) & M32)
+            return True
+        lat0 = a[at]
+        lng0 = b[at]
+        c2 = cos2_int(lat0, self.prec) if mode == 3 else 0
+        c2s = c2 >> 4
+        closing = mode == 3 and closed == 1 and m >= 4
+        sw = -1
+        s = sg = pm = 0
+        sw_u = s_u = sw_v = s_v = max_l1 = 0
+        next_v = 1
+        da1 = db1 = 0
+        for i in range(1, m):
+            da = a[at + i] - a[at + i - 1]
+            db = b[at + i] - b[at + i - 1]
+            if wide and not (-B32 <= da < B32 and -B32 <= db < B32):
+                return False
+            da = ((da + B32) & M32) - B32
+            db = ((db + B32) & M32) - B32
+            if i == 1:
+                p1(((da << 1) ^ (da >> 31)) & M32)
+                p2(((db << 1) ^ (db >> 31)) & M32)
+                if mode == 3:
+                    da1 = da
+                    db1 = db
+                    sw_u, s_u, sw_v, s_v = _set_frame(da, db, c2)
+                    max_l1 = abs(da) + abs(db)
+                else:
+                    sw = -1 if abs(db) >= abs(da) else 0
+                    dM = db if sw else da
+                    s = div_slope(da if sw else db, dM)
+                    pm = dM
+                    sg = (dM >> 31) if dM else 0
+            elif mode != 3:
+                dM = db if sw else da
+                dm = da if sw else db
+                ev = ((((dM * s + B32) & M32) + 2048) & M32) - B32
+                ev = ((dm - (ev >> 12) + B32) & M32) - B32
+                if mode == 5:
+                    u = ((dM - pm + B32) & M32) - B32
+                    p1(((u << 1) ^ (u >> 31)) & M32)
+                else:
+                    u = (((dM ^ sg) - sg + B32) & M32) - B32
+                    if u >= 0:
+                        p1(u + u // 7)
+                    elif u >= -536870912:
+                        p1((-u - 1) * 8 + 7)
+                    else:
+                        w = u + 0x100000000
+                        p1(w + w // 7)
+                p2(((ev << 1) ^ (ev >> 31)) & M32)
+                pm = dM
+                if abs(dm) > abs(dM):
+                    sw = ~sw
+                    s = div_slope(dM, dm)
+                    pm = dm
+                elif ev and dM:
+                    ds = div_slope(ev, dM)
+                    if abs(dM) < 4:
+                        ds >>= 1
+                    s = ((s + ds + B32) & M32) - B32
+                if pm:
+                    sg = pm >> 31
+            elif closing and i == m - 1:
+                # The closing corner: what's left to the first point along the
+                # next edge's direction.
+                if m == 4:
+                    pa = ((-da1 + B32) & M32) - B32
+                    pb = ((-db1 + B32) & M32) - B32
+                else:
+                    cw = sw_v if next_v else sw_u
+                    cs = s_v if next_v else s_u
+                    pA = (cs >> 4) if cw else 256
+                    pB = 256 if cw else (cs >> 4)
+                    wB = (c2s * pB + 128) >> 8
+                    den = pA * pA + wB * pB
+                    num = ((((lat0 - a[at + i - 1]) + B32) & M32) - B32) * pA + \
+                        ((((lng0 - b[at + i - 1]) + B32) & M32) - B32) * wB
+                    # trunc(num * p / den), exactly
+                    qa = abs(num * pA) // den
+                    qb = abs(num * pB) // den
+                    pa = (((-qa if num * pA < 0 else qa) + B32) & M32) - B32
+                    pb = (((-qb if num * pB < 0 else qb) + B32) & M32) - B32
+                ea = ((da - pa + B32) & M32) - B32
+                eb = ((db - pb + B32) & M32) - B32
+                p1(((ea << 1) ^ (ea >> 31)) & M32)
+                p2(((eb << 1) ^ (eb >> 31)) & M32)
+            else:
+                if next_v:
+                    cw = sw_v
+                    cs = s_v
+                    ow = sw_u
+                    os_ = s_u
+                else:
+                    cw = sw_u
+                    cs = s_u
+                    ow = sw_v
+                    os_ = s_v
+                dM = db if cw else da
+                ev = ((((dM * cs + B32) & M32) + 2048) & M32) - B32
+                ev = (((da if cw else db) - (ev >> 12) + B32) & M32) - B32
+                p1(((dM << 1) ^ (dM >> 31)) & M32)
+                p2(((ev << 1) ^ (ev >> 31)) & M32)
+                oe = (((((db if ow else da) * os_ + B32) & M32) + 2048) & M32) - B32
+                oerr = (((da if ow else db) - (oe >> 12) + B32) & M32) - B32
+                stayed = abs(ev) <= abs(oerr)
+                was_u = (not stayed) if next_v else stayed
+                next_v = 1 if was_u else 0
+                ada = abs(da)
+                adb = abs(db)
+                if ada < 262144 and adb < 262144 and ada + adb > max_l1:
+                    max_l1 = ada + adb
+                    if was_u:
+                        sw_u, s_u, sw_v, s_v = _set_frame(da, db, c2)
+                    else:
+                        # -div32(da << 12, c2): |da| < 2^18, so da << 12 stays in 32 bits.
+                        q = (ada << 12) // c2
+                        sw_u, s_u, sw_v, s_v = _set_frame(db, q if da < 0 else -q, c2)
+        return True
 
-    e.put_header(tree[0], prec, (32 if wide else 0) | (open_rings << 4) | (8 if nx > 0 else 0)
-                 | (4 if nx > 1 else 0) | (2 if checksum else 0), zp, xpred[0], mp, xpred[1])
-    cur = {'started': False, 'lat': 0, 'lng': 0, 'k1': KI[prec]}
-    xv = [0, 0]
-    xk = [0, 0]
+    def block(self, split, closing, n, i, cnt, ck1, ck2, r1, r2):
+        """The parameters of the block of cnt steps from step i of a path of n
+        steps, after ck1 and ck2: (bk1, bk2, bits), with -9 for a parameter
+        the block doesn't read."""
+        if not split:
+            k, bits = _best_k(r1[i:i + cnt] + r2[i:i + cnt], ck1, self.k_max, self.far, 0)
+            return k, k, bits
+        v1 = []
+        v2 = []
+        for j in range(i, i + cnt):
+            if j == 0:
+                v1.append(r1[0])
+                v1.append(r2[0])
+            elif closing and j == n - 1:
+                v2.append(r1[j])
+                v2.append(r2[j])
+            else:
+                v1.append(r1[j])
+                v2.append(r2[j])
+        bk1 = bk2 = -9
+        bits = 0
+        if v1:
+            bk1, b = _best_k(v1, ck1, KMAX, 13, 1)
+            bits = b
+        if v2:
+            bk2, b = _best_k(v2, ck2, KMAX, 13, 2)
+            bits += b
+        return bk1, bk2, bits
 
-    def put_sized(zz):
-        n = zz.bit_length()
-        e.put(6, n)
+    def pick_mode(self, start, stop):
+        """The mode of the geometry whose paths are start to stop: the
+        cheapest, and the lowest of those. 0 when it has no step to predict."""
+        paths = self.paths
+        steps = False
+        for t in range(start, stop):
+            if paths[t][3] > 1:
+                steps = True
+        self.rcache = {}
+        if not steps:
+            return 0
+        best = INF
+        bm = 0
+        for md in range(6):
+            split = md == 2 or md == 3 or md == 5
+            c = MODE_LEN[md]
+            ck1 = self.k1
+            ck2 = self.k2
+            # The values of each path, kept for put_path if this mode wins.
+            cache = {}
+            for t in range(start, stop):
+                p = paths[t]
+                n = p[3] - 1
+                if n < 1:
+                    continue
+                r1 = []
+                r2 = []
+                if not self.resid(p, md, r1, r2):
+                    c = INF
+                    break
+                cache[t] = (r1, r2)
+                closing = md == 3 and p[2] == 1 and p[3] >= 4
+                for i in range(0, n, BLOCK):
+                    bk1, bk2, bits = self.block(split, closing, n, i, n - i if n - i < BLOCK else BLOCK, ck1, ck2, r1, r2)
+                    c += bits
+                    if bk1 != -9:
+                        ck1 = bk1 if bk1 > 0 else 0
+                    if split and bk2 != -9:
+                        ck2 = bk2 if bk2 > 0 else 0
+                if c >= best:
+                    break
+            if c < best:
+                best = c
+                bm = md
+                self.rcache = cache
+        return bm
+
+    def put_sized(self, z):
+        n = z.bit_length()
+        self.e.put(6, n)
         if n:
-            e.put(n, zz)
+            self.e.put(n, z)
 
-    def put_pos(q):
-        if not cur['started']:
-            cur['started'] = True
-            if wide:
-                put_sized(_zig(q[0]))
-                put_sized(_zig(q[1]))
+    def put_pos(self, i):
+        e = self.e
+        a = self.ca[i]
+        b = self.cb[i]
+        if not self.started:
+            self.started = True
+            if self.wide:
+                self.put_sized(_zig(a))
+                self.put_sized(_zig(b))
             else:
-                e.put_trunc_anchor(q[0], q[1], prec)
+                e.put_trunc_anchor(a, b, self.prec)
         else:
-            if wide:
-                a = _zig(q[0] - cur['lat'])
-                b = _zig(q[1] - cur['lng'])
+            if self.wide:
+                za = _zig(a - self.lat)
+                zb = _zig(b - self.lng)
             else:
-                a = _i32(q[0] - cur['lat'])
-                b = _i32(q[1] - cur['lng'])
-                a = (a << 1) ^ (a >> 31)
-                b = (b << 1) ^ (b >> 31)
-            n = max(a.bit_length(), b.bit_length())
+                za = ((a - self.lat + B32) & M32) - B32
+                zb = ((b - self.lng + B32) & M32) - B32
+                za = ((za << 1) ^ (za >> 31)) & M32
+                zb = ((zb << 1) ^ (zb >> 31)) & M32
+            n = max(za.bit_length(), zb.bit_length())
             if n == 0:
                 e.put(1, 0)
             else:
                 e.put(1, 1)
-                e.put(width, n - 1)
-                e.put(n, a)
-                e.put(n, b)
-        cur['lat'] = q[0]
-        cur['lng'] = q[1]
-        for x in range(nx):
-            put_sized(_zig(q[2 + x] - xv[x]))
-            xv[x] = q[2 + x]
+                e.put(self.width, n - 1)
+                e.put(n, za)
+                e.put(n, zb)
+        self.lat = a
+        self.lng = b
+        for d in range(self.nx):
+            v = self.ce[d][i]
+            self.put_sized(_zig(v - self.xv[d]))
+            self.xv[d] = v
 
-    def plan(p, mode, pk):
-        blocks = []
-        pts = p.pts
-        bits = 0
-        va = vb = 0
-        for i in range(1, p.m, BLOCK):
-            cnt = min(BLOCK, p.m - i)
-            z1 = []
-            z2 = []
-            for j in range(cnt):
-                idx = i + j
-                da = pts[idx][0] - pts[idx - 1][0]
-                db = pts[idx][1] - pts[idx - 1][1]
-                if not wide:
-                    da = _i32(da)
-                    db = _i32(db)
-                if mode:
-                    ra = da - va if wide else _i32(da - va)
-                    rb = db - vb if wide else _i32(db - vb)
-                else:
-                    ra = da
-                    rb = db
-                if mode == 1:
-                    va = da
-                    vb = db
-                elif mode == 4:
-                    if idx == 1:
-                        va = da
-                        vb = db
-                    elif wide:
-                        va = (va + da) >> 1
-                        vb = (vb + db) >> 1
-                    else:
-                        va = _i32(va + da) >> 1
-                        vb = _i32(vb + db) >> 1
-                if wide:
-                    za = _zig(ra)
-                    zb = _zig(rb)
-                    if za >= (1 << 53) or zb >= (1 << 53):
-                        return None
-                else:
-                    za = (ra << 1) ^ (ra >> 31)
-                    zb = (rb << 1) ^ (rb >> 31)
-                z1.append(za)
-                z2.append(zb)
-            rk, kb = _best_k_big(z1 + z2, pk, kmax, far, True, False)
-            pk = rk if rk > 0 else 0
-            bits += kb
-            blocks.append((z1, z2, rk, cnt))
-        return blocks, bits, pk
-
-    def pick_mode_slow(paths):
-        best = INF
-        best_mode = 0
-        for mode in (0, 1, 4):
-            c = MODE_LEN[mode]
-            pk = cur['k1']
-            ok = True
-            for p in paths:
-                pl = plan(p, mode, pk)
-                if pl is None:
-                    ok = False
-                    break
-                c += pl[1]
-                pk = pl[2]
-            if ok and c < best:
-                best = c
-                best_mode = mode
-        return best_mode
-
-    def emit_path(p, mode):
-        if p.kind == 0 or (p.kind == 1 and open_rings):
-            e.put(1, p.closed)
-        e.put_count(p.m)
-        if p.m == 0:
+    def put_path(self, t, mode):
+        e = self.e
+        p = self.paths[t]
+        kind, at, closed, m = p
+        if kind == 0 or (kind == 1 and self.open):
+            e.put(1, closed)
+        e.put_count(m)
+        if m == 0:
             return
-        put_pos(p.pts[0])
-        blocks = plan(p, mode, cur['k1'])[0]
+        self.put_pos(at)
+        n = m - 1
+        split = mode == 2 or mode == 3 or mode == 5
+        closing = mode == 3 and closed == 1 and m >= 4
+        if n > 0:
+            r1, r2 = self.rcache[t]
         ve = [0, 0]
-        for t, (z1, z2, k, cnt) in enumerate(blocks):
-            e.put_param(k, cur['k1'], width)
-            cur['k1'] = k if k > 0 else 0
-            if k == -1:
-                mask = 0
-                for j in range(cnt):
-                    mask = (mask << 1) | (1 if z1[j] or z2[j] else 0)
-                e.put(cnt, mask)
-                for j in range(cnt):
-                    a = z1[j]
-                    b = z2[j]
-                    if a or b:
-                        e.put_pair(a, b - 1 if a == 0 else b, 0, 0)
-            elif k >= 0:
-                put_pair = e.put_pair
-                for j in range(cnt):
-                    put_pair(z1[j], z2[j], k, k)
-            for x in range(nx):
-                ex = []
-                for j in range(1 + t * BLOCK, min(p.m, 1 + (t + 1) * BLOCK)):
-                    dv = p.pts[j][2 + x] - p.pts[j - 1][2 + x]
-                    rv = dv - ve[x] if xpred[x] else dv
-                    ve[x] = dv
-                    ex.append(_zig(rv))
-                    xv[x] = p.pts[j][2 + x]
-                ek, _ = _best_k_big(ex, xk[x], KWIDE, 14, False, True)
-                e.put_param(ek, xk[x], 6)
-                xk[x] = ek if ek > 0 else 0
+        width = self.width
+        for i in range(0, n, BLOCK):
+            cnt = n - i if n - i < BLOCK else BLOCK
+            a, b, _ = self.block(split, closing, n, i, cnt, self.k1, self.k2, r1, r2)
+            if not split:
+                e.put_param(a, self.k1, width)
+                self.k1 = a if a > 0 else 0
+                if a == -1:
+                    mask = 0
+                    for j in range(i, i + cnt):
+                        mask = (mask << 1) | (1 if r1[j] or r2[j] else 0)
+                    e.put(cnt, mask)
+                    for j in range(i, i + cnt):
+                        u = r1[j]
+                        v = r2[j]
+                        if u or v:
+                            e.put_pair(u, v - 1 if u == 0 else v, 0, 0)
+                elif a >= 0:
+                    for j in range(i, i + cnt):
+                        e.put_pair(r1[j], r2[j], a, a)
+            else:
+                if a != -9:
+                    e.put_param(a, self.k1, 5)
+                    self.k1 = a
+                if b != -9:
+                    e.put_param(b, self.k2, 5)
+                    self.k2 = b if b > 0 else 0
+                for j in range(i, i + cnt):
+                    if j == 0:
+                        e.put_pair(r1[0], r2[0], a, a)
+                    elif closing and j == n - 1:
+                        if b >= 0:
+                            e.put_pair(r1[j], r2[j], b, b)
+                    elif b < 0:
+                        e.put_single(r1[j], a)
+                    else:
+                        e.put_pair(r1[j], r2[j], a, b)
+            for d in range(self.nx):
+                ev = self.ce[d]
+                pred = self.xpred[d]
+                vals = []
+                for x in range(at + 1 + i, at + 1 + i + cnt):
+                    dv = ev[x] - ev[x - 1]
+                    vals.append(_zig(dv - ve[d] if pred else dv))
+                    ve[d] = dv
+                ek, _ = _best_k(vals, self.xk[d], KWIDE, 14, 2)
+                e.put_param(ek, self.xk[d], 6)
+                self.xk[d] = ek if ek > 0 else 0
                 if ek >= 0:
-                    for v in ex:
-                        e.put_single(v, ek)
-        cur['lat'] = p.pts[p.m - 1][0]
-        cur['lng'] = p.pts[p.m - 1][1]
+                    for z in vals:
+                        e.put_single(z, ek)
+        last = at + n
+        self.lat = self.ca[last]
+        self.lng = self.cb[last]
+        for d in range(self.nx):
+            self.xv[d] = self.ce[d][last]
 
-    def emit_body(node):
+    def put_node(self, node):
+        e = self.e
         typ, body = node
         if typ == 0:
-            e.put(1, 1 if body is not None else 0)
-            if body is not None:
-                put_pos(body)
-        elif typ == 6:
+            e.put(1, 0 if body < 0 else 1)
+            if body >= 0:
+                self.put_pos(body)
+            return
+        if typ == 6:
             e.put_count(len(body))
             for member in body:
                 e.put(3, member[0])
-                emit_body(member)
-        elif typ in (1, 3, 4):
-            mode = pick_mode_slow(body)
-            e.put_mode(mode)
+                self.put_node(member)
+            return
+        start, stop, polys = body
+        md = self.pick_mode(start, stop)
+        e.put_mode(md)
+        t = start
+        if polys is None:
             if typ == 4:
-                e.put_count(len(body))
-            for p in body:
-                emit_path(p, mode)
-        else:
-            mode = pick_mode_slow([r for rs in body for r in rs])
-            e.put_mode(mode)
-            if typ == 5:
-                e.put_count(len(body))
-            for rs in body:
-                if len(rs) == 1:
-                    e.put(1, 1)
-                else:
-                    e.put(1, 0)
-                    e.put_count(len(rs))
-                for r in rs:
-                    emit_path(r, mode)
+                e.put_count(stop - start)
+            for t in range(start, stop):
+                self.put_path(t, md)
+            return
+        if typ == 5:
+            e.put_count(len(polys))
+        for rings in polys:
+            if rings == 1:
+                e.put(1, 1)
+            else:
+                e.put(1, 0)
+                e.put_count(rings)
+            for _ in range(rings):
+                self.put_path(t, md)
+                t += 1
 
-    emit_body(tree)
-    s = e.text()
-    return e.add_sum(s) if checksum else s
+    def encode(self, g, check, is_line):
+        prec = self.prec
+        if is_line:
+            if g is None or not _is_array(g):
+                raise TypeError('Expected a list of [lat, lng] points')
+            self.path(g, 0)
+            tree = (1, (0, 1, None))
+        else:
+            tree = self.prep(g, 0)
+        ca = self.ca
+        cb = self.cb
+        f = self.f
+        # Wide when the string can't be ordinary: the precision, an integer
+        # outside 32 bits, or a first position with no anchor code.
+        self.wide = wide = prec > 7 or self.big or (len(ca) > 0 and (abs(ca[0]) > 90 * f or abs(cb[0]) > 180 * f))
+        self.nx = nx = self.dims - 2 if self.dims > 2 else 0
+        self.k_max = KWIDE if wide else KMAX
+        self.width = 6 if wide else 5
+        self.small = not wide and len(ca) > 0 and max(ca) - min(ca) < 0x40000000 and max(cb) - min(cb) < 0x40000000
+        self.far = 8 + self.width
+        # An extra coordinate takes second differences when their bit lengths
+        # add up to less.
+        self.xpred = xpred = [0, 0]
+        top = 1 << 53
+        for d in range(nx):
+            ev = self.ce[d]
+            c0 = c1 = 0
+            fits = True
+            for kind, at, closed, m in self.paths:
+                pv = 0
+                for i in range(at + 1, at + m):
+                    dv = ev[i] - ev[i - 1]
+                    z = _zig(dv - pv)
+                    c0 += _zig(dv).bit_length()
+                    c1 += z.bit_length()
+                    if z >= top:
+                        fits = False
+                    pv = dv
+            xpred[d] = 1 if fits and c1 < c0 else 0
+        self.started = False
+        self.lat = self.lng = 0
+        self.k1 = KI[prec]
+        self.k2 = 0
+        self.xv = [0, 0]
+        self.xk = [0, 0]
+        e = self.e
+        e.put_header(tree[0], prec, (32 if wide else 0) | (self.open << 4) | (8 if nx > 0 else 0)
+                     | (4 if nx > 1 else 0) | check, self.zp, xpred[0], self.mp, xpred[1])
+        self.put_node(tree)
+        s = e.text()
+        return e.add_sum(s, check) if check else s
+
+
+def canon_encode(e, g, prec, zp, mp, check, is_line):
+    """The canonical string of a geometry, or with is_line of [lat, lng] points.
+    check is 0, 1 (the short check) or 2 (the full one)."""
+    e.clear()
+    return _Canon(e, prec, zp, mp, is_line).encode(g, check, is_line)
 
 
 # ---------------------------------------------------------------- public encoders
@@ -2392,7 +2650,7 @@ _POOL = []
 
 def _take():
     try:
-        return _POOL.pop()
+        return _POOL.pop()  # list.pop is atomic, so threads never share one
     except IndexError:
         return _Enc()
 
@@ -2412,15 +2670,54 @@ def _precision(name, v, default):
     return int(v)
 
 
-def _options(precision, z_precision, m_precision, favor):
-    if type(precision) is int and 0 <= precision <= 15 and z_precision is None and m_precision is None             and favor is None:
-        return precision, precision, precision
+def _check(checksum):
+    """The kind of check: 0 none, 1 short, 2 full."""
+    if checksum is None or checksum is False:
+        return 0
+    if checksum is True:
+        return 2
+    if isinstance(checksum, str) and checksum == 'short':
+        return 1
+    raise ValueError("checksum must be False, True or 'short', got %r" % (checksum,))
+
+
+def _options(precision, z_precision, m_precision, checksum, favor):
+    """The encoder options, checked: (precision, z precision, m precision, check).
+
+    An option that's None takes its default. One that's given must be one of
+    its values, or it's a ValueError, never read as a default.
+    """
+    if (type(precision) is int and 0 <= precision <= 15 and z_precision is None and m_precision is None
+            and checksum is False and favor is None):
+        return precision, precision, precision, 0
     prec = _precision('precision', precision, 5)
     zp = _precision('z_precision', z_precision, prec)
     mp = _precision('m_precision', m_precision, prec)
-    if favor is not None and favor != 'size' and favor != 'speed':
+    check = _check(checksum)
+    if favor is not None and not (isinstance(favor, str) and (favor == 'size' or favor == 'speed')):
         raise ValueError("favor must be None, 'size' or 'speed', got %r" % (favor,))
-    return prec, zp, mp
+    return prec, zp, mp, check
+
+
+def _line_fast(e, points, la, lo, prec, check, favor):
+    """The fast encoders for a line, whichever function it came through:
+    encode_line(points) and encode of the LineString write the same string
+    at every setting. la and lo are where a point keeps its latitude and
+    longitude. None when the line needs the canonical encoder: wide, Z or M."""
+    if len(points) == 0:
+        e.put_header(1, prec, check, 0, 0, 0, 0)
+        e.put(7, 8)
+        s = e.text()
+        return e.add_sum(s, check) if check else s
+    if prec >= 5 and not check:
+        s = None
+        if len(points) <= 18:
+            s = short_encode(e, points, False, la, lo, prec, favor)
+        elif len(points) > 64:
+            s = stream_encode_line(e, points, la, lo, prec, favor)
+        if s is not None:
+            return s
+    return fast_encode_geo(e, points, prec, check, favor, True, la, lo)
 
 
 def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
@@ -2432,63 +2729,65 @@ def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=F
 
     precision is the number of decimals kept, 0 to 15 (5 is about a metre).
     z_precision and m_precision default to precision. checksum=True adds a
-    CRC-32C in 6 more characters. favor is None, 'size' (about 1% smaller,
-    slower) or 'speed' (faster, 3 to 4% larger); all three decode the same.
+    CRC-32C in 6 more characters, and checksum='short' 12 bits of it in 2.
+    favor is None, 'size' or 'speed'. 'size' is the canonical encoder of the
+    format (SPEC.md section 16.4): the same geometry and options give the
+    same string in every implementation. The default is faster and its
+    strings about 1% larger; 'speed' is faster still. All three decode the
+    same. Strings with Z or M, and wide strings, always come from the
+    canonical encoder.
 
-    The same input and options give the same string as the JavaScript
-    package, byte for byte. Raises TypeError for input that isn't a
-    geometry, and ValueError for a bad option or a coordinate that isn't a
-    finite number or rounds past 2^50.
+    An option left out or None takes its default. Raises TypeError for input
+    that isn't a geometry, and ValueError for an option that isn't one of
+    its values or a coordinate that isn't a finite number or rounds past
+    2^50.
     """
-    prec, zp, mp = _options(precision, z_precision, m_precision, favor)
-    checksum = bool(checksum)
+    prec, zp, mp, check = _options(precision, z_precision, m_precision, checksum, favor)
     if type(geometry) is not dict:
         geometry = _geometry(geometry)
     if _is_mapping(geometry) and geometry.get('type') == 'Feature':
         geometry = _geometry(geometry.get('geometry'))
+    e = _take()
     try:
-        e = _POOL.pop()  # list.pop is atomic, so threads never share one
-    except IndexError:
-        e = _Enc()
-    try:
-        if prec < 8:
-            if prec >= 5 and not checksum and favor != 'size' and _is_mapping(geometry):
-                t = geometry.get('type')
-                c = geometry.get('coordinates')
-                if t == 'Point' and _is_array(c):
-                    if len(c) == 0:
-                        e.put_header(0, prec, 0, 0, 0, 0, 0)
-                        e.put(1, 0)
-                        return e.text()
-                    if len(c) == 2:
-                        f = POW[prec]
-                        x = _num(c[1])
-                        y = _num(c[0])
-                        if x is not None and y is not None:
-                            x *= f
-                            y *= f
-                            if x * x + y * y < 4.6e18:
-                                lat = _round_fast(x)
-                                lng = _round_fast(y)
-                                if -90 * f <= lat <= 90 * f and -180 * f <= lng <= 180 * f:
-                                    e.put_header(0, prec, 0, 0, 0, 0, 0)
-                                    e.put(1, 1)
-                                    e.put_trunc_anchor(lat, lng, prec)
-                                    return e.text()
-                elif t == 'LineString' and _is_array(c) and 0 < len(c) <= 17:
-                    s = short_encode(e, c, False, 1, 0, prec, favor)
+        if prec < 8 and favor != 'size' and _is_mapping(geometry):
+            t = geometry.get('type')
+            c = geometry.get('coordinates')
+            if t == 'LineString':
+                if _is_array(c):
+                    s = _line_fast(e, c, 1, 0, prec, check, favor)
                     if s is not None:
                         return s
-                elif (t == 'Polygon' and _is_array(c) and len(c) == 1 and _is_array(c[0])
-                      and 1 < len(c[0]) <= 18):
-                    s = short_encode(e, c[0], True, 1, 0, prec, favor)
-                    if s is not None:
-                        return s
-            s = fast_encode_geo(e, geometry, prec, checksum, favor, False)
-            if s is not None:
-                return s
-        e.reset()
-        return slow_encode(e, geometry, prec, zp, mp, checksum)
+            else:
+                if prec >= 5 and not check:
+                    if t == 'Point' and _is_array(c):
+                        if len(c) == 0:
+                            e.put_header(0, prec, 0, 0, 0, 0, 0)
+                            e.put(1, 0)
+                            return e.text()
+                        if len(c) == 2:
+                            f = POW[prec]
+                            x = _num(c[1])
+                            y = _num(c[0])
+                            if x is not None and y is not None:
+                                x *= f
+                                y *= f
+                                if -I32H < x < I32H and -I32H < y < I32H:
+                                    lat = _round_fast(x)
+                                    lng = _round_fast(y)
+                                    if -90 * f <= lat <= 90 * f and -180 * f <= lng <= 180 * f:
+                                        e.put_header(0, prec, 0, 0, 0, 0, 0)
+                                        e.put(1, 1)
+                                        e.put_trunc_anchor(lat, lng, prec)
+                                        return e.text()
+                    elif (t == 'Polygon' and _is_array(c) and len(c) == 1 and _is_array(c[0])
+                          and 1 < len(c[0]) <= 18):
+                        s = short_encode(e, c[0], True, 1, 0, prec, favor)
+                        if s is not None:
+                            return s
+                s = fast_encode_geo(e, geometry, prec, check, favor, False)
+                if s is not None:
+                    return s
+        return canon_encode(e, geometry, prec, zp, mp, check, False)
     finally:
         _give(e)
 
@@ -2497,37 +2796,47 @@ def encode_line(points, precision=5, z_precision=None, m_precision=None, checksu
     """Encode [[lat, lng], ...] points, polyline order, as a geotini LineString.
 
     Points may have a third (z) and fourth (m) value. The options are the
-    ones of encode(), z_precision and m_precision included.
+    ones of encode(), z_precision and m_precision included, and the string is
+    the one encode() writes for the LineString with the same positions.
     """
-    prec, zp, mp = _options(precision, z_precision, m_precision, favor)
-    checksum = bool(checksum)
+    prec, zp, mp, check = _options(precision, z_precision, m_precision, checksum, favor)
     e = _take()
     try:
-        if prec < 8 and _is_array(points):
-            if len(points) == 0:
-                e.put_header(1, prec, 2 if checksum else 0, 0, 0, 0, 0)
-                e.put(7, 8)
-                s = e.text()
-                return e.add_sum(s) if checksum else s
-            if prec >= 5 and not checksum and favor != 'size':
-                s = None
-                if len(points) <= 18:
-                    s = short_encode(e, points, False, 0, 1, prec, favor)
-                elif len(points) > 64:
-                    s = stream_encode_line(e, points, prec, favor)
-                if s is not None:
-                    return s
-            s = fast_encode_geo(e, points, prec, checksum, favor, True)
+        if prec < 8 and favor != 'size' and _is_array(points):
+            s = _line_fast(e, points, 0, 1, prec, check, favor)
             if s is not None:
                 return s
-        if points is None or not _is_array(points):
-            raise TypeError('Expected a list of [lat, lng] points')
-        coordinates = []
-        for p in points:
-            if not _is_array(p) or len(p) < 2:
-                raise TypeError('Invalid point: %r' % (p,))
-            coordinates.append([p[1], p[0]] + list(p[2:]))
-        e.reset()
-        return slow_encode(e, {'type': 'LineString', 'coordinates': coordinates}, prec, zp, mp, checksum)
+        return canon_encode(e, points, prec, zp, mp, check, True)
+    finally:
+        _give(e)
+
+
+_TARGET_KEYS = ('precision', 'z_precision', 'm_precision', 'checksum', 'favor')
+
+
+def target(to):
+    """canonical()'s target, checked: (precision, z precision, m precision, check).
+
+    A precision, or a mapping with the options of encode(); favor may only
+    be 'size' (or None). Anything else is a ValueError.
+    """
+    if _is_mapping(to):
+        for k in to:
+            if k not in _TARGET_KEYS:
+                raise ValueError('to takes precision, z_precision, m_precision and checksum, not %r' % (k,))
+        favor = to.get('favor')
+        if favor is not None and not (isinstance(favor, str) and favor == 'size'):
+            raise ValueError("canonical writes with favor 'size', got %r" % (favor,))
+        return _options(to.get('precision'), to.get('z_precision'), to.get('m_precision'), to.get('checksum'), None)
+    if type(to) is bool or not isinstance(to, int) or not 0 <= to <= 15:
+        raise ValueError('to must be a precision from 0 to 15 or a dict of the options of encode, got %r' % (to,))
+    return int(to), int(to), int(to), 0
+
+
+def canonical_encode(geometry, prec, zp, mp, check):
+    """The canonical encoder on a decoded geometry, at these settings."""
+    e = _take()
+    try:
+        return canon_encode(e, geometry, prec, zp, mp, check, False)
     finally:
         _give(e)

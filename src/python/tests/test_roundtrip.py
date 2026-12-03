@@ -114,6 +114,7 @@ class RoundTrip(unittest.TestCase):
                 for p in (5, 6, 7):
                     self.check(g, precision=p, favor=favor)
                 self.check(g, precision=6, favor=favor, checksum=True)
+                self.check(g, precision=6, favor=favor, checksum='short')
 
     def test_every_precision(self):
         for g in geometries()[:20]:
@@ -172,6 +173,24 @@ class RoundTrip(unittest.TestCase):
                     self.assertEqual(diff(g['coordinates'], [[b, a] for a, b in want]), '')
         self.assertEqual(geotini.decode_line(geotini.encode_line([[1, 2, 3], [4, 5, 6]], z_precision=2)),
                          [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+
+    def test_one_string_per_line(self):
+        # encode_line(points) and encode of the LineString with the same
+        # positions write the same string, at every setting.
+        r = random.Random(13)
+        for n in (0, 1, 2, 3, 5, 17, 18, 19, 64, 65, 66, 300):
+            for dims in (2, 3, 4):
+                pts = [[lat, lng] + [round(r.uniform(-50, 50), 2) for _ in range(dims - 2)]
+                       for lng, lat in track(r, n)]
+                if n > 2 and r.random() < 0.5:
+                    pts.append(list(pts[0]))
+                g = {'type': 'LineString', 'coordinates': [[p[1], p[0]] + p[2:] for p in pts]}
+                for favor in FAVORS:
+                    for kw in ({'precision': 5}, {'precision': 6, 'checksum': 'short'}, {'precision': 7},
+                               {'precision': 2, 'z_precision': 1, 'm_precision': 0, 'checksum': True},
+                               {'precision': 9}):
+                        self.assertEqual(geotini.encode_line(pts, favor=favor, **kw),
+                                         geotini.encode(g, favor=favor, **kw), (n, dims, favor, kw))
 
     def test_random_geometries(self):
         r = random.Random(11)

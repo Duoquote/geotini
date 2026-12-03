@@ -3,8 +3,10 @@
 Based on reimpl/decode.py, the clean-room decoder written from the spec
 alone. It reads the string one field at a time in the order SPEC.md gives,
 so the first rule a string breaks is the one it reports. The fast decoder in
-_pure.py hands every string it doesn't take, and every string it refuses, to
-this one: wide strings, Z and M, and all the error codes come from here.
+_dec.py hands every string it doesn't take, and every string it refuses, to
+this one: wide strings, and all the error codes come from here. It has the
+caller's options of SPEC.md sections 12 and 14 too: a required check, and
+the limits on characters and on what a string holds.
 """
 
 import binascii
@@ -30,6 +32,10 @@ except AttributeError:  # Python 3.1
     def int_to_bytes(value, length, order):
         return binascii.unhexlify('%0*x' % (2 * length, value)) if length else b''
 
+# The default limits of SPEC.md section 14: 2^24 characters, 2^20 positions.
+DEFAULT_MAX_LENGTH = 1 << 24
+DEFAULT_MAX_POSITIONS = 1 << 20
+
 _ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 _ALPHABET_BYTES = _ALPHABET.encode('ascii')
 _TO_STD = bytes.maketrans(b'-_', b'+/')
@@ -39,17 +45,21 @@ _LIMIT = 1 << 50
 _M32 = 0xFFFFFFFF
 _B32 = 0x80000000
 
-# Rotated truncated binary anchors, precisions 0 to 7 (section 7):
-# (b, T, off, max, N) for latitude, then for longitude.
+# Where the short codes of a first position start, in whole degrees, for
+# precisions 0 to 7 (SPEC.md section 7): (startLat, startLng). The offsets
+# are -start * 10^p.
+ANCHOR_START = ((-10, -10), (29, -5), (-65, -125), (-15, -10), (23, -10), (-65, -140), (-15, -30), (19, -10))
+
+# Rotated truncated binary anchors, precisions 0 to 7: (b, T, off, max, N)
+# for latitude, then for longitude.
 _ANCHOR = []
 for _p in range(8):
     _f = _POW10[_p]
     _row = []
-    for _max, _off in ((90 * _f, (65 if _p == 5 else 15 if _p == 6 else 90) * _f),
-                       (180 * _f, (140 if _p == 5 else 30 if _p == 6 else 180) * _f)):
+    for _max, _start in ((90 * _f, ANCHOR_START[_p][0]), (180 * _f, ANCHOR_START[_p][1])):
         _n = 2 * _max + 1
         _b = _n.bit_length() - 1
-        _row.append((_b, (1 << (_b + 1)) - _n, _off, _max, _n))
+        _row.append((_b, (1 << (_b + 1)) - _n, -_start * _f, _max, _n))
     _ANCHOR.append(tuple(_row))
 _ANCHOR = tuple(_ANCHOR)
 
@@ -104,10 +114,12 @@ def div_slope(a, b):
 
 
 def cos2_int(lat0, prec):
-    """4096 * cos^2(latitude) by table, SPEC.md section 9.4, in exact integers."""
-    u = ((-lat0 if lat0 < 0 else lat0) * 256) // (90 * _POW10[prec])
-    if u > 256:
-        u = 256
+    """c2 of SPEC.md section 9.4, in exact integers: 4096 * cos^2(latitude)
+    by table, and 4096 for a path that doesn't start on the globe."""
+    a = -lat0 if lat0 < 0 else lat0
+    if a > 90 * _POW10[prec]:
+        return 4096
+    u = (a * 256) // (90 * _POW10[prec])
     i = u >> 4
     if i >= 16:
         return 16
@@ -207,6 +219,7 @@ def _read_sized(r):
 
 
 def _read_param(r, prev, width, k_max, min_target):
+    """param(prev, width, kMax, minTarget) of SPEC.md section 8.1."""
     avail = r.total - r.pos
     take = avail if avail < 8 else 8
     w = r._peek(take) if take > 0 else 0
@@ -214,25 +227,33 @@ def _read_param(r, prev, width, k_max, min_target):
         zeros = take - w.bit_length()
         r.pos += zeros + 1
         target = prev + _unzig(zeros)
-    else:
-        if take < 8:
-            _refuse('TRUNCATED')
-        r.pos += 8
-        target = r.read(width)
-        if _zig(target - prev) < 8:
-            _refuse('NON_CANONICAL')
-    if target < min_target or target > k_max:
+        if target < min_target or target > k_max:
+            _refuse('OUT_OF_RANGE')
+        return target
+    if take < 8:
+        _refuse('TRUNCATED')
+    r.pos += 8
+    # The long form, its four steps in order. The two codes above kMax are
+    # the negative parameters: kMax + 1 is -1 and kMax + 2 is -2.
+    t = r.read(width)
+    if t > k_max + 2:
+        _refuse('OUT_OF_RANGE')
+    target = t if t <= k_max else k_max - t
+    if _zig(target - prev) < 8:
+        _refuse('NON_CANONICAL')
+    if target < min_target:
         _refuse('OUT_OF_RANGE')
     return target
 
 
 def _quotient(r, c, k, max_bits):
+    # A class below 6 has no extra part; its check is made where the extra
+    # part would be. The unary read stopped every class whose extra part
+    # couldn't fit, so n + k < max_bits here.
     if c < 6:
         q = c
     else:
         n = c - 4
-        if n + k >= max_bits:
-            _refuse('OUT_OF_RANGE')
         q = (1 << n) + r.read(n) + 2
     if q >= (1 << (max_bits - k)):
         _refuse('OUT_OF_RANGE')
@@ -255,18 +276,15 @@ def _rice_pair(r, k1, k2, max_bits):
     return z1, z2
 
 
-def _read_mode(r, wide):
+def _read_mode(r):
+    # All six modes are valid in ordinary and in wide strings (section 9).
     if r.read(1) == 0:
-        mode = r.read(1)
-    elif r.read(1) == 0:
-        mode = 2
-    elif r.read(1) == 0:
-        mode = 3
-    else:
-        mode = 4 + r.read(1)
-    if wide and mode in (2, 3, 5):
-        _refuse('BAD_MODE')
-    return mode
+        return r.read(1)
+    if r.read(1) == 0:
+        return 2
+    if r.read(1) == 0:
+        return 3
+    return 4 + r.read(1)
 
 
 def _read_anchor(r, b, t, off, mx, n):
@@ -275,7 +293,7 @@ def _read_anchor(r, b, t, off, mx, n):
         u = v
     else:
         u = (v << 1) + r.read(1) - t
-        if u >= n:
+        if u >= n:  # a guard of section 7 that never fires
             _refuse('OUT_OF_RANGE')
     val = u - off
     if val > mx:
@@ -287,9 +305,10 @@ def _read_anchor(r, b, t, off, mx, n):
 
 class _State(object):
     __slots__ = ('prec', 'f', 'wide', 'open_rings', 'k_max', 'max_bits', 'nx', 'xf', 'xpred',
-                 'started', 'lat', 'lng', 'k1', 'k2', 'xv', 'xk', 'geo')
+                 'started', 'lat', 'lng', 'k1', 'k2', 'xv', 'xk', 'geo',
+                 'steps', 'open_ring', 'needs_wide', 'left')
 
-    def __init__(self, prec, wide, open_rings, xprec, xpred, geo):
+    def __init__(self, prec, wide, open_rings, xprec, xpred, geo, left):
         self.prec = prec
         self.f = _POW10[prec]
         self.wide = wide
@@ -307,6 +326,19 @@ class _State(object):
         self.xv = [0] * self.nx
         self.xk = [0] * self.nx
         self.geo = geo
+        # What section 13 asks about at the end: paths with a step, an open
+        # ring, and whether the string needed to be wide (section 10).
+        self.steps = 0
+        self.open_ring = False
+        self.needs_wide = prec > 7
+        # What the string may still hold (section 14), or None for no limit.
+        self.left = left
+
+    def count(self, n):
+        if self.left is not None:
+            self.left -= n
+            if self.left < 0:
+                _refuse('LIMIT_EXCEEDED')
 
 
 def _point(st, lat, lng):
@@ -314,8 +346,18 @@ def _point(st, lat, lng):
     return [lng / f, lat / f] if st.geo else [lat / f, lng / f]
 
 
+def _wide_point(st, lat, lng):
+    # A wide string's coordinates stay within 2^50, and it needed to be wide
+    # if one of them doesn't fit 32 bits (section 10).
+    if lat > _LIMIT or lat < -_LIMIT or lng > _LIMIT or lng < -_LIMIT:
+        _refuse('OUT_OF_RANGE')
+    if not (-_B32 <= lat < _B32 and -_B32 <= lng < _B32):
+        st.needs_wide = True
+
+
 def _read_position(r, st):
-    if not st.started:
+    first = not st.started
+    if first:
         st.started = True
         if st.wide:
             st.lat = _unzig(_read_sized(r))
@@ -342,6 +384,8 @@ def _read_position(r, st):
         else:
             st.lat = _i32(st.lat + _unzig32(a))
             st.lng = _i32(st.lng + _unzig32(b))
+    # The extra coordinates come before a wide position's range check, so a
+    # string cut inside them is TRUNCATED (section 7).
     extra = []
     for d in range(st.nx):
         v = st.xv[d] + _unzig(_read_sized(r))
@@ -349,34 +393,53 @@ def _read_position(r, st):
             _refuse('OUT_OF_RANGE')
         st.xv[d] = v
         extra.append(v / st.xf[d])
-    if st.wide and (abs(st.lat) > _LIMIT or abs(st.lng) > _LIMIT):
-        _refuse('OUT_OF_RANGE')
+    if st.wide:
+        _wide_point(st, st.lat, st.lng)
+        # A first position off the globe has no code in an ordinary string.
+        if first and (abs(st.lat) > 90 * st.f or abs(st.lng) > 180 * st.f):
+            st.needs_wide = True
     pt = _point(st, st.lat, st.lng)
     pt.extend(extra)
     return pt
 
 
 def _decode_path(r, st, mode, kind):
+    # open_bit: the path's closed bit was read, as 0 (section 6, steps 1 and 5).
     if kind == 'line':
         closed = r.read(1)
+        open_bit = not closed
     elif kind == 'ring':
         closed = r.read(1) if st.open_rings else 1
+        open_bit = not closed
+        if open_bit:
+            st.open_ring = True
     else:
         closed = 0
+        open_bit = False
     m = _read_count(r)
     if m == 0:
         if closed:
             _refuse('EMPTY_CLOSED_PATH')
+        st.count(1)
         return []
     n = m - 1
     left = r.bits_left()
     if n > (left if mode in (2, 3, 5) else 4 * left):
-        _refuse('COUNT_TOO_LARGE')
+        _refuse('TRUNCATED')
+    # The path counts once its count has passed the bounds rule: 1 for itself
+    # and 1 for each position, a closed path's repeated first one included.
+    st.count(1 + m + closed)
 
     p0 = _read_position(r, st)
     pts = [p0]
+    if n == 0:
+        if closed:
+            pts.append(list(p0))
+        return pts
+    st.steps += 1
     lat = lat0 = st.lat
     lng = lng0 = st.lng
+    xv0 = list(st.xv)
     wide = st.wide
     max_bits = st.max_bits
     k_max = st.k_max
@@ -430,7 +493,7 @@ def _decode_path(r, st, mode, kind):
                 if mask == 0:
                     _refuse('NON_CANONICAL')
             for j in range(cnt):
-                # Read each pair just before its point, so that a wide point
+                # Each pair is read just before its point, so that a wide point
                 # out of range is refused before the next pair is read.
                 if k >= 0:
                     z1, z2 = _rice_pair(r, k, k, max_bits)
@@ -457,8 +520,7 @@ def _decode_path(r, st, mode, kind):
                             vb = (vb + db) >> 1
                     lat += da
                     lng += db
-                    if abs(lat) > _LIMIT or abs(lng) > _LIMIT:
-                        _refuse('OUT_OF_RANGE')
+                    _wide_point(st, lat, lng)
                 else:
                     ra = _unzig32(z1)
                     rb = _unzig32(z2)
@@ -476,6 +538,9 @@ def _decode_path(r, st, mode, kind):
                     lng = _i32(lng + db)
                 block.append(_point(st, lat, lng))
         else:
+            # Split modes are the same in ordinary and wide strings (section
+            # 8.3): width 5, kMax 24, 32-bit values and steps. A wide string
+            # only adds the step to the position exactly.
             has_k1 = not (closing and i == n - 1)
             has_k2 = not (i == 0 and n == 1)
             k1 = k2 = 0
@@ -550,8 +615,11 @@ def _decode_path(r, st, mode, kind):
                         wb = (c2s * pb + 128) >> 8
                         den = pa * pa + wb * pb
                         num = _i32(lat0 - lat) * pa + _i32(lng0 - lng) * wb
-                        pda = _i32(int(num * pa / den))
-                        pdb = _i32(int(num * pb / den))
+                        # trunc(num * pa / den) in exact integers
+                        qa = abs(num * pa) // den
+                        qb = abs(num * pb) // den
+                        pda = _i32(-qa if num * pa < 0 else qa)
+                        pdb = _i32(-qb if num * pb < 0 else qb)
                     da = _i32(pda + ea)
                     db = _i32(pdb + eb)
                 else:
@@ -576,8 +644,13 @@ def _decode_path(r, st, mode, kind):
                             set_frame(da, db)
                         else:
                             set_frame(db, _i32(-_div32(_i32(da << 12), c2)))
-                lat = _i32(lat + da)
-                lng = _i32(lng + db)
+                if wide:
+                    lat += da
+                    lng += db
+                    _wide_point(st, lat, lng)
+                else:
+                    lat = _i32(lat + da)
+                    lng = _i32(lng + db)
                 block.append(_point(st, lat, lng))
 
         for d in range(nx):
@@ -599,38 +672,41 @@ def _decode_path(r, st, mode, kind):
 
     st.lat = lat
     st.lng = lng
+    # An open path can't end where it started (section 6, step 5), judged
+    # once its last block, extra coordinates included, has been read.
+    if open_bit and lat == lat0 and lng == lng0 and st.xv == xv0:
+        _refuse('NON_CANONICAL')
     if closed:
         pts.append(list(pts[0]))
     return pts
 
 
 def _decode_rings(r, st, mode):
+    st.count(1)  # a polygon counts where it begins (section 14)
     if r.read(1) == 1:
         n = 1
     else:
         n = _read_count(r)
         if n * 4 > r.bits_left():
-            _refuse('COUNT_TOO_LARGE')
+            _refuse('TRUNCATED')
         if n == 1:
             _refuse('NON_CANONICAL')
     return [_decode_path(r, st, mode, 'ring') for _ in range(n)]
 
 
-def _decode_parts(r, st, n, fn, *args):
-    return [fn(r, st, *args) for _ in range(n)]
-
-
 def _decode_body(r, st, gtype, depth):
+    st.count(1)  # a geometry counts where it begins, before its depth is judged
     if gtype == 0:
         if r.read(1) == 0:
             return {'type': 'Point', 'coordinates': []}
+        st.count(1)
         return {'type': 'Point', 'coordinates': _read_position(r, st)}
     if gtype == 6:
         if depth >= 32:
             _refuse('TOO_DEEP')
         n = _read_count(r)
         if n * 4 > r.bits_left():
-            _refuse('COUNT_TOO_LARGE')
+            _refuse('TRUNCATED')
         members = []
         for _ in range(n):
             t = r.read(3)
@@ -638,7 +714,8 @@ def _decode_body(r, st, gtype, depth):
                 _refuse('UNSUPPORTED_VERSION')
             members.append(_decode_body(r, st, t, depth + 1))
         return {'type': 'GeometryCollection', 'geometries': members}
-    mode = _read_mode(r, st.wide)
+    mode = _read_mode(r)
+    before = st.steps
     if gtype == 1:
         c = _decode_path(r, st, mode, 'line')
     elif gtype == 2:
@@ -648,11 +725,14 @@ def _decode_body(r, st, gtype, depth):
     else:
         n = _read_count(r)
         if n * 4 > r.bits_left():
-            _refuse('COUNT_TOO_LARGE')
+            _refuse('TRUNCATED')
         if gtype == 4:
-            c = _decode_parts(r, st, n, _decode_path, mode, 'line')
+            c = [_decode_path(r, st, mode, 'line') for _ in range(n)]
         else:
-            c = _decode_parts(r, st, n, _decode_rings, mode)
+            c = [_decode_rings(r, st, mode) for _ in range(n)]
+    # A mode needs a step (section 4).
+    if mode and st.steps == before:
+        _refuse('NON_CANONICAL')
     return {'type': _TYPES[gtype], 'coordinates': c}
 
 
@@ -675,10 +755,20 @@ def to_bytes(s):
     return binascii.a2b_base64(raw.translate(_TO_STD) + b'AAAAAAAAAAAAAAAAAAAA'[:(-len(raw)) % 4 + 16])
 
 
-def decode(s, line=False):
-    """Decode s into a GeoJSON geometry, or with line=True into [lat, lng] points."""
+def read(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positions=DEFAULT_MAX_POSITIONS):
+    """Decode s: (geometry, (precision, z precision, m precision, check)).
+
+    line=True asks for a LineString (WRONG_TYPE for any other type).
+    require=True refuses a string without a check. max_length and
+    max_positions are the limits of SPEC.md section 14, None for no limit.
+    The geometry is a GeoJSON dict, or with line=True its points in
+    [lat, lng] order. check is 0 (none), 1 (short) or 2 (full).
+    """
+    if max_length is not None and len(s) > max_length:
+        _refuse('LIMIT_EXCEEDED')
     r = _Reader(to_bytes(s), len(s) * 6)
-    wide = open_rings = has_z = has_m = checksum = False
+    wide = open_rings = has_z = has_m = False
+    check = 0
     if r.read(1) == 0:
         gtype = _SHORT_T2[r.read(2)]
         prec = 5 + r.read(1)
@@ -698,42 +788,55 @@ def decode(s, line=False):
         gtype = _SHORT_S3[s3]
         prec = 7
     elif r.read(1) == 0:
+        # The extended header: all 13 bits are read before any is judged,
+        # then the checks of section 3 in its order.
         gtype = r.read(3)
-        if gtype == 7:
-            _refuse('UNSUPPORTED_VERSION')
         prec = r.read(4)
         o = r.read(6)
         wide = bool(o & 32)
         open_rings = bool(o & 16)
         has_z = bool(o & 8)
         has_m = bool(o & 4)
-        checksum = bool(o & 2)
-        if o & 1:
+        check = o & 3
+        if check == 3:
             _refuse('UNSUPPORTED_VERSION')
-        if o == 0 and 5 <= prec <= 7:
-            _refuse('NON_CANONICAL')
+        if check:
+            # Verify the check and take its characters off (section 12).
+            chars = 6 if check == 2 else 2
+            if len(s) < 3 + chars:
+                _refuse('TRUNCATED')
+            tail = 0
+            for ch in s[-chars:]:
+                tail = (tail << 6) | _ALPHABET.index(ch)
+            crc = crc32c(s[:-chars].encode('ascii'))
+            if check == 2:
+                if (tail & 15) or (tail >> 4) != crc:
+                    _refuse('CHECKSUM')
+            elif tail != crc >> 20:
+                _refuse('CHECKSUM')
+            r.total -= 6 * chars
+            if r.pos > r.total:
+                _refuse('TRUNCATED')
+        elif require:
+            _refuse('CHECKSUM')
+        if gtype == 7:
+            _refuse('UNSUPPORTED_VERSION')
         if has_m and not has_z:
-            _refuse('BAD_HEADER')
+            _refuse('UNSUPPORTED_VERSION')
         if prec > 7 and not wide:
             _refuse('BAD_HEADER')
+        if o == 0 and 5 <= prec <= 7:
+            _refuse('NON_CANONICAL')
+        if open_rings and gtype in (0, 1, 3, 4):
+            _refuse('NON_CANONICAL')
     else:
         _refuse('UNSUPPORTED_VERSION')
 
+    # Then, for any header (section 3).
+    if require and not check:
+        _refuse('CHECKSUM')
     if line and gtype != 1:
         _refuse('WRONG_TYPE')
-
-    if checksum:
-        if len(s) < 9:
-            _refuse('TRUNCATED')
-        tail = 0
-        for ch in s[-6:]:
-            tail = (tail << 6) | _ALPHABET.index(ch)
-        if (tail & 15) or (tail >> 4) != crc32c(s[:-6].encode('ascii')):
-            _refuse('CHECKSUM')
-        r.total -= 36
-        if r.pos > r.total:
-            _refuse('TRUNCATED')
-
     xprec = []
     xpred = []
     if has_z:
@@ -743,14 +846,57 @@ def decode(s, line=False):
         xprec.append(r.read(4))
         xpred.append(r.read(1))
 
-    st = _State(prec, wide, open_rings, xprec, xpred, not line)
-    if line:
-        mode = _read_mode(r, wide)
-        out = _decode_path(r, st, mode, 'line')
-    else:
-        out = _decode_body(r, st, gtype, 0)
+    st = _State(prec, wide, open_rings, xprec, xpred, not line, max_positions)
+    out = _decode_body(r, st, gtype, 0)
 
+    # The end of the string (section 13): the options it didn't need, in
+    # this order, then the padding.
+    if wide and not st.needs_wide:
+        _refuse('NON_CANONICAL')
+    if open_rings and not st.open_ring:
+        _refuse('NON_CANONICAL')
+    if has_z and not st.started:
+        _refuse('NON_CANONICAL')
+    if 1 in xpred and not st.steps:
+        _refuse('NON_CANONICAL')
     left = r.bits_left()
     if left >= 6 or (left > 0 and r.read(left) != 0):
         _refuse('TRAILING_DATA')
-    return out
+    if line:
+        out = out['coordinates']
+    return out, (prec, xprec[0] if has_z else prec, xprec[1] if has_m else prec, check)
+
+
+def settings(s):
+    """The precisions and the kind of check in the header of a valid string:
+    (precision, z precision, m precision, check), the z and m precisions
+    the precision when the string has no Z or M."""
+    v = 0
+    for ch in s[:5]:
+        v = (v << 6) | _ALPHABET.index(ch)
+    v <<= 6 * (5 - len(s[:5]))
+
+    def bits(at, n):
+        return (v >> (30 - at - n)) & ((1 << n) - 1)
+
+    if not bits(0, 1):
+        prec = 5 + bits(3, 1)
+    elif not bits(1, 1):
+        prec = 5 + bits(4, 1) if bits(2, 2) < 3 else 7
+    elif not bits(2, 1):
+        prec = 7
+    else:
+        prec = bits(7, 4)
+        o = bits(11, 6)
+        zp = bits(17, 4) if o & 8 else prec
+        mp = bits(22, 4) if o & 4 else prec
+        return prec, zp, mp, o & 3
+    return prec, prec, prec, 0
+
+
+def decode(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positions=DEFAULT_MAX_POSITIONS):
+    """Decode s into a GeoJSON geometry, or with line=True into [lat, lng] points.
+
+    The other arguments are those of read().
+    """
+    return read(s, line, require, max_length, max_positions)[0]

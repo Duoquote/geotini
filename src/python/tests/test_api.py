@@ -48,9 +48,11 @@ class Api(unittest.TestCase):
                          geotini.encode({'type': 'Point', 'coordinates': [13.0, 52.0]}))
 
     def test_bad_options(self):
+        # More in test_options.py.
         p = {'type': 'Point', 'coordinates': [1, 2]}
         for kw in ({'precision': -1}, {'precision': 16}, {'precision': 5.0}, {'precision': True},
-                   {'precision': '5'}, {'z_precision': 16}, {'m_precision': -1}, {'favor': 'fast'}):
+                   {'precision': '5'}, {'z_precision': 16}, {'m_precision': -1}, {'favor': 'fast'},
+                   {'checksum': 'none'}, {'checksum': 1}):
             with self.assertRaises(ValueError, msg=str(kw)):
                 geotini.encode(p, **kw)
             with self.assertRaises(ValueError, msg=str(kw)):
@@ -128,14 +130,21 @@ class Api(unittest.TestCase):
         forced = os.environ.get('GEOTINI_PURE', '') not in ('', '0')
         self.assertEqual(geotini.implementation, 'native' if _native and not forced else 'pure')
         if geotini.implementation == 'native':
-            for name in ('encode', 'decode', 'encode_line', 'decode_line'):
-                self.assertIs(getattr(geotini, name), getattr(_native, name))
+            for name in ('encode', 'decode', 'encode_line', 'decode_line', 'canonical'):
+                if hasattr(_native, name):
+                    self.assertIs(getattr(geotini, name), getattr(_native, name))
             self.assertEqual(_native.__version__, geotini.__version__)
+        else:
+            for name in ('encode', 'decode', 'encode_line', 'decode_line', 'canonical'):
+                self.assertIs(getattr(geotini, name), getattr(geotini._pure, name))
         # CI sets GEOTINI_EXPECT so a wheel that lost its compiled module
         # (or a pure run that picked one up) fails instead of passing quietly.
+        # With GEOTINI_PURE=1 too, the module must be there, unused.
         expect = os.environ.get('GEOTINI_EXPECT')
         if expect:
-            self.assertEqual(geotini.implementation, expect)
+            self.assertEqual('native' if _native else 'pure', expect)
+            if not forced:
+                self.assertEqual(geotini.implementation, expect)
         self.assertEqual(geotini.__version__, '0.1.0')
         env = dict(os.environ, GEOTINI_PURE='1')
         # Run where this geotini is importable: the source tree, or anywhere
@@ -154,7 +163,8 @@ class Api(unittest.TestCase):
         if sys.version_info >= (3, 8):
             import ast
             ast.parse(stub)
-        for name in ('def encode(', 'def decode(', 'def encode_line(', 'def decode_line(', 'class GeotiniError'):
+        for name in ('def encode(', 'def decode(', 'def encode_line(', 'def decode_line(', 'def canonical(',
+                     'class GeotiniError'):
             self.assertIn(name, stub)
 
 

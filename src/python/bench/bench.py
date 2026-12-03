@@ -177,8 +177,8 @@ def main():
         print('| %s | %s |' % (name, fmt(row)))
     print()
     print('| ns per point | %s |' % ' | '.join('%s %s' % (n, op) for n in names
-                                               for op in ('encode', 'decode', "encode 'speed'")))
-    print('|---|%s' % ('--:|' * 3 * len(impls)))
+                                               for op in ('encode', 'decode', "encode 'speed'", "encode 'size'")))
+    print('|---|%s' % ('--:|' * 4 * len(impls)))
     for name, items in geoms.items():
         if args.only and args.only not in name:
             continue
@@ -187,7 +187,8 @@ def main():
         row = []
         for m in impls:
             row += [per_point(m.encode, items, pts, q), per_point(m.decode, strings, pts, q),
-                    per_point(lambda g: m.encode(g, favor='speed'), items, pts, q)]
+                    per_point(lambda g: m.encode(g, favor='speed'), items, pts, q),
+                    per_point(lambda g: m.encode(g, favor='size'), items, pts, q)]
         print('| %s | %s |' % (name, fmt(row)))
     if not _native:
         return

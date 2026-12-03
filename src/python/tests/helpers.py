@@ -15,7 +15,8 @@ def load(name):
 
 
 def options(o):
-    """The keyword arguments for a vector's options."""
+    """The keyword arguments of encode for a vector's options. checksum is
+    False, True (the full check) or 'short'."""
     return {
         'precision': o.get('precision', 5),
         'z_precision': o.get('zPrecision'),
@@ -23,6 +24,45 @@ def options(o):
         'checksum': o.get('checksum', False),
         'favor': o.get('favor'),
     }
+
+
+def decode_options(o):
+    """The keyword arguments of decode for a vector's decoder options (or
+    None): a required check, max_length and max_positions."""
+    out = {}
+    for key, name in (('checksum', 'checksum'), ('maxLength', 'max_length'), ('maxPositions', 'max_positions')):
+        if o and key in o:
+            out[name] = o[key]
+    return out
+
+
+def ref_options(o):
+    """The same for _ref.decode and _dec.fast_decode: (require, max_length, max_positions)."""
+    from geotini._ref import DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS
+    o = o or {}
+    return (o.get('checksum') in (True, 'short'), o.get('maxLength', DEFAULT_MAX_LENGTH),
+            o.get('maxPositions', DEFAULT_MAX_POSITIONS))
+
+
+def holds(g, line=False):
+    """What a decoded geometry holds, as SPEC.md section 14 counts it against
+    max_positions: its positions, a closed path's repeated first one
+    included, plus one for each path, polygon and geometry."""
+    if line:
+        return 2 + len(g)
+    t = g['type']
+    if t == 'GeometryCollection':
+        return 1 + sum(holds(m) for m in g['geometries'])
+    c = g['coordinates']
+    if t == 'Point':
+        return 2 if c else 1
+    if t in ('LineString', 'MultiPoint'):
+        return 2 + len(c)
+    if t == 'MultiLineString':
+        return 1 + sum(1 + len(p) for p in c)
+    if t == 'Polygon':
+        return 2 + sum(1 + len(r) for r in c)
+    return 1 + sum(1 + sum(1 + len(r) for r in poly) for poly in c)
 
 
 def diff(a, b, path=''):
@@ -51,16 +91,16 @@ def diff(a, b, path=''):
     return '' if a == b else '%s: %r != %r' % (path, a, b)
 
 
-def raised(exc, fn, *args):
-    """The exception fn(*args) raises, which must be an exc.
+def raised(exc, fn, *args, **kw):
+    """The exception fn(*args, **kw) raises, which must be an exc.
 
     For `with self.assertRaises(exc) as cm`, whose cm is None on Python 3.1.
     """
     try:
-        fn(*args)
+        fn(*args, **kw)
     except exc as e:
         return e
-    raise AssertionError('%s not raised by %r' % (exc.__name__, args))
+    raise AssertionError('%s not raised by %r %r' % (exc.__name__, args, kw))
 
 
 def key_order(g, path=''):
