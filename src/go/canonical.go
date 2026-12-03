@@ -103,12 +103,10 @@ func (c *canon) pos(p Position, lat, lng int) (int, error) {
 	if !fits32(a) || !fits32(b) {
 		c.big = true
 	}
-	for x := 0; x < 2; x++ {
-		var v int64
-		if 2+x < len(p) {
-			if v, err = quant(p[2+x], c.xf[x]); err != nil {
-				return 0, err
-			}
+	for x := 0; 2+x < len(p); x++ {
+		v, err := quant(p[2+x], c.xf[x])
+		if err != nil {
+			return 0, err
 		}
 		c.ce[x] = append(c.ce[x], v)
 	}
@@ -117,8 +115,11 @@ func (c *canon) pos(p Position, lat, lng int) (int, error) {
 	return len(c.ca) - 1, nil
 }
 
+// same reports whether positions i and j are equal in every coordinate.
+// ce[0] and ce[1] hold Z and M only for positions that have them.
 func (c *canon) same(i, j int) bool {
-	return c.ca[i] == c.ca[j] && c.cb[i] == c.cb[j] && c.ce[0][i] == c.ce[0][j] && c.ce[1][i] == c.ce[1][j]
+	return c.ca[i] == c.ca[j] && c.cb[i] == c.cb[j] &&
+		(c.dims < 3 || c.ce[0][i] == c.ce[0][j]) && (c.dims < 4 || c.ce[1][i] == c.ce[1][j])
 }
 
 // addPath adds the positions of a path. A line or ring whose last position
@@ -726,7 +727,9 @@ func (c *canon) putPath(p canonPath, mode int) {
 	}
 	last := p.at + n
 	c.lat, c.lng = c.ca[last], c.cb[last]
-	c.xv = [2]int64{c.ce[0][last], c.ce[1][last]}
+	for x := 0; x < c.nx; x++ {
+		c.xv[x] = c.ce[x][last]
+	}
 }
 
 func (c *canon) putNode(node *canonNode) {
