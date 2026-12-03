@@ -1,31 +1,35 @@
 package io.github.duoquote.geotini;
 
 /**
- * Encoding options: the precision of each coordinate, the checksum and the
+ * Encoding options: the precision of each coordinate, the check and the
  * encoder. Immutable; make one with {@link #builder()} or
  * {@link #precision(int)}.
  *
  * <pre>{@code
- * Options o = Options.builder().precision(6).zPrecision(2).checksum(true).build();
+ * Options o = Options.builder().precision(6).zPrecision(2).checksum(Checksum.SHORT).build();
  * }</pre>
+ *
+ * <p>A value that isn't one of an option's values is refused when it's set,
+ * with {@link IllegalArgumentException}, and never read as a default.
  */
 public final class Options {
-  /** Precision 5, no checksum, the default encoder: what {@code Geotini.encode(g)} uses. */
-  public static final Options DEFAULT = new Options(5, -1, -1, false, Favor.DEFAULT);
+  /** Precision 5, no check, the default encoder: what {@code Geotini.encode(g)} uses. */
+  public static final Options DEFAULT = new Options(5, -1, -1, Checksum.NONE, Favor.DEFAULT);
 
   private static final Options[] BY_PRECISION = new Options[16];
 
   static {
-    for (int p = 0; p < 16; p++) BY_PRECISION[p] = new Options(p, -1, -1, false, Favor.DEFAULT);
+    for (int p = 0; p < 16; p++) BY_PRECISION[p] = new Options(p, -1, -1, Checksum.NONE, Favor.DEFAULT);
   }
 
   private final int precision;
+  /** -1 when it wasn't set: the same as precision. Never anything else outside 0 to 15. */
   private final int zPrecision;
   private final int mPrecision;
-  private final boolean checksum;
+  private final Checksum checksum;
   private final Favor favor;
 
-  private Options(int precision, int zPrecision, int mPrecision, boolean checksum, Favor favor) {
+  private Options(int precision, int zPrecision, int mPrecision, Checksum checksum, Favor favor) {
     this.precision = precision;
     this.zPrecision = zPrecision;
     this.mPrecision = mPrecision;
@@ -38,7 +42,7 @@ public final class Options {
    *
    * @param precision decimals kept, 0 to 15
    * @return the options
-   * @throws GeotiniException with {@code INVALID_PRECISION} outside 0 to 15
+   * @throws IllegalArgumentException outside 0 to 15
    */
   public static Options precision(int precision) {
     check(precision);
@@ -47,7 +51,7 @@ public final class Options {
 
   /**
    * A builder starting from the defaults: precision 5, Z and M at the same
-   * precision, no checksum, the default encoder.
+   * precision, no check, the default encoder.
    *
    * @return a new builder
    */
@@ -71,7 +75,7 @@ public final class Options {
   }
 
   static void check(int p) {
-    if (p < 0 || p > 15) throw new GeotiniException(GeotiniException.Code.INVALID_PRECISION, "precision must be 0 to 15, not " + p);
+    if (p < 0 || p > 15) throw new IllegalArgumentException("precision, zPrecision and mPrecision must be 0 to 15, not " + p);
   }
 
   /**
@@ -102,11 +106,11 @@ public final class Options {
   }
 
   /**
-   * Whether the string ends with a CRC-32C.
+   * The check the string ends with.
    *
-   * @return true with a checksum
+   * @return the kind of check
    */
-  public boolean checksum() {
+  public Checksum checksum() {
     return checksum;
   }
 
@@ -129,7 +133,7 @@ public final class Options {
 
   @Override
   public int hashCode() {
-    return ((precision * 16 + zPrecision()) * 16 + mPrecision()) * 6 + (checksum ? 3 : 0) + favor.ordinal();
+    return (((precision * 16 + zPrecision()) * 16 + mPrecision()) * 3 + checksum.ordinal()) * 3 + favor.ordinal();
   }
 
   @Override
@@ -143,7 +147,7 @@ public final class Options {
     private int precision = 5;
     private int zPrecision = -1;
     private int mPrecision = -1;
-    private boolean checksum;
+    private Checksum checksum = Checksum.NONE;
     private Favor favor = Favor.DEFAULT;
 
     private Builder() {}
@@ -154,7 +158,7 @@ public final class Options {
      *
      * @param p the precision
      * @return this builder
-     * @throws GeotiniException with {@code INVALID_PRECISION} outside 0 to 15
+     * @throws IllegalArgumentException outside 0 to 15
      */
     public Builder precision(int p) {
       check(p);
@@ -163,11 +167,11 @@ public final class Options {
     }
 
     /**
-     * Decimals kept for Z, 0 to 15.
+     * Decimals kept for Z, 0 to 15. Without it, Z keeps {@link #precision(int)}.
      *
      * @param p the Z precision
      * @return this builder
-     * @throws GeotiniException with {@code INVALID_PRECISION} outside 0 to 15
+     * @throws IllegalArgumentException outside 0 to 15
      */
     public Builder zPrecision(int p) {
       check(p);
@@ -176,11 +180,11 @@ public final class Options {
     }
 
     /**
-     * Decimals kept for M, 0 to 15.
+     * Decimals kept for M, 0 to 15. Without it, M keeps {@link #precision(int)}.
      *
      * @param p the M precision
      * @return this builder
-     * @throws GeotiniException with {@code INVALID_PRECISION} outside 0 to 15
+     * @throws IllegalArgumentException outside 0 to 15
      */
     public Builder mPrecision(int p) {
       check(p);
@@ -189,14 +193,30 @@ public final class Options {
     }
 
     /**
-     * Adds a CRC-32C in 6 more characters, so a damaged copy of the string is
-     * refused instead of decoding to something else.
+     * Ends the string with a check (SPEC.md section 12), so that a damaged
+     * copy is refused instead of decoding to something else. A reader that
+     * expects checked strings should require the check with
+     * {@link DecodeOptions.Builder#requireChecksum(boolean)}.
      *
-     * @param on whether to add it
+     * @param c the kind of check
+     * @return this builder
+     * @throws NullPointerException if c is null
+     */
+    public Builder checksum(Checksum c) {
+      if (c == null) throw new NullPointerException("checksum");
+      checksum = c;
+      return this;
+    }
+
+    /**
+     * {@link #checksum(Checksum)} with {@link Checksum#FULL} for true and
+     * {@link Checksum#NONE} for false.
+     *
+     * @param on whether to add the full check
      * @return this builder
      */
     public Builder checksum(boolean on) {
-      checksum = on;
+      checksum = on ? Checksum.FULL : Checksum.NONE;
       return this;
     }
 
@@ -205,6 +225,7 @@ public final class Options {
      *
      * @param f the favor setting
      * @return this builder
+     * @throws NullPointerException if f is null
      */
     public Builder favor(Favor f) {
       if (f == null) throw new NullPointerException("favor");

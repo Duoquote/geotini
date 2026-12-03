@@ -51,6 +51,13 @@ final class Tables {
   static final int[] INV = new int[512];
 
   /**
+   * Where the short codes of a first position start, in whole degrees of
+   * latitude and longitude, for precisions 0 to 7 (SPEC.md section 7).
+   */
+  private static final long[] SHORT_LAT = {-10, 29, -65, -15, 23, -65, -15, 19};
+  private static final long[] SHORT_LNG = {-10, -5, -125, -10, -10, -140, -30, -10};
+
+  /**
    * Rotated truncated binary parameters (SPEC.md section 7), for precisions 0
    * to 7, latitude then longitude: index {@code 2 * p + axis}.
    */
@@ -81,14 +88,7 @@ final class Tables {
     for (int d = 1; d < 512; d++) INV[d] = (16777216 + d / 2) / d;
     for (int p = 0; p < 8; p++) {
       long s = POW10I[p];
-      long offA = 90 * s, offB = 180 * s;
-      if (p == 5) {
-        offA = 65 * s;
-        offB = 140 * s;
-      } else if (p == 6) {
-        offA = 15 * s;
-        offB = 30 * s;
-      }
+      long offA = -SHORT_LAT[p] * s, offB = -SHORT_LNG[p] * s;
       for (int axis = 0; axis < 2; axis++) {
         long max = axis == 0 ? 90 * s : 180 * s;
         long n = 2 * max + 1;
@@ -161,13 +161,17 @@ final class Tables {
   }
 
   /**
-   * The ortho scale of SPEC.md section 9.4, computed without 32-bit
-   * truncation: at precision 0 the quotient passes 2^31 for
-   * |lat0| &gt;= 754,974,720, and the spec's answer there is 16.
+   * The ortho scale c2 of SPEC.md section 9.4 for a path that starts at the
+   * integer latitude lat0: 4096 when lat0 is beyond 90 degrees (the path is
+   * taken as planar), and otherwise from u = floor(|lat0| * 256 / (90 *
+   * 10^p)), an exact quotient in 64 bits. lat0 is the exact integer, past 32
+   * bits in a wide string.
    */
-  static int cos2Spec(int lat0, int prec) {
-    long u = abs32(lat0) * 256 / (90 * POW10I[prec]);
-    if (u > 256) u = 256;
+  static int cos2Spec(long lat0, int prec) {
+    long a = Math.abs(lat0), d = 90 * POW10I[prec];
+    if (a > d) return 4096;
+    // a <= 90 * 10^15 here, so a * 256 is far below 2^63.
+    long u = a * 256 / d;
     int i = (int) (u >> 4);
     if (i >= 16) return 16;
     int rem = (int) (u & 15);
