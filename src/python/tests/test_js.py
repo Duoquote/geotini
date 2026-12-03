@@ -12,7 +12,8 @@ JavaScript's (vectors/encode-informative.json is the parity check); they
 must decode to the canonical string's geometry, and their canonical
 string must be it.
 
-Skipped without node on the PATH or outside the source tree.
+Skipped without node on the PATH, or outside the source tree unless
+GEOTINI_JS names src/js/src.
 """
 
 import json
@@ -33,7 +34,9 @@ from .helpers import diff
 from .test_native import damaged, rand_geometry, rand_path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, '..', '..', 'js', 'src')
+# GEOTINI_JS is src/js/src for tests copied out of the source tree, as CI
+# does to test an installed wheel.
+SRC = os.environ.get('GEOTINI_JS') or os.path.join(HERE, '..', '..', 'js', 'src')
 BRIDGE = os.path.join(HERE, 'js_bridge.mjs')
 
 
