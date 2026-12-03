@@ -270,7 +270,7 @@ class Reader {
   // before it. kind is the header's field: 1 short, 2 full. A string keeps
   // 12 bits of the CRC in 2 characters, or all 32 and 4 zero bits in 6
   // (SPEC.md section 12). A binary value keeps 16 bits in 2 bytes, or all 32
-  // in 4 (section 23.3). From then on the string ends where the check starts.
+  // in 4 (section 23.2). From then on the string ends where the check starts.
   verifyCheck(kind) {
     const binary = this.unit === 8, tailLen = kind === 1 ? 2 : binary ? 4 : 6;
     if (this.src.length < 3 + tailLen) invalid('truncated checksum', 'TRUNCATED');

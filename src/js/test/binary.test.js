@@ -58,6 +58,31 @@ test('a value is its string\'s bits: every encoder writes it, both decoders read
   ok(bytes < 0.76 * chars, `${bytes} bytes for ${chars} characters`);
 });
 
+// Every function a string has, a value has, on both codecs, and the type
+// files declare each of them with a doc comment.
+test('the functions for values are exported by both codecs and declared in the types', () => {
+  const NAMES = ['encodeBytes', 'decodeBytes', 'encodeLineBytes', 'decodeLineBytes', 'canonicalBytes', 'toBytes', 'fromBytes'];
+  for (const [name, mod, file] of [['the default codec', Fast, 'index'], ['the reference codec', Ref, 'reference']]) {
+    const types = readFileSync(new URL(`../types/${file}.d.ts`, import.meta.url), 'utf8');
+    for (const fn of [...NAMES, ...(mod === Ref ? ['inspectBytes'] : [])]) {
+      ok(typeof mod[fn] === 'function', `${name} has no ${fn}`);
+      ok(new RegExp(`\\*/\\r?\\nexport function ${fn}\\(`).test(types), `types/${file}.d.ts has no ${fn} with a doc comment`);
+    }
+  }
+});
+
+// A process whose first call into the package writes a value. Setting up the
+// encoder tries toText, and that must give text even then.
+test('encodeBytes as the first call of a process', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const exe = globalThis.Deno ? Deno.execPath() : process.execPath;
+  const src = new URL('../src/geotini.js', import.meta.url).href;
+  const code = `const m = await import(${JSON.stringify(src)}); const v = m.encodeBytes({ type: 'Point', coordinates: [13.40495, 52.52001] }); const s = m.encode({ type: 'LineString', coordinates: [[1, 2], [3, 4], [5, 7]] }); console.log(Array.from(v).join(',') + ' ' + s + ' ' + m.fromBytes(m.encodeLineBytes([[2, 1], [4, 3], [7, 5]])));`;
+  const r = spawnSync(exe, globalThis.Deno ? ['eval', code] : globalThis.Bun ? ['-e', code] : ['--input-type=module', '-e', code], { encoding: 'utf8' });
+  const want = `13,154,146,11,168,79,60 ${Fast.encode({ type: 'LineString', coordinates: [[1, 2], [3, 4], [5, 7]] })} ${Fast.encodeLine([[2, 1], [4, 3], [7, 5]])}`;
+  ok(r.status === 0 && r.stdout.trim() === want, `a fresh process printed ${JSON.stringify(r.stdout)} ${r.stderr}, expected ${want}`);
+});
+
 test('encodeLineBytes and decodeLineBytes: one value per line, in [lat, lng] order', () => {
   let n = 0;
   for (const { precision, points } of lines()) {

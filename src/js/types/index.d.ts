@@ -12,6 +12,10 @@
  * decode('DZqSC6hPP'); // { type: 'Point', coordinates: [13.40495, 52.52001] }
  * ```
  *
+ * Where bytes are stored as they are, `encodeBytes` and `decodeBytes` keep
+ * the same bits in a `Uint8Array` three quarters as long as the string, and
+ * `toBytes` and `fromBytes` turn one form into the other.
+ *
  * @module
  */
 
@@ -109,6 +113,12 @@ export interface EncodeOptions {
    *
    * A check only protects when the reader requires it: decode with
    * `{ checksum: true }`. Default false.
+   *
+   * In a binary value (`encodeBytes`) the check is of the bytes: `true`
+   * adds the whole CRC-32C in 4 bytes and `'short'` 16 bits of it in 2,
+   * which catches every single wrong byte in a value of up to 1,139 bytes.
+   * With the 17-bit header that comes with a check, the short one costs 3
+   * or 4 bytes in all at precision 5 to 7 and the full one 5 or 6.
    */
   checksum?: boolean | 'short';
   /**
@@ -137,7 +147,9 @@ export interface EncodeOptions {
 }
 
 /**
- * Options for `decode`, `decodeLine` and `canonical`: an object, or nothing.
+ * Options for `decode`, `decodeLine` and `canonical`, and for whatever
+ * reads a binary value (`decodeBytes`, `decodeLineBytes`, `canonicalBytes`,
+ * `fromBytes`) or a string to convert (`toBytes`): an object, or nothing.
  * An option that's given must be one of its values, or the call throws a
  * RangeError. Options of `encode` in the same object are ignored, so one
  * object can go to both.
@@ -157,6 +169,10 @@ export interface DecodeOptions {
    * code `LIMIT_EXCEEDED` before anything of it is read. An integer from 0
    * up, or `Infinity`. Default 16,777,216 (2^24). No string of more than
    * 2^28 characters is decoded, whatever this says.
+   *
+   * For a binary value it's the most bytes, with the same default, and no
+   * value of more than 201,326,592 bytes (3 * 2^26, the same number of
+   * bits) is decoded.
    */
   maxLength?: number;
   /**
@@ -167,8 +183,9 @@ export interface DecodeOptions {
    * integer from 0 up, or `Infinity` for no limit. Default 1,048,576
    * (2^20).
    *
-   * A string can hold 24 positions per character, so without this limit a
-   * megabyte of text decodes to 1.8 GB of arrays. With the default one call
+   * A string can hold 24 positions per character and a binary value 32 per
+   * byte, so without this limit a megabyte of text decodes to 1.8 GB of
+   * arrays. With the default one call
    * builds about 95 MB at most on Node and Deno, and 115 MB on Bun. Lower
    * it to what your application expects when strings come from elsewhere,
    * and raise it for larger geometries of your own.
@@ -296,13 +313,109 @@ export function decodeLine(str: string, options?: DecodeOptions): Position[];
 export function canonical(str: string, options?: CanonicalOptions): string;
 
 /**
+ * Encodes a geometry as a binary value: the bits `encode` writes for the
+ * same geometry and options, 8 to a byte in a `Uint8Array` where a string
+ * has 6 to a character (SPEC.md section 23). It takes what `encode` takes
+ * and throws what it throws. The value is three quarters as long as the
+ * string, or a little more for a short one: a Point is 7 bytes for 9
+ * characters.
+ *
+ * Use it where bytes are stored as they are: a `bytea` or `BLOB` column, a
+ * Redis value, a field of a binary message. Compressed, the two forms come
+ * out about the same size (within 2% under gzip on our data), so over HTTP
+ * or in JSON a string is the better fit.
+ *
+ * ```js
+ * encodeBytes({ type: 'Point', coordinates: [13.40495, 52.52001] });
+ * // Uint8Array [0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c]
+ * ```
+ *
+ * A value doesn't say that it's a geotini value, and the characters of a
+ * string given as bytes can decode as one. Keep the two forms in fields of
+ * their own, and where a value must not be mistaken write it with
+ * `checksum` and read it with `{ checksum: true }`.
+ *
+ * Each call returns a new array with a buffer of its own.
+ */
+export function encodeBytes(geometry: Geometry | Feature, options?: number | EncodeOptions): Uint8Array;
+
+/**
+ * Decodes a binary value to a GeoJSON geometry: exactly what `decode`
+ * returns for the value's string. Any `Uint8Array` works, a Node `Buffer`
+ * and a view into a larger buffer included, and it isn't changed or kept.
+ *
+ * Throws a GeotiniError with a `code` for bytes that aren't a valid value,
+ * with the codes of `decode` except `BAD_CHARACTER`, and a TypeError if
+ * `bytes` isn't a `Uint8Array`. It takes the options of `decode`, with
+ * `maxLength` in bytes.
+ *
+ * ```js
+ * decodeBytes(row.geom, { checksum: true, maxPositions: 100_000 });
+ * ```
+ */
+export function decodeBytes(bytes: Uint8Array, options?: DecodeOptions): Geometry;
+
+/**
+ * `encodeLine` for a binary value: `[lat, lng]` points as a LineString. It
+ * writes the same value as `encodeBytes` of the LineString with the same
+ * positions.
+ */
+export function encodeLineBytes(points: readonly (readonly number[])[], options?: number | EncodeOptions): Uint8Array;
+
+/**
+ * `decodeLine` for a binary value: a LineString value to `[lat, lng]`
+ * points. Throws a GeotiniError with code `WRONG_TYPE` for any other
+ * geometry type.
+ */
+export function decodeLineBytes(bytes: Uint8Array, options?: DecodeOptions): Position[];
+
+/**
+ * `canonical` for a binary value: the canonical value for the geometry
+ * `bytes` decodes to, at its own settings or at the ones in `to`. It's the
+ * value of the string `canonical` gives for the value's string, so a
+ * canonical value works as a key the way a canonical string does.
+ */
+export function canonicalBytes(bytes: Uint8Array, options?: CanonicalOptions): Uint8Array;
+
+/**
+ * The binary value for a string: the same geometry, settings, kind of
+ * check and coding choices. `fromBytes` gives the string back, character
+ * for character.
+ *
+ * It has to decode the string to find where its geometry ends, so it costs
+ * about a `decode`, takes the options of `decode` (`maxLength` in
+ * characters) and throws what `decode` throws for a string that isn't
+ * valid. The check isn't copied: a value's check is of its bytes, so a
+ * string with a check gets a new one of the same kind.
+ *
+ * ```js
+ * toBytes('DZqSC6hPP');  // Uint8Array [0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c]
+ * ```
+ */
+export function toBytes(str: string, options?: DecodeOptions): Uint8Array;
+
+/**
+ * The string for a binary value: the same geometry, settings, kind of
+ * check and coding choices. `toBytes` gives the value back, byte for byte.
+ * It takes the options of `decodeBytes` (`maxLength` in bytes) and throws
+ * what `decodeBytes` throws for bytes that aren't a valid value. The
+ * string is about a third longer than the value, and `maxLength` doesn't
+ * limit it.
+ *
+ * ```js
+ * fromBytes(Uint8Array.of(0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c));  // 'DZqSC6hPP'
+ * ```
+ */
+export function fromBytes(bytes: Uint8Array, options?: DecodeOptions): string;
+
+/**
  * Why a string was refused. The codes are stable, the same in every
  * implementation of the format (SPEC.md section 14).
  */
 export type GeotiniErrorCode =
   /** The string is empty or ends early, or a count in it is larger than the rest of it could hold. */
   | 'TRUNCATED'
-  /** A character outside base64url (`A-Z a-z 0-9 - _`). */
+  /** A character outside base64url (`A-Z a-z 0-9 - _`). Never for a binary value, where every byte can occur. */
   | 'BAD_CHARACTER'
   /** A header reserved for a later version of the format. */
   | 'UNSUPPORTED_VERSION'
@@ -327,7 +440,7 @@ export type GeotiniErrorCode =
   /** The string is longer than `maxLength` or holds more than `maxPositions`. The one code that isn't about the string itself: with other limits the same string may decode. */
   | 'LIMIT_EXCEEDED';
 
-/** What `decode` and `decodeLine` throw for a string they refuse. Both entry points, and `/reference`, throw this same class. */
+/** What `decode` and `decodeLine` throw for a string they refuse, and `decodeBytes` and the others for a binary value. Both entry points, and `/reference`, throw this same class. */
 export class GeotiniError extends Error {
   /** A GeotiniError for a code from SPEC.md section 14, with an optional message. */
   constructor(code: GeotiniErrorCode, message?: string);
