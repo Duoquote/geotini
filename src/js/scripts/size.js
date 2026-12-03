@@ -31,14 +31,25 @@ const from = (file, names) => `export ${names} from './src/${file}.js'`;
 // 12,848, everything from 28,297 to 28,960, /deckgl from 12,948 to 13,405,
 // the reference codec from 10,562 to 10,846 and its decode from 5,520 to
 // 5,763.
+// Three were raised for the binary form (SPEC.md section 23), and two
+// entries were added for it. Everything went from 28,957 to 31,888: seven
+// new exports, and a decoder of values that has its own copy of the header,
+// of the end checks and of the two short paths (a Point, a line), so that a
+// string pays nothing for values. The reference codec went from 10,846 to
+// 11,488, and its decode from 5,763 to 5,937, because its reader takes both
+// forms. An import without a function for values grew by 9 to 45 bytes:
+// the encoders ask a variable whether to hand out bytes, and the code that
+// does is only reachable from encodeBytes.
 export const entries = [
-  { name: 'everything', code: from('geotini', '*'), budget: 29850 },
+  { name: 'everything', code: from('geotini', '*'), budget: 32850 },
   { name: 'import { decode }', code: from('geotini', '{ decode }'), budget: 12900 },
   { name: 'import { decodeLine }', code: from('geotini', '{ decodeLine }'), budget: 13250 },
   { name: 'import { encode }', code: from('geotini', '{ encode }'), budget: 16550 },
   { name: 'import { encodeLine, decodeLine }', code: from('geotini', '{ encodeLine, decodeLine }'), budget: 27900 },
-  { name: '/reference (everything)', code: from('reference', '*'), budget: 11150 },
-  { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 5950 },
+  { name: 'import { decodeBytes }', code: from('geotini', '{ decodeBytes }'), budget: 11950 },
+  { name: 'import { encodeBytes, decodeBytes }', code: from('geotini', '{ encodeBytes, decodeBytes }'), budget: 27750 },
+  { name: '/reference (everything)', code: from('reference', '*'), budget: 11850 },
+  { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 6100 },
   // The adapters, each with the codec it imports.
   { name: '/leaflet', code: from('leaflet', '*'), budget: 28400 },
   { name: '/maplibre', code: from('maplibre', '*'), budget: 28350 },
