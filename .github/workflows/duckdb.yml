@@ -1,11 +1,11 @@
 # CI for the DuckDB extension in src/duckdb, a native extension on DuckDB's
 # C API v2 over the Rust crate in src/rust. It runs when the extension, the
-# crate, the shared vectors, the JavaScript package it's compared with, or
-# the spec change.
+# crate, the GeoJSON code it shares with the SQLite extension
+# (src/sqlite/src/geo.rs), the shared vectors, the JavaScript package it's
+# compared with, or the spec change.
 #
 # - rust: formatting, clippy and the unit tests, on stable and on 1.88, the
-#   oldest Rust duckdb-neo builds with. src/duckdb/src/geo.rs must be the
-#   same file as src/sqlite/src/geo.rs.
+#   oldest Rust duckdb-neo builds with.
 # - test: builds geotini.duckdb_extension for DuckDB 2.0.1 on Linux, macOS
 #   and Windows, x86_64 and arm64, loads it into the duckdb Python package
 #   of the same version, and runs every vector through SQL, with 1,500
@@ -19,9 +19,9 @@ name: duckdb
 
 on:
   push:
-    paths: ['src/duckdb/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
+    paths: ['src/duckdb/**', 'src/rust/**', 'src/sqlite/src/geo.rs', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
   pull_request:
-    paths: ['src/duckdb/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
+    paths: ['src/duckdb/**', 'src/rust/**', 'src/sqlite/src/geo.rs', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
   workflow_dispatch:
   workflow_call:
 
@@ -47,8 +47,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - name: geo.rs is the same in src/duckdb and src/sqlite
-        run: cmp src/geo.rs ../sqlite/src/geo.rs
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --release --locked

@@ -9,10 +9,12 @@
  *   double; geometries other than collections also through
  *   geotini_decode_ragged_with(), checked against the vectors' integers
  *   divided by 10^precision in C, so that check doesn't depend on strtod.
- *   geotini_canonical() gives the case's canonical string.
+ *   geotini_canonical() gives the case's canonical string, and so does
+ *   geotini_encode_wkb() of what geotini_decode_wkb() gives, as ISO WKB
+ *   and as big-endian EWKB with an SRID.
  * - invalid.json: every string refused with its code under its options, by
- *   the decoders, by geotini_canonical(), and by geotini_peek_with() when
- *   the header is what's wrong.
+ *   the decoders (geotini_decode_wkb() too), by geotini_canonical(), and by
+ *   geotini_peek_with() when the header is what's wrong.
  *
  * Usage: test_vectors <path to vectors/>
  */
@@ -121,6 +123,33 @@ static int32_t canonical_of(const char *s, const geotini_decode_options *o, char
     return r;
 }
 
+/* s to WKB with flags, and back with the canonical encoder at its own
+ * settings: the canonical string. */
+static void wkb_case(size_t i, const char *s, const geotini_decode_options *o, int32_t flags, const char *canon) {
+    geotini_info info;
+    geotini_options to;
+    uint8_t *wkb = NULL;
+    size_t wkb_len = 99;
+    char *back = NULL;
+    int32_t r = geotini_peek_with(s, GEOTINI_NUL_TERMINATED, o, &info);
+    CHECK(r == GEOTINI_OK, "decode case %zu: peek %s", i, geotini_error_name(r));
+    geotini_options_init(&to);
+    to.precision = info.precision;
+    to.z_precision = info.z_precision;
+    to.m_precision = info.m_precision;
+    to.checksum = info.checksum;
+    to.favor = GEOTINI_FAVOR_SIZE;
+    r = geotini_decode_wkb(s, GEOTINI_NUL_TERMINATED, o, flags, flags & GEOTINI_WKB_EWKB ? 4326 : 0, &wkb, &wkb_len);
+    CHECK(r == GEOTINI_OK && wkb != NULL && wkb_len >= 9, "decode case %zu %s: decode_wkb %s", i, s,
+          geotini_error_name(r));
+    CHECK(wkb == NULL || wkb[0] == ((flags & GEOTINI_WKB_BIG_ENDIAN) ? 0 : 1), "decode case %zu: byte order", i);
+    r = geotini_encode_wkb(wkb, wkb_len, &to, 0, &back, NULL);
+    CHECK(r == GEOTINI_OK && strcmp(back, canon) == 0, "decode case %zu %s: encode_wkb %s %s, want %s", i, s,
+          geotini_error_name(r), back ? back : "-", canon);
+    geotini_free_string(back);
+    geotini_free_wkb(wkb, wkb_len);
+}
+
 static void decode_case(size_t i, const cJSON *c) {
     const char *s = str_field(c, "string");
     const cJSON *canon = cJSON_GetObjectItemCaseSensitive(c, "canonical");
@@ -161,6 +190,8 @@ static void decode_case(size_t i, const cJSON *c) {
               out ? out : "-");
         cJSON_Delete(got);
         geotini_free_string(out);
+        wkb_case(i, s, &o, 0, cJSON_IsString(canon) ? canon->valuestring : s);
+        wkb_case(i, s, &o, GEOTINI_WKB_EWKB | GEOTINI_WKB_BIG_ENDIAN, cJSON_IsString(canon) ? canon->valuestring : s);
         if (t != GEOTINI_GEOMETRYCOLLECTION) {
             /* The same string through the batch decoder, type and dim from
              * the header, against integers / 10^p computed here. */
@@ -211,6 +242,13 @@ static void invalid_case(size_t i, const cJSON *c) {
         geotini_free_string(cs);
         r = geotini_decode_geojson_with(s, strlen(s), &o, &out, NULL);
         CHECK(out == NULL, "invalid case %zu: output not NULL", i);
+        {
+            uint8_t *wkb = (uint8_t *)&r;
+            size_t wkb_len = 99;
+            int32_t rw = geotini_decode_wkb(s, strlen(s), &o, 0, 0, &wkb, &wkb_len);
+            CHECK(rw == want && wkb == NULL && wkb_len == 0, "invalid case %zu %s: decode_wkb says %s", i, s,
+                  geotini_error_name(rw));
+        }
     }
     CHECK(r == want, "invalid case %zu (%s) %s: got %s, want %s (%s)", i, line ? "line" : "geometry", s,
           geotini_error_name(r), geotini_error_name(want), str_field(c, "why"));

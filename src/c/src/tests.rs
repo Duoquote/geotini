@@ -176,7 +176,7 @@ fn every_code_has_a_name_and_the_decode_codes_match_the_crate() {
     }
     assert_eq!(name(GEOTINI_OK), "OK");
     // 7 was BAD_MODE in drafts of the format, and stays unused.
-    for bad in [-1, 7, 15, 99, 105, 204, 300, i32::MIN, i32::MAX] {
+    for bad in [-1, 7, 15, 99, 105, 206, 300, i32::MIN, i32::MAX] {
         assert_eq!(
             unsafe { CStr::from_ptr(geotini_error_name(bad)) }.to_bytes(),
             b"UNKNOWN"
@@ -239,6 +239,8 @@ fn every_code_has_a_name_and_the_decode_codes_match_the_crate() {
         (GEOTINI_INVALID_ARGUMENT, 201),
         (GEOTINI_INVALID_JSON, 202),
         (GEOTINI_INVALID_GEOJSON, 203),
+        (GEOTINI_INVALID_WKB, 204),
+        (GEOTINI_UNSUPPORTED_GEOMETRY, 205),
         (GEOTINI_INTERNAL_ERROR, 299),
     ];
     assert_eq!(fixed.len(), CODES.len());

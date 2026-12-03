@@ -30,6 +30,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyType};
 mod batch;
 mod input;
 mod output;
+mod wkb;
 
 static GEOTINI_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
@@ -571,6 +572,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(canonical, m)?)?;
     m.add_function(wrap_pyfunction!(batch::encode_ragged, m)?)?;
     m.add_function(wrap_pyfunction!(batch::decode_ragged, m)?)?;
+    m.add_function(wrap_pyfunction!(wkb::encode_wkb, m)?)?;
+    m.add_function(wrap_pyfunction!(wkb::encode_wkb_many, m)?)?;
+    m.add_function(wrap_pyfunction!(wkb::decode_wkb, m)?)?;
+    m.add_function(wrap_pyfunction!(wkb::decode_wkb_many, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

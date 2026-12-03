@@ -130,6 +130,24 @@ geotini_status geotini_canonical(const char *s, size_t s_len,
 
 With `to` NULL it's at the string's own precisions and kind of check, so a string is canonical when you get it back. With `to` set it's at those settings, and nothing but the geometry comes from the string. That's the one to use as a cache key or for deduplication of strings from elsewhere: at settings you fix, one geometry has one string (SPEC.md section 16.5).
 
+WKB goes straight to a string and back, without GeoJSON or a geometry in between:
+
+```c
+geotini_status geotini_encode_wkb(const uint8_t *wkb, size_t wkb_len,
+                                  const geotini_options *options, int32_t flags,
+                                  char **out, size_t *out_len);
+geotini_status geotini_decode_wkb(const char *s, size_t s_len,
+                                  const geotini_decode_options *options, int32_t flags, int32_t srid,
+                                  uint8_t **out, size_t *out_len);
+void geotini_free_wkb(uint8_t *wkb, size_t len);
+```
+
+`geotini_encode_wkb` reads ISO WKB and PostGIS EWKB in either byte order, with or without an SRID (it's dropped), and Z and M in both spellings: ISO's 1000, 2000 and 3000, or EWKB's flag bits. A geotini string has no M without Z, so XYM is `GEOTINI_UNSUPPORTED_GEOMETRY`, unless `flags` is `GEOTINI_WKB_DROP_M`, which drops every M value. Curves, surfaces, triangles, TINs and an empty point inside a MultiPoint are `GEOTINI_UNSUPPORTED_GEOMETRY` too, and bytes that aren't WKB are `GEOTINI_INVALID_WKB`. The string is the one `geotini_encode_geojson` writes for the same geometry.
+
+`geotini_decode_wkb` writes little-endian ISO WKB with `flags` 0, the kind GDAL, GEOS, GeoPackage and DuckDB use. `GEOTINI_WKB_BIG_ENDIAN` and `GEOTINI_WKB_EWKB` change that, and with `GEOTINI_WKB_EWKB` a `srid` other than 0 goes on the outermost geometry, as PostGIS writes it. The WKB has the dimension the string's header says, and the empty point is all NaN. Free it with `geotini_free_wkb(*out, *out_len)`.
+
+Both are the Rust crate's `wkb` module, the same reader and writer the PostgreSQL, SQLite and DuckDB extensions use.
+
 The rest:
 
 ```c
@@ -164,7 +182,7 @@ void geotini_free_ragged(geotini_ragged *ragged);
 
 ### Memory
 
-The library allocates every result, and you free it with the matching function: `geotini_free_string()` for a `char *`, and `geotini_free_line()`, `geotini_free_strings()` or `geotini_free_ragged()` for the structs. I picked this over caller buffers with a size query because the size of a string or a decoded geometry is only known after the work is done, so a size query would mean encoding or decoding twice.
+The library allocates every result, and you free it with the matching function: `geotini_free_string()` for a `char *`, `geotini_free_wkb()` for WKB, and `geotini_free_line()`, `geotini_free_strings()` or `geotini_free_ragged()` for the structs. I picked this over caller buffers with a size query because the size of a string or a decoded geometry is only known after the work is done, so a size query would mean encoding or decoding twice.
 
 A few rules follow from that:
 
@@ -190,9 +208,9 @@ Every function that can fail returns a `geotini_status`. Codes 1 to 14 are SPEC.
 | 6 | `CHECKSUM` | 201 | `INVALID_ARGUMENT` |
 | 8 | `COUNT_TOO_LARGE` | 202 | `INVALID_JSON` |
 | 9 | `OUT_OF_RANGE` | 203 | `INVALID_GEOJSON` |
-| 10 | `EMPTY_CLOSED_PATH` | 299 | `INTERNAL_ERROR` |
-| 11 | `TOO_DEEP` | | |
-| 12 | `TRAILING_DATA` | | |
+| 10 | `EMPTY_CLOSED_PATH` | 204 | `INVALID_WKB` |
+| 11 | `TOO_DEEP` | 205 | `UNSUPPORTED_GEOMETRY` |
+| 12 | `TRAILING_DATA` | 299 | `INTERNAL_ERROR` |
 | 13 | `WRONG_TYPE` | | |
 | 14 | `LIMIT_EXCEEDED` | | |
 

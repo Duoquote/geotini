@@ -35,6 +35,10 @@
 //! [`decode_geojson`] decode straight to those crates' geometries with your
 //! [`DecodeOptions`], and [`encode_geo_types`] and [`encode_geojson`] go
 //! the other way. `serde` makes [`Geometry`] a GeoJSON geometry object.
+//!
+//! [`encode_wkb`] and [`decode_wkb`] go between WKB and geotini strings
+//! without a [`Geometry`] in between, and the [`wkb`] module reads and
+//! writes WKB and EWKB on its own.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 // The encoder mirrors the JavaScript one function for function, so it keeps
@@ -50,6 +54,7 @@ mod ragged;
 mod source;
 mod tables;
 mod text;
+pub mod wkb;
 
 // The README's examples run as doctests.
 #[cfg(doctest)]
@@ -292,6 +297,7 @@ static NO_GEOMETRY: Geometry = Geometry::Point(None);
 #[derive(Default)]
 pub struct Encoder {
     e: encode::Enc,
+    flat: wkb::Flat,
 }
 
 impl Encoder {
@@ -347,6 +353,36 @@ impl Encoder {
             out.truncate(start);
         }
         r
+    }
+
+    /// Encodes WKB or EWKB, in either byte order, appending the string to
+    /// `out`. The WKB is read into buffers this encoder keeps, and encoded
+    /// from there without a [`Geometry`]; the string is the one
+    /// [`Encoder::encode`] writes for what [`wkb::read_with`] gives. The
+    /// options are judged first, then the WKB is read, then encoded. On
+    /// error, `out` is left as it was.
+    pub fn encode_wkb_into(
+        &mut self,
+        wkb: &[u8],
+        read: &wkb::ReadOptions,
+        options: &Options,
+        out: &mut String,
+    ) -> Result<(), wkb::WkbError> {
+        let o = encode::Opts::from(options)?;
+        self.flat.read(wkb, read)?;
+        let start = out.len();
+        let r = self.e.encode(self.flat.root(), &o, out);
+        if r.is_err() {
+            out.truncate(start);
+        }
+        Ok(r?)
+    }
+
+    /// Encodes WKB or EWKB with the default [`wkb::ReadOptions`].
+    pub fn encode_wkb(&mut self, wkb: &[u8], options: &Options) -> Result<String, wkb::WkbError> {
+        let mut s = String::new();
+        self.encode_wkb_into(wkb, &wkb::ReadOptions::new(), options, &mut s)?;
+        Ok(s)
     }
 
     /// Encodes every geometry of `array`, appending the strings to `text`
@@ -420,6 +456,8 @@ impl Encoder {
 pub struct Decoder {
     buf: Vec<u8>,
     options: DecodeOptions,
+    /// One path's values at a time, for WKB out.
+    tmp: Vec<f64>,
 }
 
 impl Decoder {
@@ -433,6 +471,7 @@ impl Decoder {
         Decoder {
             buf: Vec::new(),
             options,
+            tmp: Vec::new(),
         }
     }
 
@@ -458,6 +497,21 @@ impl Decoder {
     pub fn decode_line_into(&mut self, s: &str, out: &mut Vec<f64>) -> Result<(usize, Dim), Error> {
         let start = out.len();
         let r = decode::decode_line(s.as_bytes(), &mut self.buf, out, &self.options);
+        if r.is_err() {
+            out.truncate(start);
+        }
+        r
+    }
+
+    /// Decodes a geometry as WKB, appended to `out`, at the dimension the
+    /// string's header says: an empty geometry is 2D, and an empty point is
+    /// all NaN. The bytes are what [`wkb::write`] writes for what
+    /// [`Decoder::decode`] gives, written as the string is read. On error,
+    /// `out` is left as it was.
+    pub fn decode_wkb_into(&mut self, s: &str, options: &wkb::WriteOptions, out: &mut Vec<u8>) -> Result<(), Error> {
+        let start = out.len();
+        let mut w = wkb::Out::new(out, options);
+        let r = decode::decode_wkb(s.as_bytes(), &mut self.buf, &self.options, &mut w, &mut self.tmp);
         if r.is_err() {
             out.truncate(start);
         }
@@ -685,6 +739,44 @@ pub fn decode(s: &str) -> Result<Geometry, Error> {
 /// Decodes a geometry with these options.
 pub fn decode_with(s: &str, options: &DecodeOptions) -> Result<Geometry, Error> {
     with_decoder(options, |d| d.decode(s))
+}
+
+/// Encodes WKB or EWKB, in either byte order, with or without an SRID:
+/// the string [`encode`] writes for what [`wkb::read`] gives, without the
+/// [`Geometry`] in between. What a string can't hold is refused, and the
+/// encoder's refusals come as [`wkb::WkbErrorKind::Encode`].
+///
+/// ```
+/// use geotini::{decode_wkb, encode_wkb, DecodeOptions, Options};
+///
+/// let wkb = decode_wkb("DZqSC6hPP", &DecodeOptions::new()).unwrap();
+/// assert_eq!(wkb.len(), 21);
+/// assert_eq!(encode_wkb(&wkb, &Options::default()).unwrap(), "DZqSC6hPP");
+/// ```
+pub fn encode_wkb(wkb: &[u8], options: &Options) -> Result<String, wkb::WkbError> {
+    encode_wkb_with(wkb, &wkb::ReadOptions::new(), options)
+}
+
+/// Like [`encode_wkb`], with these read options: [`wkb::ReadOptions::drop_m`]
+/// drops M values.
+pub fn encode_wkb_with(wkb: &[u8], read: &wkb::ReadOptions, options: &Options) -> Result<String, wkb::WkbError> {
+    let mut s = String::new();
+    with_encoder(|e| e.encode_wkb_into(wkb, read, options, &mut s))?;
+    Ok(s)
+}
+
+/// Decodes a string to little-endian ISO WKB, with these decoder options.
+/// See [`Decoder::decode_wkb_into`].
+pub fn decode_wkb(s: &str, options: &DecodeOptions) -> Result<Vec<u8>, Error> {
+    decode_wkb_with(s, options, &wkb::WriteOptions::iso())
+}
+
+/// Like [`decode_wkb`], writing the WKB `write` asks for: big-endian, or
+/// EWKB with an SRID.
+pub fn decode_wkb_with(s: &str, options: &DecodeOptions, write: &wkb::WriteOptions) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::with_capacity(s.len() * 6 + 16);
+    with_decoder(options, |d| d.decode_wkb_into(s, write, &mut out))?;
+    Ok(out)
 }
 
 /// Encodes `[lat, lng]` points (polyline order) as a LineString.

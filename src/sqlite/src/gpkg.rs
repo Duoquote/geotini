@@ -1,8 +1,12 @@
 //! GeoPackage geometry blobs (OGC 12-128, section 2.1.3): a header with
 //! the magic `GP`, a version, flags, the SRS id and an optional envelope,
-//! then the geometry as WKB.
+//! then the geometry as WKB. The header is here; the WKB is the geotini
+//! crate's (`codec::wkb`), the same reader and writer as geotini_encode_wkb
+//! and geotini_decode_wkb.
 
-use crate::geo::{self, UNSUPPORTED_GEOMETRY};
+use crate::geo;
+use crate::spatialite::UNSUPPORTED_GEOMETRY;
+use codec::wkb::{self, WriteOptions};
 use codec::{Dim, Geometry};
 
 pub const INVALID_GPKG: &str = "INVALID_GPKG";
@@ -10,9 +14,9 @@ pub const INVALID_GPKG: &str = "INVALID_GPKG";
 /// The bytes of the envelope for each value of the flags' bits 1 to 3.
 const ENVELOPE: [usize; 5] = [0, 32, 48, 48, 64];
 
-/// A GeoPackage geometry blob to a [`Geometry`]. The SRS id and the
-/// envelope are skipped; the geometry comes from the WKB alone.
-pub fn read(b: &[u8]) -> Result<Geometry, &'static str> {
+/// The WKB of a GeoPackage geometry blob. The SRS id, the envelope and
+/// the empty flag are skipped; the geometry comes from the WKB alone.
+pub fn body(b: &[u8]) -> Result<&[u8], &'static str> {
     if b.len() < 8 || b[0] != b'G' || b[1] != b'P' || b[2] != 0 {
         return Err(INVALID_GPKG);
     }
@@ -25,8 +29,7 @@ pub fn read(b: &[u8]) -> Result<Geometry, &'static str> {
         return Err(UNSUPPORTED_GEOMETRY);
     }
     let size = *ENVELOPE.get(((flags >> 1) & 7) as usize).ok_or(INVALID_GPKG)?;
-    let wkb = b.get(8 + size..).ok_or(INVALID_GPKG)?;
-    geo::read_wkb(wkb)
+    b.get(8 + size..).ok_or(INVALID_GPKG)
 }
 
 /// A [`Geometry`] as a GeoPackage geometry blob with little-endian header
@@ -60,7 +63,9 @@ pub fn write(g: &Geometry, dim: Dim, srs_id: i32, out: &mut Vec<u8>) {
         out.extend_from_slice(&lo[i].to_le_bytes());
         out.extend_from_slice(&hi[i].to_le_bytes());
     }
-    geo::write_wkb(g, dim, out);
+    // The decoder gives positions of the header's dimension, which WKB
+    // holds whatever their number.
+    let _ = wkb::write(g, dim, &WriteOptions::iso(), out);
 }
 
 #[cfg(test)]
@@ -88,10 +93,10 @@ mod tests {
             let mut b = Vec::new();
             write(&g, dim, 4326, &mut b);
             assert_eq!(&b[..2], b"GP");
-            assert_eq!(read(&b).unwrap(), g);
-            let mut wkb = Vec::new();
-            geo::write_wkb(&g, dim, &mut wkb);
-            assert_eq!(&b[header..], &wkb[..]);
+            assert_eq!(wkb::read(body(&b).unwrap()).unwrap(), g);
+            let mut w = Vec::new();
+            wkb::write(&g, dim, &WriteOptions::iso(), &mut w).unwrap();
+            assert_eq!(&b[header..], &w[..]);
         }
         let mut b = Vec::new();
         write(
@@ -110,10 +115,13 @@ mod tests {
 
     #[test]
     fn refused() {
-        assert_eq!(read(b"GP"), Err(INVALID_GPKG));
-        assert_eq!(read(b"XP\0\x01\0\0\0\0"), Err(INVALID_GPKG));
-        assert_eq!(read(b"GP\0\x0b\0\0\0\0"), Err(INVALID_GPKG));
-        assert_eq!(read(b"GP\0\x21\0\0\0\0"), Err(UNSUPPORTED_GEOMETRY));
-        assert_eq!(read(b"GP\0\x03\0\0\0\0"), Err(INVALID_GPKG));
+        assert_eq!(body(b"GP"), Err(INVALID_GPKG));
+        assert_eq!(body(b"XP\0\x01\0\0\0\0"), Err(INVALID_GPKG));
+        assert_eq!(body(b"GP\0\x0b\0\0\0\0"), Err(INVALID_GPKG));
+        assert_eq!(body(b"GP\0\x21\0\0\0\0"), Err(UNSUPPORTED_GEOMETRY));
+        assert_eq!(body(b"GP\0\x03\0\0\0\0"), Err(INVALID_GPKG));
+        // A header and nothing after it: the WKB reader's to refuse.
+        assert_eq!(body(b"GP\0\x01\0\0\0\0"), Ok(&b""[..]));
+        assert_eq!(wkb::read(b"").unwrap_err().code(), "INVALID_WKB");
     }
 }

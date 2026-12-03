@@ -35,3 +35,10 @@ bench = false
 
 # Keep the fuzz crate out of the parent's workspace.
 [workspace]
+
+[[bin]]
+name = "wkb"
+path = "fuzz_targets/wkb.rs"
+test = false
+doc = false
+bench = false

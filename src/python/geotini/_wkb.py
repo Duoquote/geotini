@@ -15,6 +15,11 @@ Positions keep every value the WKB has, so an XYM position is [x, y, m]:
 the caller decides what to do with it (geojson() below). Curves, surfaces,
 triangles and TINs have no GeoJSON form and raise ValueError.
 
+The compiled module, when it's there, has the same two in Rust:
+encode_wkb and decode_wkb, which go between WKB and geotini strings
+without a dict, and their _many forms for lists. native() gives them, and
+the adapters fall back to this module without them.
+
 This module is private: its names may change with the adapters.
 """
 
@@ -252,6 +257,15 @@ def drop_m(g, xym):
     depth = {'Point': 0, 'LineString': 1, 'MultiPoint': 1, 'Polygon': 2, 'MultiLineString': 2,
              'MultiPolygon': 3}[t]
     return {'type': t, 'coordinates': walk(g['coordinates'], depth)}
+
+
+def native(name):
+    """The compiled module's function `name` (encode_wkb, decode_wkb,
+    encode_wkb_many or decode_wkb_many), or None without the compiled
+    module or with one built before it had them."""
+    import geotini
+    c = geotini._compiled
+    return getattr(c, name, None) if c is not None else None
 
 
 def check_m(m):

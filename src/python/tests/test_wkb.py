@@ -1,5 +1,7 @@
 """geotini._wkb, the WKB reader and writer the adapters share. Pure
-Python, so it runs on every version the package does."""
+Python, so it runs on every version the package does. NativeWkb checks the
+compiled module's encode_wkb and decode_wkb, which the adapters use when
+they're there, against it."""
 
 import struct
 import unittest
@@ -76,6 +78,88 @@ class Wkb(unittest.TestCase):
         b = _wkb.dumps({'type': 'Point', 'coordinates': [1, 2]})
         for x in (b, bytearray(b), memoryview(b)):
             self.assertEqual(_wkb.loads(x)[0], {'type': 'Point', 'coordinates': [1.0, 2.0]})
+
+
+def outcome(fn, *args, **kw):
+    """What fn gives, or the class of what it raises."""
+    try:
+        return fn(*args, **kw)
+    except Exception as e:
+        return type(e)
+
+
+class NativeWkb(unittest.TestCase):
+    """The compiled encode_wkb and decode_wkb, and their _many forms, give
+    what the pure path gives: _wkb.dumps(decode(s)) and
+    encode(_wkb.geojson(w, m))."""
+
+    def setUp(self):
+        self.encode_wkb = _wkb.native('encode_wkb')
+        if self.encode_wkb is None:
+            self.skipTest('no compiled module with encode_wkb')
+        self.decode_wkb = _wkb.native('decode_wkb')
+        self.encode_many = _wkb.native('encode_wkb_many')
+        self.decode_many = _wkb.native('decode_wkb_many')
+
+    def test_vectors_both_ways(self):
+        strings = list(geometry_vectors())
+        n = 0
+        for s in strings:
+            g = geotini.decode(s)
+            w = _wkb.dumps(g)
+            self.assertEqual(self.decode_wkb(s), w, s)
+            for favor in (None, 'size'):
+                self.assertEqual(outcome(self.encode_wkb, w, 6, favor=favor),
+                                 outcome(geotini.encode, g, 6, favor=favor), s)
+            n += 1
+        self.assertGreater(n, 3000)
+        wkbs = self.decode_many(strings + [None])
+        self.assertEqual(wkbs[-1], None)
+        self.assertEqual(wkbs[:-1], [_wkb.dumps(geotini.decode(s)) for s in strings])
+        back = self.encode_many(wkbs, precision=0, favor='size')
+        self.assertEqual(back[-1], None)
+        self.assertEqual(back[:-1], [geotini.encode(_wkb.geojson(w), precision=0, favor='size') for w in wkbs[:-1]])
+
+    def test_m(self):
+        xym = struct.pack('<BII', 1, 2002, 2) + struct.pack('<6d', 1, 2, 9, 3, 4, 10)
+        e = raised(ValueError, self.encode_wkb, xym)
+        self.assertTrue("m='drop'" in str(e), str(e))
+        self.assertEqual(self.encode_wkb(xym, m='drop'), geotini.encode(_wkb.geojson(xym, m='drop')))
+        xyzm = _wkb.dumps({'type': 'Point', 'coordinates': [1, 2, 3, 4]})
+        for m in ('keep', 'drop'):
+            self.assertEqual(self.encode_wkb(xyzm, m=m), geotini.encode(_wkb.geojson(xyzm, m)))
+        self.assertRaises(ValueError, self.encode_wkb, xyzm, m='nope')
+
+    def test_errors(self):
+        line = _wkb.dumps({'type': 'LineString', 'coordinates': [[1, 2], [3, 4]]})
+        for bad, code in ((line[:-1], 'INVALID_WKB'), (line + b'\x00', 'INVALID_WKB'),
+                          (struct.pack('<BI', 1, 8) + line[5:], 'UNSUPPORTED_GEOMETRY')):
+            e = raised(ValueError, self.encode_wkb, bad)
+            self.assertEqual(e.code, code)
+            self.assertRaises(ValueError, _wkb.loads, bad)
+        self.assertRaises(TypeError, self.encode_wkb, 'text')
+        for x in (bytearray(line), memoryview(line)):
+            self.assertEqual(self.encode_wkb(x), self.encode_wkb(line))
+        # The first bad one, with its index.
+        e = raised(ValueError, self.encode_many, [line, None, line[:-1], b''])
+        self.assertEqual(e.index, 2)
+        e = raised(geotini.GeotiniError, self.decode_many, ['DZqSC6hPP', None, 'DZqSC6hP*'])
+        self.assertEqual((e.code, e.index), ('BAD_CHARACTER', 2))
+        e = raised(geotini.GeotiniError, self.decode_wkb, 'DZqSC6hPP', checksum=True)
+        self.assertEqual(e.code, 'CHECKSUM')
+        self.assertRaises(ValueError, self.decode_wkb, 'DZqSC6hPP', max_length=-1)
+
+    def test_differences_from_the_pure_reader(self):
+        # Both readers are strict, but the compiled one is the database
+        # extensions' and judges dimensions by positions: an empty part
+        # of another dimension is fine there, where the pure reader refuses
+        # the collection.
+        gc = struct.pack('<BII', 1, 7, 2) + struct.pack('<BIddd', 1, 1001, *([float('nan')] * 3)) + \
+            _wkb.dumps({'type': 'Point', 'coordinates': [1, 2]})
+        self.assertRaises(ValueError, _wkb.loads, gc)
+        want = geotini.encode({'type': 'GeometryCollection', 'geometries': [
+            {'type': 'Point', 'coordinates': []}, {'type': 'Point', 'coordinates': [1, 2]}]})
+        self.assertEqual(self.encode_wkb(gc), want)
 
 
 if __name__ == '__main__':

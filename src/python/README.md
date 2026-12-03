@@ -164,7 +164,7 @@ df.with_columns(key=pl.col('shape').geotini.canonical(to=6))
 
 polars-st keeps its geometries as WKB in Binary columns, so its columns encode as they are, and a decoded column goes straight into its functions (`st.geom('wkb')`). I didn't test geopolars. Its columns are GeoArrow, which `encode` takes through the nested lists.
 
-Each method runs once per batch of rows, with `map_batches`. I considered a native Polars plugin in Rust and decided against it for now. Decoding 100,000 buildings into the nested lists takes 52 ms through `map_batches`, of which 32 ms is the Rust decoder itself, so a plugin could save 20 ms at most there. The WKB paths have more room (111 ms to decode the same buildings to WKB), but a batch WKB function in the compiled module would speed those up for every adapter at once, which a plugin wouldn't. A plugin would also need wheels of its own, built against one version of Polars' Rust crates, so they'd have to follow Polars' releases. If the WKB paths turn out to matter more than that, I'll look at it again.
+Each method runs once per batch of rows, with `map_batches`. I considered a native Polars plugin in Rust and decided against it for now. Decoding 100,000 buildings into the nested lists takes 52 ms through `map_batches`, of which 32 ms is the Rust decoder itself, so a plugin could save 20 ms at most there. The WKB paths had more room (111 ms to decode the same buildings to WKB), so the compiled module got batch WKB functions instead, which help every adapter at once, and that's 58 ms now. A plugin would also need wheels of its own, built against one version of Polars' Rust crates, so they'd have to follow Polars' releases.
 
 ### GeoArrow
 
@@ -282,18 +282,18 @@ Milliseconds for a whole column on one Windows machine, CPython 3.12 with the co
 | GeoPandas `.geotini.encode()` | 188 | 1,944 | 10x | 70 | 497 | 7.1x |
 | GeoArrow `to_geoarrow`, native | 56 | 613 | 11x | 29 | 937 | 33x |
 | GeoArrow `from_geoarrow`, native | 43 | 168 | 3.9x | 59 | 98 | 1.7x |
-| GeoArrow `to_geoarrow`, WKB | 146 | 416 | 2.8x | 55 | 181 | 3.3x |
-| GeoArrow `from_geoarrow`, WKB | 219 | 647 | 3.0x | 89 | 223 | 2.5x |
-| Polars `decode()`, WKB | 111 | 361 | 3.3x | 76 | 276 | 3.6x |
-| Polars `encode()`, WKB | 213 | 577 | 2.7x | 123 | 237 | 1.9x |
+| GeoArrow `to_geoarrow`, WKB | 60 | 303 | 5.1x | 34 | 186 | 5.5x |
+| GeoArrow `from_geoarrow`, WKB | 58 | 505 | 8.7x | 49 | 228 | 4.6x |
+| Polars `decode()`, WKB | 58 | 404 | 7.0x | 36 | 209 | 5.9x |
+| Polars `encode()`, WKB | 66 | 594 | 9.0x | 68 | 254 | 3.7x |
 | Polars `decode('geoarrow')` | 52 | 645 | 12x | 25 | 936 | 38x |
 | Polars `canonical(to=6)` | 308 | 301 | 1.0x | 206 | 207 | 1.0x |
-| DuckDB `geotini_decode` | 114 | 412 | 3.6x | 65 | 199 | 3.1x |
-| DuckDB `geotini_encode` | 194 | 630 | 3.3x | 122 | 263 | 2.2x |
+| DuckDB `geotini_decode` | 48 | 333 | 6.9x | 23 | 173 | 7.6x |
+| DuckDB `geotini_encode` | 70 | 483 | 6.9x | 53 | 212 | 4.0x |
 
-The machine was running other work, and between two runs the ratios moved by up to 20%, so take the times as rough. Encoding a Shapely array is also 12 times faster than passing each geometry to `geotini.encode` through `__geo_interface__` (221 against 2,536 ms for the buildings).
+The machine was running other work, and between two runs the ratios moved by up to 20%, so take the times as rough. The six WKB rows, GeoArrow's, Polars' and DuckDB's, are from a later session, after the compiled module got its WKB functions. Encoding a Shapely array is also 12 times faster than passing each geometry to `geotini.encode` through `__geo_interface__` (221 against 2,536 ms for the buildings).
 
-The native layout gains the most, because no Python object is made per coordinate: of the 56 ms for the buildings, 29 ms is the Rust decoder itself. The WKB columns gain 2 to 4 times. Their headers and coordinates are placed with numpy (`geotini/_wkbcol.py`), so they don't need Shapely, but each geometry still becomes one Python `bytes`. `canonical` has no batch path and is as fast as the loop: the compiled `canonical` already stays in Rust for the whole string, and decoding a column with `decode_ragged` and writing it again with the canonical encoder came out the same or slower, because the canonical encoder is most of the time either way.
+The native layout gains the most, because no Python object is made per coordinate: of the 56 ms for the buildings, 29 ms is the Rust decoder itself. The WKB columns gain 4 to 9 times. With the compiled module they go between strings and WKB in Rust, through the crate's `wkb` module (`_native.encode_wkb_many` and `decode_wkb_many`), with no dict per geometry, but each geometry still becomes one Python `bytes` or `str`. Before that, their headers and coordinates were placed with numpy (`geotini/_wkbcol.py`, which still runs with a compiled module built without the WKB functions). In paired runs, 3 rounds each way in fresh processes, the Rust path took 0.29 to 0.63 of the numpy path's time on these columns, where a run against itself moved up to 27%. `canonical` has no batch path and is as fast as the loop: the compiled `canonical` already stays in Rust for the whole string, and decoding a column with `decode_ragged` and writing it again with the canonical encoder came out the same or slower, because the canonical encoder is most of the time either way.
 
 ## Compiled and pure
 

@@ -90,6 +90,18 @@
 // The default of geotini_decode_options.max_positions: 2^20.
 #define GEOTINI_DEFAULT_MAX_POSITIONS 1048576
 
+// A flag of geotini_encode_wkb(): drop every M value, so XYZM is read as
+// XYZ and XYM as XY. Without it, XYM is GEOTINI_UNSUPPORTED_GEOMETRY.
+#define GEOTINI_WKB_DROP_M 1
+
+// A flag of geotini_decode_wkb(): big-endian (XDR) instead of
+// little-endian.
+#define GEOTINI_WKB_BIG_ENDIAN 2
+
+// A flag of geotini_decode_wkb(): PostGIS EWKB instead of ISO WKB, with
+// the SRID when it isn't 0.
+#define GEOTINI_WKB_EWKB 4
+
 // The result of every function that can fail. The values are part of the
 // ABI: they never change, and new ones are only ever added.
 //
@@ -166,6 +178,14 @@ enum geotini_status
     GEOTINI_INVALID_JSON = 202,
     // The JSON isn't a GeoJSON geometry object.
     GEOTINI_INVALID_GEOJSON = 203,
+    // The bytes aren't WKB: they end early, a count is larger than the
+    // bytes left can hold, a byte order mark isn't 0 or 1, a part of a
+    // multi-geometry has another type, or bytes are left after it.
+    GEOTINI_INVALID_WKB = 204,
+    // WKB a geotini string can't hold: a curve, surface, triangle or TIN,
+    // M without Z (see GEOTINI_WKB_DROP_M), or an empty point inside a
+    // MultiPoint.
+    GEOTINI_UNSUPPORTED_GEOMETRY = 205,
     // A bug in the library. Please report it with the input that caused it.
     GEOTINI_INTERNAL_ERROR = 299,
 };
@@ -522,6 +542,58 @@ void geotini_free_line(struct geotini_line *line);
 // Frees a string from an encode or decode function. Does nothing for
 // NULL.
 void geotini_free_string(char *s);
+
+// Encodes WKB straight to a geotini string, without a geometry in between.
+//
+// wkb is wkb_len bytes of ISO WKB or PostGIS EWKB, in either byte order,
+// with or without an SRID (which is dropped), and Z and M in either
+// spelling. options may be NULL for the defaults. flags is 0 or
+// GEOTINI_WKB_DROP_M.
+//
+// The string is the one geotini_encode_geojson() writes for the same
+// geometry. Bytes that aren't WKB are GEOTINI_INVALID_WKB, and what a
+// string can't hold is GEOTINI_UNSUPPORTED_GEOMETRY, GEOTINI_TOO_DEEP
+// (collections nested more than 32 deep) or GEOTINI_DIMENSION_MISMATCH
+// (positions of different dimensions); the encoder's own codes follow.
+// Options are judged before the bytes.
+//
+// On success, *out is the string, NUL-terminated, and *out_len its length
+// (out_len may be NULL). Free *out with geotini_free_string(). On failure
+// *out is NULL.
+geotini_status geotini_encode_wkb(const uint8_t *wkb,
+                                  size_t wkb_len,
+                                  const struct geotini_options *options,
+                                  int32_t flags,
+                                  char **out,
+                                  size_t *out_len);
+
+// Decodes a geotini string straight to WKB.
+//
+// s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED, read
+// with the decoder options (NULL for the defaults). flags is 0 for
+// little-endian ISO WKB, the kind GDAL, GEOS, GeoPackage and DuckDB use,
+// or a combination of GEOTINI_WKB_BIG_ENDIAN and GEOTINI_WKB_EWKB. srid is
+// written with GEOTINI_WKB_EWKB when it isn't 0, and must be 0 without it.
+//
+// Positions have the dimension the string's header says: an empty
+// geometry is 2D, and the empty point is all NaN, as GEOS, GDAL and
+// PostGIS write it.
+//
+// On success, *out is the WKB and *out_len its length; free it with
+// geotini_free_wkb(*out, *out_len). On failure *out is NULL, *out_len 0,
+// and the result is the string's refusal code.
+geotini_status geotini_decode_wkb(const char *s,
+                                  size_t s_len,
+                                  const struct geotini_decode_options *options,
+                                  int32_t flags,
+                                  int32_t srid,
+                                  uint8_t **out,
+                                  size_t *out_len);
+
+// Frees WKB from geotini_decode_wkb(), with the length it gave. Does
+// nothing for NULL.
+void geotini_free_wkb(uint8_t *wkb,
+                      size_t len);
 
 // Reads a string's header: its geometry type, dimension, precisions and
 // check. The header and the check are judged; the rest of the string

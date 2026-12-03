@@ -62,7 +62,9 @@ static void versions_and_codes(void) {
             CHECK(strcmp(m, "unknown error code") != 0, "code %d has no message", (int)c);
         }
     }
-    CHECK(named == 24, "%d named codes", named);
+    CHECK(named == 26, "%d named codes", named);
+    CHECK(strcmp(geotini_error_name(GEOTINI_INVALID_WKB), "INVALID_WKB") == 0, "204");
+    CHECK(strcmp(geotini_error_name(GEOTINI_UNSUPPORTED_GEOMETRY), "UNSUPPORTED_GEOMETRY") == 0, "205");
     CHECK(strcmp(geotini_error_name(INT32_MIN), "UNKNOWN") == 0, "INT32_MIN");
     CHECK(strcmp(geotini_error_name(INT32_MAX), "UNKNOWN") == 0, "INT32_MAX");
 }
@@ -583,6 +585,78 @@ static void canonical(void) {
     CHECK(out == NULL, "out reset");
 }
 
+/* Little-endian WKB of a Point of type t with n values. */
+static size_t wkb_point(uint8_t *b, uint32_t t, const double *v, int n) {
+    int k;
+    b[0] = 1;
+    memcpy(b + 1, &t, 4);
+    for (k = 0; k < n; k++) memcpy(b + 5 + 8 * k, &v[k], 8);
+    return 5 + 8 * (size_t)n;
+}
+
+static void wkb(void) {
+    static const double xy[] = {13.40495, 52.52001}, xym[] = {13.40495, 52.52001, 7.0};
+    uint8_t b[64], *w = NULL;
+    size_t n, wl = 0;
+    char *out = NULL;
+    size_t out_len = 0;
+    geotini_decode_options strict;
+
+    /* SPEC 20.1 as WKB, both ways (the tests run on little-endian CPUs). */
+    n = wkb_point(b, 1, xy, 2);
+    CHECK_STATUS(geotini_encode_wkb(b, n, NULL, 0, &out, &out_len), GEOTINI_OK, "encode_wkb");
+    CHECK(out && strcmp(out, "DZqSC6hPP") == 0 && out_len == 9, "encode_wkb: %s", out ? out : "-");
+    geotini_free_string(out);
+    CHECK_STATUS(geotini_decode_wkb("DZqSC6hPP", GEOTINI_NUL_TERMINATED, NULL, 0, 0, &w, &wl), GEOTINI_OK,
+                 "decode_wkb");
+    CHECK(wl == n && memcmp(w, b, n) == 0, "decode_wkb bytes");
+    geotini_free_wkb(w, wl);
+    geotini_free_wkb(NULL, 0);
+    /* Big-endian EWKB with an SRID: 0x20000001, then 4326. */
+    CHECK_STATUS(geotini_decode_wkb("DZqSC6hPP", 9, NULL, GEOTINI_WKB_EWKB | GEOTINI_WKB_BIG_ENDIAN, 4326, &w, &wl),
+                 GEOTINI_OK, "decode_wkb EWKB");
+    CHECK(wl == 25 && w[0] == 0 && w[1] == 0x20 && w[4] == 1 && w[7] == 0x10 && w[8] == 0xe6, "EWKB header");
+    CHECK_STATUS(geotini_encode_wkb(w, wl, NULL, 0, &out, NULL), GEOTINI_OK, "EWKB back");
+    CHECK(out && strcmp(out, "DZqSC6hPP") == 0, "EWKB back: %s", out ? out : "-");
+    geotini_free_string(out);
+    geotini_free_wkb(w, wl);
+
+    /* XYM: refused, or read without M. */
+    n = wkb_point(b, 2001, xym, 3);
+    out = (char *)b;
+    CHECK_STATUS(geotini_encode_wkb(b, n, NULL, 0, &out, NULL), GEOTINI_UNSUPPORTED_GEOMETRY, "XYM");
+    CHECK(out == NULL, "output reset");
+    CHECK_STATUS(geotini_encode_wkb(b, n, NULL, GEOTINI_WKB_DROP_M, &out, NULL), GEOTINI_OK, "XYM dropped");
+    CHECK(out && strcmp(out, "DZqSC6hPP") == 0, "XYM dropped: %s", out ? out : "-");
+    geotini_free_string(out);
+
+    /* Not WKB, a curve, a cut, a NaN. */
+    CHECK_STATUS(geotini_encode_wkb(b, 3, NULL, 0, &out, NULL), GEOTINI_INVALID_WKB, "cut");
+    CHECK_STATUS(geotini_encode_wkb(NULL, 0, NULL, 0, &out, NULL), GEOTINI_INVALID_WKB, "empty");
+    b[0] = 7;
+    CHECK_STATUS(geotini_encode_wkb(b, n, NULL, 0, &out, NULL), GEOTINI_INVALID_WKB, "byte order");
+    n = wkb_point(b, 8, xy, 2);
+    CHECK_STATUS(geotini_encode_wkb(b, n, NULL, 0, &out, NULL), GEOTINI_UNSUPPORTED_GEOMETRY, "CircularString");
+    {
+        double v[2] = {1.0, NAN};
+        n = wkb_point(b, 1, v, 2);
+        CHECK_STATUS(geotini_encode_wkb(b, n, NULL, 0, &out, NULL), GEOTINI_INVALID_COORDINATE, "NaN");
+    }
+
+    /* Arguments. */
+    n = wkb_point(b, 1, xy, 2);
+    CHECK_STATUS(geotini_encode_wkb(b, n, NULL, 8, &out, NULL), GEOTINI_INVALID_ARGUMENT, "flags");
+    CHECK_STATUS(geotini_encode_wkb(b, n, NULL, 0, NULL, NULL), GEOTINI_NULL_POINTER, "out");
+    CHECK_STATUS(geotini_encode_wkb(NULL, 5, NULL, 0, &out, NULL), GEOTINI_NULL_POINTER, "wkb");
+    CHECK_STATUS(geotini_decode_wkb("DZqSC6hPP", 9, NULL, 0, 4326, &w, &wl), GEOTINI_INVALID_ARGUMENT, "SRID in ISO");
+    CHECK_STATUS(geotini_decode_wkb("DZqSC6hPP", 9, NULL, 1, 0, &w, &wl), GEOTINI_INVALID_ARGUMENT, "flags");
+    CHECK_STATUS(geotini_decode_wkb("DZqSC6hPP", 9, NULL, 0, 0, &w, NULL), GEOTINI_NULL_POINTER, "out_len");
+    CHECK(w == NULL && wl == 0, "outputs reset");
+    geotini_decode_options_init(&strict);
+    strict.require_checksum = 1;
+    CHECK_STATUS(geotini_decode_wkb("DZqSC6hPP", 9, &strict, 0, 0, &w, &wl), GEOTINI_CHECKSUM, "options");
+}
+
 int main(void) {
     versions_and_codes();
     options();
@@ -592,5 +666,6 @@ int main(void) {
     ragged_edges();
     decode_options();
     canonical();
+    wkb();
     return test_finish("api");
 }

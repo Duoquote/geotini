@@ -140,7 +140,7 @@ SELECT fid, geotini_encode_gpkg(geom, 6) FROM buildings;
 INSERT INTO buildings (geom, name) VALUES (geotini_decode_gpkg('U6-EgwypdYOSOLEubRTJXU', 4326), 'Old Town');
 ```
 
-The header is the one GDAL writes: little-endian, no envelope for a Point, an XY envelope for a 2D geometry and an XYZ one with Z, and the empty flag for an empty geometry. The WKB is little-endian ISO WKB, with Z and M. Reading, every envelope is skipped and the geometry comes from the WKB alone. A blob of the extended kind, an extension's own geometry, is `UNSUPPORTED_GEOMETRY`.
+The header is the one GDAL writes: little-endian, no envelope for a Point, an XY envelope for a 2D geometry and an XYZ one with Z, and the empty flag for an empty geometry. The WKB is little-endian ISO WKB, with Z and M, from the same reader and writer as `geotini_encode_wkb` and `geotini_decode_wkb`: the Rust crate's `wkb` module, which the PostgreSQL and DuckDB extensions use too. Reading, every envelope is skipped and the geometry comes from the WKB alone. A blob of the extended kind, an extension's own geometry, is `UNSUPPORTED_GEOMETRY`.
 
 `test/interop.py` checks this against GDAL 3.10: it writes the vectors' geometries into GeoPackage layers with `geotini_decode_gpkg`, copies them with `ogr2ogr`, so GDAL reads every blob and writes its own, and reads those back. All 4,194 of them come back exactly, Z included. The layers in that test have no spatial index. A layer with one has R-tree triggers that call `ST_IsEmpty`, `ST_MinX` and other functions GDAL defines in its own connections, so plain SQLite can't write to it. I haven't found a way around that other than writing first and letting GDAL add the index, or writing through SpatiaLite, which has those functions.
 

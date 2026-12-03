@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - run: cargo install cargo-fuzz --locked
-      - name: Seed the decode corpus with the vectors
+      - name: Seed the decode and wkb corpora with the vectors
         run: node fuzz/seed.mjs
       - name: decode
         run: cargo +nightly fuzz run decode -- -max_total_time=120 -max_len=4096
@@ -108,3 +108,5 @@ jobs:
         run: cargo +nightly fuzz run encode -- -max_total_time=120
       - name: ragged
         run: cargo +nightly fuzz run ragged -- -max_total_time=60
+      - name: wkb
+        run: cargo +nightly fuzz run wkb -- -max_total_time=120 -max_len=4096
