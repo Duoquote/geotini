@@ -32,6 +32,8 @@ import binascii
 from ._ref import (ANCHOR_START, DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS, bytes_to_int, cos2_int, crc32c,
                    div_slope)
 from ._ref import decode as _ref_decode
+from ._ref import read_form
+from ._error import GeotiniError
 
 _ALPHABET_BYTES = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 _TO_STD = bytes.maketrans(b'-_', b'+/')
@@ -1222,6 +1224,115 @@ def _start(s, line, require):
     return d
 
 
+_ZEROS = b'\0' * 24
+
+
+def _start_bytes(b, line, require):
+    """_start for a value (SPEC.md section 23): the same header, 8 bits a
+    byte, with the check over the bytes and in whole bytes. None when _ref.py
+    should decode it."""
+    n = len(b)
+    if not n:
+        return None
+    # 24 zero bytes after the value, as the padding of _start gives 24 after
+    # a string's bytes, so a 64-bit read just past the end reads zeros.
+    data = b + _ZEROS
+    nx = 0
+    d = _D()
+    d.data = data
+    if len(data) <= _CHUNK:
+        d.B = B = bytes_to_int(data, 'big')
+        d.S = S = (len(data) << 3) - 64
+        d.base = 0
+    else:
+        d.fill(0)
+        B = d.B
+        S = d.S
+    w = B >> S
+    end = 8 * n
+    open_rings = 0
+    check = 0
+    if not w >> 63:
+        typ = _T2[(w >> 61) & 3]
+        prec = 5 + ((w >> 60) & 1)
+        p = 4
+    elif not (w >> 62) & 1:
+        s2 = (w >> 60) & 3
+        p6 = (w >> 59) & 1
+        p = 5
+        if s2 < 3:
+            typ = _S2[s2]
+            prec = 5 + p6
+        else:
+            typ = 2 if p6 else 1
+            prec = 7
+    elif not (w >> 61) & 1:
+        s3 = (w >> 58) & 7
+        if s3 >= 5:
+            return None
+        typ = _S3[s3]
+        prec = 7
+        p = 6
+    elif not (w >> 60) & 1:
+        if n < 3:
+            return None
+        typ = (w >> 57) & 7
+        prec = (w >> 53) & 15
+        o = (w >> 47) & 63
+        p = 17
+        check = o & 3
+        if (typ == 7 or check == 3 or o & 32 or (o == 0 and 5 <= prec <= 7) or prec > 7 or (o & 12) == 4
+                or (o & 16 and typ in (0, 1, 3, 4))):
+            return None
+        open_rings = (o >> 4) & 1
+        if check:
+            # The full check is the 32 bits of the CRC of the bytes before it,
+            # the short one its 16 high bits. The value then ends before them,
+            # and they're dropped, so that zero bytes follow it.
+            nb = 2 * check
+            if n < 3 + nb:
+                return None
+            n -= nb
+            crc = crc32c(b[:n])
+            if bytes_to_int(b[n:], 'big') != (crc if check == 2 else crc >> 16):
+                return None
+            end = 8 * n
+            d.data = data = b[:n] + _ZEROS
+            if len(data) <= _CHUNK:
+                d.B = B = bytes_to_int(data, 'big')
+                d.S = S = (len(data) << 3) - 64
+            else:
+                d.fill(0)
+                B = d.B
+                S = d.S
+        if o & 8:
+            w = (B >> (S - p)) & 0xFFFFFFFFFFFFFFFF
+            nx = 2 if o & 4 else 1
+            d.xf = [_POW[w >> 60], _POW[(w >> 55) & 15]]
+            d.xpred = [(w >> 59) & 1, (w >> 54) & 1]
+            d.xv = [0, 0]
+            d.xk = [0, 0]
+            p += 5 * nx
+    else:
+        return None
+    if (line and typ != 1) or (require and not check):
+        return None
+    d.end = end
+    d.p = p
+    d.started = 0
+    d.steps = 0
+    d.open_ring = 0
+    d.lat = d.lng = 0
+    d.k1 = _KI[prec]
+    d.k2 = 0
+    d.prec = prec
+    d.f = _POW[prec]
+    d.open_rings = open_rings
+    d.typ = typ
+    d.nx = nx
+    return d
+
+
 def fast_decode(s, line, require=False, left=None):
     """The fast decoder alone: the value, or _Bail when it leaves s to _ref.py.
 
@@ -1231,6 +1342,12 @@ def fast_decode(s, line, require=False, left=None):
     d = _start(s, line, require)
     if d is None:
         _bail()
+    return _run(d, line, left, 5)
+
+
+def _run(d, line, left, pad):
+    """The geometry after the header in d, and the end of it: at most pad
+    zero bits after it, 5 in a string and 7 in a value."""
     d.left = left
     if line:
         # The line is a geometry, and counts 1 like any other.
@@ -1253,10 +1370,10 @@ def fast_decode(s, line, require=False, left=None):
     nx = d.nx
     if nx and (not d.started or (not d.steps and (d.xpred[0] or (nx > 1 and d.xpred[1])))):
         _bail()
-    # Then fewer than 6 bits, all zero.
+    # Then fewer than 6 bits (8 in a value), all zero.
     p = d.p
     left = d.end - p
-    if left < 0 or left > 5 or (left and (d.B >> (d.S + 64 - p - left)) & ((1 << left) - 1)):
+    if left < 0 or left > pad or (left and (d.B >> (d.S + 64 - p - left)) & ((1 << left) - 1)):
         _bail()
     return g
 
@@ -1386,5 +1503,147 @@ def decode_line(s, *, checksum=False, max_length=None, max_positions=None):
         return _decode(s, True, False, DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS)
     require, max_length, max_positions = decode_options(checksum, max_length, max_positions)
     return _decode(s, True, require, max_length, max_positions)
+
+
+# ---------------------------------------------------------------- the binary form (SPEC.md section 23)
+#
+# The same bits, 8 to a byte. Both decoders read bytes already: a string is
+# turned into them first. So a value goes to the same functions without
+# that step. What differs is in _start_bytes and _ref.read_form: the check,
+# over the bytes and in whole bytes; the padding, fewer than 8 zero bits;
+# and max_length, which counts bytes.
+
+def value_bytes(b):
+    """A value given as bytes, bytearray or memoryview, as bytes of its own.
+
+    A bytearray or a memoryview is copied, so that nothing the caller does
+    to it later, or from another thread, reaches the decoder. A memoryview
+    is read as its raw bytes, whatever its format and shape, and must be
+    C-contiguous. Anything else, a str included, is a TypeError.
+    """
+    if type(b) is bytes:
+        return b
+    if isinstance(b, (bytes, bytearray)):
+        return bytes(b)
+    if isinstance(b, memoryview):
+        # c_contiguous is there from Python 3.3. Before it, tobytes() reads any view.
+        if not getattr(b, 'c_contiguous', True):
+            raise TypeError('Expected a C-contiguous memoryview')
+        return b.tobytes()
+    raise TypeError('Expected bytes, bytearray or memoryview, got %s' % type(b).__name__)
+
+
+def as_value(e):
+    """A refusal's message says "value" for a value, where it says "string" for a string."""
+    e.args = ('Invalid geotini value: ' + e.code,)
+
+
+def value_bits(b, line, require, max_length, max_positions):
+    """Decode a value: (geometry, B), B the number of payload bits (SPEC.md
+    section 23.5). The fast decoder first, and _ref.py for what it leaves.
+    A value of at most max_positions / 32 bytes isn't counted: nothing holds
+    more than 4 positions to a bit."""
+    n = len(b)
+    try:
+        if max_length is not None and n > max_length:
+            _bail()
+        d = _start_bytes(b, line, require)
+        if d is None:
+            _bail()
+        g = _run(d, line, None if max_positions is None or 32 * n <= max_positions else max_positions, 7)
+        return g, d.p
+    except Exception:
+        r = read_form(b, True, line, require, max_length, max_positions)
+        return r[0], r[3]
+
+
+def string_bits(s, require, max_length, max_positions):
+    """Decode a string: (data, B), data the bytes of its characters and B
+    the number of payload bits. Refuses what decode() refuses."""
+    n = len(s)
+    try:
+        if max_length is not None and n > max_length:
+            _bail()
+        d = _start(s, False, require)
+        if d is None:
+            _bail()
+        _run(d, False, None if max_positions is None or 24 * n <= max_positions else max_positions, 5)
+        return d.data, d.p
+    except Exception:
+        r = read_form(s, False, False, require, max_length, max_positions)
+        return r[4], r[3]
+
+
+def decode_bytes(b, *, checksum=False, max_length=None, max_positions=None):
+    """Decode a binary value (SPEC.md section 23) to a GeoJSON geometry dict.
+
+    b is bytes, a bytearray or a memoryview. The geometry is the one decode()
+    gives for the value's string. The options are those of decode(), and
+    max_length counts bytes. Raises GeotiniError, TypeError for anything
+    that isn't bytes (a str included), and ValueError for an option that
+    isn't one of its values.
+    """
+    b = value_bytes(b)
+    try:
+        if checksum is False and max_length is None and max_positions is None:
+            n = len(b)
+            # 32768: the longest value the default max_positions needn't count.
+            if n <= 32768:
+                try:
+                    if n <= 8 and b[0] < 32:
+                        return _point_bytes(b)
+                    d = _start_bytes(b, False, False)
+                    if d is None:
+                        _bail()
+                    return _run(d, False, None, 7)
+                except Exception:
+                    return read_form(b, True)[0]
+            return value_bits(b, False, False, DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS)[0]
+        require, max_length, max_positions = decode_options(checksum, max_length, max_positions)
+        return value_bits(b, False, require, max_length, max_positions)[0]
+    except GeotiniError as e:
+        as_value(e)
+        raise
+
+
+def _point_bytes(b):
+    """A Point at precision 5 or 6 with the short header: first byte under 0x20."""
+    S = len(b) << 3
+    B = bytes_to_int(b + _ZEROS[:8], 'big')
+    w = B >> S
+    if not (w >> 59) & 1:
+        p = 5
+        coordinates = []
+    else:
+        prec = 5 + ((w >> 60) & 1)
+        lat, lng, p = _anchor(B, S, 5, prec)
+        f = _POW[prec]
+        coordinates = [lng / f, lat / f]
+    left = S - p
+    if left < 0 or left > 7 or (left and (B >> (S + 64 - p - left)) & ((1 << left) - 1)):
+        _bail()
+    return {'type': 'Point', 'coordinates': coordinates}
+
+
+def decode_line_bytes(b, *, checksum=False, max_length=None, max_positions=None):
+    """Decode a binary LineString value to [[lat, lng], ...], as decode_line()
+    does its string. Any other type is refused with WRONG_TYPE."""
+    b = value_bytes(b)
+    try:
+        if checksum is False and max_length is None and max_positions is None:
+            if len(b) <= 32768:
+                try:
+                    d = _start_bytes(b, True, False)
+                    if d is None:
+                        _bail()
+                    return _run(d, True, None, 7)
+                except Exception:
+                    return read_form(b, True, True)[0]
+            return value_bits(b, True, False, DEFAULT_MAX_LENGTH, DEFAULT_MAX_POSITIONS)[0]
+        require, max_length, max_positions = decode_options(checksum, max_length, max_positions)
+        return value_bits(b, True, require, max_length, max_positions)[0]
+    except GeotiniError as e:
+        as_value(e)
+        raise
 
 

@@ -128,12 +128,30 @@ def _is_mapping(x):
     return isinstance(x, (dict, Mapping))
 
 
+def string_sum(s, kind):
+    """A string and its check (SPEC.md section 12): kind 1, the 12 high bits
+    of the CRC in 2 characters; 2, all 32 and 4 zero bits in 6."""
+    c = crc32c(s.encode('ascii'))
+    a = ALPHABET
+    s += a[c >> 26] + a[(c >> 20) & 63]
+    if kind == 1:
+        return s
+    return s + a[(c >> 14) & 63] + a[(c >> 8) & 63] + a[(c >> 2) & 63] + a[(c << 4) & 63]
+
+
+def bytes_sum(b, kind):
+    """A value and its check (SPEC.md section 23.2), as bytes: kind 1, the 16
+    high bits of the CRC of its bytes in 2 bytes; 2, all 32 in 4."""
+    c = crc32c(b)
+    return bytes(b) + (int_to_bytes(c, 4, 'big') if kind == 2 else int_to_bytes(c >> 16, 2, 'big'))
+
+
 class _Enc(object):
     """Scratch state for one encode call: the JavaScript module globals."""
 
     __slots__ = ('acc', 'nb', 'parts', 'qa', 'qb', 'z', 'st', 'ls', 'ps', 'pm', 'pc',
                  'eopen', 'estart', 'elat', 'elng', 'ek1', 'ek2', 'pi', 'ready',
-                 'or_n1', 'or_n2', 'or_k1', 'or_k2', 'or_steps', 'rk1', 'rk2', 'hm', 'hl', 'hr', 'small')
+                 'or_n1', 'or_n2', 'or_k1', 'or_k2', 'or_steps', 'rk1', 'rk2', 'hm', 'hl', 'hr', 'small', 'bin')
 
     def __init__(self):
         self.z = [0] * 192
@@ -141,6 +159,10 @@ class _Enc(object):
         self.ls = [0] * 6
         self.reset()
         self.rk1 = self.rk2 = 0
+        # True while a binary value is written (SPEC.md section 23): text()
+        # then gives the bits as bytes and add_sum adds a value's check.
+        # The encoders are the same, so a value has the bits of its string.
+        self.bin = False
 
     def reset(self):
         self.acc = 0
@@ -183,6 +205,8 @@ class _Enc(object):
         nb = self.nb
         pad = -nb & 7
         data = b''.join(self.parts) + int_to_bytes(self.acc << pad, (nb + pad) >> 3, 'big')
+        if self.bin:
+            return data
         # binascii and bytes.translate directly: base64.urlsafe_b64encode is
         # these two calls behind two Python-level wrappers. The slice drops
         # the padding and the newline b2a_base64 ends with, so this needs no
@@ -327,12 +351,9 @@ class _Enc(object):
 
     def add_sum(self, s, kind):
         """s and its check: kind 1, the 12 high bits of the CRC in 2 characters; 2, all 32 in 6."""
-        c = crc32c(s.encode('ascii'))
-        a = ALPHABET
-        s += a[c >> 26] + a[(c >> 20) & 63]
-        if kind == 1:
-            return s
-        return s + a[(c >> 14) & 63] + a[(c >> 8) & 63] + a[(c >> 2) & 63] + a[(c << 4) & 63]
+        if self.bin:
+            return bytes_sum(s, kind)
+        return string_sum(s, kind)
 
     # ------------------------------------------------------------ residuals and Rice parameters
 
@@ -2749,47 +2770,71 @@ def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=F
         geometry = _geometry(geometry.get('geometry'))
     e = _take()
     try:
-        if prec < 8 and favor != 'size' and _is_mapping(geometry):
-            t = geometry.get('type')
-            c = geometry.get('coordinates')
-            if t == 'LineString':
-                if _is_array(c):
-                    s = _line_fast(e, c, 1, 0, prec, check, favor)
-                    if s is not None:
-                        return s
-            else:
-                if prec >= 5 and not check:
-                    if t == 'Point' and _is_array(c):
-                        if len(c) == 0:
-                            e.put_header(0, prec, 0, 0, 0, 0, 0)
-                            e.put(1, 0)
-                            return e.text()
-                        if len(c) == 2:
-                            f = POW[prec]
-                            x = _num(c[1])
-                            y = _num(c[0])
-                            if x is not None and y is not None:
-                                x *= f
-                                y *= f
-                                if -I32H < x < I32H and -I32H < y < I32H:
-                                    lat = _round_fast(x)
-                                    lng = _round_fast(y)
-                                    if -90 * f <= lat <= 90 * f and -180 * f <= lng <= 180 * f:
-                                        e.put_header(0, prec, 0, 0, 0, 0, 0)
-                                        e.put(1, 1)
-                                        e.put_trunc_anchor(lat, lng, prec)
-                                        return e.text()
-                    elif (t == 'Polygon' and _is_array(c) and len(c) == 1 and _is_array(c[0])
-                          and 1 < len(c[0]) <= 18):
-                        s = short_encode(e, c[0], True, 1, 0, prec, favor)
-                        if s is not None:
-                            return s
-                s = fast_encode_geo(e, geometry, prec, check, favor, False)
-                if s is not None:
-                    return s
-        return canon_encode(e, geometry, prec, zp, mp, check, False)
+        return _encode(e, geometry, prec, zp, mp, check, favor)
     finally:
         _give(e)
+
+
+def encode_bytes(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
+    """encode(), as a binary value (SPEC.md section 23): the bits of the
+    string, 8 to a byte, the last byte filled with zero bits, then the
+    value's check (4 bytes for checksum=True, 2 for 'short'). Returns bytes.
+    The options, and what's refused, are those of encode()."""
+    prec, zp, mp, check = _options(precision, z_precision, m_precision, checksum, favor)
+    if type(geometry) is not dict:
+        geometry = _geometry(geometry)
+    if _is_mapping(geometry) and geometry.get('type') == 'Feature':
+        geometry = _geometry(geometry.get('geometry'))
+    e = _take()
+    e.bin = True
+    try:
+        return _encode(e, geometry, prec, zp, mp, check, favor)
+    finally:
+        e.bin = False
+        _give(e)
+
+
+def _encode(e, geometry, prec, zp, mp, check, favor):
+    """encode() with its options checked, on the scratch state e."""
+    if prec < 8 and favor != 'size' and _is_mapping(geometry):
+        t = geometry.get('type')
+        c = geometry.get('coordinates')
+        if t == 'LineString':
+            if _is_array(c):
+                s = _line_fast(e, c, 1, 0, prec, check, favor)
+                if s is not None:
+                    return s
+        else:
+            if prec >= 5 and not check:
+                if t == 'Point' and _is_array(c):
+                    if len(c) == 0:
+                        e.put_header(0, prec, 0, 0, 0, 0, 0)
+                        e.put(1, 0)
+                        return e.text()
+                    if len(c) == 2:
+                        f = POW[prec]
+                        x = _num(c[1])
+                        y = _num(c[0])
+                        if x is not None and y is not None:
+                            x *= f
+                            y *= f
+                            if -I32H < x < I32H and -I32H < y < I32H:
+                                lat = _round_fast(x)
+                                lng = _round_fast(y)
+                                if -90 * f <= lat <= 90 * f and -180 * f <= lng <= 180 * f:
+                                    e.put_header(0, prec, 0, 0, 0, 0, 0)
+                                    e.put(1, 1)
+                                    e.put_trunc_anchor(lat, lng, prec)
+                                    return e.text()
+                elif (t == 'Polygon' and _is_array(c) and len(c) == 1 and _is_array(c[0])
+                      and 1 < len(c[0]) <= 18):
+                    s = short_encode(e, c[0], True, 1, 0, prec, favor)
+                    if s is not None:
+                        return s
+            s = fast_encode_geo(e, geometry, prec, check, favor, False)
+            if s is not None:
+                return s
+    return canon_encode(e, geometry, prec, zp, mp, check, False)
 
 
 def encode_line(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
@@ -2802,13 +2847,30 @@ def encode_line(points, precision=5, z_precision=None, m_precision=None, checksu
     prec, zp, mp, check = _options(precision, z_precision, m_precision, checksum, favor)
     e = _take()
     try:
-        if prec < 8 and favor != 'size' and _is_array(points):
-            s = _line_fast(e, points, 0, 1, prec, check, favor)
-            if s is not None:
-                return s
-        return canon_encode(e, points, prec, zp, mp, check, True)
+        return _encode_line(e, points, prec, zp, mp, check, favor)
     finally:
         _give(e)
+
+
+def encode_line_bytes(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
+    """encode_line(), as a binary value: the value of its string, the one
+    encode_bytes() writes for the LineString with the same positions."""
+    prec, zp, mp, check = _options(precision, z_precision, m_precision, checksum, favor)
+    e = _take()
+    e.bin = True
+    try:
+        return _encode_line(e, points, prec, zp, mp, check, favor)
+    finally:
+        e.bin = False
+        _give(e)
+
+
+def _encode_line(e, points, prec, zp, mp, check, favor):
+    if prec < 8 and favor != 'size' and _is_array(points):
+        s = _line_fast(e, points, 0, 1, prec, check, favor)
+        if s is not None:
+            return s
+    return canon_encode(e, points, prec, zp, mp, check, True)
 
 
 _TARGET_KEYS = ('precision', 'z_precision', 'm_precision', 'checksum', 'favor')
@@ -2833,10 +2895,13 @@ def target(to):
     return int(to), int(to), int(to), 0
 
 
-def canonical_encode(geometry, prec, zp, mp, check):
-    """The canonical encoder on a decoded geometry, at these settings."""
+def canonical_encode(geometry, prec, zp, mp, check, binary=False):
+    """The canonical encoder on a decoded geometry, at these settings: the
+    string, or with binary=True the value."""
     e = _take()
+    e.bin = binary
     try:
         return canon_encode(e, geometry, prec, zp, mp, check, False)
     finally:
+        e.bin = False
         _give(e)

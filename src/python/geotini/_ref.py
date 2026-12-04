@@ -764,9 +764,34 @@ def read(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positi
     The geometry is a GeoJSON dict, or with line=True its points in
     [lat, lng] order. check is 0 (none), 1 (short) or 2 (full).
     """
-    if max_length is not None and len(s) > max_length:
+    out, prec, check, _, _ = read_form(s, False, line, require, max_length, max_positions)
+    return out, prec + (check,)
+
+
+def read_form(src, binary, line=False, require=False, max_length=DEFAULT_MAX_LENGTH,
+              max_positions=DEFAULT_MAX_POSITIONS):
+    """Decode a string, or with binary=True a value (SPEC.md section 23):
+    (geometry, (precision, z precision, m precision), check, B, data).
+
+    A value is bytes, 8 bits a byte where a string has 6 a character. Only
+    what counts units differs (section 23): max_length counts bytes, the
+    check is over the bytes and takes whole ones, and fewer than 8 bits of
+    padding may follow the geometry. B is the number of payload bits, from
+    the first one to the last bit of the geometry (section 23.5), and data
+    holds them, most significant bit first: the value itself, or the bytes
+    of the string's characters.
+    """
+    if max_length is not None and len(src) > max_length:
         _refuse('LIMIT_EXCEEDED')
-    r = _Reader(to_bytes(s), len(s) * 6)
+    if binary:
+        # Every byte can occur, so there's nothing to check before reading.
+        if not src:
+            _refuse('TRUNCATED')
+        data = src
+        r = _Reader(data, len(src) * 8)
+    else:
+        data = to_bytes(src)
+        r = _Reader(data, len(src) * 6)
     wide = open_rings = has_z = has_m = False
     check = 0
     if r.read(1) == 0:
@@ -789,7 +814,8 @@ def read(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positi
         prec = 7
     elif r.read(1) == 0:
         # The extended header: all 13 bits are read before any is judged,
-        # then the checks of section 3 in its order.
+        # then the checks of section 3 in its order. Its 17 bits end in the
+        # third unit of either form, so fewer than 3 is TRUNCATED here.
         gtype = r.read(3)
         prec = r.read(4)
         o = r.read(6)
@@ -801,20 +827,31 @@ def read(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positi
         if check == 3:
             _refuse('UNSUPPORTED_VERSION')
         if check:
-            # Verify the check and take its characters off (section 12).
-            chars = 6 if check == 2 else 2
-            if len(s) < 3 + chars:
-                _refuse('TRUNCATED')
-            tail = 0
-            for ch in s[-chars:]:
-                tail = (tail << 6) | _ALPHABET.index(ch)
-            crc = crc32c(s[:-chars].encode('ascii'))
-            if check == 2:
-                if (tail & 15) or (tail >> 4) != crc:
+            # Verify the check and take its units off (sections 12 and 23.2).
+            if binary:
+                # The CRC of the bytes before it: all 32 bits in 4 bytes, or
+                # the 16 high ones in 2, most significant byte first.
+                nb = 4 if check == 2 else 2
+                if len(src) < 3 + nb:
+                    _refuse('TRUNCATED')
+                crc = crc32c(src[:-nb])
+                if bytes_to_int(src[-nb:], 'big') != (crc if check == 2 else crc >> 16):
                     _refuse('CHECKSUM')
-            elif tail != crc >> 20:
-                _refuse('CHECKSUM')
-            r.total -= 6 * chars
+                r.total -= 8 * nb
+            else:
+                chars = 6 if check == 2 else 2
+                if len(src) < 3 + chars:
+                    _refuse('TRUNCATED')
+                tail = 0
+                for ch in src[-chars:]:
+                    tail = (tail << 6) | _ALPHABET.index(ch)
+                crc = crc32c(src[:-chars].encode('ascii'))
+                if check == 2:
+                    if (tail & 15) or (tail >> 4) != crc:
+                        _refuse('CHECKSUM')
+                elif tail != crc >> 20:
+                    _refuse('CHECKSUM')
+                r.total -= 6 * chars
             if r.pos > r.total:
                 _refuse('TRUNCATED')
         elif require:
@@ -848,9 +885,12 @@ def read(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positi
 
     st = _State(prec, wide, open_rings, xprec, xpred, not line, max_positions)
     out = _decode_body(r, st, gtype, 0)
+    # The payload ends here: what follows reads nothing until the padding.
+    payload = r.pos
 
     # The end of the string (section 13): the options it didn't need, in
-    # this order, then the padding.
+    # this order, then the padding: fewer than 6 bits after a string's
+    # geometry and fewer than 8 after a value's (section 23.3), all 0.
     if wide and not st.needs_wide:
         _refuse('NON_CANONICAL')
     if open_rings and not st.open_ring:
@@ -860,11 +900,11 @@ def read(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positi
     if 1 in xpred and not st.steps:
         _refuse('NON_CANONICAL')
     left = r.bits_left()
-    if left >= 6 or (left > 0 and r.read(left) != 0):
+    if left >= (8 if binary else 6) or (left > 0 and r.read(left) != 0):
         _refuse('TRAILING_DATA')
     if line:
         out = out['coordinates']
-    return out, (prec, xprec[0] if has_z else prec, xprec[1] if has_m else prec, check)
+    return out, (prec, xprec[0] if has_z else prec, xprec[1] if has_m else prec), check, payload, data
 
 
 def settings(s):
@@ -892,6 +932,17 @@ def settings(s):
         mp = bits(22, 4) if o & 4 else prec
         return prec, zp, mp, o & 3
     return prec, prec, prec, 0
+
+
+def settings_bytes(b):
+    """settings() for a valid value, whose header is the same bits 8 to a byte."""
+    # The first 30 bits, as settings() has the first 5 characters.
+    v = bytes_to_int((b[:4] + b'\0\0\0\0')[:4], 'big') >> 2
+    if v >> 26 != 14:
+        return settings(_ALPHABET[v >> 24] + _ALPHABET[(v >> 18) & 63])
+    prec = (v >> 19) & 15
+    o = (v >> 13) & 63
+    return prec, (v >> 9) & 15 if o & 8 else prec, (v >> 4) & 15 if o & 4 else prec, o & 3
 
 
 def decode(s, line=False, require=False, max_length=DEFAULT_MAX_LENGTH, max_positions=DEFAULT_MAX_POSITIONS):
