@@ -15,8 +15,10 @@ These import geotini._native directly, so they run with GEOTINI_PURE=1 too.
 """
 
 import array
+import binascii
 import math
 import random
+import sys
 import unittest
 from collections import OrderedDict
 from decimal import Decimal
@@ -25,7 +27,7 @@ from fractions import Fraction
 import geotini
 from geotini import _pure
 
-from .helpers import ALPHABET, decode_options, load, options
+from .helpers import ALPHABET, decode_options, key_order, load, options
 
 try:
     from geotini import _native
@@ -72,11 +74,11 @@ def same(a, b):
 
 
 def outcome(fn, *args, **kw):
-    """('ok', value), ('GeotiniError', code) or ('raise', exception type)."""
+    """('ok', value), ('GeotiniError', (code, message)) or ('raise', exception type)."""
     try:
         return 'ok', fn(*args, **kw)
     except geotini.GeotiniError as e:
-        return 'GeotiniError', e.code
+        return 'GeotiniError', (e.code, str(e))
     except (TypeError, ValueError) as e:
         return 'raise', type(e)
 
@@ -266,6 +268,15 @@ class Equivalence(unittest.TestCase):
                              label)
             line = fn_name == 'encode_line'
             back = [(_pure.decode_line if line else _pure.decode)(x, max_positions=INF) for x in (a[1], b[1])]
+            d = same(back[0], back[1])
+        elif fn_name in ('encode_value', 'encode_line_value') and favor != 'size' and a[1] != b[1]:
+            # The same for values.
+            self.assertIs(type(a[1]), bytes, label)
+            self.assertEqual(_pure.canonical_value(a[1], max_positions=INF),
+                             _pure.canonical_value(b[1], max_positions=INF), label)
+            line = fn_name == 'encode_line_value'
+            back = [(_pure.decode_line_value if line else _pure.decode_value)(x, max_positions=INF)
+                    for x in (a[1], b[1])]
             d = same(back[0], back[1])
         else:
             d = same(a[1], b[1])
@@ -566,6 +577,255 @@ class Equivalence(unittest.TestCase):
         self.assertEqual(str(cm.exception), str(_pure_error('DZqSC6hP')))
 
 
+VALUE_NAMES = ('encode_value', 'decode_value', 'encode_line_value', 'decode_line_value', 'canonical_value',
+               'to_value', 'from_value')
+HAS_VALUES = _native is not None and all(hasattr(_native, n) for n in VALUE_NAMES)
+
+
+def unhex(h):
+    return binascii.unhexlify(h.encode('ascii'))
+
+
+def damaged_value(r, b):
+    """Cut, changed, shortened and lengthened copies of a value."""
+    out = []
+    for i in range(6):
+        if not b:
+            break
+        pos = r.randrange(len(b))
+        op = i % 6
+        if op == 0:
+            out.append(b[:pos] + bytes([r.randrange(256)]) + b[pos + 1:])
+        elif op == 1:
+            out.append(b[:pos] + b[pos + 1:])
+        elif op == 2:
+            out.append(b + bytes([r.choice((0, r.randrange(256)))]))
+        elif op == 3:
+            out.append(b[:pos] + bytes([b[pos] ^ (1 << r.randrange(8))]) + b[pos + 1:])
+        elif op == 4:
+            out.append(b[:pos])
+        else:
+            out.append(bytes(r.randrange(256) for _ in range(r.randrange(1, 12))) + b[pos:])
+    return out
+
+
+class BytesSub(bytes):
+    pass
+
+
+class BytesOwn(bytes):
+    """bytes(x) of this is what __bytes__ says, as the pure module reads it."""
+
+    def __bytes__(self):
+        return b'\x00'
+
+
+class ByteArraySub(bytearray):
+    pass
+
+
+@unittest.skipIf(not HAS_VALUES, 'geotini._native has no binary form')
+class ValueEquivalence(unittest.TestCase):
+    """The binary form (SPEC.md section 23): the compiled module's seven
+    functions against the pure ones, as Equivalence does for strings."""
+
+    assert_same = Equivalence.assert_same
+    assert_message = Equivalence.assert_message
+    TARGETS = Equivalence.TARGETS
+
+    def test_dispatch(self):
+        for n in VALUE_NAMES:
+            self.assertTrue(getattr(geotini, n) is getattr(_native, n), n)
+
+    def test_vectors(self):
+        for c in load('encode.json'):
+            fn = 'encode_line_value' if c['kind'] == 'line' else 'encode_value'
+            res = self.assert_same(fn, c['input'], **options(c['options']))
+            self.assertEqual(res, ('ok', unhex(c['binary'])))
+        for c in load('encode-informative.json'):
+            self.assert_same('encode_line_value' if c['kind'] == 'line' else 'encode_value', c['input'],
+                             **options(c['options']))
+        n = 0
+        for i, c in enumerate(load('decode.json') + load('binary-decode.json')):
+            line = c['kind'] == 'line'
+            b = unhex(c['binary'])
+            kw = decode_options(c.get('options'))
+            res = self.assert_same('decode_line_value' if line else 'decode_value', b, **kw)
+            self.assertEqual(res[0], 'ok', c['binary'])
+            self.assert_same('decode_line_value' if line else 'decode_value', b)
+            self.assertEqual(self.assert_same('from_value', b, **kw), ('ok', c['string']))
+            want = c['binary'] if c['canonical'] is True else c['canonicalBinary']
+            self.assertEqual(self.assert_same('canonical_value', b, **kw), ('ok', unhex(want)))
+            self.assert_same('canonical_value', b, to=self.TARGETS[i % len(self.TARGETS)], **kw)
+            self.assertEqual(self.assert_same('to_value', c['string']), ('ok', b))
+            if 'to' in c:
+                to = options(c['to'])
+                del to['favor']
+                self.assertEqual(self.assert_same('canonical_value', b, to=to, **kw),
+                                 ('ok', unhex(c['canonicalBinaryTo'])))
+            n += 1
+        self.assertGreater(n, 4000)
+        for c in load('binary-invalid.json'):
+            line = c['kind'] == 'line'
+            b = unhex(c['binary'])
+            kw = decode_options(c.get('options'))
+            res = self.assert_same('decode_line_value' if line else 'decode_value', b, **kw)
+            self.assertEqual(res, ('GeotiniError', (c['code'], 'Invalid geotini value: ' + c['code'])))
+            if not line:
+                self.assertEqual(self.assert_same('from_value', b, **kw)[1][0], c['code'])
+                self.assertEqual(self.assert_same('canonical_value', b, **kw)[1][0], c['code'])
+                self.assert_same('canonical_value', b, to=5, **kw)
+        for c in load('invalid.json'):
+            kw = decode_options(c.get('options'))
+            res = self.assert_same('to_value', c['string'], **kw)
+            if c['kind'] != 'line':
+                self.assertEqual(res, ('GeotiniError', (c['code'], 'Invalid geotini string: ' + c['code'])))
+
+    def check_values(self, r, v):
+        for t in [v] + damaged_value(r, v):
+            for fn in ('decode_value', 'decode_line_value', 'from_value', 'canonical_value'):
+                kw = rand_decode_options(r, t)
+                if fn == 'canonical_value' and r.random() < 0.5:
+                    kw['to'] = rand_target(r)
+                self.assert_same(fn, t, **kw)
+
+    def test_random_geometries(self):
+        r = random.Random(0x6e1)
+        for _ in range(800):
+            g = rand_geometry(r, r.choice((2, 2, 2, 3, 4)))
+            o = rand_options(r)
+            res = self.assert_same('encode_value', g, **o)
+            if res[0] == 'ok':
+                self.check_values(r, res[1])
+                s = _pure.encode(g, **o)
+                for t in [s] + damaged(r, s):
+                    self.assert_same('to_value', t, **rand_decode_options(r, t))
+
+    def test_random_lines(self):
+        r = random.Random(0x11f)
+        for _ in range(800):
+            dims = r.choice((2, 2, 2, 3, 4))
+            pts = [[p[1], p[0]] + list(p[2:]) for p in rand_path(r, r.choice((0, 1, 2, 17, 18, 19, 64, 65, 300)),
+                                                                   dims, 90)]
+            res = self.assert_same('encode_line_value', pts, **rand_options(r))
+            if res[0] == 'ok':
+                self.check_values(r, res[1])
+
+    def test_random_bytes(self):
+        r = random.Random(0x6e2)
+        for _ in range(3000):
+            v = bytes(r.randrange(256) for _ in range(r.randrange(0, 40)))
+            if len(v) > 3 and r.random() < 0.2:
+                v = bytes([0xe0 | r.randrange(16), r.randrange(256), r.randrange(256)]) + v[3:]
+            self.check_values(r, v)
+
+    def test_every_favor_and_checksum(self):
+        r = random.Random(8)
+        for _ in range(200):
+            g = rand_geometry(r, r.choice((2, 3)))
+            for favor in FAVORS:
+                for checksum in (False, True, 'short'):
+                    kw = {'precision': r.choice((5, 6, 7, 9)), 'favor': favor, 'checksum': checksum}
+                    a = self.assert_same('encode_value', g, **kw)
+                    if a[0] == 'ok':
+                        # Every encoder writes the value of its own string.
+                        self.assertEqual(_native.from_value(a[1]), _native.encode(g, **kw))
+
+    def test_input_types(self):
+        import mmap
+        v = _pure.encode_value({'type': 'LineString', 'coordinates': [[13.4, 52.5], [13.41, 52.51]]},
+                               checksum='short')
+        inputs = [v, bytearray(v), memoryview(v), memoryview(bytearray(v)), memoryview(b'xx' + v + b'yy')[2:-2],
+                  memoryview(v)[::2], memoryview(v)[::-1], memoryview(v).cast('c'),
+                  memoryview(v + b'\0' * (len(v) % 2)).cast('H'),
+                  memoryview(array.array('B', v)), memoryview(array.array('d', [1.5, 2.5])),
+                  memoryview(v[:6]).cast('B', [2, 3]), BytesSub(v), BytesOwn(v), ByteArraySub(v), b'', bytearray(),
+                  array.array('B', v), v.decode('latin-1'), 'DZqSC6hPP', None, 5, [1, 2], (1, 2), object(),
+                  {'b': v}, iter([v])]
+        if numpy is not None:
+            inputs += [numpy.frombuffer(v, dtype=numpy.uint8), memoryview(numpy.frombuffer(v, dtype=numpy.uint8)),
+                       memoryview(numpy.zeros((2, 2), dtype=numpy.uint8).T)]
+        m = mmap.mmap(-1, len(v))
+        m.write(v)
+        inputs.append(m)
+        for fn in ('decode_value', 'decode_line_value', 'from_value', 'canonical_value'):
+            for x in inputs:
+                # The input is judged before the options, and the options in their order.
+                for kw in ({}, {'checksum': True}, {'max_length': 3}, {'checksum': 'x'}, {'max_length': -1},
+                           {'max_positions': 1.5}):
+                    self.assert_message(fn, x, **kw)
+                if fn == 'canonical_value':
+                    for to in (5, 16, {'favor': 'speed'}, {'bogus': 1}):
+                        self.assert_message(fn, x, to=to)
+                        self.assert_message(fn, x, to=to, checksum='x')
+        for x in (v, bytearray(v), memoryview(v), 'DZqSC6hPP', 'DZqSC6hPé', '\ud800', '', None, 5, BytesSub(b'A')):
+            for kw in ({}, {'max_length': 1}, {'max_length': -1}, {'checksum': 'x'}):
+                self.assert_message('to_value', x, **kw)
+        m.close()
+
+    def test_not_retained(self):
+        # A bytearray is copied before it's read, and nothing keeps it.
+        g = {'type': 'LineString', 'coordinates': [[13.4, 52.5], [13.41, 52.51]]}
+        v = bytearray(_pure.encode_value(g))
+        before = sys.getrefcount(v)
+        for _ in range(100):
+            back = _native.decode_value(v)
+            _native.from_value(v)
+            _native.canonical_value(memoryview(v))
+            _native.decode_line_value(v)
+        self.assertEqual(sys.getrefcount(v), before)
+        v[0] ^= 0xFF
+        self.assertEqual(back, _pure.decode(_pure.encode(g)))
+
+    def test_bad_options(self):
+        g = {'type': 'Point', 'coordinates': [1, 2]}
+        for kw in ({'precision': -1}, {'precision': 5.0}, {'checksum': 'yes'}, {'favor': 'fast'},
+                   {'z_precision': 16, 'precision': -1}, {'checksum': 1}, {'favor': None}, {'checksum': 'short'}):
+            for x in (g, None, {'type': 'Point', 'coordinates': [1, 'x']}, {'type': 'Point', 'coordinates': [1e300, 2]}):
+                self.assert_message('encode_value', x, **kw)
+            for pts in ([[1, 2]], None, [[1, 'x']], [[1e300, 2]]):
+                self.assert_message('encode_line_value', pts, **kw)
+
+    def test_past_the_target(self):
+        v = _pure.encode_value({'type': 'Point', 'coordinates': [179.99999, 89.99999, 1e10]}, precision=5,
+                               z_precision=0)
+        for to in (15, {'precision': 5, 'z_precision': 6}, {'precision': 5, 'z_precision': 5}, 5):
+            self.assert_message('canonical_value', v, to=to)
+
+    def test_signatures(self):
+        v = _pure.encode_value({'type': 'Point', 'coordinates': [1, 2]}, checksum=True)
+        s = _pure.from_value(v)
+        self.assertEqual(_native.encode_value(geometry={'type': 'Point', 'coordinates': [1, 2]}, checksum=True), v)
+        self.assertEqual(_native.encode_line_value(points=[[2, 1]], precision=5), _pure.encode_line_value([[2, 1]]))
+        self.assertEqual(_native.decode_value(b=v), _pure.decode_value(v))
+        self.assertEqual(_native.decode_line_value(b=_pure.encode_line_value([[2, 1]])), [[2.0, 1.0]])
+        self.assertEqual(_native.canonical_value(b=v, to=3), _pure.canonical_value(v, to=3))
+        self.assertEqual(_native.to_value(s=s, checksum=True, max_length=20, max_positions=2), v)
+        self.assertEqual(_native.from_value(b=v, checksum='short', max_length=INF, max_positions=None), s)
+        for m in (_native, _pure):
+            for fn, args in (('decode_value', (v, True)), ('decode_line_value', (v, False)),
+                             ('canonical_value', (v, 5)), ('to_value', (s, True)), ('from_value', (v, None)),
+                             ('decode_value', ()), ('to_value', ()), ('encode_value', ({},) * 7),
+                             ('encode_line_value', ())):
+                with self.assertRaises(TypeError):
+                    getattr(m, fn)(*args)
+            for fn in ('decode_value', 'from_value', 'canonical_value'):
+                with self.assertRaises(TypeError):
+                    getattr(m, fn)(v, bogus=1)
+            with self.assertRaises(TypeError):
+                m.to_value(s, precision=5)
+
+    def test_return_types(self):
+        v = _native.encode_value({'type': 'Point', 'coordinates': [1, 2]})
+        self.assertIs(type(v), bytes)
+        self.assertIs(type(_native.encode_line_value([[1, 2]])), bytes)
+        self.assertIs(type(_native.canonical_value(bytearray(v))), bytes)
+        self.assertIs(type(_native.to_value('DZqSC6hPP')), bytes)
+        self.assertIs(type(_native.from_value(memoryview(v))), str)
+        self.assertIs(type(_native.decode_line_value(_native.encode_line_value([[1, 2]]))), list)
+        self.assertEqual(key_order(_native.decode_value(v)), '')
+
+
 @unittest.skipIf(_native is None, 'geotini._native is not built')
 class Threads(unittest.TestCase):
     def test_free_threaded_keeps_the_gil_off(self):
@@ -589,6 +849,13 @@ class Threads(unittest.TestCase):
             s, ls = _pure.encode(g, precision=6), _pure.encode_line(line)
             jobs.append((g, s, _pure.decode(s), line, ls, _pure.decode_line(ls), damaged(r, ls)))
         bad = {t: outcome(_pure.decode_line, t) for job in jobs for t in job[6]}
+        # And their values, where the module has the binary form.
+        values = {}
+        for job in jobs if HAS_VALUES else ():
+            v, lv = _pure.to_value(job[1]), _pure.to_value(job[4])
+            broken = damaged_value(r, lv)
+            # By the job: two jobs can have the same geometry and different lines.
+            values[id(job)] = (v, lv, [(x, outcome(_pure.decode_line_value, x)) for x in broken])
         errors = []
         start = threading.Barrier(8)
 
@@ -596,7 +863,8 @@ class Threads(unittest.TestCase):
             try:
                 start.wait()
                 for _ in range(4):
-                    for g, s, back, line, ls, lback, broken in jobs[k::2] + jobs[::3]:
+                    for job in jobs[k::2] + jobs[::3]:
+                        g, s, back, line, ls, lback, broken = job
                         if _native.encode(g, precision=6) != s or same(_native.decode(s), back):
                             errors.append(s)
                         if _native.encode_line(line) != ls or same(_native.decode_line(ls), lback):
@@ -605,6 +873,17 @@ class Threads(unittest.TestCase):
                             o = outcome(_native.decode_line, t)
                             if o[0] != bad[t][0] or (o[0] != 'ok' and o[1] != bad[t][1]):
                                 errors.append(t)
+                        if id(job) not in values:
+                            continue
+                        v, lv, vbroken = values[id(job)]
+                        if _native.to_value(s) != v or _native.from_value(v) != s or same(_native.decode_value(v), back):
+                            errors.append(v)
+                        if _native.encode_line_value(line) != lv or same(_native.decode_line_value(lv), lback):
+                            errors.append(lv)
+                        for x, want in vbroken:
+                            o = outcome(_native.decode_line_value, x)
+                            if o[0] != want[0] or (o[0] != 'ok' and o[1] != want[1]):
+                                errors.append(x)
             except BaseException as e:  # noqa: BLE001
                 errors.append(repr(e))
         threads = [threading.Thread(target=work, args=(k,)) for k in range(8)]
@@ -687,6 +966,33 @@ class NativeFuzz(unittest.TestCase):
                     self.assertTrue(0 <= getattr(e, 'index', -1) < len(strings), (strings, args, e))
                 except BaseException as e:  # noqa: BLE001 - this is what the test looks for
                     self.fail('%r %r raised %r' % (strings, args, e))
+
+    @unittest.skipIf(not HAS_VALUES, 'geotini._native has no binary form')
+    def test_values(self):
+        # Random, damaged and foreign bytes into every function that reads a value.
+        r = random.Random(0xf27)
+        seeds = [unhex(c['binary']) for c in load('decode.json')]
+        fns = (_native.decode_value, _native.decode_line_value, _native.from_value, _native.canonical_value)
+
+        def check(v):
+            for fn in fns:
+                try:
+                    fn(v)
+                except geotini.GeotiniError as e:
+                    self.assertIn(e.code, geotini._error.CODES)
+                except BaseException as e:  # noqa: BLE001 - this is what the test looks for
+                    self.fail('%r raised %r' % (v, e))
+
+        for _ in range(self.ROUNDS // 3):
+            check(bytes(r.randrange(256) for _ in range(r.randrange(0, 60))))
+            v = r.choice(seeds)
+            for x in damaged_value(r, v):
+                check(x)
+            check(v.translate(bytes(range(255, -1, -1))))
+        for n in (5000, 100000):
+            check(bytes(r.randrange(256) for _ in range(n)))
+            check(bytes([255]) * n)
+            check(b'\x00' * n)
 
     def test_long(self):
         r = random.Random(0xf25)

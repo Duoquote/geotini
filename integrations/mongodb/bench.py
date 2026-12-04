@@ -13,7 +13,9 @@ For every set and layout it inserts one document per geometry, with the
 The layouts:
 - geojson: { geom: <GeoJSON> }, with a 2dsphere index on geom;
 - geotini: { geom: <string> }, no geo index;
-- bbox, centroid, geometry: geotini.mongodb.to_document with that index.
+- bbox, centroid, geometry: geotini.mongodb.to_document with that index;
+- value, value+bbox, value+centroid: the same with binary=True, the field
+  a BSON Binary that holds the geometry's binary value (SPEC.md section 23).
 
 Needs pymongo, and the geotini package on the path (src/python).
 """
@@ -29,14 +31,15 @@ import pymongo  # noqa: E402
 
 from geotini import mongodb as gm  # noqa: E402
 
-LAYOUTS = ('geojson', 'geotini', 'bbox', 'centroid', 'geometry')
+LAYOUTS = ('geojson', 'geotini', 'bbox', 'centroid', 'geometry', 'value', 'value+bbox', 'value+centroid')
 
 
 def docs(layout, geometries, precision):
     if layout == 'geojson':
         return [{'geom': g} for g in geometries]
-    index = False if layout == 'geotini' else layout
-    return [gm.to_document(g, precision=precision, index=index) for g in geometries]
+    binary = layout.startswith('value')
+    index = layout.split('+')[1] if '+' in layout else False if layout in ('geotini', 'value') else layout
+    return [gm.to_document(g, precision=precision, index=index, binary=binary) for g in geometries]
 
 
 def measure(db, name, layout, geometries, precision):
@@ -44,7 +47,7 @@ def measure(db, name, layout, geometries, precision):
     coll.drop()
     ds = docs(layout, geometries, precision)
     size = sum(len(bson.encode(d)) for d in ds)
-    if layout != 'geotini':
+    if layout not in ('geotini', 'value'):
         coll.create_index([('geom' if layout == 'geojson' else 'geom_index', '2dsphere')])
     refused = 0
     try:

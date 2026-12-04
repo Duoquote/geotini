@@ -26,7 +26,7 @@ import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildAll, parseArgs, LIMITS } from './build.mjs';
-import { encode, decode, canonical } from '../../src/js/src/geotini.js';
+import { encode, decode, canonical, toValue } from '../../src/js/src/geotini.js';
 import { sphereGeometry } from '../../src/js/src/geoindex.js';
 
 const vectors = (f) => JSON.parse(readFileSync(new URL(`../../vectors/${f}`, import.meta.url), 'utf8')).cases;
@@ -70,7 +70,9 @@ function environments(dist) {
       }
       const f = fns[name];
       compiled[name] ??= vm.runInContext(`(function (${f.params.map((p) => (upper ? p.toUpperCase() : p)).join(', ')}) {${strict ? "'use strict';" : ''}\n${f.body}\n})`, ctx);
-      return compiled[name](...args);
+      // Snowflake hands BINARY over as a Uint8Array of the UDF's own realm.
+      const U8 = vm.runInContext('Uint8Array', ctx);
+      return compiled[name](...args.map((a) => (a instanceof Uint8Array ? U8.from(a) : a)));
     };
   };
   return {
@@ -88,7 +90,9 @@ const strictDist = mkdtempSync(join(tmpdir(), 'geotini-udf-strict-'));
 await buildAll(parseArgs(['--out', strictDist, '--checksum', '--max-positions', '50', '--temp']));
 
 test('the SQL holds every function, each within its service\'s size limit', () => {
-  const names = ['geotini_decode', 'geotini_geography_json', 'geotini_encode', 'geotini_canonical', 'geotini_error'];
+  const names = ['geotini_decode', 'geotini_geography_json', 'geotini_encode', 'geotini_canonical', 'geotini_error',
+    'geotini_decode_value', 'geotini_geography_json_value', 'geotini_encode_value', 'geotini_canonical_value',
+    'geotini_to_value', 'geotini_from_value', 'geotini_error_value'];
   for (const [file, kind, limit] of [['bigquery/geotini-inline.sql', 'bigquery', LIMITS.bigqueryInline], ['bigquery/geotini-library.sql', 'bigquery', LIMITS.bigqueryInline], ['snowflake/geotini.sql', 'snowflake', LIMITS.snowflakeBody]]) {
     const fns = parse(built[file], kind);
     assert.deepEqual(Object.keys(fns).sort(), [...names].sort(), file);
@@ -102,7 +106,7 @@ test('the SQL holds every function, each within its service\'s size limit', () =
   const lib = Buffer.byteLength(built['bigquery/geotini-udf.js']);
   assert.ok(lib <= LIMITS.bigqueryLibrary, `library ${lib}`);
   console.log(`bigquery/geotini-udf.js: ${lib.toLocaleString('en')} bytes, limit ${LIMITS.bigqueryLibrary.toLocaleString('en')}`);
-  for (const f of ['geotini_to_geography', 'geotini_from_geography']) {
+  for (const f of ['geotini_to_geography', 'geotini_from_geography', 'geotini_to_geography_value', 'geotini_from_geography_value']) {
     assert.ok(built['bigquery/geotini-library.sql'].includes(`geotini.${f}\`(`), f);
     assert.ok(built['snowflake/geotini.sql'].includes(`FUNCTION ${f}(`), f);
   }
@@ -119,7 +123,8 @@ test('the code needs nothing but ECMAScript: no Node APIs, no eval', () => {
   assert.throws(() => vm.runInContext('new Function("return 1")', ctx), (e) => e.name === 'EvalError');
   // the library as BigQuery loads it: a classic script that sets one global
   vm.runInContext(built['bigquery/geotini-udf.js'], ctx);
-  assert.equal(vm.runInContext('Object.keys(geotini).sort().join()', ctx), 'canonical,decode,encode,error,geography');
+  assert.equal(vm.runInContext('Object.keys(geotini).sort().join()', ctx),
+    'base64,canonical,canonicalValue,decode,decodeValue,encode,encodeValue,error,errorValue,fromValue,geography,geographyValue,toValue');
   assert.doesNotMatch(built['bigquery/geotini-udf.js'], /\bimport\s*\(|\bexport\s|require\(/);
 });
 
@@ -162,6 +167,59 @@ test('every environment decodes, encodes and refuses the vectors as the codec do
   writeFileSync(join(dist, 'udf-expected.json'), JSON.stringify(expected));
   // integrations/dist only exists once build.mjs has run, and CI runs this first.
   mkdirSync(new URL('../dist/', import.meta.url), { recursive: true });
+  writeFileSync(new URL('../dist/udf-expected.json', import.meta.url), JSON.stringify(expected));
+});
+
+// A value as each service passes BYTES or BINARY to JavaScript: base64 text
+// for BigQuery, a Uint8Array for Snowflake. And back.
+const hex = (h) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
+const toHex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+const valueIn = (env, v) => (env.startsWith('BigQuery') ? Buffer.from(v).toString('base64') : v);
+const valueOut = (env, x) => (x == null ? x : env.startsWith('BigQuery') ? [...Buffer.from(x, 'base64')] : [...x]);
+const binaryInvalid = vectors('binary-invalid.json').filter((c) => c.kind === 'geometry' && !c.options);
+
+test('the functions of the binary form take and give BYTES and BINARY as each service passes them', () => {
+  const envs = environments(dist);
+  const rows = new Map(expected.filter((r) => 'decode' in r).map((r) => [r.string, r]));
+  for (const [env, call] of Object.entries(envs)) {
+    const fresh = env.includes('fresh');
+    const cases = fresh ? decodeCases.filter((_, i) => i % 25 === 0) : decodeCases;
+    for (const c of cases) {
+      const v = hex(c.binary), row = rows.get(c.string);
+      assert.deepStrictEqual(JSON.parse(call('geotini_decode_value', valueIn(env, v))), row.decode, `${env} decode_value ${c.binary}`);
+      assert.equal(call('geotini_geography_json_value', valueIn(env, v)), row.geography, `${env} geography ${c.binary}`);
+      assert.equal(call('geotini_error_value', valueIn(env, v)), null);
+      assert.equal(call('geotini_from_value', valueIn(env, v)), c.string, `${env} from_value ${c.binary}`);
+      assert.deepEqual(valueOut(env, call('geotini_to_value', c.string)), [...v], `${env} to_value ${c.string}`);
+      if (typeof row.canonical6 === 'string') assert.deepEqual(valueOut(env, call('geotini_canonical_value', valueIn(env, v), 6)), [...toValue(row.canonical6)]);
+    }
+    for (const c of fresh ? encodeCases.slice(0, 40) : encodeCases) {
+      assert.deepEqual(valueOut(env, call('geotini_encode_value', JSON.stringify(c.input), c.options.precision)), [...hex(c.binary)], `${env} encode_value ${c.binary}`);
+    }
+    for (const c of fresh ? binaryInvalid.slice(0, 40) : binaryInvalid) {
+      assert.equal(call('geotini_error_value', valueIn(env, hex(c.binary))), c.code, `${env} error_value ${c.binary}`);
+      assert.throws(() => call('geotini_decode_value', valueIn(env, hex(c.binary))), (e) => e.message.startsWith(`geotini ${c.code}:`), `${env} decode_value ${c.binary}`);
+    }
+    assert.equal(call('geotini_decode_value', null), null);
+    assert.equal(call('geotini_encode_value', null, 5), null);
+    console.log(`${env}: ${cases.length} values decoded and converted, ${fresh ? 40 : binaryInvalid.length} refused`);
+  }
+  // BigQuery's base64 text is checked: anything else isn't a value.
+  const bq = envs['BigQuery, library'];
+  assert.throws(() => bq('geotini_decode_value', 'DZqSC6hPP!'), /not base64/);
+  assert.deepEqual(valueOut('BigQuery', bq('geotini_encode_value', '{"type":"Point","coordinates":[13.40495,52.52001]}', null)), [0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c]);
+  // What test_python.py checks the Python UDFs of values against.
+  for (const c of decodeCases) {
+    const row = rows.get(c.string);
+    row.binary = c.binary;
+    if (typeof row.canonical6 === 'string') row.canonicalValue6 = toHex(toValue(row.canonical6));
+  }
+  for (const c of encodeCases) {
+    const row = expected.find((r) => r.encode === c.string && r.precision === c.options.precision);
+    if (row) row.binary = c.binary;
+  }
+  for (const c of binaryInvalid) expected.push({ binary: c.binary, error: c.code });
+  writeFileSync(join(dist, 'udf-expected.json'), JSON.stringify(expected));
   writeFileSync(new URL('../dist/udf-expected.json', import.meta.url), JSON.stringify(expected));
 });
 

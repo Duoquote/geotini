@@ -6,8 +6,8 @@ I haven't run any of this on BigQuery. Everything below was checked in a stand-i
 
 ## Two ways to load the codec
 
-- From Cloud Storage. The fast codec, the one the npm package uses, is a library file of 81 KB (`geotini-udf.js`). Each function names it in `OPTIONS (library = [...])`, and its own code is one line. BigQuery takes library files up to 1 MB.
-- Inline. Each function holds the codec in its body, with nothing in Cloud Storage. An inline code blob can be at most 32 KB, and the fast codec is 81 KB minified, so this way uses the reference codec instead: the same format written plainly, which decodes the same strings to the same numbers and is several times slower. Each function is about 27.3 KB.
+- From Cloud Storage. The fast codec, the one the npm package uses, is a library file of 87 KB (`geotini-udf.js`). Each function names it in `OPTIONS (library = [...])`, and its own code is one line. BigQuery takes library files up to 1 MB.
+- Inline. Each function holds the codec in its body, with nothing in Cloud Storage. An inline code blob can be at most 32 KB, and the fast codec is 87 KB minified, so this way uses the reference codec instead: the same format written plainly, which decodes the same strings to the same numbers and is several times slower. Each function is about 30.8 KB, 1.9 KB under the limit.
 
 ## Building
 
@@ -63,6 +63,32 @@ FROM mydataset.parcels
 WHERE mydataset.geotini_error(shape) IS NOT NULL;
 ```
 
+### Binary values
+
+For a BYTES column, each function has a twin for the binary form (SPEC.md section 23), which holds the same bits 8 to a byte, about three quarters of the string's size:
+
+| Function | Gives |
+|---|---|
+| `geotini_decode_value(b BYTES)` | The GeoJSON text. |
+| `geotini_to_geography_value(b BYTES)` | A GEOGRAPHY. |
+| `geotini_geography_json_value(b BYTES)` | The GeoJSON `geotini_to_geography_value` reads. |
+| `geotini_from_geography_value(g GEOGRAPHY, decimals FLOAT64)` | The canonical value, BYTES. |
+| `geotini_encode_value(geojson STRING, decimals FLOAT64)` | The canonical value for GeoJSON text. |
+| `geotini_canonical_value(b BYTES, decimals FLOAT64)` | The canonical value for a value, at `decimals`, without a check. |
+| `geotini_to_value(s STRING)` | A string's value. |
+| `geotini_from_value(b BYTES)` | A value's string. |
+| `geotini_error_value(b BYTES)` | The error code a value is refused with, or NULL. |
+
+BigQuery passes BYTES to a JavaScript UDF as base64 text and expects base64 text back for a BYTES result (the "SQL type encodings" table in BigQuery's UDF documentation). So these functions read base64, refuse anything that isn't with `geotini: BYTES that are not base64`, and write base64. The UDF environment has no `atob` or `Buffer`, so the conversion is in the bundle. The functions of values made the library 5.7 KB larger and each inline function 3.5 KB.
+
+```sql
+-- strings to values, to store them as BYTES
+SELECT name, mydataset.geotini_to_value(shape) AS shape_value FROM mydataset.parcels;
+SELECT mydataset.geotini_to_geography_value(shape_value) AS geog FROM mydataset.parcels_v;
+```
+
+A value isn't marked as geotini, so keep values in BYTES columns of their own, and strings in STRING columns.
+
 A string that doesn't decode makes the query fail with `geotini TRUNCATED: ...` or another code. BigQuery has no `SAFE.` prefix for UDFs, so `geotini_error` is the way to find or skip those strings first.
 
 ## What changes on the way
@@ -84,10 +110,11 @@ BigQuery also runs Python UDFs, and those can install a package from PyPI with `
 
 `integrations/udf/test.mjs`, in CI, builds the SQL and parses it back, then:
 
-- checks every code blob against the limits above: 27,317 to 27,334 bytes inline, out of 32,768, and a library of 80,997 bytes, out of 1 MB;
+- checks every code blob against the limits above: 30,795 to 30,833 bytes inline, out of 32,768, and a library of 86,697 bytes, out of 1 MB;
 - runs the library and every function body in a bare V8 context (`node:vm`) that has the ECMAScript built-ins only: no `require`, `process`, `Buffer`, `TextEncoder`, timers or `fetch`, and `eval` and `new Function` refused;
 - calls each body the way BigQuery does, as a function of its parameter names, with the library loaded first or the code inline, in sloppy and in strict mode;
-- compares the results with the codec on every conformance vector: 3,454 strings decoded, 924 canonical encodings, 1,869 invalid strings refused with their codes, and `canonical` at precision 6;
+- compares the results with the codec on every conformance vector: 3,454 strings decoded, 924 canonical encodings, 1,874 invalid strings refused with their codes, and `canonical` at precision 6;
+- does the same for the functions of values, given and taking base64 text as BigQuery passes BYTES: 3,454 values decoded and converted both ways, 924 canonical values and 3,655 refused values;
 - and builds once more with a check required and a limit of 50 positions, and checks that both hold.
 
-What it can't check: that BigQuery parses the SQL (the syntax follows BigQuery's documentation for `CREATE FUNCTION ... LANGUAGE js`), how fast the functions run there, that `ST_GEOGFROMGEOJSON` takes every geometry `geotini_geography_json` gives, and the round trip through GEOGRAPHY. On the last two there's one hint: the same 2D GeoJSON went into MongoDB's 2dsphere index for 11,966 of 11,967 real geometries ([MongoDB](../mongodb#valid-polygons)), and that index is built on S2, the library BigQuery's GEOGRAPHY uses too. It's a hint, not a test.
+What it can't check: that BigQuery parses the SQL (the syntax follows BigQuery's documentation for `CREATE FUNCTION ... LANGUAGE js`), that it passes BYTES as base64 text the way its documentation says, how fast the functions run there, that `ST_GEOGFROMGEOJSON` takes every geometry `geotini_geography_json` gives, and the round trip through GEOGRAPHY. On the last two there's one hint: the same 2D GeoJSON went into MongoDB's 2dsphere index for 11,966 of 11,967 real geometries ([MongoDB](../mongodb#valid-polygons)), and that index is built on S2, the library BigQuery's GEOGRAPHY uses too. It's a hint, not a test.

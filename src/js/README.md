@@ -295,6 +295,8 @@ The string is always the canonical one (`favor: 'size'`), at `precision`, `zPrec
 
 Z and M stay in the string; the index field is 2D.
 
+With `binary: true`, `geom` holds the canonical binary value instead of the string (SPEC.md section 23): a `Uint8Array`, which the driver stores as BSON Binary. `key(input, { binary: true })` gives that value, for lookups on a unique index of values. `fromDocument` reads either form, because BSON says whether a field is a string or binary: a string field is decoded as a string, and a Binary (or a Buffer, with `promoteBuffers`) as a value. `key`, `toDocument` and the filters also take a value as their input. On the 11,967 real geometries of [integrations/mongodb](https://github.com/Duoquote/geotini/tree/main/integrations/mongodb), the geometry field as a value took 0.78 of the string's BSON and 0.81 of its space on disk, and documents with a centroid field 0.86 and 0.83 of the same documents with strings. Points gain least: 7 bytes in place of 9 or 10 characters.
+
 ### Redis
 
 ```js
@@ -310,6 +312,8 @@ const area = await cached(client, str, (g) => String(turf.area(g)), { to: { prec
 `client` is a node-redis client (4 and newer) or an ioredis one (5 and newer). A store keeps each geometry as its canonical string in a key of its own (`prefix + id`) or, with `hash`, in fields of one hash, and its centroid in the GEO set `geoKey` (`prefix + 'geo'` unless given, `false` for none). `set` writes both in one MULTI, and `delete` removes both. `getString` and `getMany` read the string, or several geometries with one MGET or HMGET. `search` runs GEOSEARCH (Redis 6.2 and newer) from `{ lng, lat }` or a `member`, by `radius` or a `width` by `height` box, and gives `[{ id, distance }]`, nearest first. `decode` on a store holds `decode`'s options for every string it reads.
 
 The centroid is the same as MongoDB's `'centroid'`, with the latitude kept within the ±85.05112878 degrees Redis takes. `geoPoint(geometry)` gives it, and `set(id, geometry, { point })` takes your own.
+
+With `binary: true` a store keeps each geometry's canonical binary value (SPEC.md section 23) instead of its string, and `set` returns the `Uint8Array` it wrote. It reads values back as bytes without any setting on the client: `callBuffer` on ioredis, `returnBuffers` on node-redis 4, and a type mapping of blob strings to `Buffer` on node-redis 5 and newer. `getString` converts the value to its string. On the same 11,967 geometries, values took 0.82 of the memory of strings with a key per geometry and 0.77 in hashes of 100 fields: 0.18 and 0.15 of GeoJSON text. Points gain nothing with a key each. I think that's Redis's allocator rounding a value of 7 bytes and one of 10 up to the same size; in hashes of 100 fields they take 0.86.
 
 `cacheKey(input, { to })` is the cache key for a geometry: `prefix` ('geotini:cache:') and the canonical string at `to`, the settings your application fixes. `to` is required, since a key at each string's own settings would give one geometry several keys. `cached` reads the key, and otherwise stores `compute(geometry)` there, with `ttl` seconds when given. Values are strings.
 

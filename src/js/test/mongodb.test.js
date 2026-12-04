@@ -1,7 +1,7 @@
 // /mongodb: documents, keys, index geometries and query filters, without a
 // server. integrations/mongodb/test.mjs runs the same against MongoDB.
 import { test, exact, ok, throws, rng } from './lib.js';
-import { decode, encode, canonical, GeotiniError } from '../src/geotini.js';
+import { decode, encode, canonical, encodeValue, toValue, fromValue, GeotiniError } from '../src/geotini.js';
 import { toDocument, fromDocument, key, indexGeometry, indexSpec, geoWithin, geoIntersects, near } from '../src/mongodb.js';
 import { bounds, cover, centroid, sphereGeometry } from '../src/geoindex.js';
 import { sample } from './sample.js';
@@ -35,6 +35,35 @@ test('mongodb: every sampled vector round-trips through a document, the index in
     if (globe) throws(() => indexGeometry(c.geometry, 'box'), (e) => e instanceof RangeError, 'mode');
     else throws(() => toDocument(c.geometry, c.options), (e) => e instanceof RangeError, 'off the globe ' + c.string);
   }
+});
+
+test('mongodb: binary: true keeps the binary value, and fromDocument reads either form', () => {
+  for (const c of sample()) {
+    const globe = onGlobe(c.geometry);
+    const v = encodeValue(c.geometry, { ...c.options, favor: 'size' });
+    const doc = toDocument(c.geometry, { ...c.options, binary: true, index: globe ? 'bbox' : false });
+    ok(doc.geom instanceof Uint8Array, 'a Uint8Array');
+    exact([...doc.geom], [...v], c.string);
+    exact(fromDocument(doc), c.geometry, c.string);
+    if (globe) exact(doc.geom_index, toDocument(c.geometry, c.options).geom_index, c.string);
+    // a string, a value and a BSON Binary as the driver gives it back all give the same key
+    const s = encode(c.geometry, { ...c.options, favor: 'size' });
+    const binary = { _bsontype: 'Binary', buffer: Uint8Array.from([...v, 0, 0, 0]), position: v.length, sub_type: 0 };
+    for (const input of [c.string, s, v, toValue(c.string), binary]) {
+      exact([...key(input, { ...c.options, binary: true })], [...v], c.string);
+      exact(key(input, c.options), s, c.string);
+    }
+    exact(fromDocument({ geom: binary }), c.geometry, c.string);
+    exact(fromValue(key(c.string, { ...c.options, binary: true })), s, c.string);
+  }
+  throws(() => key('A', { binary: 1 }), (e) => e instanceof TypeError, 'binary is a boolean');
+  // A value's refusals keep their codes, and the options pass through.
+  throws(() => fromDocument({ geom: new Uint8Array([0, 0]) }), (e) => e instanceof GeotiniError && e.code === 'TRAILING_DATA', 'trailing');
+  throws(() => fromDocument({ geom: Uint8Array.of(0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c) }, { maxLength: 6 }), (e) => e.code === 'LIMIT_EXCEEDED', 'limit');
+  // A Binary of another subtype is not a value.
+  throws(() => fromDocument({ geom: { _bsontype: 'Binary', buffer: new Uint8Array(1), position: 1, sub_type: 4 } }), (e) => e instanceof TypeError, 'UUID');
+  exact(geoIntersects(encodeValue({ type: 'Point', coordinates: [1, 2] })), geoIntersects('CzHfA1yYg'), 'a value as the query geometry');
+  exact(near(encodeValue({ type: 'Point', coordinates: [1, 2] })), near([1, 2]), 'near a value');
 });
 
 test('mongodb: the key is one string per geometry at fixed settings, however it was written', () => {

@@ -14,7 +14,14 @@ from geotini._error import GeotiniError
 from .helpers import decode_options, diff, key_order, load, options, raised, ref_options
 from .test_native import rand_geometry, rand_path
 
-IMPLS = (geotini, _pure)
+try:
+    from geotini import _native
+except ImportError:  # pragma: no cover - the pure-only runs
+    _native = None
+
+# geotini, the pure module, and the compiled one where it has the binary
+# form, imported directly so GEOTINI_PURE=1 runs check it too.
+IMPLS = (geotini, _pure) + ((_native,) if _native is not None and hasattr(_native, 'to_value') else ())
 INF = float('inf')
 
 
@@ -315,29 +322,33 @@ class Api(unittest.TestCase):
     def test_round_trip(self):
         # Every encoder's value is the value of its string, at every setting,
         # and the value decodes to what the string does.
+        for m in IMPLS[1:]:
+            self.round_trip(m)
+
+    def round_trip(self, m):
         r = random.Random(0x23)
         for _ in range(300):
             g = rand_geometry(r, r.choice((2, 2, 2, 3, 4)))
             kw = {'precision': r.choice((0, 3, 5, 6, 7, 8, 12)), 'checksum': r.choice((False, True, 'short'))}
             for favor in (None, 'size', 'speed'):
                 try:
-                    s = _pure.encode(g, favor=favor, **kw)
+                    s = m.encode(g, favor=favor, **kw)
                 except ValueError:
-                    raised(ValueError, _pure.encode_value, g, favor=favor, **kw)
+                    raised(ValueError, m.encode_value, g, favor=favor, **kw)
                     continue
-                v = _pure.encode_value(g, favor=favor, **kw)
-                self.assertEqual(v, _pure.to_value(s), (g, favor, kw))
-                self.assertEqual(_pure.from_value(v), s)
-                self.assertEqual(diff(_pure.decode_value(v), _pure.decode(s)), '')
-                self.assertEqual(_pure.canonical_value(v), _pure.to_value(_pure.canonical(s)))
+                v = m.encode_value(g, favor=favor, **kw)
+                self.assertEqual(v, m.to_value(s), (g, favor, kw))
+                self.assertEqual(m.from_value(v), s)
+                self.assertEqual(diff(m.decode_value(v), m.decode(s)), '')
+                self.assertEqual(m.canonical_value(v), m.to_value(m.canonical(s)))
                 self.assertLessEqual(len(v), len(s))
             pts = [[p[1], p[0]] + list(p[2:]) for p in rand_path(r, r.choice((0, 1, 2, 17, 40)), 2, 90, False)]
-            s = _pure.encode_line(pts, **kw)
-            v = _pure.encode_line_value(pts, **kw)
-            self.assertEqual(v, _pure.to_value(s))
-            self.assertEqual(v, _pure.encode_value({'type': 'LineString', 'coordinates': [[p[1], p[0]] for p in pts]},
+            s = m.encode_line(pts, **kw)
+            v = m.encode_line_value(pts, **kw)
+            self.assertEqual(v, m.to_value(s))
+            self.assertEqual(v, m.encode_value({'type': 'LineString', 'coordinates': [[p[1], p[0]] for p in pts]},
                                                    **kw))
-            self.assertEqual(diff(_pure.decode_line_value(v), _pure.decode_line(s)), '')
+            self.assertEqual(diff(m.decode_line_value(v), m.decode_line(s)), '')
 
     def test_copy_of_fast_decode(self):
         # _dec._run is fast_decode from the header on, with the padding as a

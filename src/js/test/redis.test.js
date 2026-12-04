@@ -2,7 +2,7 @@
 // reached the way ioredis and node-redis 4 and 5 are reached. The real
 // thing is integrations/redis/test.mjs.
 import { test, exact, ok, throws } from './lib.js';
-import { decode, encode, canonical, GeotiniError } from '../src/geotini.js';
+import { decode, encode, canonical, encodeValue, toValue, GeotiniError } from '../src/geotini.js';
 import { createStore, cacheKey, cached, geoPoint } from '../src/redis.js';
 import { sample } from './sample.js';
 
@@ -13,9 +13,15 @@ function fakeRedis() {
     const r = Math.PI / 180, a = Math.sin(((y2 - y1) * r) / 2) ** 2 + Math.cos(y1 * r) * Math.cos(y2 * r) * Math.sin(((x2 - x1) * r) / 2) ** 2;
     return 2 * 6372797.560856 * Math.asin(Math.sqrt(a));
   };
-  const run = (args) => {
+  const run = (args, buffers) => {
     log.push(args);
-    for (const a of args) if (typeof a !== 'string') throw new TypeError('arguments are strings');
+    for (const a of args) if (typeof a !== 'string' && !Buffer.isBuffer(a)) throw new TypeError('arguments are strings or Buffers');
+    // Replies of bytes come back as Buffers only when asked for, as in the clients.
+    if (buffers) {
+      const out = run(args, false);
+      const b = (x) => (x == null ? null : Buffer.isBuffer(x) ? x : Buffer.from(x));
+      return Array.isArray(out) ? out.map(b) : b(out);
+    }
     const [cmd, k, ...rest] = args;
     switch (cmd) {
       case 'SET': db.set(k, rest[0]); return 'OK';
@@ -46,10 +52,11 @@ function fakeRedis() {
 
 const ioredisLike = (f) => ({
   call: async (...args) => f.run(args),
+  callBuffer: async (...args) => f.run(args, true),
   multi: (cmds) => ({ exec: async () => cmds.map((c) => [null, f.run([c[0].toUpperCase(), ...c.slice(1)])]) }),
 });
 const nodeRedisLike = (f, v4) => ({
-  sendCommand: async (args) => f.run(args),
+  sendCommand: async (args, o) => f.run(args, v4 ? o?.returnBuffers : o?.typeMapping?.[36] === Buffer),
   multi() {
     const q = [];
     const m = { exec: async () => q.map((c) => f.run(c)) };
@@ -84,6 +91,41 @@ test('redis: every sampled vector round-trips through the store, in keys and in 
     exact(await hash.getMany([0, 'nothing', 1]), [decode(f.db.get('h').get('0')), null, decode(f.db.get('h').get('1'))]);
   }
 });
+
+test('redis: a binary store keeps values, and reads them with buffer replies', async () => {
+  for (const [name, make] of clients) {
+    const f = fakeRedis();
+    for (const [i, c] of sample().entries()) {
+      const v = encodeValue(c.geometry, { ...c.options, favor: 'size' });
+      const s = encode(c.geometry, { ...c.options, favor: 'size' });
+      const keys = createStore(make(f), { prefix: 'b:', geoKey: false, binary: true, ...c.options });
+      const hash = createStore(make(f), { hash: 'bh', geoKey: false, binary: true, ...c.options });
+      // a geometry, its string and its value all write the same value
+      for (const input of [c.geometry, c.string, toValue(c.string)]) {
+        const w = await keys.set(i, input);
+        ok(w instanceof Uint8Array, 'a value');
+        exact([...w], [...v], name + ' ' + c.string);
+      }
+      await hash.set(i, c.string);
+      exact([...f.db.get('b:' + i)], [...v], 'stored as bytes');
+      exact(await keys.get(i), c.geometry, name + ' ' + c.string);
+      exact(await hash.get(i), c.geometry, name + ' ' + c.string);
+      exact(await keys.getString(i), s);
+    }
+    const keys = createStore(make(f), { prefix: 'b:', geoKey: false, binary: true });
+    exact((await keys.getMany([0, 'nothing'])).map((g) => g && g.type), [decode(sample()[0].string).type, null]);
+    exact(await keys.getString('nothing'), null);
+    // its decoder options hold for values: a limit on bytes
+    f.db.set('b:big', Buffer.from(encodeValue({ type: 'LineString', coordinates: [[1, 2], [3, 4], [5, 6]] })));
+    await throwsAsync(() => createStore(make(f), { prefix: 'b:', binary: true, decode: { maxLength: 5 } }).get('big'), GeotiniError, 'LIMIT_EXCEEDED');
+    // the GEO point comes from the value
+    const geo = createStore(make(f), { prefix: 'g:', binary: true, precision: 6 });
+    await geo.set('p', { type: 'Point', coordinates: [14.42, 50.08] });
+    exact((await geo.search({ lng: 14.42, lat: 50.08, radius: 10 })).map((r) => r.id), ['p']);
+  }
+  throws(() => createStore(make0(), { binary: 'yes' }), (e) => e instanceof TypeError, 'binary is a boolean');
+});
+const make0 = () => clients[0][1](fakeRedis());
 
 async function throwsAsync(fn, type, code) {
   try {

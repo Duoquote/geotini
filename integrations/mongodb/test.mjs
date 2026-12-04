@@ -10,7 +10,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { MongoClient } from 'mongodb';
-import { encode } from '../../src/js/src/geotini.js';
+import { encode, encodeValue, toValue } from '../../src/js/src/geotini.js';
 import { toDocument, fromDocument, key, indexSpec, geoWithin, geoIntersects, near } from '../../src/js/src/mongodb.js';
 
 const url = process.env.GEOTINI_MONGODB_URL ?? 'mongodb://127.0.0.1:27017';
@@ -157,6 +157,35 @@ test('a unique index on the canonical string keeps one document per geometry', a
     await assert.rejects(coll.insertOne(toDocument(s, { precision: 6 })), (e) => e.code === 11000, s);
     assert.ok(await coll.findOne({ geom: key(s, { precision: 6 }) }), 'found by key ' + s);
   }
+});
+
+test('binary: true stores BSON Binary, which comes back as a value and decodes the same', async () => {
+  const coll = db.collection('binary');
+  await coll.createIndex(indexSpec());
+  await coll.insertMany(geometryCases.map((c, i) => ({ _id: i, ...toDocument(c.geometry, { ...settings(c), binary: true }) })));
+  let n = 0;
+  for await (const doc of coll.find()) {
+    const c = geometryCases[doc._id];
+    assert.equal(doc.geom._bsontype, 'Binary', 'a BSON Binary');
+    assert.deepEqual([...doc.geom.buffer.subarray(0, doc.geom.position)], [...encodeValue(c.geometry, { ...settings(c), favor: 'size' })]);
+    assert.deepStrictEqual(fromDocument(doc), c.geometry, c.string);
+    n++;
+  }
+  assert.equal(n, geometryCases.length);
+  // with promoteBuffers the driver gives a Buffer, which reads the same
+  const doc = await coll.findOne({ _id: 0 }, { promoteBuffers: true });
+  assert.ok(doc.geom instanceof Uint8Array);
+  assert.deepStrictEqual(fromDocument(doc), geometryCases[0].geometry);
+  // a unique index on the value, and a lookup by key
+  const unique = db.collection('unique_binary');
+  await unique.createIndex({ geom: 1 }, { unique: true });
+  const g = { type: 'LineString', coordinates: [[13.404954, 52.520008], [13.405, 52.521], [13.41, 52.52]] };
+  await unique.insertOne(toDocument(g, { precision: 6, binary: true }));
+  for (const s of [encode(g, 7), toValue(encode(g, { precision: 6, checksum: true }))]) {
+    await assert.rejects(unique.insertOne(toDocument(s, { precision: 6, binary: true })), (e) => e.code === 11000);
+    assert.ok(await unique.findOne({ geom: key(s, { precision: 6, binary: true }) }), 'found by key');
+  }
+  console.log(`${n} values as BSON Binary`);
 });
 
 test('Z and M stay in the string, and the index is 2D', async () => {

@@ -11,6 +11,9 @@
 //! and 'speed' encoders aren't normative: their strings must decode to what
 //! the pure module's decode to, not be the same strings.
 //!
+//! `value.rs` has the binary form of SPEC.md section 23, the seven
+//! functions `__init__.py` takes from here when all seven are here.
+//!
 //! The batch functions in `batch.rs` work on flat buffers and have no
 //! pure-Python twin; they're for the array adapters.
 
@@ -30,6 +33,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyType};
 mod batch;
 mod input;
 mod output;
+mod value;
 mod wkb;
 
 static GEOTINI_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
@@ -225,7 +229,7 @@ pub(crate) fn decode_options(
 /// 0 to 15 (and no check), or a mapping with only the keys of encode()'s
 /// options, whose favor may only be None or 'size'; missing keys take
 /// encode()'s defaults. Anything else is a ValueError.
-fn target(to: &Bound<'_, PyAny>) -> PyResult<Options> {
+pub(crate) fn target(to: &Bound<'_, PyAny>) -> PyResult<Options> {
     let py = to.py();
     if input::is_mapping(to)? {
         const KEYS: [&str; 5] = [
@@ -296,11 +300,15 @@ pub(crate) fn encode_error(e: Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-/// The text of a str argument, as ASCII bytes the Rust decoder reads. Any
-/// other character becomes `?`, one byte per character, so a string with
-/// non-ASCII characters (or lone surrogates) is refused with the code and at
-/// the position the pure decoder gives: both see a character outside the
-/// alphabet at the same index, and the same length for max_length.
+/// The text of a str argument, as ASCII bytes the Rust decoder reads.
+///
+/// A string with a character outside ASCII is refused with BAD_CHARACTER,
+/// or with LIMIT_EXCEEDED when its UTF-8 bytes are more than max_length
+/// (SPEC.md section 14, where a lone surrogate counts 3, the bytes of
+/// U+FFFD). So such a string becomes its UTF-8 bytes, with `?` for each
+/// byte outside ASCII: the Rust decoder counts the bytes and refuses the
+/// `?`, with the codes the pure decoder gives. Only these strings are
+/// encoded twice; an ASCII one takes the first branch as before.
 ///
 /// The bytes object is kept and borrowed rather than copied into a String:
 /// under the stable ABI for 3.9 there's no way to borrow a str's text, and
@@ -321,10 +329,19 @@ pub(crate) fn text_of<'py>(s: &Bound<'py, PyAny>) -> PyResult<Text<'py>> {
     let ascii =
         unsafe { Bound::from_owned_ptr_or_err(py, ffi::PyUnicode_AsASCIIString(st.as_ptr())) };
     let b = match ascii {
-        Ok(b) => b,
-        Err(_) => st.call_method1("encode", ("ascii", "replace"))?,
+        Ok(b) => b.cast_into::<PyBytes>()?,
+        Err(_) => {
+            let utf8 = st.call_method1("encode", ("utf-8", "surrogatepass"))?;
+            let utf8 = utf8.cast::<PyBytes>()?.as_bytes();
+            PyBytes::new_with(py, utf8.len(), |out| {
+                for (o, &c) in out.iter_mut().zip(utf8) {
+                    *o = if c < 0x80 { c } else { b'?' };
+                }
+                Ok(())
+            })?
+        }
     };
-    Ok(Text(b.cast_into::<PyBytes>()?))
+    Ok(Text(b))
 }
 
 /// ASCII text held in a bytes object.
@@ -526,7 +543,7 @@ fn canonical<'py>(
 /// target's precisions, in the order the pure encoder checks them: depth
 /// first, and in each position latitude, longitude, Z, then M. Only for
 /// the message of canonical()'s ValueError.
-fn too_large(g: &Geometry, o: &Options) -> Option<f64> {
+pub(crate) fn too_large(g: &Geometry, o: &Options) -> Option<f64> {
     const POW: [f64; 16] = [
         1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
     ];
@@ -570,8 +587,17 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(encode_line, m)?)?;
     m.add_function(wrap_pyfunction!(decode_line, m)?)?;
     m.add_function(wrap_pyfunction!(canonical, m)?)?;
+    m.add_function(wrap_pyfunction!(value::encode_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::encode_line_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::decode_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::decode_line_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::canonical_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::to_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::from_value, m)?)?;
     m.add_function(wrap_pyfunction!(batch::encode_ragged, m)?)?;
     m.add_function(wrap_pyfunction!(batch::decode_ragged, m)?)?;
+    m.add_function(wrap_pyfunction!(batch::encode_ragged_value, m)?)?;
+    m.add_function(wrap_pyfunction!(batch::decode_ragged_value, m)?)?;
     m.add_function(wrap_pyfunction!(wkb::encode_wkb, m)?)?;
     m.add_function(wrap_pyfunction!(wkb::encode_wkb_many, m)?)?;
     m.add_function(wrap_pyfunction!(wkb::decode_wkb, m)?)?;

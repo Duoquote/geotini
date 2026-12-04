@@ -34,17 +34,20 @@ def on_globe(g):
 class Fake(object):
     """Just enough of Redis, answering in bytes as redis-py does by default."""
 
-    def __init__(self):
+    def __init__(self, never_decode=True):
         self.db = {}
         self.log = []
+        self.never_decode = never_decode
 
     def execute_command(self, *args, **options):
         self.log.append(args)
         for a in args:
-            if not isinstance(a, str):
-                raise TypeError('arguments are str')
+            if not isinstance(a, (str, bytes)):
+                raise TypeError('arguments are str or bytes')
+        if 'NEVER_DECODE' in options and not self.never_decode:
+            raise TypeError('NEVER_DECODE is redis-py 4.1 and newer')
         cmd, k, rest = args[0], args[1], args[2:]
-        b = lambda v: None if v is None else v.encode('utf-8')  # noqa: E731
+        b = lambda v: None if v is None else v if isinstance(v, bytes) else v.encode('utf-8')  # noqa: E731
         if cmd == 'SET':
             self.db[k] = rest[0]
             return b'OK'
@@ -98,6 +101,36 @@ def dist(a, b):
 
 
 class Store(unittest.TestCase):
+    def test_binary(self):
+        # A binary store keeps values, written as bytes and read as bytes.
+        f = Fake()
+        for i, s in enumerate(geometry_vectors()[::5]):
+            g, opts = geotini.decode(s), settings(s)
+            v = geotini.encode_value(g, favor='size', **opts)
+            keys = gr.Store(f, prefix='b:', geo_key=False, binary=True, **opts)
+            hashed = gr.Store(f, hash='bh', geo_key=False, binary=True, **opts)
+            for x in (g, s, geotini.to_value(s), bytearray(v)):
+                self.assertEqual(keys.set(i, x), v, s)
+            self.assertEqual(hashed.set(i, s), v)
+            self.assertEqual(f.db['b:%d' % i], v)
+            self.assertEqual(same(keys.get(i), g), '', s)
+            self.assertEqual(same(hashed.get(i), g), '', s)
+            self.assertEqual(keys.get_string(i), geotini.encode(g, favor='size', **opts))
+        keys = gr.Store(f, prefix='b:', geo_key=False, binary=True)
+        self.assertEqual([x is None for x in keys.get_many([0, 'nothing'])], [False, True])
+        self.assertIsNone(keys.get_string('nothing'))
+        f.db['b:big'] = geotini.encode_value({'type': 'LineString', 'coordinates': [[1, 2], [3, 4], [5, 6]]})
+        e = raised(geotini.GeotiniError, gr.Store(f, prefix='b:', binary=True, decode={'max_length': 5}).get, 'big')
+        self.assertEqual((e.code, str(e)), ('LIMIT_EXCEEDED', 'Invalid geotini value: LIMIT_EXCEEDED'))
+        geo = gr.Store(f, prefix='g:', binary=True, precision=6)
+        geo.set('p', {'type': 'Point', 'coordinates': [14.42, 50.08]})
+        self.assertEqual([r[0] for r in geo.search(longitude=14.42, latitude=50.08, radius=10)], ['p'])
+        raised(TypeError, gr.Store, f, binary=1)
+        # A string store never asks for NEVER_DECODE, so redis-py 4.0 works as before.
+        old = Fake(never_decode=False)
+        gr.Store(old, prefix='s:', precision=6).set('a', BUILDING)
+        self.assertEqual(same(gr.Store(old, prefix='s:', precision=6).get('a'), BUILDING), '')
+
     def test_vectors(self):
         f = Fake()
         for i, s in enumerate(geometry_vectors()[::5]):
@@ -207,6 +240,24 @@ class Server(unittest.TestCase):
                 if globe and gr.geo_point(g) is not None:
                     points += 1
             self.assertEqual(c.zcard('%s%dgeo' % (self.ns, n)), points)
+
+    def test_binary(self):
+        # Values are bytes in Redis, and come back as bytes even from a
+        # client with decode_responses set.
+        old = tuple(int(x) for x in redis.__version__.split('.')[:2]) < (4, 1)
+        for n, c in enumerate(self.clients[:1] if old else self.clients):
+            for i, s in enumerate(geometry_vectors()[::3]):
+                g, opts = geotini.decode(s), settings(s)
+                keys = gr.Store(c, prefix='%s%dbk:' % (self.ns, n), geo_key=False, binary=True, **opts)
+                hashed = gr.Store(c, hash='%s%dbh' % (self.ns, n), geo_key=False, binary=True, **opts)
+                v = keys.set(i, g)
+                self.assertEqual(hashed.set(i, s), v)
+                self.assertEqual(self.clients[0].get('%s%dbk:%d' % (self.ns, n, i)), v)
+                self.assertEqual(same(keys.get(i), g), '', s)
+                self.assertEqual(same(hashed.get(i), g), '', s)
+                self.assertEqual(keys.get_string(i), geotini.encode(g, favor='size', **opts))
+            got = gr.Store(c, prefix='%s%dbk:' % (self.ns, n), binary=True).get_many([0, 'nothing'])
+            self.assertEqual([x is None for x in got], [False, True])
 
     def test_search_and_cache(self):
         for n, c in enumerate(self.clients):

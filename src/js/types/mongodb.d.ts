@@ -13,6 +13,9 @@
  * for await (const doc of parcels.find(geoIntersects(viewport))) draw(fromDocument(doc));
  * ```
  *
+ * With `binary: true` the field holds the binary value (SPEC.md section 23)
+ * instead of the string, which the driver stores as BSON Binary.
+ *
  * @module
  */
 import type { Geometry, Point, Polygon, MultiPolygon, Feature, CanonicalTarget, DecodeOptions } from './index.d.ts';
@@ -30,8 +33,10 @@ export interface FieldOptions {
 
 /** The settings strings are written at: encode's, without favor (it's always 'size'), and decode's for a string given. */
 export interface KeyOptions extends CanonicalTarget {
-  /** decode's options, for reading a geotini string given as input. */
+  /** decode's options, for reading a geotini string or a binary value given as input. */
   decode?: DecodeOptions;
+  /** Write the canonical binary value, a Uint8Array the driver stores as BSON Binary, instead of the string. */
+  binary?: boolean;
 }
 
 /** The options of toDocument. */
@@ -40,8 +45,8 @@ export interface DocumentOptions extends KeyOptions, FieldOptions {
   index?: IndexMode | false;
 }
 
-/** The two fields toDocument gives: the string, and the index geometry or null. */
-export type GeotiniFields = Record<string, string | Geometry | null>;
+/** The two fields toDocument gives: the string (or the binary value), and the index geometry or null. */
+export type GeotiniFields = Record<string, string | Uint8Array | Geometry | null>;
 
 /** Options of the query filters. */
 export interface QueryOptions extends FieldOptions {
@@ -63,22 +68,37 @@ export interface NearOptions extends QueryOptions {
   minDistance?: number;
 }
 
-/** A geometry, a Feature, or a geotini string. */
-export type GeometryInput = Geometry | Feature | string;
+/**
+ * A BSON Binary as the driver gives one back, from the `bson` package. Only
+ * these fields are read; the generic subtype, 0, is a binary value.
+ */
+export interface BsonBinary {
+  readonly _bsontype: 'Binary';
+  readonly buffer: Uint8Array;
+  readonly position: number;
+  readonly sub_type: number;
+}
+
+/** A geometry, a Feature, a geotini string, or a binary value. */
+export type GeometryInput = Geometry | Feature | string | Uint8Array | BsonBinary;
 
 /** The canonical string toDocument writes for an input, at the settings in options. */
-export function key(input: GeometryInput, options?: KeyOptions): string;
+export function key(input: GeometryInput, options?: KeyOptions & { binary?: false }): string;
+/** The canonical binary value toDocument writes for an input with `binary: true`. */
+export function key(input: GeometryInput, options: KeyOptions & { binary: true }): Uint8Array;
+/** The canonical string, or with `binary: true` the binary value. */
+export function key(input: GeometryInput, options?: KeyOptions): string | Uint8Array;
 /** The index geometry for a geometry: its box on the sphere as a polygon, its centroid, or the geometry in 2D. null when it has no positions. */
 export function indexGeometry(geometry: Geometry | Feature, index?: IndexMode): Geometry | null;
 /** The string field and the index field to put in a document. */
 export function toDocument(input: GeometryInput, options?: DocumentOptions): GeotiniFields;
-/** The geometry of a document, or null when it has none. Options are decode's, and field. */
+/** The geometry of a document, or null when it has none: a string field as a string, a binary one as a value. Options are decode's, and field. */
 export function fromDocument(doc: unknown, options?: DecodeOptions & Pick<FieldOptions, 'field'>): Geometry | null;
 /** The 2dsphere index on the index field, for createIndex. */
 export function indexSpec(options?: FieldOptions): Record<string, '2dsphere'>;
 /** A filter for documents whose index geometry lies inside an area. */
-export function geoWithin(area: Polygon | MultiPolygon | Feature | string, options?: AreaOptions): Record<string, { $geoWithin: { $geometry: Geometry } }>;
+export function geoWithin(area: Polygon | MultiPolygon | Feature | string | Uint8Array | BsonBinary, options?: AreaOptions): Record<string, { $geoWithin: { $geometry: Geometry } }>;
 /** A filter for documents whose index geometry meets a geometry. */
 export function geoIntersects(geometry: GeometryInput, options?: AreaOptions): Record<string, { $geoIntersects: { $geometry: Geometry } }>;
 /** A filter that sorts documents by distance from a point, nearest first. Needs the 2dsphere index. */
-export function near(point: readonly number[] | Point | Feature | string, options?: NearOptions): Record<string, { $near: { $geometry: Point; $maxDistance?: number; $minDistance?: number } }>;
+export function near(point: readonly number[] | Point | Feature | string | Uint8Array | BsonBinary, options?: NearOptions): Record<string, { $near: { $geometry: Point; $maxDistance?: number; $minDistance?: number } }>;

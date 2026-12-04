@@ -24,7 +24,9 @@ parcels.set('p1', geometry)
 parcels.search(longitude=14.42, latitude=50.08, radius=500, with_geometry=True)
 ```
 
-You pass the client: node-redis 4 or newer, or ioredis 5 or newer, in Node, and redis-py 4.0 or newer in Python. The helpers send raw commands through it, so nothing is imported. The full API is in [src/js](../../src/js#redis) and [src/python](../../src/python#redis).
+You pass the client: node-redis 4 or newer, or ioredis 5 or newer, in Node, and redis-py 4.0 or newer in Python.
+
+`createStore(client, { binary: true })` (`Store(client, binary=True)`) keeps each geometry's binary value (SPEC.md section 23) instead of its string. Redis strings are binary-safe, so the value goes in as it is, and the store reads it back as bytes whatever the client is set to: `callBuffer` on ioredis, `returnBuffers` on node-redis 4, a type mapping of blob strings to `Buffer` on node-redis 5 and newer, and `NEVER_DECODE` on redis-py, which has it from 4.1 (on 4.0, give a binary store a client without `decode_responses`). `getString` converts a value to its string, and the cache keeps strings either way. The helpers send raw commands through it, so nothing is imported. The full API is in [src/js](../../src/js#redis) and [src/python](../../src/python#redis).
 
 ## Keys, hashes and the GEO set
 
@@ -52,13 +54,13 @@ Everything that reads a string takes `decode`'s options (`decode: { checksum, ma
 
 ## Memory
 
-I wrote the same 11,967 real geometries as the [MongoDB measurement](../mongodb#storage) to Redis 8.12, as minified GeoJSON and as geotini strings, and summed `MEMORY USAGE` (with `SAMPLES 0`, so every field counts) in three layouts: a key per geometry, one hash per set, and hashes of 100 fields each.
+I wrote the same 11,967 real geometries as the [MongoDB measurement](../mongodb#storage) to Redis 8.12, as minified GeoJSON, as geotini strings and as their binary values, and summed `MEMORY USAGE` (with `SAMPLES 0`, so every field counts) in three layouts: a key per geometry, one hash per set, and hashes of 100 fields each.
 
-| Layout | GeoJSON | geotini | Ratio |
-|---|--:|--:|--:|
-| A key per geometry | 8,839,199 | 1,951,465 | 0.221 |
-| One hash per set | 8,863,947 | 1,933,182 | 0.218 |
-| Hashes of 100 fields | 8,734,014 | 1,707,649 | 0.196 |
+| Layout | GeoJSON | geotini | Ratio | Values | Ratio | Values vs strings |
+|---|--:|--:|--:|--:|--:|--:|
+| A key per geometry | 8,839,199 | 1,951,465 | 0.221 | 1,602,646 | 0.181 | 0.821 |
+| One hash per set | 8,863,947 | 1,933,182 | 0.218 | 1,577,272 | 0.178 | 0.816 |
+| Hashes of 100 fields | 8,732,478 | 1,707,201 | 0.196 | 1,315,153 | 0.151 | 0.770 |
 
 By set, a key per geometry and hashes of 100:
 
@@ -74,6 +76,8 @@ By set, a key per geometry and hashes of 100:
 
 Small values gain twice in small hashes. Redis keeps a hash as a listpack while it has at most 128 fields and no value longer than 64 bytes, which costs much less than a hash table. A point is about 10 characters as geotini and 50 as GeoJSON, both under 64, so both are listpacks and the ratio is that of the bytes. 8 of the 26 hashes of building strings fit, and none of the GeoJSON ones. With a key per geometry, the key's own overhead (about 40 bytes) is most of a point's cost, so points only get to 0.53 there.
 
+Values gain over strings the same way, by set from 0.73 (transit routes) to 0.86 (points) in hashes of 100 fields. More of them fit in a listpack, too: 12 of the 26 hashes of buildings and 25 of the 39 of streets, where strings fit 8 and 19. With a key per geometry, Points gain nothing (0.999): Redis's allocator rounds a value of 7 bytes and one of 10 up to the same size, as far as I can tell, so only the hashes show their 3 bytes.
+
 The GEO set of all 11,967 centroids took 275,527 bytes, about 23 bytes each, the same for either format.
 
 `bench.py` made these tables, with the research data (see [the integrations README](../README.md#running-it)).
@@ -84,4 +88,4 @@ A native Redis module could decode inside Redis: GEOADD straight from a string, 
 
 ## Tests
 
-`test.mjs` runs the JavaScript store and cache through node-redis and ioredis against a real Redis: every conformance vector in keys and in a hash, back exactly, with its point in the GEO set where GEOPOS gives it back; searches by radius, box and member, across the antimeridian; and the cache's keys and expiry. `src/python/tests/test_redis.py` does the same through redis-py, with `decode_responses` off and on. CI runs Redis 6.2 with node-redis 4.0, ioredis 5.0 and redis-py 4.0, Redis 7.4 with node-redis 5.0, the newest Redis and Valkey with the newest clients.
+`test.mjs` runs the JavaScript store and cache through node-redis and ioredis against a real Redis: every conformance vector in keys and in a hash, back exactly, with its point in the GEO set where GEOPOS gives it back; searches by radius, box and member, across the antimeridian; and the cache's keys and expiry, and every vector as a value in a binary store, read back with buffer replies. `src/python/tests/test_redis.py` does the same through redis-py, with `decode_responses` off and on. CI runs Redis 6.2 with node-redis 4.0, ioredis 5.0 and redis-py 4.0, Redis 7.4 with node-redis 5.0, the newest Redis and Valkey with the newest clients.

@@ -66,6 +66,40 @@ class Documents(unittest.TestCase):
         self.assertEqual(gm.key({'type': 'Feature', 'properties': {}, 'geometry': BUILDING}, precision=6), k)
         self.assertEqual(gm.key(Shape(BUILDING), precision=6), k)
 
+    def test_binary(self):
+        # binary=True writes the canonical value, and from_document reads either form.
+        n = 0
+        for s in geometry_vectors()[::5]:
+            g, opts = geotini.decode(s), settings(s)
+            v = geotini.encode_value(g, favor='size', **opts)
+            index = 'bbox' if on_globe(g) else False
+            doc = gm.to_document(g, index=index, binary=True, **opts)
+            self.assertEqual(doc['geom'], v, s)
+            self.assertIs(type(doc['geom']), bytes)
+            self.assertEqual(same(gm.from_document(doc), g), '', s)
+            if index:
+                self.assertEqual(doc['geom_index'], gm.to_document(g, **opts)['geom_index'], s)
+            for x in (g, s, geotini.to_value(s), bytearray(geotini.to_value(s)), memoryview(geotini.to_value(s))):
+                self.assertEqual(gm.key(x, binary=True, **opts), v, s)
+                self.assertEqual(gm.key(x, **opts), geotini.encode(g, favor='size', **opts), s)
+            n += 1
+        self.assertTrue(n > 500)
+        raised(TypeError, gm.key, BUILDING, binary=1)
+        v = gm.key(BUILDING, binary=True, precision=6)
+        self.assertEqual(raised(geotini.GeotiniError, gm.from_document, {'geom': b'\x00\x00'}).code, 'TRAILING_DATA')
+        self.assertEqual(raised(geotini.GeotiniError, gm.from_document, {'geom': v}, max_length=len(v) - 1).code,
+                         'LIMIT_EXCEEDED')
+        self.assertEqual(gm.geo_intersects(v), gm.geo_intersects(BUILDING))
+        p = {'type': 'Point', 'coordinates': [1, 2]}
+        self.assertEqual(gm.near(geotini.encode_value(p)), gm.near((1, 2)))
+
+        class Binary(bytes):
+            """bson.Binary: bytes with a subtype."""
+            subtype = 4
+        raised(TypeError, gm.from_document, {'geom': Binary(v)})
+        Binary.subtype = 0
+        self.assertEqual(same(gm.from_document({'geom': Binary(v)}), gm.from_document({'geom': v})), '')
+
     def test_decoder_options(self):
         s = geotini.encode({'type': 'LineString', 'coordinates': [[0, 0], [1, 1], [2, 0]]})
         self.assertEqual(raised(geotini.GeotiniError, gm.from_document, {'geom': s}, checksum=True).code, 'CHECKSUM')
@@ -152,6 +186,24 @@ class Server(unittest.TestCase):
                         q = {'_id': i * 7, 'geom_index': {'$geoIntersects': {'$geometry': {
                             'type': 'Point', 'coordinates': [ps[0][0], ps[0][1]]}}}}
                         self.assertIsNotNone(coll.find_one(q), s)
+
+    def test_binary(self):
+        # Values go in as BSON Binary and come back as bytes, decoded the same.
+        strings = [s for s in geometry_vectors() if on_globe(geotini.decode(s))]
+        coll = self.db['vectors_binary']
+        coll.create_index(gm.index_spec())
+        coll.insert_many([dict(_id=i, **gm.to_document(s, binary=True, **settings(s))) for i, s in enumerate(strings)])
+        for doc in coll.find():
+            self.assertIs(type(doc['geom']), bytes)
+            self.assertEqual(doc['geom'], geotini.to_value(geotini.canonical(strings[doc['_id']])))
+            self.assertEqual(same(gm.from_document(doc), geotini.decode(strings[doc['_id']])), '')
+        unique = self.db['unique_binary']
+        unique.create_index('geom', unique=True)
+        unique.insert_one(gm.to_document(BUILDING, precision=6, binary=True))
+        s = geotini.encode(BUILDING, precision=7)
+        self.assertRaises(pymongo.errors.DuplicateKeyError, unique.insert_one,
+                          gm.to_document(s, precision=6, binary=True))
+        self.assertIsNotNone(unique.find_one({'geom': gm.key(s, precision=6, binary=True)}))
 
     def test_queries(self):
         coll = self.db['places']
