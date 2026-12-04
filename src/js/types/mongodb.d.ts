@@ -73,9 +73,13 @@ export interface NearOptions extends QueryOptions {
  * these fields are read; the generic subtype, 0, is a binary value.
  */
 export interface BsonBinary {
+  /** The `bson` package's tag for this type. */
   readonly _bsontype: 'Binary';
+  /** The bytes; only the first `position` of them are the value. */
   readonly buffer: Uint8Array;
+  /** How many bytes of `buffer` are in use. */
   readonly position: number;
+  /** The BSON binary subtype; 0, generic, holds a geotini value. */
   readonly sub_type: number;
 }
 
