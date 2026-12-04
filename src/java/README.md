@@ -121,7 +121,7 @@ With a target, the result is `encode(decode(s), to)` with `Favor.SIZE`, and noth
 
 ## Binary values
 
-Where bytes are stored as they are, like a `bytea` or `BLOB` column, a Redis value or a field of a binary message, the same bits fit 8 to a byte instead of 6 to a character. That's the binary form of SPEC.md section 23. A value is about three quarters of its string: the buildings below take 2.64 bytes a position, where their strings take 3.50 characters. Each method has a `Bytes` twin:
+Where bytes are stored as they are, like a `bytea` or `BLOB` column, a Redis value or a field of a binary message, the same bits fit 8 to a byte instead of 6 to a character. That's the binary form of SPEC.md section 23. A value is about three quarters of its string: the buildings below take 2.64 bytes a position, where their strings take 3.50 characters. Each method has a `Value` twin:
 
 ```java
 byte[] v = Geotini.encodeValue(Point.of(13.40495, 52.52001)); // 0d 9a 92 0b a8 4f 3c, the 7 bytes of "DZqSC6hPP"
