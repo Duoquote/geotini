@@ -228,6 +228,32 @@ BEGIN
   RAISE WARNING 'limits: binary values: options, limits, conversions, canonical values and literals pass';
 END $$;
 
+-- max_length counts the UTF-8 bytes of a string (SPEC.md section 14). A
+-- character outside ASCII is BAD_CHARACTER, but over the limit it's
+-- LIMIT_EXCEEDED first: é is 2 bytes and U+1F600 is 4.
+DO $$
+DECLARE f text;
+BEGIN
+  FOREACH f IN ARRAY ARRAY['geotini_decode(%L, max_length => %s)::text', 'geotini_try_decode(%L, max_length => %s)::text',
+      'geotini_decode_line(%L, max_length => %s)::text', 'geotini_decode_wkb(%L, 0, max_length => %s)::text',
+      'geotini_canonical(%L, max_length => %s)', 'geotini_canonical(%L, 6, max_length => %s)',
+      'geotini_to_bytes(%L, max_length => %s)::text'] LOOP
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\00E9', 1),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 LIMIT_EXCEEDED' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\00E9', 2),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 BAD_CHARACTER' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\+01F600', 3),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 LIMIT_EXCEEDED' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\+01F600', 4),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 BAD_CHARACTER' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, 'DZqSC6hPP' || U&'\00E9', 10),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 LIMIT_EXCEEDED' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, 'DZqSC6hPP' || U&'\00E9', 11),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 BAD_CHARACTER' END);
+  END LOOP;
+  RAISE WARNING 'limits: max_length counts UTF-8 bytes';
+END $$;
+
 -- Positions with different numbers of values in one geometry are
 -- DIMENSION_MISMATCH in every encoder, as in the native extension. The
 -- PL/pgSQL GeoJSON reader once compared two jsonpath values to find where

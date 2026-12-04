@@ -1375,7 +1375,15 @@ BEGIN
     w := geotini._bwords(bv);
   ELSE
     w := geotini._words(s);
-    IF w IS NULL THEN code := 'BAD_CHARACTER'; RETURN; END IF;
+    IF w IS NULL THEN
+      -- max_length counts UTF-8 bytes (SPEC.md section 14). len counts
+      -- characters, never more than the bytes, so it can only be wrong
+      -- for a string outside ASCII, which is refused here anyway. Its
+      -- bytes are counted only now, on the way out, and in UTF-8 whatever
+      -- the server's encoding.
+      IF octet_length(convert_to(s, 'UTF8')) > maxlen THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+      code := 'BAD_CHARACTER'; RETURN;
+    END IF;
   END IF;
   nbits := len * unit;
   -- Nothing holds more than 4 a bit (24 a character, 32 a byte), so a
