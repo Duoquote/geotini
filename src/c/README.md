@@ -148,6 +148,36 @@ void geotini_free_wkb(uint8_t *wkb, size_t len);
 
 Both are the Rust crate's `wkb` module, the same reader and writer the PostgreSQL, SQLite and DuckDB extensions use.
 
+### Binary values
+
+A binary value is a string's bits 8 to a byte instead of 6 to a character (SPEC.md section 23), so it takes about three quarters of the room. It's for a `BLOB` or `bytea` column, a cache, or a field of a binary message. Under gzip or brotli it's no smaller than the string.
+
+Each function above has a twin ending in `_bytes` that takes or gives a value instead of a string, with the same arguments otherwise:
+
+```c
+geotini_status geotini_encode_geojson_bytes(const char *json, size_t json_len,
+                                            const geotini_options *options,
+                                            uint8_t **out, size_t *out_len);
+geotini_status geotini_decode_geojson_bytes(const uint8_t *value, size_t value_len,
+                                            const geotini_decode_options *options,
+                                            char **out, size_t *out_len);
+geotini_status geotini_to_bytes(const char *s, size_t s_len,
+                                const geotini_decode_options *options,
+                                uint8_t **out, size_t *out_len);
+geotini_status geotini_from_bytes(const uint8_t *value, size_t value_len,
+                                  const geotini_decode_options *options,
+                                  char **out, size_t *out_len);
+void geotini_free_bytes(uint8_t *bytes, size_t len);
+```
+
+The others are `geotini_encode_line_bytes`, `geotini_decode_line_bytes`, `geotini_encode_wkb_bytes`, `geotini_decode_wkb_bytes`, `geotini_canonical_bytes` and `geotini_peek_bytes`, and for batches `geotini_encode_ragged_bytes`, `geotini_encode_lines_bytes` and `geotini_decode_ragged_bytes`. The batch encoders fill a `geotini_values` (one buffer of bytes and the end of each value), which `geotini_free_values()` frees. The decoders of values take decoder options directly, NULL for the defaults, so they have no `_with` twins.
+
+A value can hold any byte, NUL included, so its length is always given and `GEOTINI_NUL_TERMINATED` isn't one; `out_len` is required for a value. Free a value with `geotini_free_bytes(*out, *out_len)`.
+
+A value is refused with the codes a string gets, by the same rules, with two differences: `max_length` counts bytes, and no value is `GEOTINI_BAD_CHARACTER`. Its check is its own, the CRC-32C of its bytes in 4 bytes (`GEOTINI_CHECKSUM_FULL`) or its 16 high bits in 2 (`GEOTINI_CHECKSUM_SHORT`). `geotini_to_bytes` and `geotini_from_bytes` decode their input first, since only the geometry says where the bits end, and refuse what the decoder refuses with the same code.
+
+Nothing in a value says it's a geotini value. A string's characters passed as a value are usually refused, but now and then they decode to a geometry nobody wrote: the 9 characters of `CYlrU1wjl` are a valid Polygon. Keep values and strings apart, and where a value must not be taken for anything else, write it with a check and decode with `require_checksum`.
+
 The rest:
 
 ```c
@@ -175,14 +205,14 @@ void geotini_free_ragged(geotini_ragged *ragged);
 `geotini_decode_options` is what a decoder takes from its caller:
 
 - `require_checksum`: 1 refuses a string without a check, of either kind, with `GEOTINI_CHECKSUM`. A program that writes its strings with a check should read them this way, because the bits that say a check follows aren't covered by it.
-- `max_length`: the most characters a string may have, judged before anything else. Default `GEOTINI_DEFAULT_MAX_LENGTH`, 2^24.
+- `max_length`: the most bytes a string may have, judged before anything else, before the bytes are checked for UTF-8. It counts bytes because SPEC.md section 14 does: a valid string is ASCII, one byte a character, and `é` counts 2. Default `GEOTINI_DEFAULT_MAX_LENGTH`, 2^24.
 - `max_positions`: the most a string may hold, counted as SPEC.md section 14 says. Every geometry, polygon and path counts one, and every position one more, so a LineString of n positions counts n + 2. Default `GEOTINI_DEFAULT_MAX_POSITIONS`, 2^20.
 
 `GEOTINI_NO_LIMIT` lifts a limit. A string over a limit is `GEOTINI_LIMIT_EXCEEDED`, which says nothing about the string: with other limits it may decode. The defaults bound what one call builds, since a string can hold 24 positions a character, and a string that holds too much is refused at the count that says so, before anything is built for it. Fill the struct with `geotini_decode_options_init()`, or pass NULL for the defaults.
 
 ### Memory
 
-The library allocates every result, and you free it with the matching function: `geotini_free_string()` for a `char *`, `geotini_free_wkb()` for WKB, and `geotini_free_line()`, `geotini_free_strings()` or `geotini_free_ragged()` for the structs. I picked this over caller buffers with a size query because the size of a string or a decoded geometry is only known after the work is done, so a size query would mean encoding or decoding twice.
+The library allocates every result, and you free it with the matching function: `geotini_free_string()` for a `char *`, `geotini_free_bytes()` for a binary value (or `geotini_free_wkb()`, the same thing, for WKB), and `geotini_free_line()`, `geotini_free_strings()`, `geotini_free_values()` or `geotini_free_ragged()` for the structs. I picked this over caller buffers with a size query because the size of a string or a decoded geometry is only known after the work is done, so a size query would mean encoding or decoding twice.
 
 A few rules follow from that:
 
@@ -257,16 +287,17 @@ CI fails when the committed header differs from what cbindgen gives.
 
 ## Tests
 
-`cargo test` in `src/c` runs the Rust-side tests: every vector through the exported functions, with its decoder options and its canonical string, the codes, the options and the limits, NULL pointers and lengths, and threads.
+`cargo test` in `src/c` runs the Rust-side tests: every vector through the exported functions, with its decoder options and its canonical string, every binary vector through the functions of values, the codes, the options and the limits, NULL pointers and lengths, and threads.
 
 The C tests are plain C99 and use [cJSON](https://github.com/DaveGamble/cJSON) 1.7.19 (MIT, vendored in `tests/vendor/cjson` with its license) to read the vectors. CMake builds each one twice, against the shared and the static library, and `ctest` runs them:
 
-- `test_vectors` runs every case in `vectors/`: the 1,703 encoder strings byte for byte through the GeoJSON, line and batch encoders, the 4,416 decoded geometries and lines double for double with their canonical strings, and the 3,267 refused strings with their codes. Cases that set decoder options run with them. Decoded numbers are also compared with the vectors' integers divided by 10^precision in C, so that check doesn't rely on `strtod`.
+- `test_vectors` runs every case in `vectors/`: the 1,703 encoder strings byte for byte through the GeoJSON, line and batch encoders, the 4,416 decoded geometries and lines double for double with their canonical strings, and the 3,290 refused strings with their codes. Cases that set decoder options run with them. Decoded numbers are also compared with the vectors' integers divided by 10^precision in C, so that check doesn't rely on `strtod`.
+- `test_bytes` runs the binary form through the same library: every case's value, written byte for byte by the encoders of values, decoded to its geometry or line under the case's options, turned into its string and back, and given its canonical value, at its own settings and, for six cases of `binary-decode.json`, at a target; the 5,980 values of `binary-invalid.json` refused with their codes by the decoders, `geotini_from_bytes`, `geotini_canonical_bytes` and `geotini_decode_wkb_bytes`; and every refused string refused by `geotini_to_bytes`.
 - `test_api` covers versions, codes, options, decoder options and limits, canonical strings, NULL pointers, lengths and the batch functions with empty geometries in Z and M columns.
 - `test_threads` runs 8 threads encoding and decoding the vectors at once.
 - `test_fuzz` decodes damaged and random strings through five entry points and checks they agree on every code, and that a canonical string is its own canonical string. `test_fuzz_static <vectors> <count> <seed>` runs it longer.
 
-On Windows with MSVC (Visual Studio 2022 Build Tools) all 8 pass. CI runs them with gcc on Linux, clang on macOS and MSVC on Windows, on x86_64 and arm64.
+On Windows with MSVC (Visual Studio 2022 Build Tools) all 10 pass. CI runs them with gcc on Linux, clang on macOS and MSVC on Windows, on x86_64 and arm64.
 
 ## Releasing
 

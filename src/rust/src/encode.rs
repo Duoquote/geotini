@@ -17,7 +17,7 @@ use crate::decode::cos2_int;
 use crate::geometry::GeometryType;
 use crate::source::{Seq, Source};
 use crate::tables::*;
-use crate::text::push_check;
+use crate::text::{push_check, push_check_bytes};
 use crate::{Error, Favor, Options};
 
 /// Rounding offset: `(v + H) | 0` or `(v - H) | 0` rounds half away from zero for |v| < 2^31.
@@ -166,6 +166,67 @@ impl Writer {
         // The alphabet is ASCII, so this never fails.
         out.push_str(core::str::from_utf8(&self.text).unwrap_or_default());
         self.buf.truncate(len);
+    }
+
+    /// Appends the bits to `out` as they are, 8 to a byte, the last byte
+    /// filled with zero bits: the binary form (SPEC.md section 23).
+    pub fn write_bytes(&mut self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.buf);
+        let tail = ((self.acc << (32 - self.n)) as u32).to_be_bytes();
+        out.extend_from_slice(&tail[..(self.n as usize).div_ceil(8)]);
+        self.n = 0;
+    }
+}
+
+/// Where an encoder writes: a `String` gets the bits as base64url and the
+/// check of SPEC.md section 12, a `Vec<u8>` gets them 8 to a byte and the
+/// check of section 23.2. The encoders write the same bits either way, and
+/// nothing they choose depends on which.
+pub(crate) trait Sink {
+    fn len(&self) -> usize;
+    fn truncate(&mut self, n: usize);
+    /// Appends what `w` holds.
+    fn put_bits(&mut self, w: &mut Writer);
+    /// Appends the check of kind `check` (0 none, 1 short, 2 full) of
+    /// everything from `start`.
+    fn put_check(&mut self, start: usize, check: u32);
+}
+
+impl Sink for String {
+    #[inline]
+    fn len(&self) -> usize {
+        String::len(self)
+    }
+    #[inline]
+    fn truncate(&mut self, n: usize) {
+        String::truncate(self, n)
+    }
+    #[inline]
+    fn put_bits(&mut self, w: &mut Writer) {
+        w.write_text(self)
+    }
+    #[inline]
+    fn put_check(&mut self, start: usize, check: u32) {
+        push_check(self, start, check)
+    }
+}
+
+impl Sink for Vec<u8> {
+    #[inline]
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+    #[inline]
+    fn truncate(&mut self, n: usize) {
+        Vec::truncate(self, n)
+    }
+    #[inline]
+    fn put_bits(&mut self, w: &mut Writer) {
+        w.write_bytes(self)
+    }
+    #[inline]
+    fn put_check(&mut self, start: usize, check: u32) {
+        push_check_bytes(self, start, check)
     }
 }
 
@@ -1551,12 +1612,12 @@ impl Enc {
     /// ordinary and 2D. `line` is a line's positions, with latitude at `la`
     /// and longitude at `lo` in each. False if the input isn't for it: the
     /// canonical encoder writes it.
-    fn fast_encode_geo<'a, S: Source<'a>>(
+    fn fast_encode_geo<'a, S: Source<'a>, O: Sink>(
         &mut self,
         g: S,
         line: Option<(Seq<'a>, usize, usize)>,
         o: &Opts,
-        out: &mut String,
+        out: &mut O,
     ) -> bool {
         let (prec, f) = (o.prec, POW[o.prec]);
         let mf = mf_of(o.favor);
@@ -1590,8 +1651,8 @@ impl Enc {
             self.emit_geo(g, prec, o.favor);
         }
         let start = out.len();
-        self.w.write_text(out);
-        push_check(out, start, o.check);
+        out.put_bits(&mut self.w);
+        out.put_check(start, o.check);
         true
     }
 
@@ -1600,7 +1661,7 @@ impl Enc {
     /// shortEncode: a LineString or a one-ring Polygon of at most 17 coded
     /// points, without checksum. False if it isn't for this path.
     #[allow(clippy::too_many_arguments)]
-    fn short_encode(
+    fn short_encode<O: Sink>(
         &mut self,
         points: Seq<'_>,
         ring: bool,
@@ -1608,7 +1669,7 @@ impl Enc {
         lo: usize,
         prec: usize,
         favor: Favor,
-        out: &mut String,
+        out: &mut O,
     ) -> bool {
         if points.dim != 2 {
             return false;
@@ -1844,7 +1905,7 @@ impl Enc {
                 self.put_block(z1_off + 1, 129, cnt - 1, rk1, rk2);
             }
         }
-        self.w.write_text(out);
+        out.put_bits(&mut self.w);
         true
     }
 
@@ -1852,14 +1913,14 @@ impl Enc {
 
     /// streamEncodeLine: encodeLine for more than 64 points, sampled and
     /// written in one pass. False if it isn't for this line.
-    fn stream_encode_line(
+    fn stream_encode_line<O: Sink>(
         &mut self,
         points: Seq<'_>,
         la: usize,
         lo: usize,
         prec: usize,
         favor: Favor,
-        out: &mut String,
+        out: &mut O,
     ) -> bool {
         if points.dim != 2 {
             return false;
@@ -2139,7 +2200,7 @@ impl Enc {
         if self.too_many {
             return false;
         }
-        self.w.write_text(out);
+        out.put_bits(&mut self.w);
         true
     }
 
@@ -2150,14 +2211,14 @@ impl Enc {
     /// `encode_line` of its points write the same string at every setting.
     /// `la` and `lo` are where a point keeps its latitude and longitude.
     /// False when the line needs the canonical encoder.
-    fn line_fast(&mut self, s: Seq<'_>, la: usize, lo: usize, o: &Opts, out: &mut String) -> bool {
+    fn line_fast<O: Sink>(&mut self, s: Seq<'_>, la: usize, lo: usize, o: &Opts, out: &mut O) -> bool {
         let start = out.len();
         let prec = o.prec;
         if s.len() == 0 {
             self.put_header(1, prec, o.check, 0, 0, 0, 0);
             self.put(7, 8);
-            self.w.write_text(out);
-            push_check(out, start, o.check);
+            out.put_bits(&mut self.w);
+            out.put_check(start, o.check);
             return true;
         }
         if prec >= 5 && o.check == 0 {
@@ -2178,7 +2239,7 @@ impl Enc {
     }
 
     /// `encode(geometry, options)`.
-    pub(crate) fn encode<'a, S: Source<'a>>(&mut self, g: S, o: &Opts, out: &mut String) -> Result<(), Error> {
+    pub(crate) fn encode<'a, S: Source<'a>, O: Sink>(&mut self, g: S, o: &Opts, out: &mut O) -> Result<(), Error> {
         let start = out.len();
         let (prec, f) = (o.prec, POW[o.prec]);
         if prec < 8 && o.favor != Favor::Size {
@@ -2195,7 +2256,7 @@ impl Enc {
                         None => {
                             self.put_header(0, prec, 0, 0, 0, 0, 0);
                             self.put(1, 0);
-                            self.w.write_text(out);
+                            out.put_bits(&mut self.w);
                             return Ok(());
                         }
                         Some(p) if p.dim == 2 => {
@@ -2207,7 +2268,7 @@ impl Enc {
                                     self.put_header(0, prec, 0, 0, 0, 0, 0);
                                     self.put(1, 1);
                                     self.put_trunc_anchor(lat as i64, lng as i64, prec);
-                                    self.w.write_text(out);
+                                    out.put_bits(&mut self.w);
                                     return Ok(());
                                 }
                             }
@@ -2233,12 +2294,12 @@ impl Enc {
 
     /// `encodeLine(points, options)`: `[lat, lng]` points as a LineString.
     /// `dummy` is any source; only the line is read.
-    pub(crate) fn encode_line<'a, S: Source<'a>>(
+    pub(crate) fn encode_line<'a, S: Source<'a>, O: Sink>(
         &mut self,
         dummy: S,
         s: Seq<'a>,
         o: &Opts,
-        out: &mut String,
+        out: &mut O,
     ) -> Result<(), Error> {
         let start = out.len();
         if o.prec < 8 && o.favor != Favor::Size && self.line_fast(s, 0, 1, o, out) {

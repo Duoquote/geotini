@@ -459,3 +459,278 @@ fn decoder_agrees_with_the_reference_decoder() {
         failures[..failures.len().min(10)].join("\n")
     );
 }
+
+// ---------------------------------------------------------------- the binary form
+
+fn hex(b: &[u8]) -> String {
+    use std::fmt::Write;
+    b.iter().fold(String::new(), |mut s, x| {
+        let _ = write!(s, "{x:02x}");
+        s
+    })
+}
+
+impl Case {
+    fn encode_bytes(&self, enc: &mut Encoder, o: &Options) -> Result<Vec<u8>, geotini::Error> {
+        let mut b = Vec::new();
+        match self {
+            Case::Geometry(g) => enc.encode_bytes_into(g, o, &mut b)?,
+            Case::Line(flat, dim) => enc.encode_line_bytes_into(flat, *dim, o, &mut b)?,
+        }
+        Ok(b)
+    }
+}
+
+/// The canonical encoder writes JavaScript's value byte for byte, and the
+/// other encoders write the value of their own string, whose canonical
+/// value is that one.
+#[test]
+#[ignore = "needs Node.js; run with --ignored"]
+fn encoders_write_the_canonical_values() {
+    let n = env("GEOTINI_JS_CASES", 20_000) as usize;
+    let seed = env("GEOTINI_JS_SEED", 1);
+    let mut cases = edge_cases();
+    cases.extend(random_cases(&mut Rng(seed ^ 0xb1), n));
+    let json_cases = Value::Array(cases.iter().map(|(c, o)| c.json(o)).collect());
+    let want = node(
+        "bytes.mjs",
+        &json!({"mode": "encode", "cases": json_cases}),
+        &format!("encb{seed}"),
+    );
+    let mut enc = Encoder::new();
+    let mut dec = Decoder::new();
+    let (mut failures, mut refused) = (Vec::new(), 0);
+    for (i, ((case, o), w)) in cases.iter().zip(&want).enumerate() {
+        if let Some(e) = w.get("error").and_then(Value::as_str) {
+            assert!(!e.contains("differ"), "case {i}: {e}");
+        }
+        let size = Options {
+            favor: Favor::Size,
+            ..*o
+        };
+        let r = match (case.encode_bytes(&mut enc, &size), w) {
+            (Ok(b), Value::String(w)) if hex(&b) == *w => Ok(()),
+            (Err(_), Value::Object(_)) => {
+                refused += 1;
+                Ok(())
+            }
+            (got, w) => Err(format!("size: rust {:?}, js {w}", got.map(|b| hex(&b)))),
+        };
+        // The other encoders: the value of their own string, and its
+        // canonical value is JavaScript's.
+        let r = r.and_then(
+            |_| match (case.encode_bytes(&mut enc, o), case.encode(&mut enc, o), w) {
+                (Ok(b), Ok(s), Value::String(w)) => {
+                    let mut tb = Vec::new();
+                    let t = dec.to_bytes_into(&s, &mut tb);
+                    match (t, dec.canonical_bytes(&b, None)) {
+                        (Ok(()), Ok(c)) if tb == b && hex(&c) == *w => Ok(()),
+                        (t, c) => Err(format!(
+                            "{:?}: rust {}, string {s} {t:?}, canonical {:?}, js {w}",
+                            o.favor,
+                            hex(&b),
+                            c.map(|c| hex(&c))
+                        )),
+                    }
+                }
+                (Err(_), Err(_), Value::Object(_)) => Ok(()),
+                (b, s, w) => Err(format!("{:?}: rust {b:?} {s:?}, js {w}", o.favor)),
+            },
+        );
+        if let Err(e) = r {
+            failures.push(format!("case {i}: {e}\n  {}", json_cases[i]));
+        }
+    }
+    eprintln!("{} cases, {refused} refused by both", cases.len());
+    let shown: Vec<String> = failures
+        .iter()
+        .take(5)
+        .map(|s| s.chars().take(3000).collect())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} differ:\n{}",
+        failures.len(),
+        cases.len(),
+        shown.join("\n")
+    );
+}
+
+/// Damages a value: a byte replaced, dropped, added, swapped with its
+/// neighbour or a bit flipped, the value cut, or now and then random bytes.
+fn mutate_bytes(r: &mut Rng, v: &[u8]) -> Vec<u8> {
+    if r.chance(0.03) {
+        let n = r.below(24);
+        return (0..n).map(|_| r.below(256) as u8).collect();
+    }
+    let mut b = v.to_vec();
+    for _ in 0..1 + r.below(3) {
+        let i = r.below(b.len().max(1) as u64) as usize;
+        match r.below(6) {
+            0 if !b.is_empty() => b[i] = r.below(256) as u8,
+            1 if !b.is_empty() => {
+                b.remove(i);
+            }
+            2 => b.insert(i.min(b.len()), r.below(256) as u8),
+            3 if b.len() > 1 => {
+                let j = (i + 1) % b.len();
+                b.swap(i, j);
+            }
+            4 => b.truncate(i),
+            _ if !b.is_empty() => b[i] ^= 1 << r.below(8),
+            _ => {}
+        }
+    }
+    b
+}
+
+/// Values, valid and damaged, through decode_bytes, decode_line_bytes,
+/// from_bytes and canonical_bytes, under random decoder options and
+/// targets; and strings, valid and damaged, through to_bytes. Each gives
+/// what the JavaScript reference gives, number for number and code for code.
+#[test]
+#[ignore = "needs Node.js; run with --ignored"]
+fn binary_form_agrees_with_the_reference() {
+    let n = env("GEOTINI_JS_CASES", 20_000) as usize;
+    let seed = env("GEOTINI_JS_SEED", 1);
+    let mut r = Rng(seed ^ 0xb17e);
+    let mut enc = Encoder::new();
+    // (kind, a value or a string's bytes, whether it's a value)
+    let mut items: Vec<(&str, Vec<u8>, bool)> = Vec::new();
+    for (case, o) in random_cases(&mut r, n / 2) {
+        let kind = if matches!(case, Case::Line(..)) {
+            "line"
+        } else {
+            "geometry"
+        };
+        if let Ok(b) = case.encode_bytes(&mut enc, &o) {
+            for _ in 0..3 {
+                items.push((kind, mutate_bytes(&mut r, &b), true));
+            }
+            items.push((kind, b, true));
+        }
+        if r.chance(0.3) {
+            if let Ok(s) = case.encode(&mut enc, &o) {
+                items.push(("geometry", mutate(&mut r, &s).into_bytes(), false));
+                items.push(("geometry", s.into_bytes(), false));
+            }
+        }
+    }
+    let extra: Vec<_> = items
+        .iter()
+        .map(|(_, b, _)| (decode_options(&mut r, b.len()), target(&mut r)))
+        .collect();
+    let cases = Value::Array(
+        items
+            .iter()
+            .zip(&extra)
+            .map(|((k, b, value), ((_, o), to))| {
+                if !value {
+                    return json!({"kind": k, "string": String::from_utf8_lossy(b), "options": o});
+                }
+                let mut c = json!({"kind": k, "value": hex(b), "options": o});
+                if let Some(t) = to {
+                    let mut t = gen::options_json(t);
+                    t.as_object_mut().unwrap().remove("favor");
+                    c["to"] = t;
+                }
+                c
+            })
+            .collect(),
+    );
+    let want = node(
+        "bytes.mjs",
+        &json!({"mode": "decode", "cases": cases}),
+        &format!("decb{seed}"),
+    );
+    let mut dec = Decoder::new();
+    let (mut failures, mut js_split, mut refused, mut values) = (Vec::new(), 0, 0, 0);
+    let code_of = |v: &Value| v.get("code").and_then(Value::as_str).map(str::to_string);
+    for (((kind, b, value), ((o, ov), to)), w) in items.iter().zip(&extra).zip(&want) {
+        dec.set_options(*o);
+        if !value {
+            let s = std::str::from_utf8(b).unwrap();
+            let mut got = Vec::new();
+            let r = match (dec.to_bytes_into(s, &mut got), &w["to"]) {
+                (Ok(()), Value::String(j)) if hex(&got) == *j => Ok(()),
+                (Err(e), j) if code_of(j).as_deref() == Some(e.code()) => Ok(()),
+                (g, j) => Err(format!("to_bytes {g:?} {}, js {j}", hex(&got))),
+            };
+            if let Err(e) = r {
+                failures.push(format!("string {s} {ov}: {e}"));
+            }
+            continue;
+        }
+        values += 1;
+        let (reference, fast) = (&w["ref"], &w["fast"]);
+        if reference != fast {
+            js_split += 1;
+        }
+        let want_code = code_of(reference);
+        let r = if *kind == "line" {
+            let mut flat = Vec::new();
+            match (dec.decode_line_bytes_into(b, &mut flat), want_code.as_deref()) {
+                (Err(e), Some(c)) if e.code() == c => Ok(()),
+                (Ok((_, dim)), None) => {
+                    let pts = reference.as_array().unwrap();
+                    if pts.len() * dim.size() != flat.len() {
+                        Err("length".to_string())
+                    } else {
+                        flat.chunks(dim.size())
+                            .zip(pts)
+                            .enumerate()
+                            .try_for_each(|(j, (g, w))| same_pos(g, w, &format!("[{j}]")))
+                    }
+                }
+                (got, _) => Err(format!("{:?}", got.map(|_| ()))),
+            }
+        } else {
+            match (dec.decode_bytes(b), want_code.as_deref()) {
+                (Err(e), Some(c)) if e.code() == c => Ok(()),
+                (Ok(g), None) => same_geometry(&g, reference, ""),
+                (got, _) => Err(format!("{:?}", got.map(|_| ()))),
+            }
+        };
+        let r = r.and_then(|_| {
+            let mut s = String::new();
+            match (dec.from_bytes_into(b, &mut s), &w["from"]) {
+                (Ok(()), Value::String(j)) if s == *j => Ok(()),
+                (Err(e), j) if code_of(j).as_deref() == Some(e.code()) => Ok(()),
+                (g, j) => Err(format!("from_bytes {g:?} {s}, js {j}")),
+            }
+        });
+        let r = r.and_then(|_| match (dec.canonical_bytes(b, to.as_ref()), &w["canon"]) {
+            (Ok(c), Value::String(j)) if hex(&c) == *j => Ok(()),
+            (Err(e), j) if j.is_object() => {
+                let code = code_of(j).unwrap_or_default();
+                if e.code() == code
+                    || (!e.is_decode_error() && !code.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+                {
+                    Ok(())
+                } else {
+                    Err(format!("canonical_bytes {e:?}, js {j}"))
+                }
+            }
+            (g, j) => Err(format!("canonical_bytes {:?}, js {j}", g.map(|c| hex(&c)))),
+        });
+        refused += want_code.is_some() as usize;
+        if let Err(e) = r {
+            failures.push(format!(
+                "{kind} {} {ov} to {to:?}: rust {e}, reference {}",
+                hex(b),
+                reference.to_string().chars().take(300).collect::<String>()
+            ));
+        }
+    }
+    eprintln!(
+        "{values} values ({refused} refused), {} strings; the two JavaScript decoders differ on {js_split} values",
+        items.len() - values
+    );
+    assert!(
+        failures.is_empty(),
+        "{} of {} differ:\n{}",
+        failures.len(),
+        items.len(),
+        failures[..failures.len().min(10)].join("\n")
+    );
+}

@@ -143,7 +143,7 @@ test('encode.json and encode-informative.json: the encoders write each value in 
 // options are for the value alone, and there the string is converted without
 // them.
 test('decode.json and binary-decode.json: both decoders return every value\'s geometry, convert both ways, and give the canonical value', () => {
-  let n = 0, other = 0, optioned = 0;
+  let n = 0, other = 0, optioned = 0, targets = 0;
   for (const file of ['decode.json', 'binary-decode.json']) {
     const { cases, normative } = load(file);
     ok(normative === true, `${file} isn't normative`);
@@ -157,6 +157,13 @@ test('decode.json and binary-decode.json: both decoders return every value\'s ge
         const canon = c.canonical === true ? c.binary : c.canonicalBinary;
         ok(hex(M.canonicalBytes(value, c.options)) === canon, `${name}.canonicalBytes(${c.binary})`);
         if (c.canonical !== true) ok(hex(M.toBytes(c.canonical)) === c.canonicalBinary, `${name}: canonicalBinary isn't the value of canonical for ${c.string}`);
+        // at a target: the canonical string and value there
+        if (c.to) {
+          ok(hex(M.canonicalBytes(value, { ...c.options, to: c.to })) === c.canonicalBinaryTo, `${name}.canonicalBytes(${c.binary}) at ${JSON.stringify(c.to)}`);
+          ok(M.canonical(c.string, { to: c.to }) === c.canonicalTo, `${name}.canonical(${c.string}) at ${JSON.stringify(c.to)}`);
+          ok(hex(M.toBytes(c.canonicalTo)) === c.canonicalBinaryTo, `${name}: canonicalBinaryTo isn't the value of canonicalTo`);
+          targets++;
+        }
       }
       const h = Ref.inspectBytes(value, c.options);
       ok(h.precision === c.precision && h.zPrecision === c.zPrecision && h.mPrecision === c.mPrecision, `${c.binary}: precisions`);
@@ -165,7 +172,7 @@ test('decode.json and binary-decode.json: both decoders return every value\'s ge
       n++;
     }
   }
-  ok(n > 4000 && other > 500 && optioned > 30, `${n} cases, ${other} that aren't canonical, ${optioned} with options`);
+  ok(n > 4000 && other > 500 && optioned > 30 && targets >= 12, `${n} cases, ${other} that aren't canonical, ${optioned} with options, ${targets / 2} with a target`);
 });
 
 // As for strings, the fast codec refuses each value three times: after a

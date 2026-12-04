@@ -94,7 +94,7 @@ Every encoder takes these after its input:
 | `checksum` | `'none'` | `'full'` adds a CRC-32C in 6 more characters, `'short'` 12 bits of it in 2, so a damaged copy gets refused (SPEC.md section 12). `'false'` and `'true'` are the same as `'none'` and `'full'`. |
 | `favor` | `'default'` | `'size'` writes the canonical string. The default is a faster encoder whose strings are about 1% longer, and `'speed'` faster still. |
 
-The decoders take `checksum` (`false` by default: `true` refuses a string without a check), `max_length` (16,777,216 characters) and `max_positions` (1,048,576), the limits of SPEC.md section 14; -1 is no limit. A string over a limit is refused with `LIMIT_EXCEEDED` before the work. A NULL argument gives NULL, except `to_precision` of `geotini_canonical` (below).
+The decoders take `checksum` (`false` by default: `true` refuses a string without a check), `max_length` (16,777,216) and `max_positions` (1,048,576), the limits of SPEC.md section 14; -1 is no limit. `max_length` counts a string's UTF-8 bytes: a valid string is ASCII, one byte a character, and `é` counts 2. A string over a limit is refused with `LIMIT_EXCEEDED` before the work. A NULL argument gives NULL, except `to_precision` of `geotini_canonical` (below).
 
 ## GEOMETRY
 
@@ -120,6 +120,37 @@ The WKB reader and writer are the Rust crate's `wkb` module, the same as the Pos
 
 `test/spatial.py` checks this with the spatial extension: the 4,415 decode vectors GEOMETRY can hold go into spatial through `ST_GeomFromWKB` and back through `ST_AsWKB`, and in and out as GEOMETRY, and come back as the same geometry, with `ST_NPoints` and `ST_GeometryType` agreeing on each.
 
+## Binary values
+
+A BLOB column can hold the same bits as the strings at 8 to a byte instead of 6 to a character: the binary form of SPEC.md section 23. A value takes about three quarters of the room of its string, and a Point at precision 5 is 7 bytes where its string is 9 characters. Under gzip or brotli the two came out the same size in SPEC.md section 23.8, so in a compressed Parquet file the saving may not survive. I haven't measured Parquet or DuckDB's own storage.
+
+Every function above has a twin ending in `_bytes` that writes or reads a value as a `BLOB` instead of a string, with the same options:
+
+```sql
+SELECT hex(geotini_encode_bytes('{"type":"Point","coordinates":[13.40495,52.52001]}'));
+-- 0D9A920BA84F3C
+SELECT geotini_decode_bytes(from_hex('0d9a920ba84f3c'));
+-- {"type":"Point","coordinates":[13.40495,52.52001]}
+SELECT geotini_decode_geometry_bytes(g) FROM trips;
+
+-- From strings to values and back. Each one decodes its input first.
+CREATE TABLE trips_b AS SELECT id, geotini_to_bytes(s) AS g FROM trips;
+SELECT geotini_from_bytes(g) FROM trips_b;
+```
+
+DuckDB casts a string literal to `BLOB` on its own, and nothing in a value says it's one. A string's characters read as a value are usually refused, but now and then they make a valid value for a geometry nobody wrote. So each function that takes a value also takes `VARCHAR`, only to refuse it with `NOT_A_BLOB`:
+
+```sql
+SELECT geotini_decode_bytes('DZqSC6hPP');
+-- Invalid Input Error: geotini: NOT_A_BLOB: a binary value must be a BLOB: VARCHAR is a geotini string, for the functions without _bytes
+```
+
+`geotini_decode_geometry_bytes` is a macro, and DuckDB refuses a string for it with its own Binder Error instead.
+
+A value's check is its own, a CRC-32C over its bytes: `checksum := 'full'` adds 4 bytes and `'short'` adds 2. `max_length` counts bytes for a value. Where values share a column with other blobs, write them with a check and read them with `checksum := true`.
+
+`geotini_canonical_bytes(value, to_precision := 6)` works as a key like `geotini_canonical`: two values are equal exactly when their strings are. They sort differently, since base64url's alphabet isn't in ASCII order, so `ORDER BY` a column of values and `ORDER BY` its strings give different orders.
+
 ## Functions
 
 | Function | Returns |
@@ -137,6 +168,11 @@ The WKB reader and writer are the Rust crate's `wkb` module, the same as the Pos
 | `geotini_canonical(s, to_precision := NULL, to_z_precision := -1, to_m_precision := -1, to_checksum := 'none', decoder options...)` | VARCHAR |
 | `read_geotini(path)` | a table with a column `s` |
 | `geotini_version()` | VARCHAR |
+| `geotini_encode_bytes(geojson VARCHAR or geom GEOMETRY, ...)`, `geotini_encode_wkb_bytes`, `geotini_encode_line_bytes` | BLOB, a binary value; the arguments of the functions without `_bytes` |
+| `geotini_decode_bytes(value BLOB, ...)`, `geotini_try_decode_bytes`, `geotini_error_bytes`, `geotini_decode_line_bytes`, `geotini_decode_wkb_bytes`, `geotini_decode_geometry_bytes` | what the functions without `_bytes` return, from a value |
+| `geotini_canonical_bytes(value BLOB, to_precision := NULL, ...)` | BLOB, the canonical value |
+| `geotini_to_bytes(s VARCHAR, decoder options...)` | BLOB, the value of a string |
+| `geotini_from_bytes(value BLOB, decoder options...)` | VARCHAR, the string of a value |
 
 The encoder options are `precision INTEGER := 5, z_precision INTEGER := -1, m_precision INTEGER := -1, checksum VARCHAR := 'none', favor VARCHAR := 'default'`, and the decoder options `checksum BOOLEAN := false, max_length BIGINT := 16777216, max_positions BIGINT := 1048576`. `SELECT * FROM duckdb_functions() WHERE categories = ['geotini']` lists them with a description and an example each.
 
@@ -151,10 +187,10 @@ The GeoJSON encoder takes a geometry object: `Point`, `MultiPoint`, `LineString`
 A refused string or a bad input stops the query with an Invalid Input Error whose message is `geotini: `, the code and what it means:
 
 ```
-Invalid Input Error: geotini: TRUNCATED: the string ends too early
+Invalid Input Error: geotini: TRUNCATED: the string or value ends too early
 ```
 
-The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add the same ones as PostgreSQL: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE`, `COORDINATE_TOO_LARGE`, `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. To keep going past bad strings, use `geotini_try_decode` or filter with `geotini_error`.
+The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add the same ones as PostgreSQL: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE`, `COORDINATE_TOO_LARGE`, `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. `NOT_A_BLOB` is this extension's, for a string where a binary value goes. To keep going past bad strings, use `geotini_try_decode` or filter with `geotini_error`.
 
 ## Exactness
 

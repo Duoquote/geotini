@@ -57,6 +57,12 @@ const overLimit = (what) => {
   throw new GeotiniError('LIMIT_EXCEEDED', `The ${WHAT} ` + what + ' allows');
 };
 
+// A Uint8Array, from this realm or another one (a vm context, an iframe),
+// where instanceof is false: the internal name of a typed array, through
+// this realm's getter, which a property can't fake.
+const TA_NAME = /* @__PURE__ */ Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+const isBytes = (b) => b instanceof Uint8Array || TA_NAME.call(b) === 'Uint8Array';
+
 // Pure-integer helpers
 const i32 = (x) => x | 0;
 const bitLength = (x) => {
@@ -228,6 +234,11 @@ function orthoUpdate(st, da, db, err) {
 const VALUE = new Int8Array(128).fill(-1);
 for (let i = 0; i < 64; i++) VALUE[ALPHABET.charCodeAt(i)] = i;
 
+// The UTF-8 bytes of a string, what maxLength counts (SPEC.md section 14):
+// its length when it's ASCII, and a unit is at most 3 bytes. A lone
+// surrogate counts the 3 bytes of the U+FFFD TextEncoder writes for it.
+const utf8Length = (s, max) => (s.length * 3 > max ? new TextEncoder().encode(s).length : s.length);
+
 // Reads a string one bit at a time, the most significant bit of each
 // character first. A bit is taken from its character when it's asked for, so
 // reading takes no memory of its own, however long the string is. (It once
@@ -241,8 +252,9 @@ for (let i = 0; i < 64; i++) VALUE[ALPHABET.charCodeAt(i)] = i;
 // check, and the padding at the end.
 class Reader {
   constructor(src, maxLength, binary) {
-    // The length is judged before anything is read, whatever the string holds.
-    if (src.length > maxLength) overLimit('is longer than maxLength');
+    // The length is judged before anything is read, whatever the string holds:
+    // its bytes, or the UTF-8 bytes of its characters.
+    if ((binary ? src.length : utf8Length(src, maxLength)) > maxLength) overLimit('is longer than maxLength');
     if (src.length === 0) invalid(binary ? 'no bytes' : 'empty string', 'TRUNCATED');
     // Every character is checked before any bit is read (SPEC.md section 2).
     // A byte can have any value, so a binary value has nothing to check here.
@@ -399,7 +411,7 @@ function readTruncCoord(r, N, b, T, off, maxVal) {
 // an unchecked one, and only the reader knows a check was meant to be there.
 // With binary, str is a Uint8Array: the binary form (SPEC.md section 23).
 function decodeCore(str, expectLine, rec, options, binary = false) {
-  if (binary ? !(str instanceof Uint8Array) : typeof str !== 'string') throw new TypeError(binary ? 'Expected a Uint8Array' : 'Expected a string');
+  if (binary ? !isBytes(str) : typeof str !== 'string') throw new TypeError(binary ? 'Expected a Uint8Array' : 'Expected a string');
   WHAT = binary ? 'value' : 'string';
   const { needCheck, maxLength, maxPositions } = decodeOptions(options, binary);
   const r = new Reader(str, maxLength, binary);
@@ -450,7 +462,7 @@ function decodeCore(str, expectLine, rec, options, binary = false) {
     o.m = r.bit();
     o.check = r.read(2);
     if (o.check === 3) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
-    if (needCheck && !o.check) invalid('a check was required and the string has none', 'CHECKSUM');
+    if (needCheck && !o.check) invalid(`a check was required and the ${WHAT} has none`, 'CHECKSUM');
     if (o.check) r.verifyCheck(o.check);
     if (type === 7) invalid('a later version of the format', 'UNSUPPORTED_VERSION');
     if (o.m && !o.z) invalid('a fourth coordinate without a third is reserved for a later version', 'UNSUPPORTED_VERSION');
@@ -460,7 +472,7 @@ function decodeCore(str, expectLine, rec, options, binary = false) {
     if (o.open && (type === 0 || type === 1 || type === 3 || type === 4)) invalid('openRings on a type without rings', 'NON_CANONICAL');
   }
 
-  if (needCheck && !o.check) invalid('a check was required and the string has none', 'CHECKSUM');
+  if (needCheck && !o.check) invalid(`a check was required and the ${WHAT} has none`, 'CHECKSUM');
   if (expectLine && type !== 1) invalid('expected a LineString', 'WRONG_TYPE');
 
   const extraP = [], extraF = [], extraPred = [];
@@ -834,7 +846,7 @@ export function fromBytes(bytes, options) {
 // The canonical binary value for what a binary value decodes to: the binary
 // form of canonical()'s string, with the same options.
 export function canonicalBytes(bytes, options) {
-  if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected a Uint8Array');
+  if (!isBytes(bytes)) throw new TypeError('Expected a Uint8Array');
   const to = options == null ? null : options.to;
   if (to == null) {
     const h = inspectBytes(bytes, options);

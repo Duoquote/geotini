@@ -108,7 +108,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self {
-            Error::Truncated => "the string ends too early",
+            Error::Truncated => "the string or value ends too early",
             Error::BadCharacter => "a character outside base64url",
             Error::UnsupportedVersion => "a later version of the format",
             Error::BadHeader => "an invalid header",

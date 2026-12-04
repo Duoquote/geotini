@@ -1,5 +1,7 @@
 //! Criterion benchmarks, with throughput in points: `cargo bench`.
-//! examples/speed.rs prints the same kind of numbers as one table.
+//! examples/speed.rs prints the same kind of numbers as one table. Each
+//! decode of a string has the decode of the same geometry's binary value
+//! (SPEC.md section 23) next to it.
 
 mod data;
 
@@ -34,6 +36,18 @@ fn geometries(c: &mut Criterion) {
             b.iter(|| {
                 for st in &strings {
                     black_box(dec.decode(st).unwrap());
+                }
+            })
+        });
+        let values: Vec<Vec<u8>> = s
+            .geometries
+            .iter()
+            .map(|x| enc.encode_bytes(x, &Options::default()).unwrap())
+            .collect();
+        g.bench_function("decode_bytes", |b| {
+            b.iter(|| {
+                for v in &values {
+                    black_box(dec.decode_bytes(v).unwrap());
                 }
             })
         });
@@ -82,6 +96,18 @@ fn lines(c: &mut Criterion) {
                 for s in &strings {
                     flat.clear();
                     dec.decode_line_into(s, &mut flat).unwrap();
+                }
+            })
+        });
+        let values: Vec<Vec<u8>> = lines
+            .iter()
+            .map(|l| encode_line_bytes(l, &Options::default()).unwrap())
+            .collect();
+        g.bench_function("geotini decode_line_bytes_into", |b| {
+            b.iter(|| {
+                for v in &values {
+                    flat.clear();
+                    dec.decode_line_bytes_into(v, &mut flat).unwrap();
                 }
             })
         });

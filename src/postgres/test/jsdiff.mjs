@@ -9,8 +9,11 @@
 // not canonical) and damaged copies of both, each with random decoder
 // options: what decode and decodeLine return or the code they refuse with,
 // both JavaScript decoders agreeing, and canonical() of it, without a
-// target and with a random one. Needs no npm install: src/js has no
-// runtime dependencies.
+// target and with a random one, and toBytes. The same for the binary value
+// of each of those strings and damaged copies of it (SPEC.md section 23):
+// decodeBytes, decodeLineBytes, fromBytes and canonicalBytes. Each case of
+// an encoded geometry carries its canonical value too. Needs no npm
+// install: src/js has no runtime dependencies.
 import * as fast from '../../js/src/geotini.js';
 import * as ref from '../../js/src/reference.js';
 
@@ -112,6 +115,15 @@ function target() {
   if (rnd() < 0.3) t.checksum = pick([true, 'short']);
   return t;
 }
+const hex = (b) => Buffer.from(b).toString('hex');
+// A function that returns bytes, run on both codecs: the hex, or the code.
+const runHex = (f, g, what) => {
+  const a = run(f), b = run(g);
+  const ah = a.v === undefined ? a : { v: hex(a.v) }, bh = b.v === undefined ? b : { v: hex(b.v) };
+  if (!same(ah, bh)) throw new Error('the JavaScript codecs differ on ' + what);
+  return ah;
+};
+
 function decodeCase(s) {
   const options = decodeOptions(s);
   const g = run(() => fast.decode(s, options)), gr = run(() => ref.decode(s, options));
@@ -122,13 +134,53 @@ function decodeCase(s) {
   const to = target(), withTo = { ...(options || {}), to };
   const ct = run(() => fast.canonical(s, withTo)), ctr = run(() => ref.canonical(s, withTo));
   if (ct.code !== ctr.code || ct.v !== ctr.v) throw new Error('canonical with to differs on ' + s);
+  const b = runHex(() => fast.toBytes(s, options), () => ref.toBytes(s, options), 'toBytes of ' + s);
   emit({
     k: 'dec', string: s, options, geometry: g.v ?? null, code: g.code ?? null, line: l.v ?? null, lineCode: l.code ?? null,
     canonical: c.v ?? null, canonicalCode: c.code ?? null, to, canonicalTo: ct.v ?? null, canonicalToCode: ct.code ?? null,
+    toBytes: b.v ?? null, toBytesCode: b.code ?? null,
   });
 }
 
-let encoded = 0, refused = 0, decoded = 0;
+// A binary value with one random kind of damage: a byte replaced, dropped
+// or added, a bit flipped, neighbours swapped, a cut, bytes appended, or
+// random bytes.
+function damageBytes(b) {
+  const n = b.length, i = int(Math.max(n, 1)), c = int(256), a = Array.from(b);
+  switch (int(9)) {
+    case 0: if (n) a[i] = c; break;
+    case 1: a.splice(i, 1); break;
+    case 2: return Uint8Array.from(a.slice(0, int(n)));
+    case 3: a.splice(i, 0, c); break;
+    case 4: a.push(c); break;
+    case 5: a.push(0, 0); break;
+    case 6: if (n) a[i] ^= 1 << int(8); break;
+    case 7: if (i + 1 < n) [a[i], a[i + 1]] = [a[i + 1], a[i]]; break;
+    default: return Uint8Array.from({ length: int(24) }, () => int(256));
+  }
+  return Uint8Array.from(a);
+}
+
+// The same for a binary value: what decodeBytes, decodeLineBytes, fromBytes
+// and canonicalBytes give, both codecs agreeing.
+function valueCase(b) {
+  const options = decodeOptions(b);
+  const g = run(() => fast.decodeBytes(b, options)), gr = run(() => ref.decodeBytes(b, options));
+  const l = run(() => fast.decodeLineBytes(b, options)), lr = run(() => ref.decodeLineBytes(b, options));
+  if (!same(g, gr) || !same(l, lr)) throw new Error('the JavaScript decoders differ on ' + hex(b));
+  const f = run(() => fast.fromBytes(b, options)), fr = run(() => ref.fromBytes(b, options));
+  if (!same(f, fr)) throw new Error('fromBytes differs on ' + hex(b));
+  const c = runHex(() => fast.canonicalBytes(b, options), () => ref.canonicalBytes(b, options), 'canonicalBytes of ' + hex(b));
+  const to = target(), withTo = { ...(options || {}), to };
+  const ct = runHex(() => fast.canonicalBytes(b, withTo), () => ref.canonicalBytes(b, withTo), 'canonicalBytes with to of ' + hex(b));
+  emit({
+    k: 'decb', value: hex(b), options, geometry: g.v ?? null, code: g.code ?? null, line: l.v ?? null, lineCode: l.code ?? null,
+    string: f.v ?? null, stringCode: f.code ?? null, canonical: c.v ?? null, canonicalCode: c.code ?? null,
+    to, canonicalTo: ct.v ?? null, canonicalToCode: ct.code ?? null,
+  });
+}
+
+let encoded = 0, refused = 0, decoded = 0, values = 0;
 for (let i = 0; i < geometries; i++) {
   const t = int(7), d = rnd() < 0.7 ? 2 : rnd() < 0.5 ? 3 : 4;
   const p = rnd() < 0.6 ? 5 + int(3) : rnd() < 0.95 ? int(13) : 13 + int(3);
@@ -140,13 +192,18 @@ for (let i = 0; i < geometries; i++) {
   let s;
   try { s = fast.encode(g, { ...options, favor: 'size' }); } catch (e) { if (!(e instanceof RangeError || e instanceof TypeError)) throw e; refused++; continue; }
   if (ref.encode(g, options) !== s) throw new Error('the JavaScript canonical encoders differ');
-  emit({ k: 'enc', input: g, options, string: s });
+  const v = fast.encodeBytes(g, { ...options, favor: 'size' });
+  if (hex(ref.encodeBytes(g, options)) !== hex(v) || hex(fast.toBytes(s)) !== hex(v)) throw new Error('the JavaScript canonical values differ');
+  emit({ k: 'enc', input: g, options, string: s, binary: hex(v) });
   encoded++;
   const other = fast.encode(g, options);
   for (const base of other === s ? [s] : [s, other]) {
     decodeCase(base); decoded++;
     for (let k = 0; k < 4; k++) { decodeCase(damage(base)); decoded++; }
+    const value = fast.toBytes(base);
+    valueCase(value); values++;
+    for (let k = 0; k < 4; k++) { valueCase(damageBytes(value)); values++; }
   }
 }
 process.stdout.write(out.join('\n') + '\n');
-process.stderr.write(`jsdiff: ${encoded} geometries (${refused} refused), ${decoded} strings to decode\n`);
+process.stderr.write(`jsdiff: ${encoded} geometries (${refused} refused), ${decoded} strings and ${values} values to decode\n`);

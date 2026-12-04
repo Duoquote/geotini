@@ -25,7 +25,7 @@ mod json;
 /// 14's; the rest are the encoder's and this extension's own.
 fn describe(code: &str) -> &'static str {
     match code {
-        "TRUNCATED" => "the string ends too early",
+        "TRUNCATED" => "the string or value ends too early",
         "BAD_CHARACTER" => "a character outside base64url",
         "UNSUPPORTED_VERSION" => "a later version of the format",
         "BAD_HEADER" => "an invalid header",
@@ -47,6 +47,7 @@ fn describe(code: &str) -> &'static str {
         "INVALID_WKB" => "not valid WKB",
         "UNSUPPORTED_GEOMETRY" => "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint",
         "INVALID_ARRAY" => "points must be a two-dimensional float8 array of [lat, lng], 2 to 4 values each, without NULLs",
+        "NOT_A_BLOB" => "a binary value must be bytea, or text in bytea's hex form: other text is a geotini string, for the functions without _bytes",
         _ => "",
     }
 }
@@ -65,7 +66,8 @@ fn raise(code: &str) -> ! {
         | "INVALID_GEOJSON"
         | "INVALID_WKB"
         | "UNSUPPORTED_GEOMETRY"
-        | "INVALID_ARRAY" => PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+        | "INVALID_ARRAY"
+        | "NOT_A_BLOB" => PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
         // TOO_DEEP and COUNT_TOO_LARGE come from both sides; when encoding
         // they're raised through `encode_error`.
         _ => PgSqlErrorCode::ERRCODE_INVALID_TEXT_REPRESENTATION,
@@ -152,6 +154,18 @@ fn decode_options(checksum: bool, max_length: i64, max_positions: i64) -> Decode
         .with_required_checksum(checksum)
         .with_max_length(length.map(|v| usize::try_from(v).unwrap_or(usize::MAX)))
         .with_max_positions(positions)
+}
+
+/// What to reserve for the WKB of an input of `len` characters or bytes,
+/// `per` bytes of WKB for each: nothing for one over `max_length`, which
+/// the decoder refuses before it reads anything, so that a refused input
+/// costs no more than its own size.
+fn reserve(len: usize, o: &DecodeOptions, per: usize) -> usize {
+    if o.max_length.is_some_and(|m| len > m) {
+        0
+    } else {
+        len.saturating_mul(per).saturating_add(16)
+    }
 }
 
 fn encode_geometry(g: &Geometry, o: &Options) -> String {
@@ -422,7 +436,7 @@ fn geotini_decode_wkb(
     let o = decode_options(checksum, max_length, max_positions);
     // The same bytes the PL/pgSQL implementation writes.
     let w = WriteOptions::ewkb((srid > 0).then_some(srid)).with_byte_order(ByteOrder::Big);
-    let mut out = Vec::with_capacity(s.len() * 6 + 16);
+    let mut out = Vec::with_capacity(reserve(s.len(), &o, 6));
     codec::Decoder::with_options(o)
         .decode_wkb_into(s, &w, &mut out)
         .unwrap_or_else(|e| decode_error(e));
@@ -478,6 +492,278 @@ fn geotini_canonical_to(
     );
     canonical_of(s, &o, Some(&to))
 }
+
+// ---------------------------------------------------------------- binary values (SPEC.md section 23)
+
+// Each function above has a twin ending in _bytes that writes or reads a
+// binary value as bytea, with the same options, over the crate's byte API.
+// max_length counts bytes for a value, and its check is a CRC-32C of its
+// bytes.
+
+/// Encodes a GeoJSON geometry as a binary value.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_encode_bytes")]
+fn geotini_encode_bytes_jsonb(
+    geojson: pgrx::JsonB,
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(&str, "'none'"),
+    favor: default!(&str, "'default'"),
+) -> Vec<u8> {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    let g = json::to_geometry(&geojson.0).unwrap_or_else(|c| raise(c));
+    codec::encode_bytes(&g, &o).unwrap_or_else(|e| encode_error(e))
+}
+
+/// Encodes GeoJSON given as text as a binary value.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_encode_bytes")]
+fn geotini_encode_bytes_text(
+    geojson: &str,
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(&str, "'none'"),
+    favor: default!(&str, "'default'"),
+) -> Vec<u8> {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    let v: serde_json::Value =
+        serde_json::from_str(geojson).unwrap_or_else(|_| raise(json::INVALID_GEOJSON));
+    let g = json::to_geometry(&v).unwrap_or_else(|c| raise(c));
+    codec::encode_bytes(&g, &o).unwrap_or_else(|e| encode_error(e))
+}
+
+/// Encodes WKB or EWKB, in either byte order, as a binary value. The SRID
+/// is dropped.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_encode_wkb_bytes(
+    wkb: &[u8],
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(&str, "'none'"),
+    favor: default!(&str, "'default'"),
+) -> Vec<u8> {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    codec::encode_wkb_bytes(wkb, &o).unwrap_or_else(|e| match e.kind() {
+        WkbErrorKind::Encode(e) => encode_error(e),
+        _ => raise(e.code()),
+    })
+}
+
+/// Encodes `[lat, lng(, z(, m))]` rows as the binary value of a LineString.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_encode_line_bytes(
+    points: Float8Arg,
+    precision: default!(i32, 5),
+    z_precision: default!(i32, -1),
+    m_precision: default!(i32, -1),
+    checksum: default!(&str, "'none'"),
+    favor: default!(&str, "'default'"),
+) -> Vec<u8> {
+    let o = options(precision, z_precision, m_precision, checksum, favor);
+    let dim = if points.rows == 0 {
+        Dim::Xy
+    } else {
+        Dim::from_size(points.cols).unwrap_or_else(|| raise("INVALID_ARRAY"))
+    };
+    let mut b = Vec::new();
+    codec::Encoder::new()
+        .encode_line_bytes_into(&points.data, dim, &o, &mut b)
+        .unwrap_or_else(|e| encode_error(e));
+    b
+}
+
+fn decode_json_bytes(b: &[u8], o: &DecodeOptions) -> Result<String, Error> {
+    let g = codec::decode_bytes_with(b, o)?;
+    let mut out = String::with_capacity(b.len() * 6);
+    json::write_geometry(&g, &mut out);
+    Ok(out)
+}
+
+/// Decodes a binary value to GeoJSON. `max_length` counts bytes.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_decode_bytes(
+    value: &[u8],
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> JsonbText {
+    let o = decode_options(checksum, max_length, max_positions);
+    JsonbText(decode_json_bytes(value, &o).unwrap_or_else(|e| decode_error(e)))
+}
+
+/// Like geotini_decode_bytes, but NULL for a value it refuses.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_try_decode_bytes(
+    value: &[u8],
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Option<JsonbText> {
+    let o = decode_options(checksum, max_length, max_positions);
+    decode_json_bytes(value, &o).ok().map(JsonbText)
+}
+
+/// Decodes the binary value of a LineString to `[lat, lng(, z(, m))]` rows.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_decode_line_bytes(
+    value: &[u8],
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Float8Rows {
+    let o = decode_options(checksum, max_length, max_positions);
+    let mut data = Vec::new();
+    let (_, dim) = codec::Decoder::with_options(o)
+        .decode_line_bytes_into(value, &mut data)
+        .unwrap_or_else(|e| decode_error(e));
+    Float8Rows {
+        data,
+        cols: dim.size(),
+    }
+}
+
+/// Decodes a binary value to big-endian EWKB, with the SRID when it's
+/// above 0.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_decode_wkb_bytes(
+    value: &[u8],
+    srid: default!(i32, 0),
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Vec<u8> {
+    let o = decode_options(checksum, max_length, max_positions);
+    let w = WriteOptions::ewkb((srid > 0).then_some(srid)).with_byte_order(ByteOrder::Big);
+    let mut out = Vec::with_capacity(reserve(value.len(), &o, 8));
+    codec::Decoder::with_options(o)
+        .decode_wkb_bytes_into(value, &w, &mut out)
+        .unwrap_or_else(|e| decode_error(e));
+    out
+}
+
+/// The canonical value, refused like geotini_canonical refuses.
+fn canonical_bytes_of(b: &[u8], o: &DecodeOptions, to: Option<&Options>) -> Vec<u8> {
+    codec::canonical_bytes_with(b, o, to).unwrap_or_else(|e| match e {
+        Error::CoordinateTooLarge => encode_error(e),
+        _ => decode_error(e),
+    })
+}
+
+/// The canonical value for what a binary value decodes to, at its own
+/// precisions and kind of check.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_canonical_bytes")]
+fn geotini_canonical_bytes_own(
+    value: &[u8],
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Vec<u8> {
+    let o = decode_options(checksum, max_length, max_positions);
+    canonical_bytes_of(value, &o, None)
+}
+
+/// The canonical value for what a binary value decodes to, at a target.
+/// The options are checked first, as geotini_canonical checks them.
+#[pg_extern(immutable, strict, parallel_safe, name = "geotini_canonical_bytes")]
+#[allow(clippy::too_many_arguments)]
+fn geotini_canonical_bytes_to(
+    value: &[u8],
+    to_precision: i32,
+    to_z_precision: default!(i32, -1),
+    to_m_precision: default!(i32, -1),
+    to_checksum: default!(&str, "'none'"),
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Vec<u8> {
+    let o = decode_options(checksum, max_length, max_positions);
+    let to = options(
+        to_precision,
+        to_z_precision,
+        to_m_precision,
+        to_checksum,
+        "size",
+    );
+    canonical_bytes_of(value, &o, Some(&to))
+}
+
+/// The binary value of a string (SPEC.md section 23.6). The string is
+/// decoded first, and one that's refused is refused with its code.
+/// `max_length` counts its characters.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_to_bytes(
+    s: &str,
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> Vec<u8> {
+    let o = decode_options(checksum, max_length, max_positions);
+    codec::to_bytes(s, &o).unwrap_or_else(|e| decode_error(e))
+}
+
+/// The string of a binary value, the same the other way. `max_length`
+/// counts its bytes.
+#[pg_extern(immutable, strict, parallel_safe)]
+fn geotini_from_bytes(
+    value: &[u8],
+    checksum: default!(bool, false),
+    max_length: default!(i64, 16777216),
+    max_positions: default!(i64, 1048576),
+) -> String {
+    let o = decode_options(checksum, max_length, max_positions);
+    codec::from_bytes(value, &o).unwrap_or_else(|e| decode_error(e))
+}
+
+// ---------------------------------------------------------------- text where a value goes
+
+// A quoted literal or an untyped parameter has no type until a function
+// takes it. With bytea alone it went to bytea, whose escape format reads
+// any text as its characters' bytes, so the characters of a geotini string
+// decoded as a value now and then (SPEC.md section 23.7). Each function
+// that reads a value has a text twin, which PostgreSQL picks for such
+// input: it takes bytea's hex form and refuses other text with NOT_A_BLOB.
+// The SQL is the PL/pgSQL version's, character for character, so that both
+// forms behave the same; test/limits.sql checks them.
+extension_sql!(
+    r#"
+CREATE OR REPLACE FUNCTION geotini._value(v text) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  -- E'\\x' is a backslash and an x whatever standard_conforming_strings is.
+  IF left(v, 2) = E'\\x' THEN RETURN v::bytea; END IF;
+  RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'geotini: NOT_A_BLOB', DETAIL = 'NOT_A_BLOB',
+    HINT = 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes';
+END $$;
+
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_try_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_line_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_bytes(value text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_wkb_bytes(geotini._value($1), $2, $3, $4, $5) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, to_precision integer, to_z_precision integer DEFAULT -1,
+  to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4, $5, $6, $7, $8) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_from_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_from_bytes(geotini._value($1), $2, $3, $4) $$;
+COMMENT ON FUNCTION geotini.geotini_decode_bytes(text, boolean, bigint, bigint) IS
+  'A binary value given as text, in bytea''s hex form; other text is NOT_A_BLOB. Untyped literals and parameters come here.';
+"#,
+    name = "text_values",
+    finalize,
+);
 
 // ---------------------------------------------------------------- tests
 
@@ -631,6 +917,52 @@ mod tests {
         let hex: String =
             one("SELECT encode(geotini.geotini_decode_wkb('DZqSC6hPP', 4326), 'hex')").unwrap();
         assert!(hex.starts_with("0020000001000010e6"), "{hex}");
+    }
+
+    #[pg_test]
+    fn binary_values() {
+        // SPEC.md section 23.9.
+        let hex: String = one("SELECT encode(geotini.geotini_encode_bytes('{\"type\":\"Point\",\"coordinates\":[13.40495,52.52001]}'::jsonb), 'hex')").unwrap();
+        assert_eq!(hex, "0d9a920ba84f3c");
+        let hex: String = one("SELECT encode(geotini.geotini_encode_line_bytes('{{38.5,-120.2},{40.7,-120.95},{43.252,-126.453}}'::float8[]), 'hex')").unwrap();
+        assert_eq!(hex, "2573bdb601e36600093adb0249ef8a260140a380");
+        let hex: String = one(
+            "SELECT encode(geotini.geotini_encode_bytes('{\"type\":\"Point\",\"coordinates\":[13.404954,52.520008]}', 6, checksum => 'full'), 'hex')",
+        )
+        .unwrap();
+        assert_eq!(hex, "e0c1603230414b274d00803f65f9");
+        let hex: String =
+            one("SELECT encode(geotini.geotini_to_bytes('4MDgMjBBSydNArK'), 'hex')").unwrap();
+        assert_eq!(hex, "e0c0e03230414b274d004000");
+        let s: String =
+            one("SELECT geotini.geotini_from_bytes('\\xe0c1603230414b274d00803f65f9')").unwrap();
+        assert_eq!(s, "4MFgMjBBSydNAh6svhg");
+        let ok: bool = one("SELECT geotini.geotini_decode_bytes('\\x0d9a920ba84f3c') = '{\"type\":\"Point\",\"coordinates\":[13.40495,52.52001]}'::jsonb").unwrap();
+        assert!(ok);
+        let ok: bool = one("SELECT geotini.geotini_decode_line_bytes('\\x2573bdb601e36600093adb0249ef8a260140a380') = '{{38.5,-120.2},{40.7,-120.95},{43.252,-126.453}}'::float8[]").unwrap();
+        assert!(ok);
+        let ok: bool = one("SELECT geotini.geotini_decode_wkb_bytes('\\x0d9a920ba84f3c', 4326) = geotini.geotini_decode_wkb('DZqSC6hPP', 4326)").unwrap();
+        assert!(ok);
+        let hex: String = one("SELECT encode(geotini.geotini_canonical_bytes(geotini.geotini_to_bytes('TKxjLqBqz8AWAhCAYVzz5RyEHA')), 'hex')").unwrap();
+        assert_eq!(hex, "4cac632ea06acfc00162010245cf3e50b40850");
+        let hex: String =
+            one("SELECT encode(geotini.geotini_canonical_bytes('\\x1c0646082964e9a0', 5), 'hex')")
+                .unwrap();
+        assert_eq!(hex, "0d9a920ba84f3c");
+        let ok: bool =
+            one("SELECT geotini.geotini_try_decode_bytes('\\x0d9a920ba84f3c00') IS NULL").unwrap();
+        assert!(ok);
+        // max_length counts bytes.
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_decode_bytes(''\\x0d9a920ba84f3c'', max_length => 6)')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22P02 geotini: LIMIT_EXCEEDED LIMIT_EXCEEDED");
+        let detail: String = one(
+            "SELECT public.geotini_test_detail('SELECT geotini.geotini_from_bytes(''\\x0d9a920ba84f3c00'')')",
+        )
+        .unwrap();
+        assert_eq!(detail, "22P02 geotini: TRAILING_DATA TRAILING_DATA");
     }
 
     #[pg_test]

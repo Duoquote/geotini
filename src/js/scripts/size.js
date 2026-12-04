@@ -50,13 +50,18 @@ export const entries = [
   { name: 'import { encodeBytes, decodeBytes }', code: from('geotini', '{ encodeBytes, decodeBytes }'), budget: 27750 },
   { name: '/reference (everything)', code: from('reference', '*'), budget: 11850 },
   { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 6100 },
-  // The adapters, each with the codec it imports.
-  { name: '/leaflet', code: from('leaflet', '*'), budget: 28400 },
-  { name: '/maplibre', code: from('maplibre', '*'), budget: 28350 },
-  { name: '/openlayers', code: from('openlayers', '*'), budget: 28000 },
+  // The adapters, each with the codec it imports. Raised by 300 bytes in
+  // December 2026, when they were within 100 bytes of the budgets and the
+  // decoder started to count the UTF-8 bytes of a string it refuses for a
+  // character outside ASCII (SPEC.md section 14), 105 bytes of decode:
+  // leaflet then took 28,402, maplibre 28,349, openlayers 28,011, turf
+  // 28,042 and google 28,592.
+  { name: '/leaflet', code: from('leaflet', '*'), budget: 28700 },
+  { name: '/maplibre', code: from('maplibre', '*'), budget: 28650 },
+  { name: '/openlayers', code: from('openlayers', '*'), budget: 28300 },
   { name: '/deckgl', code: from('deckgl', '*'), budget: 13800 },
-  { name: '/turf', code: from('turf', '*'), budget: 28050 },
-  { name: '/google', code: from('google', '*'), budget: 28600 },
+  { name: '/turf', code: from('turf', '*'), budget: 28350 },
+  { name: '/google', code: from('google', '*'), budget: 28900 },
   // The database adapters, with the whole codec and geoindex.js (31,250 and 30,961 when set).
   { name: '/mongodb', code: from('mongodb', '*'), budget: 32200 },
   { name: '/redis', code: from('redis', '*'), budget: 31900 },
