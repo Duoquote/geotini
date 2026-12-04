@@ -23,6 +23,8 @@ Fixed before the release:
 
 - `Decoder::decode_ragged_push` (and so `decode_ragged`) refused an empty geometry in a Z or M array with `DimensionMismatch`. An empty geometry's header says 2D whatever column it came from, and `encode_ragged` writes exactly such strings, so a Z column with an empty geometry in it didn't round-trip. Now a string with no positions goes into an array of any dimension. A string with positions still has to match, and a 2D string that's refused in a Z array still gets `DimensionMismatch`, as before.
 
+- A refused value or string of 32 nested GeometryCollections, each count the largest the bounds rule allows, made the decoder build an empty Point from every 4 zero bits past the end before it refused it: 84 MB and 66 ms for a value of 32,767 bytes at the default limits, which don't count an input that short, and 2.45 GB for a megabyte with the limits lifted. A collection member that begins past the end is now `TRUNCATED` at once, counted or not, and the 32,767 bytes are refused in 2 ms. The code didn't change. libgeotini and the SQLite, DuckDB and PostgreSQL extensions decode through this crate, so they get the fix too. Found by an audit (Fable, December 2026); `tests/bombs.rs` has the case for every entry point.
+
 ### The format freeze
 
 The format got its last changes before this release. Nothing was published before, so no string in the wild is affected, but strings from development builds aren't all compatible: some are refused now, and at precisions 0 to 4 and 7 the first position reads differently. The JavaScript package's changelog has the whole list with its measurements. What it means here:

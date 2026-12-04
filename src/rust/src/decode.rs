@@ -1003,6 +1003,23 @@ impl<'a> Dec<'a> {
         Ok(Position::from_slice(&v[..2 + self.nx]))
     }
 
+    /// The 3-bit type of a collection member, judged and counted. A member
+    /// that begins past the end is TRUNCATED here, whether the string is
+    /// counted or not. Read on, the zero bits there are an empty Point every
+    /// 4 bits: a refused value of 32 nested collections made the decoder
+    /// build 84 MB of them before it reached the end.
+    fn member_type(&mut self) -> Result<u32, Error> {
+        let t = self.read(3) as u32;
+        if self.pos > self.end {
+            return Err(Error::Truncated);
+        }
+        if t == 7 {
+            return Err(Error::UnsupportedVersion);
+        }
+        self.begin()?;
+        Ok(t)
+    }
+
     /// The body of a geometry of type `ty`, which has been counted already.
     pub(crate) fn body(&mut self, ty: u32, depth: u32) -> Result<Geometry, Error> {
         match ty {
@@ -1014,11 +1031,7 @@ impl<'a> Dec<'a> {
                 let n = self.container_count()?;
                 let mut members = Vec::with_capacity(reserve(n));
                 for _ in 0..n {
-                    let t = self.read(3) as u32;
-                    if t == 7 {
-                        return Err(self.fail(Error::UnsupportedVersion, self.pos));
-                    }
-                    self.begin()?;
+                    let t = self.member_type()?;
                     members.push(self.body(t, depth + 1)?);
                 }
                 Ok(Geometry::GeometryCollection(members))
@@ -1143,11 +1156,7 @@ impl<'a> Dec<'a> {
                 let n = self.container_count()?;
                 wkb_count(w, n)?;
                 for _ in 0..n {
-                    let t = self.read(3) as u32;
-                    if t == 7 {
-                        return Err(self.fail(Error::UnsupportedVersion, self.pos));
-                    }
-                    self.begin()?;
+                    let t = self.member_type()?;
                     self.body_wkb(t, depth + 1, false, w, tmp)?;
                 }
             }

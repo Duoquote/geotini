@@ -429,3 +429,82 @@ fn paths_with_z_and_m_reserve_within_the_rule() {
         }
     }
 }
+
+/// The bits of 32 nested collections whose every count is the largest the
+/// bounds rule allows, then zeros up to `total` bits. The innermost
+/// collection's members use up what's left, and every member left in the 31
+/// around it lies past the end.
+fn nested_past_the_end(total: usize) -> String {
+    fn eg3(n: usize) -> String {
+        let b = format!("{:b}", n + 8);
+        "0".repeat(b.len() - 4) + &b
+    }
+    let mut bits = String::from("10100");
+    for level in 0..32 {
+        if level > 0 {
+            bits.push_str("110");
+        }
+        let left = |b: &str, c: &str| total - b.len() - c.len();
+        let mut n = total / 4;
+        while n > left(&bits, &eg3(n)) / 4 {
+            n = left(&bits, &eg3(n)) / 4;
+        }
+        bits.push_str(&eg3(n));
+    }
+    bits.extend(std::iter::repeat('0').take(total - bits.len()));
+    bits
+}
+
+/// A decoder that reads zero bits past the end of a refused input builds an
+/// empty Point from every 4 of them (type 000, no position) before it finds
+/// the end: 84 MB and 66 ms for a value of 32,767 bytes, which the default
+/// maxPositions doesn't count, and gigabytes with the limits lifted. Every
+/// entry point stops at the first member past the end, TRUNCATED.
+#[test]
+fn members_past_the_end_are_not_built() {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let pack = |bits: &str, unit: usize| -> Vec<u8> {
+        bits.as_bytes()
+            .chunks(unit)
+            .map(|c| c.iter().fold(0u8, |v, &x| v << 1 | (x - b'0')))
+            .collect()
+    };
+    // Just under what the default maxPositions counts: 2^20 / 32 bytes and
+    // 2^20 / 24 characters.
+    let value = pack(&nested_past_the_end(8 * 32_767), 8);
+    let string: String = pack(&nested_past_the_end(6 * 43_690), 6)
+        .iter()
+        .map(|&v| A[v as usize] as char)
+        .collect();
+    let wo = wkb::WriteOptions::iso();
+    type Run<'a> = Box<dyn Fn(&mut Decoder) -> Result<(), Error> + 'a>;
+    let runs: Vec<(&str, Run<'_>)> = vec![
+        ("decode_bytes", Box::new(|d| d.decode_bytes(&value).map(|_| ()))),
+        ("decode", Box::new(|d| d.decode(&string).map(|_| ()))),
+        (
+            "decode_wkb_bytes_into",
+            Box::new(|d| d.decode_wkb_bytes_into(&value, &wo, &mut Vec::new())),
+        ),
+        (
+            "decode_wkb_into",
+            Box::new(|d| d.decode_wkb_into(&string, &wo, &mut Vec::new())),
+        ),
+        ("from_bytes_into", Box::new(|d| d.from_bytes_into(&value, &mut String::new()))),
+        ("to_bytes_into", Box::new(|d| d.to_bytes_into(&string, &mut Vec::new()))),
+        ("canonical_bytes", Box::new(|d| d.canonical_bytes(&value, None).map(|_| ()))),
+        ("canonical", Box::new(|d| d.canonical(&string, None).map(|_| ()))),
+    ];
+    for o in [DecodeOptions::new(), DecodeOptions::unlimited()] {
+        let mut dec = Decoder::with_options(o);
+        for (name, f) in &runs {
+            let t = Instant::now();
+            let (r, bytes) = peak_bytes(|| f(&mut dec));
+            assert_eq!(r, Err(Error::Truncated), "{name}");
+            // The members the input does hold: the innermost collection's
+            // 65,000 empty Points, 4 bits each, which take about 4 MB as a
+            // tree of geometries.
+            assert!(bytes <= 8 << 20, "{name}: {bytes} bytes");
+            assert!(t.elapsed() < Duration::from_millis(20), "{name}: {:?}", t.elapsed());
+        }
+    }
+}
