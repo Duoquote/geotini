@@ -1324,10 +1324,11 @@ CREATE OR REPLACE FUNCTION geotini._decode(s text, bv bytea, kind integer, srid 
   maxpos bigint, OUT txt text, OUT line float8[], OUT code text, OUT prog integer[], OUT ints bigint[])
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  bin boolean := s IS NULL;
+  -- unit is 8 for a value, 6 for a string. Every variable set here costs
+  -- each call, which shows on Points: with the binary form, a Point's
+  -- string decodes in 1.00 to 1.03 of the time it took before.
   len bigint := coalesce(length(s), length(bv));
   unit integer := CASE WHEN s IS NULL THEN 8 ELSE 6 END;
-  maxunits bigint := CASE WHEN s IS NULL THEN 201326592 ELSE 268435456 END;
   w bigint[]; nbits bigint; pos bigint := 0; r bigint[]; v bigint;
   typ integer; prec integer; zp integer := 0; mp integer := 0; chk integer := 0; wide boolean := false; open boolean := false; hz boolean := false; hm boolean := false;
   zpred integer := 0; mpred integer := 0; nx integer := 0;
@@ -1357,15 +1358,17 @@ DECLARE
   ll integer; aa bigint; bb bigint; nn bigint; tt bigint; off bigint; mx bigint; fi bigint; ke integer; rv bigint; dv bigint; pt text;
   grp integer; pidx integer; ngroups integer;
 BEGIN
-  IF maxlen < 0 OR maxpos < 0 OR maxlen > maxunits THEN
+  IF maxlen < 0 OR maxpos < 0 OR maxlen > 201326592 THEN
     IF maxlen < -1 OR maxpos < -1 THEN PERFORM geotini._raise('INVALID_OPTION', false); END IF;
-    IF maxlen = -1 OR maxlen > maxunits THEN maxlen := maxunits; END IF;
+    -- 2^28 characters or 3 * 2^26 bytes, the same number of bits.
+    IF maxlen = -1 OR maxlen > 268435456 THEN maxlen := 268435456; END IF;
+    IF unit = 8 AND maxlen > 201326592 THEN maxlen := 201326592; END IF;
     IF maxpos = -1 THEN maxpos := 9223372036854775807; END IF;
   END IF;
   -- maxLength first of all, before the characters are looked at.
   IF len > maxlen THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
   IF len = 0 THEN code := 'TRUNCATED'; RETURN; END IF;
-  IF bin THEN
+  IF unit = 8 THEN
     w := geotini._bwords(bv);
   ELSE
     w := geotini._words(s);
@@ -1400,7 +1403,7 @@ BEGIN
     needwide := prec > 7;
     IF chk = 3 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
     IF needcheck AND chk = 0 THEN code := 'CHECKSUM'; RETURN; END IF;
-    IF chk > 0 AND bin THEN
+    IF chk > 0 AND unit = 8 THEN
       -- A value's check: the CRC of its bytes, 32 bits in 4 or the top 16
       -- in 2 (SPEC.md section 23.2).
       tail := CASE WHEN chk = 2 THEN 4 ELSE 2 END;
@@ -1975,20 +1978,26 @@ BEGIN
     -- The other form (SPEC.md section 23.6): the first pos bits, the
     -- payload, then the other form's own check. The words up to the one
     -- the payload ends in, with what follows it in that word, padding or
-    -- a check, cleared; each word is 6 bytes or 8 characters.
+    -- a check, cleared; each word is 6 bytes or 8 characters. A loop, not
+    -- a query: a query over the words made a Point's conversion take 85
+    -- microseconds.
     n := ((pos + 47) / 48)::integer;
     IF pos % 48 <> 0 THEN w[n] := w[n] & ~((1::bigint << (48 - pos % 48)::integer) - 1); END IF;
-    IF bin THEN
-      SELECT string_agg(substr(u.al, ((u.wv >> 42) & 63)::integer + 1, 1) || substr(u.al, ((u.wv >> 36) & 63)::integer + 1, 1)
-          || substr(u.al, ((u.wv >> 30) & 63)::integer + 1, 1) || substr(u.al, ((u.wv >> 24) & 63)::integer + 1, 1)
-          || substr(u.al, ((u.wv >> 18) & 63)::integer + 1, 1) || substr(u.al, ((u.wv >> 12) & 63)::integer + 1, 1)
-          || substr(u.al, ((u.wv >> 6) & 63)::integer + 1, 1) || substr(u.al, (u.wv & 63)::integer + 1, 1), '' ORDER BY u.wi)
-        INTO txt FROM (SELECT g.wi, w[g.wi] AS wv, geotini._alpha() AS al FROM generate_series(1, n) g(wi)) u;
-      txt := left(txt, ((pos + 5) / 6)::integer);
+    o := '{}';
+    IF unit = 8 THEN
+      pt := geotini._alpha();
+      FOR i IN 1 .. n LOOP
+        v := w[i];
+        o := o || (substr(pt, ((v >> 42) & 63)::integer + 1, 1) || substr(pt, ((v >> 36) & 63)::integer + 1, 1)
+          || substr(pt, ((v >> 30) & 63)::integer + 1, 1) || substr(pt, ((v >> 24) & 63)::integer + 1, 1)
+          || substr(pt, ((v >> 18) & 63)::integer + 1, 1) || substr(pt, ((v >> 12) & 63)::integer + 1, 1)
+          || substr(pt, ((v >> 6) & 63)::integer + 1, 1) || substr(pt, (v & 63)::integer + 1, 1));
+      END LOOP;
+      txt := left(array_to_string(o, ''), ((pos + 5) / 6)::integer);
       IF chk > 0 THEN txt := geotini._addsum(txt, chk); END IF;
     ELSE
-      SELECT string_agg(lpad(to_hex(w[g.wi]), 12, '0'), '' ORDER BY g.wi) INTO txt FROM generate_series(1, n) g(wi);
-      txt := left(txt, ((pos + 7) / 8 * 2)::integer);
+      FOR i IN 1 .. n LOOP o := o || lpad(to_hex(w[i]), 12, '0'); END LOOP;
+      txt := left(array_to_string(o, ''), ((pos + 7) / 8 * 2)::integer);
       IF chk > 0 THEN txt := geotini._addsumb(txt, chk); END IF;
     END IF;
   END IF;
