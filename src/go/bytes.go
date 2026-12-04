@@ -170,7 +170,7 @@ func ToBytes(s string) ([]byte, error) {
 }
 
 // ToBytes is the package's ToBytes, decoding s with these options.
-// MaxLength counts the string's characters.
+// MaxLength counts the string's UTF-8 bytes.
 func (o DecodeOptions) ToBytes(s string) ([]byte, error) {
 	l, err := o.limits()
 	if err != nil {

@@ -87,8 +87,8 @@ func putDecoder(d *decoder) {
 	decoderPool.Put(d)
 }
 
-// begin applies the caller's limits to an input of n characters, or of n
-// bytes for a binary value, before anything of it is read (SPEC.md
+// begin applies the caller's limits to an input of n bytes, a string's UTF-8
+// bytes or a binary value's, before anything of it is read (SPEC.md
 // sections 14 and 23.4): its length first of all, and whether it has to be
 // counted against maxPositions. Nothing holds more than 4 positions per
 // bit, so a string of at most maxPositions/24 characters, or a value of at
@@ -1351,7 +1351,7 @@ func (d *decoder) line(s string, b []byte, bin bool, l limits) (int, Code) {
 // The decoder's limits by default (SPEC.md section 14), and the value of
 // a limit that takes anything.
 const (
-	DefaultMaxLength    = 1 << 24 // 16,777,216 characters
+	DefaultMaxLength    = 1 << 24 // 16,777,216 bytes of a string or a value
 	DefaultMaxPositions = 1 << 20 // 1,048,576 positions
 	NoLimit             = math.MaxInt
 )
@@ -1367,7 +1367,7 @@ const maxBytes = maxChars / 4 * 3
 
 // DecodeOptions are what a caller asks of a decoder (SPEC.md sections 12 and
 // 14). The zero value is the defaults: no check required, at most
-// DefaultMaxLength characters and DefaultMaxPositions positions. Its
+// DefaultMaxLength bytes and DefaultMaxPositions positions. Its
 // methods decode with these options; Decode and the other functions of the
 // package are the same with the zero value.
 type DecodeOptions struct {
@@ -1376,7 +1376,8 @@ type DecodeOptions struct {
 	// read them this way: damage to the first characters can turn a string
 	// with a check into one without.
 	RequireChecksum bool
-	// MaxLength is the most characters a string may have, and MaxPositions
+	// MaxLength is the most UTF-8 bytes a string may have, which for a
+	// string of the base64url alphabet is its characters, and MaxPositions
 	// the most it may hold: its positions, the first one of a closed path
 	// again, and one for each path, polygon and geometry, counted as
 	// SPEC.md section 14 says. A string over either is refused with

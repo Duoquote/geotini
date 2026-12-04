@@ -54,14 +54,14 @@ A value that isn't one of these is an error wrapping `ErrInvalidOptions`, never 
 
 ## Strings from outside
 
-The decoder takes limits, and by default a string longer than 2^24 characters, or one that holds more than 2^20 positions, is refused with `LIMIT_EXCEEDED`. A valid string of a million characters can hold 24 million positions, so a service that decodes strings from strangers should set both to what it expects. `DecodeOptions` does that, and its methods decode with it:
+The decoder takes limits, and by default a string of more than 2^24 bytes, or one that holds more than 2^20 positions, is refused with `LIMIT_EXCEEDED`. A valid string of a million characters can hold 24 million positions, so a service that decodes strings from strangers should set both to what it expects. `DecodeOptions` does that, and its methods decode with it:
 
 ```go
 o := geotini.DecodeOptions{RequireChecksum: true, MaxLength: geotini.Limit(4096), MaxPositions: geotini.Limit(10000)}
 g, err := o.Decode(s)
 ```
 
-`MaxPositions` counts what SPEC.md section 14 says: the positions, the first one of a closed path again, and one for each path, polygon and geometry, because empty ones take memory too. A string is refused at the count that says it holds too much, before the positions are read. `geotini.Limit(geotini.NoLimit)` turns a limit off.
+`MaxPositions` counts what SPEC.md section 14 says: the positions, the first one of a closed path again, and one for each path, polygon and geometry, because empty ones take memory too. A string is refused at the count that says it holds too much, before the positions are read. `MaxLength` counts a string's UTF-8 bytes, so a string with characters outside the alphabet is judged by its bytes before it's refused for them. `geotini.Limit(geotini.NoLimit)` turns a limit off.
 
 `RequireChecksum` refuses a string without a check. A check can't protect the bits that say it's there: swap the first two characters of a checked string and you can get a valid string without one. So a program that writes its strings with a check should read them this way.
 
@@ -91,7 +91,7 @@ g, err := geotini.DecodeBytes(b)
 - `DecodeBytes`, `DecodeLineBytes` and `DecodeLinePositionsBytes` read one. Every byte from 0 to 255 can occur, so a value is never refused with `BAD_CHARACTER`, and no bytes at all is `TRUNCATED`. The other codes are the string's.
 - `CanonicalBytes` and `CanonicalBytesTo` are `Canonical` and `CanonicalTo` for a value.
 - `ToBytes(s)` and `FromBytes(b)` convert between the two forms. Nothing in a value says where its padding starts, only where its geometry ends does, so each of them decodes what it reads and refuses what the decoder refuses, with the same code. On valid input they're exact inverses.
-- `DecodeOptions` has the same methods. For a value `MaxLength` counts bytes, with the same default of 2^24. `ToBytes` counts the characters of the string it reads, and nothing limits what comes out.
+- `DecodeOptions` has the same methods. For a value `MaxLength` counts bytes, with the same default of 2^24. `ToBytes` counts the bytes of the string it reads, and nothing limits what comes out.
 
 A check works as it does for a string, but over the bytes: `ChecksumShort` adds 2 bytes with 16 bits of the CRC, where a string keeps 12, and `ChecksumFull` adds 4. A value isn't marked as one, so whatever stores it has to know which form it holds. Where a value must not be taken for anything else, write it with a check and read it with `RequireChecksum`.
 
@@ -119,9 +119,9 @@ The decoder never panics on any input, and it never produces more than 24 positi
 
 Decoding gives exactly the same float64 values as the JavaScript decoder: the integer in the string divided by 10^precision, one correctly rounded division. `FavorSize` writes the same string as every other implementation, because SPEC.md section 16.4 defines it completely in integers. Its costs are 64-bit here: on a geometry of tens of millions of points a mode's cost passes 2^32 bits, and a Go `int` is 32 bits on some platforms.
 
-The tests check all of `vectors/`: 1,703 canonical strings, 4,416 decoded values with the integers behind them and their canonical strings, and 3,270 refused strings with their codes, 133 cases of the two with decoder options. I also compared it with both JavaScript codecs, the fast one and the reference, through Node: 100,000 random geometries and lines encoded with every encoder and setting (61,022 of them fit their settings, and both sides refused the rest), 599,898 strings decoded through `Decode` and `DecodeLine`, valid, damaged and random, with random decoder options, and 649,108 calls to `Canonical` and `CanonicalTo`. Not one string, number or error code differed, and the default and speed encoders wrote the same strings as JavaScript's every time.
+The tests check all of `vectors/`: 1,703 canonical strings, 4,416 decoded values with the integers behind them and their canonical strings, and 3,290 refused strings with their codes, 148 cases of the two with decoder options. I also compared it with both JavaScript codecs, the fast one and the reference, through Node: 100,000 random geometries and lines encoded with every encoder and setting (61,022 of them fit their settings, and both sides refused the rest), 599,898 strings decoded through `Decode` and `DecodeLine`, valid, damaged and random, with random decoder options, and 649,108 calls to `Canonical` and `CanonicalTo`. Not one string, number or error code differed, and the default and speed encoders wrote the same strings as JavaScript's every time.
 
-Binary values are held to the same. The tests decode the value of each of the 4,416 strings of `decode.json` and convert it both ways, write the 1,703 values of `encode.json` byte for byte, and refuse the 5,930 values of `binary-invalid.json` and the strings of `invalid.json` (through `ToBytes`) with their codes. Against JavaScript, one run of 20,000 random geometries (seed 4) wrote 20,000 values with every encoder, decoded 116,284 values, valid, damaged and random, made 130,408 calls to `CanonicalBytes` and `CanonicalBytesTo`, and converted 65,251 strings and 65,204 values. Nothing differed there either.
+Binary values are held to the same. The tests decode the value of each of the 4,416 strings of `decode.json` and convert it both ways, write the 1,703 values of `encode.json` byte for byte, and refuse the 5,980 values of `binary-invalid.json` with their codes, the geometries among them through `FromBytes` and `CanonicalBytes` too, and the strings of `invalid.json` through `ToBytes`. The 46 values of `binary-decode.json` decode, convert and give their canonical values under their options, 6 of them at a target. Against JavaScript, one run of 20,000 random geometries (seed 4) wrote 20,000 values with every encoder, decoded 116,284 values, valid, damaged and random, made 130,408 calls to `CanonicalBytes` and `CanonicalBytesTo`, and converted 65,251 strings and 65,204 values. Nothing differed there either.
 
 Rounding never uses a fused multiply-add. Go fuses `x*f + h` on arm64, ppc64le, s390x and riscv64 unless the product is converted explicitly, and 48.05 at precision 1 then rounds to 480 instead of 481. `TestNoFusedMultiplyAdd` cross-compiles the package for those targets and fails on any fused instruction.
 

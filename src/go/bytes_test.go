@@ -111,27 +111,46 @@ func TestVectorsDecodeBytes(t *testing.T) {
 
 func TestVectorsBinaryDecode(t *testing.T) {
 	cases := loadVectorsMin[decodeCase](t, "binary-decode.json", 30)
-	withOptions := 0
+	withOptions, withTarget := 0, 0
 	for i, c := range cases {
 		b := unhex(t, c.Binary)
+		o := c.Options.decodeOptions(t)
 		if c.Options != nil {
 			withOptions++
 		}
 		checkValueDecodes(t, i, c, b)
-		// The options are the value's: the string turns into the value,
-		// and back, without them.
-		if got, err := FromBytes(b); err != nil || got != c.String {
+		// The options are the value's: it converts to its string under
+		// them, and the string turns back into the value without them.
+		if got, err := o.FromBytes(b); err != nil || got != c.String {
 			t.Errorf("case %d: FromBytes(%x) gives %q (%v), want %q", i, b, got, err, c.String)
 		}
 		if got, err := ToBytes(c.String); err != nil || !bytes.Equal(got, b) {
 			t.Errorf("case %d: ToBytes(%q) gives %x (%v), want %x", i, c.String, got, err, b)
 		}
 		want := c.canonicalValue(t)
-		if got, err := c.Options.decodeOptions(t).CanonicalBytes(b); err != nil || !bytes.Equal(got, want) {
+		if got, err := o.CanonicalBytes(b); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("case %d: CanonicalBytes(%x) gives %x (%v), want %x", i, b, got, err, want)
 		}
+		// At a target, nothing but the geometry comes from the value.
+		if c.To != nil {
+			withTarget++
+			to := c.To.options(t)
+			if got, err := CanonicalTo(c.String, to); err != nil || c.CanonicalTo == nil || got != *c.CanonicalTo {
+				t.Errorf("case %d: CanonicalTo(%q) gives %q (%v), want %v", i, c.String, got, err, c.CanonicalTo)
+			}
+			wantTo := unhex(t, c.CanonicalBinaryTo)
+			if got, err := o.CanonicalBytesTo(b, to); err != nil || !bytes.Equal(got, wantTo) {
+				t.Errorf("case %d: CanonicalBytesTo(%x) gives %x (%v), want %x", i, b, got, err, wantTo)
+			}
+			if got, err := ToBytes(*c.CanonicalTo); err != nil || !bytes.Equal(got, wantTo) {
+				t.Errorf("case %d: canonicalBinaryTo %x isn't the value of %q: %x (%v)", i, wantTo, *c.CanonicalTo, got, err)
+			}
+		}
 	}
-	t.Logf("%d cases of binary-decode.json, %d with options", len(cases), withOptions)
+	if withTarget == 0 {
+		t.Error("no case of binary-decode.json has a target")
+	}
+	t.Logf("%d cases of binary-decode.json, %d with options, %d with a target", len(cases), withOptions, withTarget)
 }
 
 func TestVectorsBinaryInvalid(t *testing.T) {

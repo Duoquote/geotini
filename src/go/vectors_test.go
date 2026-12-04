@@ -85,6 +85,11 @@ type decodeCase struct {
 	// when Canonical isn't true.
 	Binary          *string `json:"binary"`
 	CanonicalBinary *string `json:"canonicalBinary"`
+	// In binary-decode.json, a target (encoder options), the canonical
+	// string at it and that string's value.
+	To                *vectorOptions `json:"to"`
+	CanonicalTo       *string        `json:"canonicalTo"`
+	CanonicalBinaryTo *string        `json:"canonicalBinaryTo"`
 }
 
 // canonical is the canonical string of the case: its own when canonical is

@@ -8,11 +8,11 @@ The first release of the Go module `github.com/duoquote/geotini/src/go`: an enco
 - `EncodeLine` and `DecodeLine` for one line in `[lat, lng]` order, on `[][2]float64`, and `EncodeLinePositions` and `DecodeLinePositions` for lines with Z and M. A line and the LineString with the same positions are the same string, at every setting.
 - `Options`: `Precision`, `ZPrecision`, `MPrecision`, `Checksum` (`ChecksumNone`, `ChecksumShort`, `ChecksumFull`) and `Favor` (`FavorDefault`, `FavorSize`, `FavorSpeed`). A value that isn't one of these is an error wrapping `ErrInvalidOptions`.
 - `FavorSize` is the canonical encoder of SPEC.md section 16.4: the same string for the same geometry and settings in every implementation. `Canonical(s)` gives that string for any valid string, and `CanonicalTo(s, to)` gives it at settings you fix.
-- `DecodeOptions{RequireChecksum, MaxLength, MaxPositions}`, with the methods `Decode`, `DecodeLine`, `DecodeLinePositions`, `Canonical` and `CanonicalTo`. The package functions are the same with the zero value: no check required, at most 2^24 characters and 2^20 positions.
+- `DecodeOptions{RequireChecksum, MaxLength, MaxPositions}`, with the methods `Decode`, `DecodeLine`, `DecodeLinePositions`, `Canonical` and `CanonicalTo`. The package functions are the same with the zero value: no check required, at most 2^24 bytes and 2^20 positions. `MaxLength` counts the UTF-8 bytes of a string, which are its characters when it holds only the base64url alphabet, so a string with `é` in it is `LIMIT_EXCEEDED` at a limit one less than its bytes, not `BAD_CHARACTER`.
 - `Error` with a `Code` for every refusal rule, named as in SPEC.md section 14, and one `Err` variable per code for `errors.Is`.
 - `github.com/duoquote/geotini/src/go/orb`, a separate module, converts to and from `github.com/paulmach/orb`.
 
-It passes every case in `vectors/`: the 1,703 canonical strings of `encode.json` byte for byte, the 4,416 decoded values of `decode.json` bit for bit with their canonical strings, and the 3,270 refused strings of `invalid.json` with their codes, 133 cases of the two with decoder options among them. The default and speed encoders write all 1,448 strings of `encode-informative.json` the way the JavaScript ones do today, which isn't required.
+It passes every case in `vectors/`: the 1,703 canonical strings of `encode.json` byte for byte, the 4,416 decoded values of `decode.json` bit for bit with their canonical strings, and the 3,290 refused strings of `invalid.json` with their codes, 148 cases of the two with decoder options among them. The default and speed encoders write all 1,448 strings of `encode-informative.json` the way the JavaScript ones do today, which isn't required.
 
 ### The binary form
 
@@ -25,7 +25,7 @@ SPEC.md section 23 adds a second form of the same format: the bits of a string, 
 - `DecodeOptions` has all of them as methods. `MaxLength` counts bytes for a value, with the same default. A value of at most 32,768 bytes can't hold more than the default `MaxPositions` and isn't counted.
 - No function keeps the caller's slice.
 
-The decoder reads a value through the same functions as a string. Only loading it, the check and the padding differ, so decoding a string costs what it did. Every binary vector passes: the values of the 4,416 strings of `decode.json`, both ways and with their canonical values, the 1,703 values of `encode.json` byte for byte, the 38 cases of `binary-decode.json`, the 5,930 refused values of `binary-invalid.json`, and the 1,935 refused geometry strings of `invalid.json` through `ToBytes`. `FuzzDecodeBytes` reads any bytes as a value, `TestJavaScript` compares every binary function with both JavaScript codecs, and the bomb tests run on values too.
+The decoder reads a value through the same functions as a string. Only loading it, the check and the padding differ, so decoding a string costs what it did. Every binary vector passes: the values of the 4,416 strings of `decode.json`, both ways and with their canonical values, the 1,703 values of `encode.json` byte for byte, the 46 cases of `binary-decode.json`, 6 of them with the canonical value at a target, the 5,980 refused values of `binary-invalid.json`, and the 1,949 refused geometry strings of `invalid.json` through `ToBytes`. `FuzzDecodeBytes` reads any bytes as a value, `TestJavaScript` compares every binary function with both JavaScript codecs, and the bomb tests run on values too.
 
 ### The format freeze
 
