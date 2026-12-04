@@ -159,20 +159,25 @@ public class CodecBench {
     for (int i = 0; i < buildings.length; i++) buildingStrings[i] = enc.encode(buildings[i], OPTS);
     multiStrings = new String[multis.length];
     for (int i = 0; i < multis.length; i++) multiStrings[i] = enc.encode(multis[i], OPTS);
-    shortValues = values(shortStrings);
-    longValues = values(longStrings);
-    buildingValues = values(buildingStrings);
-    multiValues = values(multiStrings);
+    // The values are written by the encoder, not converted from the strings:
+    // toBytes decodes, and decoding every set here gave the JIT a profile of
+    // all of them before a benchmark of one. Text decoding then measured 3 to
+    // 18% slower than in a build whose setup didn't decode.
+    shortValues = new byte[shortFlat.length][];
+    for (int i = 0; i < shortFlat.length; i++) shortValues[i] = enc.encodeLineFlatBytes(shortFlat[i], 2, OPTS);
+    longValues = new byte[longFlat.length][];
+    for (int i = 0; i < longFlat.length; i++) longValues[i] = enc.encodeLineFlatBytes(longFlat[i], 2, OPTS);
+    buildingValues = new byte[buildings.length][];
+    for (int i = 0; i < buildings.length; i++) buildingValues[i] = enc.encodeBytes(buildings[i], OPTS);
+    multiValues = new byte[multis.length][];
+    for (int i = 0; i < multis.length; i++) multiValues[i] = enc.encodeBytes(multis[i], OPTS);
     pointStrings = new String[POSITIONS];
-    for (int i = 0; i < POSITIONS; i++) pointStrings[i] = enc.encode(Point.of(-180 + r.nextDouble() * 360, -90 + r.nextDouble() * 180), Options.DEFAULT);
-    pointValues = values(pointStrings);
-  }
-
-  /** The binary values of the strings, written by the same encoder. */
-  static byte[][] values(String[] strings) {
-    byte[][] out = new byte[strings.length][];
-    for (int i = 0; i < strings.length; i++) out[i] = io.github.duoquote.geotini.Geotini.toBytes(strings[i]);
-    return out;
+    pointValues = new byte[POSITIONS][];
+    for (int i = 0; i < POSITIONS; i++) {
+      Geometry p = Point.of(-180 + r.nextDouble() * 360, -90 + r.nextDouble() * 180);
+      pointStrings[i] = enc.encode(p, Options.DEFAULT);
+      pointValues[i] = enc.encodeBytes(p, Options.DEFAULT);
+    }
   }
 
   // ------------------------------------------------------------------ decode
@@ -383,6 +388,14 @@ public class CodecBench {
     for (byte[] v : b.buildingValues) bytes[2] += v.length;
     for (byte[] v : b.multiValues) bytes[3] += v.length;
     for (int i = 0; i < 4; i++) System.out.printf("%-10s %.2f bytes per position as binary values%n", names[i], bytes[i] / (double) POSITIONS);
+    // Each value is the value of its string.
+    int wrong = 0;
+    String[][] ss = {b.shortStrings, b.longStrings, b.buildingStrings, b.multiStrings, b.pointStrings};
+    byte[][][] vs = {b.shortValues, b.longValues, b.buildingValues, b.multiValues, b.pointValues};
+    for (int k = 0; k < ss.length; k++) {
+      for (int i = 0; i < ss[k].length; i++) if (!java.util.Arrays.equals(vs[k][i], b.dec.toBytes(ss[k][i], null))) wrong++;
+    }
+    System.out.println("values that aren't their string's: " + wrong);
     // A hash of the strings, to tell whether two builds decode the same strings.
     long h = 0;
     for (String[] set : new String[][] {b.shortStrings, b.longStrings, b.buildingStrings, b.multiStrings}) {
