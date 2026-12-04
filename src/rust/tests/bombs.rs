@@ -508,3 +508,34 @@ fn members_past_the_end_are_not_built() {
         }
     }
 }
+
+/// An input over max_length is refused before anything is reserved for it,
+/// by every free function. to_bytes and from_bytes reserved the size of
+/// their input and a third more, and decode_wkb six and eight times it,
+/// before the decoder judged the length: 64 MB to refuse 50 MB at
+/// max_length 10.
+#[test]
+fn over_max_length_reserves_nothing() {
+    let string = "A".repeat(20 << 20);
+    let value = vec![0u8; 20 << 20];
+    let o = DecodeOptions::new().with_max_length(Some(10));
+    type Run<'a> = Box<dyn Fn() -> Result<(), Error> + 'a>;
+    let runs: Vec<(&str, Run<'_>)> = vec![
+        ("to_bytes", Box::new(|| to_bytes(&string, &o).map(|_| ()))),
+        ("from_bytes", Box::new(|| from_bytes(&value, &o).map(|_| ()))),
+        ("decode_wkb", Box::new(|| decode_wkb(&string, &o).map(|_| ()))),
+        ("decode_wkb_bytes", Box::new(|| decode_wkb_bytes(&value, &o).map(|_| ()))),
+        ("decode_with", Box::new(|| decode_with(&string, &o).map(|_| ()))),
+        ("decode_bytes_with", Box::new(|| decode_bytes_with(&value, &o).map(|_| ()))),
+        ("canonical_with", Box::new(|| canonical_with(&string, &o, None).map(|_| ()))),
+        (
+            "canonical_bytes_with",
+            Box::new(|| canonical_bytes_with(&value, &o, None).map(|_| ())),
+        ),
+    ];
+    for (name, f) in runs {
+        let (r, bytes) = peak_bytes(f);
+        assert_eq!(r, Err(Error::LimitExceeded), "{name}");
+        assert!(bytes < 1024, "{name}: {bytes} bytes");
+    }
+}

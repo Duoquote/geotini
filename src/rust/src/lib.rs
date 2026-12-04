@@ -695,6 +695,7 @@ impl Decoder {
     /// it was.
     pub fn to_bytes_into(&mut self, s: &str, out: &mut Vec<u8>) -> Result<(), Error> {
         let (nbits, check) = self.payload::<false>(s.as_bytes())?;
+        out.reserve(nbits.div_ceil(8) + 4);
         let start = out.len();
         // The string's bits are in the buffer 8 to a byte already. After the
         // payload come padding, which is 0, and maybe the check's bits.
@@ -716,6 +717,7 @@ impl Decoder {
     /// it was.
     pub fn from_bytes_into(&mut self, b: &[u8], out: &mut String) -> Result<(), Error> {
         let (nbits, check) = self.payload::<true>(b)?;
+        out.reserve(nbits.div_ceil(6) + 6);
         let start = out.len();
         text::push_bits_as_text(&self.buf, nbits, out);
         text::push_check(out, start, check.bits());
@@ -924,6 +926,16 @@ impl Decoder {
     }
 }
 
+/// maxLength comes first of all (SPEC.md section 14). A function that
+/// reserves room from its input's length judges the length before it, so
+/// that an input over the limit costs nothing.
+fn within_length(len: usize, options: &DecodeOptions) -> Result<(), Error> {
+    if options.max_length.is_some_and(|m| len > m) {
+        return Err(Error::LimitExceeded);
+    }
+    Ok(())
+}
+
 thread_local! {
     static ENCODER: RefCell<Encoder> = RefCell::new(Encoder::new());
     static DECODER: RefCell<Decoder> = RefCell::new(Decoder::new());
@@ -1006,6 +1018,7 @@ pub fn decode_wkb(s: &str, options: &DecodeOptions) -> Result<Vec<u8>, Error> {
 /// Like [`decode_wkb`], writing the WKB `write` asks for: big-endian, or
 /// EWKB with an SRID.
 pub fn decode_wkb_with(s: &str, options: &DecodeOptions, write: &wkb::WriteOptions) -> Result<Vec<u8>, Error> {
+    within_length(s.len(), options)?;
     let mut out = Vec::with_capacity(s.len() * 6 + 16);
     with_decoder(options, |d| d.decode_wkb_into(s, write, &mut out))?;
     Ok(out)
@@ -1118,6 +1131,7 @@ pub fn decode_line_bytes_with(b: &[u8], options: &DecodeOptions) -> Result<Vec<[
 /// Decodes a binary value to little-endian ISO WKB: [`decode_wkb`] for
 /// values.
 pub fn decode_wkb_bytes(b: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, Error> {
+    within_length(b.len(), options)?;
     let mut out = Vec::with_capacity(b.len() * 8 + 16);
     with_decoder(options, |d| {
         d.decode_wkb_bytes_into(b, &wkb::WriteOptions::iso(), &mut out)
@@ -1151,7 +1165,7 @@ pub fn canonical_bytes_with(b: &[u8], options: &DecodeOptions, to: Option<&Optio
 /// assert_eq!(from_bytes(&b, &o).unwrap(), "4MFgMjBBSydNAh6svhg");
 /// ```
 pub fn to_bytes(s: &str, options: &DecodeOptions) -> Result<Vec<u8>, Error> {
-    let mut b = Vec::with_capacity(s.len());
+    let mut b = Vec::new();
     with_decoder(options, |d| d.to_bytes_into(s, &mut b))?;
     Ok(b)
 }
@@ -1160,7 +1174,7 @@ pub fn to_bytes(s: &str, options: &DecodeOptions) -> Result<Vec<u8>, Error> {
 /// decoded first, with `options`, and one that's refused is refused here
 /// with the same code. See [`Decoder::from_bytes_into`].
 pub fn from_bytes(b: &[u8], options: &DecodeOptions) -> Result<String, Error> {
-    let mut s = String::with_capacity(b.len() * 4 / 3 + 8);
+    let mut s = String::new();
     with_decoder(options, |d| d.from_bytes_into(b, &mut s))?;
     Ok(s)
 }

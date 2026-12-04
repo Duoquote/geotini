@@ -25,6 +25,8 @@ Fixed before the release:
 
 - A refused value or string of 32 nested GeometryCollections, each count the largest the bounds rule allows, made the decoder build an empty Point from every 4 zero bits past the end before it refused it: 84 MB and 66 ms for a value of 32,767 bytes at the default limits, which don't count an input that short, and 2.45 GB for a megabyte with the limits lifted. A collection member that begins past the end is now `TRUNCATED` at once, counted or not, and the 32,767 bytes are refused in 2 ms. The code didn't change. libgeotini and the SQLite, DuckDB and PostgreSQL extensions decode through this crate, so they get the fix too. Found by an audit (Fable, December 2026); `tests/bombs.rs` has the case for every entry point.
 
+- `to_bytes` and `from_bytes` reserved room for their output from the length of their input before the decoder judged `max_length`, and `decode_wkb` and `decode_wkb_bytes` six and eight times the input: 64 MB to refuse 50 MB at a `max_length` of 10. Those four judge the length first now, and the conversions reserve once the output's size is known. An input over the limit reserves nothing. The SQLite and PostgreSQL extensions call these functions, so they get the fix too. Found by an audit (Antigravity, December 2026).
+
 ### The format freeze
 
 The format got its last changes before this release. Nothing was published before, so no string in the wild is affected, but strings from development builds aren't all compatible: some are refused now, and at precisions 0 to 4 and 7 the first position reads differently. The JavaScript package's changelog has the whole list with its measurements. What it means here:
