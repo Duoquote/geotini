@@ -149,6 +149,8 @@ SELECT geotini_decode_bytes('DZqSC6hPP');
 
 A value's check is its own, a CRC-32C over its bytes: `checksum := 'full'` adds 4 bytes and `'short'` adds 2. `max_length` counts bytes for a value. Where values share a column with other blobs, write them with a check and read them with `checksum := true`.
 
+`geotini_canonical_bytes(value, to_precision := 6)` works as a key like `geotini_canonical`: two values are equal exactly when their strings are. They sort differently, since base64url's alphabet isn't in ASCII order, so `ORDER BY` a column of values and `ORDER BY` its strings give different orders.
+
 ## Functions
 
 | Function | Returns |

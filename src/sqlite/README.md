@@ -157,6 +157,8 @@ SELECT geotini_decode_bytes('DZqSC6hPP');
 
 A value's check is its own, a CRC-32C over its bytes: `'full'` adds 4 bytes and `'short'` adds 2. `max_length` counts bytes for a value. If values share a column with other blobs, write them with a check and read them with `checksum` true.
 
+`geotini_canonical_bytes(value, 6)` works as a key like `geotini_canonical(s, 6)`: two values are equal exactly when their strings are. They sort differently, since base64url's alphabet isn't in ASCII order, so `ORDER BY` a column of values and `ORDER BY` its strings give different orders.
+
 ## GeoPackage
 
 A GeoPackage keeps each geometry as a blob: a short header with the SRS id and an envelope, then the geometry as WKB. `geotini_encode_gpkg(blob, ...)` reads one, and `geotini_decode_gpkg(s, srs_id, ...)` writes one, with SRS id 4326 when it's NULL or left out:
