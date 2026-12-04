@@ -39,15 +39,15 @@ const from = (file, names) => `export ${names} from './src/${file}.js'`;
 // 11,488, and its decode from 5,763 to 5,937, because its reader takes both
 // forms. An import without a function for values grew by 9 to 45 bytes:
 // the encoders ask a variable whether to hand out bytes, and the code that
-// does is only reachable from encodeBytes.
+// does is only reachable from encodeValue.
 export const entries = [
   { name: 'everything', code: from('geotini', '*'), budget: 32850 },
   { name: 'import { decode }', code: from('geotini', '{ decode }'), budget: 12900 },
   { name: 'import { decodeLine }', code: from('geotini', '{ decodeLine }'), budget: 13250 },
   { name: 'import { encode }', code: from('geotini', '{ encode }'), budget: 16550 },
   { name: 'import { encodeLine, decodeLine }', code: from('geotini', '{ encodeLine, decodeLine }'), budget: 27900 },
-  { name: 'import { decodeBytes }', code: from('geotini', '{ decodeBytes }'), budget: 11950 },
-  { name: 'import { encodeBytes, decodeBytes }', code: from('geotini', '{ encodeBytes, decodeBytes }'), budget: 27750 },
+  { name: 'import { decodeValue }', code: from('geotini', '{ decodeValue }'), budget: 11950 },
+  { name: 'import { encodeValue, decodeValue }', code: from('geotini', '{ encodeValue, decodeValue }'), budget: 27750 },
   { name: '/reference (everything)', code: from('reference', '*'), budget: 11850 },
   { name: '/reference, import { decode }', code: from('reference', '{ decode }'), budget: 6100 },
   // The adapters, each with the codec it imports. Raised by 300 bytes in

@@ -91,7 +91,7 @@ test('maxLength counts the UTF-8 bytes of a string, so a character outside ASCII
   // [string, its UTF-8 bytes]: a lone surrogate counts as the 3 bytes of U+FFFD
   const cases = [['é', 2], ['\u{1F600}', 4], [pt + 'é', pt.length + 2], ['ő' + pt, pt.length + 2], ['\ud800', 3], ['\udc00' + pt, pt.length + 3], ['€!', 4]];
   for (const [name, api] of APIS) {
-    const fns = ['decode', 'decodeLine', 'canonical', 'toBytes', ...(api === Ref ? ['inspect'] : [])];
+    const fns = ['decode', 'decodeLine', 'canonical', 'toValue', ...(api === Ref ? ['inspect'] : [])];
     for (const [s, bytes] of cases) {
       for (const fn of fns) {
         ok(codeOf(api[fn], s, { maxLength: bytes - 1 }) === LX, `${name}.${fn}(${JSON.stringify(s)}) at maxLength ${bytes - 1}: ${codeOf(api[fn], s, { maxLength: bytes - 1 })}`);
@@ -105,7 +105,7 @@ test('maxLength counts the UTF-8 bytes of a string, so a character outside ASCII
   // each are fewer than 2^24 characters and more than 2^24 bytes.
   const wide = 'é'.repeat(2 ** 23 + 1);
   for (const [name, api] of APIS) {
-    for (const fn of ['decode', 'decodeLine', 'canonical', 'toBytes']) {
+    for (const fn of ['decode', 'decodeLine', 'canonical', 'toValue']) {
       ok(codeOf(api[fn], wide) === LX, `${name}.${fn} of 2^24 + 2 bytes in 2^23 + 1 characters: ${codeOf(api[fn], wide)}`);
       ok(codeOf(api[fn], wide, { maxLength: 2 ** 24 + 2 }) === 'BAD_CHARACTER', `${name}.${fn} of the same at its bytes`);
     }

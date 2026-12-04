@@ -97,21 +97,21 @@ export function inspect(str: string, options?: DecodeOptions): Inspection;
 export function canonical(str: string, options?: CanonicalOptions): string;
 
 /** Encodes a geometry as a binary value (SPEC.md section 23): the bits of `encode`'s string for the same options, 8 to a byte, with the check of a value. `trace` sees each field as it's written. */
-export function encodeBytes(geometry: Geometry | Feature, options?: number | ReferenceEncodeOptions, trace?: Trace): Uint8Array;
+export function encodeValue(geometry: Geometry | Feature, options?: number | ReferenceEncodeOptions, trace?: Trace): Uint8Array;
 /** Decodes a binary value to a GeoJSON geometry, reading one bit at a time. Takes `decode`'s options, with `maxLength` in bytes. */
-export function decodeBytes(bytes: Uint8Array, options?: DecodeOptions): Geometry;
-/** Encodes `[lat, lng]` points as a LineString value: the same bytes as `encodeBytes` of that LineString. */
-export function encodeLineBytes(points: readonly (readonly number[])[], options?: number | ReferenceEncodeOptions): Uint8Array;
+export function decodeValue(bytes: Uint8Array, options?: DecodeOptions): Geometry;
+/** Encodes `[lat, lng]` points as a LineString value: the same bytes as `encodeValue` of that LineString. */
+export function encodeLineValue(points: readonly (readonly number[])[], options?: number | ReferenceEncodeOptions): Uint8Array;
 /** Decodes a LineString value to `[lat, lng]` points. */
-export function decodeLineBytes(bytes: Uint8Array, options?: DecodeOptions): Position[];
+export function decodeLineValue(bytes: Uint8Array, options?: DecodeOptions): Position[];
 /** `inspect` for a binary value: its header fields, coding choices and geometry. They're those of its string. */
-export function inspectBytes(bytes: Uint8Array, options?: DecodeOptions): Inspection;
+export function inspectValue(bytes: Uint8Array, options?: DecodeOptions): Inspection;
 /** The canonical value for the geometry a value decodes to, at its own settings or at `to`: the value of the canonical string of its string. */
-export function canonicalBytes(bytes: Uint8Array, options?: CanonicalOptions): Uint8Array;
+export function canonicalValue(bytes: Uint8Array, options?: CanonicalOptions): Uint8Array;
 /** The binary value for a string (SPEC.md section 23.6). Decodes the string with `decode`'s options, and throws what `decode` throws for one that isn't valid. */
-export function toBytes(str: string, options?: DecodeOptions): Uint8Array;
-/** The string for a binary value, the inverse of `toBytes`. Decodes the value with `decodeBytes`'s options, and throws what `decodeBytes` throws for one that isn't valid. */
-export function fromBytes(bytes: Uint8Array, options?: DecodeOptions): string;
+export function toValue(str: string, options?: DecodeOptions): Uint8Array;
+/** The string for a binary value, the inverse of `toValue`. Decodes the value with `decodeValue`'s options, and throws what `decodeValue` throws for one that isn't valid. */
+export function fromValue(bytes: Uint8Array, options?: DecodeOptions): string;
 
 /** The 64 characters, in value order. */
 export const ALPHABET: string;

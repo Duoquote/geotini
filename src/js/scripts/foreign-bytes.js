@@ -14,7 +14,7 @@
 // come from a seeded generator, so every run prints the same numbers. It
 // takes about half a minute.
 import { readFileSync } from 'node:fs';
-import { decode, decodeBytes, encode, toBytes } from '../src/geotini.js';
+import { decode, decodeValue, encode, toValue } from '../src/geotini.js';
 import { corpus, lines } from '../test/corpus.js';
 import { rng } from '../test/lib.js';
 
@@ -40,13 +40,13 @@ for (const c of corpus()) {
   geometries.push(c.geometry);
   for (const checksum of [false, 'short', true]) for (const favor of [undefined, 'size']) strings.add(encode(c.geometry, { precision: c.precision, ...c.options, checksum, favor }));
 }
-const all = [...strings], values = all.map((s) => toBytes(s, big));
+const all = [...strings], values = all.map((s) => toValue(s, big));
 console.log(`${num(all.length)} valid strings and their values, and ${num(geometries.length)} geometries for the other formats\n`);
 
 const asValue = all.map(ascii);
-const first = tally('the characters of a string, as a value', asValue, decodeBytes, big);
-if (first) { const s = latin1(first); console.log(`    the first is ${s}: as a string ${JSON.stringify(decode(s))}, as a value ${JSON.stringify(decodeBytes(first)).slice(0, 140)}`); }
-tally('the same, with a check required', asValue, decodeBytes, { ...big, checksum: true });
+const first = tally('the characters of a string, as a value', asValue, decodeValue, big);
+if (first) { const s = latin1(first); console.log(`    the first is ${s}: as a string ${JSON.stringify(decode(s))}, as a value ${JSON.stringify(decodeValue(first)).slice(0, 140)}`); }
+tally('the same, with a check required', asValue, decodeValue, { ...big, checksum: true });
 const ALPHA = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_');
 const inAlphabet = values.filter((v) => v.every((b) => ALPHA.has(String.fromCharCode(b))));
 tally('a value, as a string', values.map(latin1), decode, big);
@@ -54,7 +54,7 @@ console.log(`    values whose bytes are all characters of the alphabet: ${num(in
 // The short ones that could be: every value of 1 and 2 bytes made of alphabet characters.
 {
   const found = [];
-  for (const a of ALPHA) { if (codeOf(decodeBytes, ascii(a)) === 'decode') found.push(a); for (const b of ALPHA) if (codeOf(decodeBytes, ascii(a + b)) === 'decode') found.push(a + b); }
+  for (const a of ALPHA) { if (codeOf(decodeValue, ascii(a)) === 'decode') found.push(a); for (const b of ALPHA) if (codeOf(decodeValue, ascii(a + b)) === 'decode') found.push(a + b); }
   console.log(`    values of 1 and 2 bytes that are alphabet characters: ${found.join(', ') || 'none'}; valid as strings too: ${found.filter((s) => codeOf(decode, s) === 'decode').join(', ') || 'none'}`);
 }
 
@@ -83,10 +83,10 @@ function wkb(g, little, srid) {
   return Uint8Array.from(out);
 }
 console.log('');
-tally('WKB, little endian', geometries.map((g) => wkb(g, true)), decodeBytes, big);
-tally('WKB, big endian', geometries.map((g) => wkb(g, false)), decodeBytes, big);
-tally('EWKB with SRID 4326, little endian', geometries.map((g) => wkb(g, true, 4326)), decodeBytes, big);
-tally('EWKB with SRID 4326, big endian', geometries.map((g) => wkb(g, false, 4326)), decodeBytes, big);
+tally('WKB, little endian', geometries.map((g) => wkb(g, true)), decodeValue, big);
+tally('WKB, big endian', geometries.map((g) => wkb(g, false)), decodeValue, big);
+tally('EWKB with SRID 4326, little endian', geometries.map((g) => wkb(g, true, 4326)), decodeValue, big);
+tally('EWKB with SRID 4326, big endian', geometries.map((g) => wkb(g, false, 4326)), decodeValue, big);
 
 // GeoPackage: G, P, a version byte, a byte of flags (bit 0 little endian,
 // bits 1 to 3 the kind of envelope, bit 4 an empty geometry), the SRS id,
@@ -109,7 +109,7 @@ function gpkg(g, envelope, srs) {
 }
 const packages = [];
 for (const srs of [4326, 3857, 0, -1]) for (const envelope of [false, true]) for (const g of geometries) if (!(envelope && empty(g))) packages.push(gpkg(g, envelope, srs));
-tally('GeoPackage geometries, with and without an envelope, at SRS 4326, 3857, 0 and -1', packages, decodeBytes, big);
+tally('GeoPackage geometries, with and without an envelope, at SRS 4326, 3857, 0 and -1', packages, decodeValue, big);
 
 // TWKB: type and precision, a byte of metadata, then zigzag varints.
 function twkb(g, precision) {
@@ -122,7 +122,7 @@ function twkb(g, precision) {
   return Uint8Array.from(out);
 }
 const flat = geometries.filter((g) => (g.type === 'Point' && g.coordinates.length === 2) || (g.type === 'LineString' && g.coordinates.length && g.coordinates[0].length === 2));
-tally('TWKB Points and LineStrings at precisions 5 and 6', [...flat.map((g) => twkb(g, 5)), ...flat.map((g) => twkb(g, 6))], decodeBytes, big);
+tally('TWKB Points and LineStrings at precisions 5 and 6', [...flat.map((g) => twkb(g, 5)), ...flat.map((g) => twkb(g, 6))], decodeValue, big);
 // Google's encoded polyline, as the bytes of its text.
 function polyline(pts, f) {
   let s = '', pa = 0, pb = 0;
@@ -130,8 +130,8 @@ function polyline(pts, f) {
   for (const [lat, lng] of pts) { const a = Math.round(lat * f), b = Math.round(lng * f); put(a - pa); put(b - pb); pa = a; pb = b; }
   return s;
 }
-tally('encoded polylines at precision 5, as bytes', lines().filter((l) => l.precision <= 6).map((l) => ascii(polyline(l.points, 1e5))), decodeBytes, big);
-tally('GeoJSON text, as bytes', geometries.map((g) => ascii(JSON.stringify(g))), decodeBytes, big);
+tally('encoded polylines at precision 5, as bytes', lines().filter((l) => l.precision <= 6).map((l) => ascii(polyline(l.points, 1e5))), decodeValue, big);
+tally('GeoJSON text, as bytes', geometries.map((g) => ascii(JSON.stringify(g))), decodeValue, big);
 
 // ---------------------------------------------------------------- random bytes
 
@@ -141,7 +141,7 @@ for (const len of [1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48]) {
   let ok = 0, checked = 0; const v = new Uint8Array(len);
   for (let i = 0; i < N; i++) {
     for (let j = 0; j < len; j++) v[j] = (r() * 256) | 0;
-    if (codeOf(decodeBytes, v) === 'decode') { ok++; if (codeOf(decodeBytes, v, { checksum: true }) === 'decode') checked++; }
+    if (codeOf(decodeValue, v) === 'decode') { ok++; if (codeOf(decodeValue, v, { checksum: true }) === 'decode') checked++; }
   }
   console.log(`| ${len} | ${num(ok)} | ${num(checked)} |`);
 }

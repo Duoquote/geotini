@@ -2874,7 +2874,7 @@ function loadBytes(bytes, len) {
 // test/binary.test.js compares their text. The check is the CRC of the bytes
 // before it, and once it's verified it's cleared from the buffer, so that
 // the bytes after the payload are zero as they are after a string's.
-function headerBytes(bytes, len, line, need) {
+function headerValue(bytes, len, line, need) {
   if (len === 0) throw err(T);
   const d = loadBytes(bytes, len);
   const h = d.getInt32(0); WIDE = OPEN = NX = STARTED = OPTS = 0;
@@ -2915,7 +2915,7 @@ function headerBytes(bytes, len, line, need) {
   return type;
 }
 // checkEnded for a value: at most 7 zero bits.
-function endedBytes(d) {
+function endedValue(d) {
   const p = SP;
   if (p > SEND) throw err(T);
   if (OPTS !== 0 && ((WIDE && !BIG) || (OPEN && !OPENED) || (NX && (!STARTED || (STEPS === 0 && (XP[0] || (NX > 1 && XP[1]))))))) throw err(NC);
@@ -2924,35 +2924,35 @@ function endedBytes(d) {
 // A value's geometry, built or not: decodeWith's lines after its options.
 // A value of at most maxPositions / 32 bytes can't hold more than
 // maxPositions, so it isn't counted.
-function bodyBytes(bytes, len, need) {
+function bodyValue(bytes, len, need) {
   if (len > (CAPL < MAX_BYTES ? CAPL : MAX_BYTES)) throw over(0);
-  const type = headerBytes(bytes, len, 0, need), d = DD;
+  const type = headerValue(bytes, len, 0, need), d = DD;
   let g;
   if (len > CAPP / 32) { LEFT = CAPP; g = bodyCounted(d, type, 0, POW[PREC], PREC); } else g = decodeBody(d, type, 0, POW[PREC], PREC);
-  endedBytes(d);
+  endedValue(d);
   return g;
 }
 
 // decode and decodeLine with options, or for a value long enough to hold more
 // than the default maxPositions, as decodeWith and lineWith are for a string.
-function bytesWith(bytes, len, options) {
-  try { return bodyBytes(bytes, len, options != null && decodeOptions(options)); } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
+function valueWith(bytes, len, options) {
+  try { return bodyValue(bytes, len, options != null && decodeOptions(options)); } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }
-function lineBytesWith(bytes, len, options) {
+function lineValueWith(bytes, len, options) {
   try {
     const need = options != null && decodeOptions(options);
     if (len > (CAPL < MAX_BYTES ? CAPL : MAX_BYTES)) throw over(0);
-    headerBytes(bytes, len, 1, need);
+    headerValue(bytes, len, 1, need);
     const d = DD, counted = len > CAPP / 32;
     if (counted) { if (SP > SEND) throw err(T); LEFT = CAPP - 1; if (LEFT < 0) throw over(1); } // the line is a geometry, and counts one like any other
     const mode = readMode(d), before = LOW, line = counted ? pathCounted(d, mode, 0, 0, POW[PREC], PREC) : decodePath(d, mode, 0, 0, POW[PREC], PREC);
     if (mode !== 0 && LOW !== before) throw err(NC, SP);
-    endedBytes(d);
+    endedValue(d);
     return line;
   } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }
 
-export function decodeBytes(bytes, options) { try { return valueGeometry(bytes, options); } catch (e) { throw asValue(e); } }
+export function decodeValue(bytes, options) { try { return valueGeometry(bytes, options); } catch (e) { throw asValue(e); } }
 function valueGeometry(bytes, options) {
   if (notU8(bytes)) throw notBytes();
   const len = bytes.length;
@@ -2960,7 +2960,7 @@ function valueGeometry(bytes, options) {
   // limit and the empty value leave here. Not with decode's (len - 1) >>> 0,
   // because a Uint8Array can have 2^32 bytes or more, and a length wrapped
   // to 32 bits took a value of 2^32 + 1 bytes for one of 1, past every limit.
-  if (options != null || len > FREE_BYTES || len === 0) return bytesWith(bytes, len, options);
+  if (options != null || len > FREE_BYTES || len === 0) return valueWith(bytes, len, options);
   // A Point at precision 5 or 6 with a position: 7 or 8 bytes that start
   // with 0000 1 or 0001 1. Its bytes go to the buffer as two integers, with
   // zero bytes after them.
@@ -2975,28 +2975,28 @@ function valueGeometry(bytes, options) {
       return { type: 'Point', coordinates: [SLNG / f, SLAT / f] };
     }
   }
-  const type = headerBytes(bytes, len, 0, false), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
-  endedBytes(d);
+  const type = headerValue(bytes, len, 0, false), d = DD, g = decodeBody(d, type, 0, POW[PREC], PREC);
+  endedValue(d);
   return g;
 }
 
-export function decodeLineBytes(bytes, options) { try { return valueLine(bytes, options); } catch (e) { throw asValue(e); } }
+export function decodeLineValue(bytes, options) { try { return valueLine(bytes, options); } catch (e) { throw asValue(e); } }
 // decodeLine for a value. From the line that sets prec on, this is
 // decodeLine's text with 8 bits a byte and at most 7 bits of padding:
 // test/binary.test.js compares the two.
 function valueLine(bytes, options) {
   if (notU8(bytes)) throw notBytes();
   const len = bytes.length;
-  if (options !== undefined || len > FREE_BYTES) return lineBytesWith(bytes, len, options);
+  if (options !== undefined || len > FREE_BYTES) return lineValueWith(bytes, len, options);
   const d = loadBytes(bytes, len);
   const h = d.getInt32(0);
   // Any other header.
   if (len < 2 || (h >>> 29) !== 1) {
-    headerBytes(bytes, len, 1, false);
+    headerValue(bytes, len, 1, false);
     const dd = DD, mode = readMode(dd), before = LOW;
     const line = decodePath(dd, mode, 0, 0, POW[PREC], PREC);
     if (mode !== 0 && LOW !== before) throw err(NC, SP);
-    endedBytes(dd);
+    endedValue(dd);
     return line;
   }
   const prec = 5 + ((h >>> 28) & 1), f = POW[prec], end = len * 8;
@@ -3103,12 +3103,12 @@ function binOut(b, kind) { return b === null ? toBin() : sumBin(b, kind); }
 // The same encoders, every one of them: what they'd write as a string comes
 // out as its value (SPEC.md section 23.5). The encoder is set up first,
 // because setting up tries toText and must get text.
-export function encodeBytes(geometry, options) {
+export function encodeValue(geometry, options) {
   if (OUT === null) setupEncoder();
   BIN = binOut;
   try { return encode(geometry, options); } finally { BIN = null; }
 }
-export function encodeLineBytes(points, options) {
+export function encodeLineValue(points, options) {
   if (OUT === null) setupEncoder();
   BIN = binOut;
   try { return encodeLine(points, options); } finally { BIN = null; }
@@ -3116,13 +3116,13 @@ export function encodeLineBytes(points, options) {
 
 // canonical() for a value: the canonical value for what it decodes to, at
 // its own settings or at options.to.
-export function canonicalBytes(bytes, options) {
+export function canonicalValue(bytes, options) {
   if (notU8(bytes)) throw notBytes();
   try {
     let need = false, to;
     if (options !== undefined) { need = decodeOptions(options); if (options !== null) to = options.to; }
     if (to != null) { parseOpts(to); if (OP_FV === 'speed') throw new RangeError("canonical writes with favor 'size'"); }
-    const g = bodyBytes(bytes, bytes.length, need), prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
+    const g = bodyValue(bytes, bytes.length, need), prec = PREC, check = OPTS & 3, zp = NX > 0 ? POW.indexOf(XF[0]) : prec, mp = NX > 1 ? POW.indexOf(XF[1]) : prec;
     if (OUT === null) setupEncoder();
     BIN = binOut;
     if (to != null) return canonEncode(g, OP_P, OP_ZP < 0 ? OP_P : OP_ZP, OP_MP < 0 ? OP_P : OP_MP, OP_CS, false);
@@ -3149,14 +3149,14 @@ function valueFor(str, options) {
     return out;
   } finally { CAPL = DEF_LEN; CAPP = DEF_POS; }
 }
-export { valueFor as toBytes };
+export { valueFor as toValue };
 
 // The string for a value: the same the other way. The value's bits go to
 // the encoder's buffer, and toText writes them as it writes any string.
-export function fromBytes(bytes, options) {
+export function fromValue(bytes, options) {
   if (notU8(bytes)) throw notBytes();
   try {
-    bodyBytes(bytes, bytes.length, options != null && decodeOptions(options));
+    bodyValue(bytes, bytes.length, options != null && decodeOptions(options));
     const n = SP >> 3, bits = SP & 7, check = OPTS & 3, src = bufOf(DD);
     if (OUT === null) setupEncoder();
     WO = 0; room(n);

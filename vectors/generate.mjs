@@ -179,19 +179,19 @@ const seen = new Set();
 // longer than its string, so a maxLength the string passes, the value passes.
 const paddings = new Set();
 function valueOf(str, kind, g, h, options, canonical) {
-  const value = Ref.toBytes(str, options), x = hex(value), canon = hex(Ref.toBytes(canonical));
+  const value = Ref.toValue(str, options), x = hex(value), canon = hex(Ref.toValue(canonical));
   paddings.add(h.checksum + ' ' + ((value.length - (h.checksum === true ? 4 : h.checksum === 'short' ? 2 : 0)) * 8 - h.bits));
-  if (hex(Fast.toBytes(str, options)) !== x) throw new Error(`the codecs disagree on the value of ${str}`);
+  if (hex(Fast.toValue(str, options)) !== x) throw new Error(`the codecs disagree on the value of ${str}`);
   for (const [name, M] of [['reference', Ref], ['fast', Fast]]) {
-    const d = diff(kind === 'line' ? M.decodeLineBytes(value, options) : M.decodeBytes(value, options), g);
+    const d = diff(kind === 'line' ? M.decodeLineValue(value, options) : M.decodeValue(value, options), g);
     if (d) throw new Error(`the ${name} codec decodes the value of ${str} differently: ${d}`);
-    if (M.fromBytes(value, options) !== str) throw new Error(`the ${name} codec doesn't turn the value of ${str} back into it`);
-    if (hex(M.canonicalBytes(value, options)) !== canon) throw new Error(`the ${name} codec's canonical value for ${str} isn't the value of its canonical string`);
+    if (M.fromValue(value, options) !== str) throw new Error(`the ${name} codec doesn't turn the value of ${str} back into it`);
+    if (hex(M.canonicalValue(value, options)) !== canon) throw new Error(`the ${name} codec's canonical value for ${str} isn't the value of its canonical string`);
   }
-  const hb = Ref.inspectBytes(value, options);
+  const hb = Ref.inspectValue(value, options);
   if (hb.bits !== h.bits || JSON.stringify(hb.choices) !== JSON.stringify(h.choices)) throw new Error(`${str} and its value differ in their bits or their coding choices`);
   const same = { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum };
-  if (hex(Ref.encodeBytes(h.geometry, { ...same, choices: h.choices })) !== x) throw new Error(`the value of ${str} isn't what its geometry and coding choices give`);
+  if (hex(Ref.encodeValue(h.geometry, { ...same, choices: h.choices })) !== x) throw new Error(`the value of ${str} isn't what its geometry and coding choices give`);
   return value;
 }
 
@@ -220,7 +220,7 @@ function addDecode(str, kind, why, options) {
   if (kind === 'line') Object.assign(c, { line: g, integers: g.map((pt) => ints(pt, p)) });
   else Object.assign(c, { geometry: g, integers: integersOf(g, p) });
   c.canonical = canonical === str ? true : canonical;
-  if (canonical !== str) c.canonicalBinary = hex(Ref.toBytes(canonical));
+  if (canonical !== str) c.canonicalBinary = hex(Ref.toValue(canonical));
   if (why) c.why = why;
   if (options) c.options = options;
   decodeCases.push(c);
@@ -241,12 +241,12 @@ function addEncode(kind, input, o, why) {
   }
   // The canonical value: what the canonical encoder writes in binary, which
   // is the value of its string.
-  const binary = hex((kind === 'line' ? Ref.encodeLineBytes : Ref.encodeBytes)(input, base));
-  if (hex((kind === 'line' ? Fast.encodeLineBytes : Fast.encodeBytes)(input, { ...base, favor: 'size' })) !== binary) throw new Error(`the codecs write different canonical values for ${string}`);
-  if (hex(Ref.toBytes(string)) !== binary) throw new Error(`the canonical value isn't the value of the canonical string ${string}`);
+  const binary = hex((kind === 'line' ? Ref.encodeLineValue : Ref.encodeValue)(input, base));
+  if (hex((kind === 'line' ? Fast.encodeLineValue : Fast.encodeValue)(input, { ...base, favor: 'size' })) !== binary) throw new Error(`the codecs write different canonical values for ${string}`);
+  if (hex(Ref.toValue(string)) !== binary) throw new Error(`the canonical value isn't the value of the canonical string ${string}`);
   if (kind === 'geometry' && input.type === 'LineString') {
     const pts = swapped(input.coordinates);
-    if (hex(Ref.encodeLineBytes(pts, base)) !== binary || hex(Fast.encodeLineBytes(pts, { ...base, favor: 'size' })) !== binary) throw new Error(`encodeLineBytes and encodeBytes differ for ${string}`);
+    if (hex(Ref.encodeLineValue(pts, base)) !== binary || hex(Fast.encodeLineValue(pts, { ...base, favor: 'size' })) !== binary) throw new Error(`encodeLineValue and encodeValue differ for ${string}`);
   }
   const c = { kind, input, options: { ...opts(base), favor: 'size' }, string, binary };
   if (why) c.why = why;
@@ -265,9 +265,9 @@ function addInformative(kind, input, o, favors = [undefined, 'speed']) {
     const string = (kind === 'line' ? Fast.encodeLine : Fast.encode)(input, { ...base, favor });
     if (Ref.canonical(string) !== canonical) throw new Error(`favor ${favor} wrote ${string}, which isn't the same geometry as ${canonical}`);
     if (kind === 'geometry' && input.type === 'LineString' && Fast.encodeLine(swapped(input.coordinates), { ...base, favor }) !== string) throw new Error(`encodeLine and encode differ at favor ${favor} for ${string}`);
-    const binary = hex((kind === 'line' ? Fast.encodeLineBytes : Fast.encodeBytes)(input, { ...base, favor }));
-    if (hex(Fast.toBytes(string)) !== binary) throw new Error(`favor ${favor} writes a value that isn't the value of its string ${string}`);
-    if (kind === 'geometry' && input.type === 'LineString' && hex(Fast.encodeLineBytes(swapped(input.coordinates), { ...base, favor })) !== binary) throw new Error(`encodeLineBytes and encodeBytes differ at favor ${favor} for ${string}`);
+    const binary = hex((kind === 'line' ? Fast.encodeLineValue : Fast.encodeValue)(input, { ...base, favor }));
+    if (hex(Fast.toValue(string)) !== binary) throw new Error(`favor ${favor} writes a value that isn't the value of its string ${string}`);
+    if (kind === 'geometry' && input.type === 'LineString' && hex(Fast.encodeLineValue(swapped(input.coordinates), { ...base, favor })) !== binary) throw new Error(`encodeLineValue and encodeValue differ at favor ${favor} for ${string}`);
     informativeCases.push({ kind, input, options: opts({ ...base, favor }), string, binary });
     addDecode(string, kind);
   }
@@ -1266,36 +1266,36 @@ const cat = (...parts) => Uint8Array.from(parts.flatMap((p) => [...p]));
 const be = (v, bytes) => Uint8Array.from({ length: bytes }, (_, i) => (v >>> (8 * (bytes - 1 - i))) & 255);
 const flipped = (v, bit) => { const c = v.slice(); c[bit >> 3] ^= 128 >> (bit & 7); return c; };
 // A code must not depend on what the fast codec decoded before, a string or a value.
-const longValue = Fast.toBytes(longValid);
-const statelessBytes = (fn, v, o) => {
+const longValue = Fast.toValue(longValid);
+const statelessValue = (fn, v, o) => {
   const a = codeOf(fn, v, o);
-  Fast.decodeBytes(longValue);
+  Fast.decodeValue(longValue);
   const b = codeOf(fn, v, o);
-  Fast.decodeBytes(Uint8Array.of(0));
+  Fast.decodeValue(Uint8Array.of(0));
   const c = codeOf(fn, v, o);
   Fast.decode(longValid);
   if (codeOf(fn, v, o) !== a || b !== a || c !== a) throw new Error(`the fast codec's code for the value ${hex(v)} depends on the previous call`);
   return a;
 };
-let wrongTypeBytes = 0;
+let wrongTypeValues = 0;
 // A value both decoders refuse, like addInvalid for a string. A value that
 // decodes after all is left out. What a decoder refuses, the conversion to a
-// string and canonicalBytes refuse with the same code.
+// string and canonicalValue refuse with the same code.
 function addBinInvalid(value, why, expect, options, only) {
-  for (const [kind, f, r] of [['geometry', Fast.decodeBytes, Ref.decodeBytes], ['line', Fast.decodeLineBytes, Ref.decodeLineBytes]]) {
+  for (const [kind, f, r] of [['geometry', Fast.decodeValue, Ref.decodeValue], ['line', Fast.decodeLineValue, Ref.decodeLineValue]]) {
     if (only && kind !== only) continue;
     const key = 'b' + kind + ' ' + (options ? JSON.stringify(options) + ' ' : '') + hex(value);
     if (seen.has(key)) continue;
-    const a = statelessBytes(f, value, options), b = codeOf(r, value, options);
+    const a = statelessValue(f, value, options), b = codeOf(r, value, options);
     if (a !== b) throw new Error(`the codecs refuse the value ${hex(value)} differently: ${a} / ${b}`);
     if (expect !== undefined && kind === (only ?? 'geometry') && b !== expect) throw new Error(`the value ${hex(value)} (${why}) is ${b}, not ${expect}`);
     if (b === null) continue;
     if (kind === 'geometry') {
-      for (const fn of [Fast.fromBytes, Ref.fromBytes, Fast.canonicalBytes, Ref.canonicalBytes]) {
+      for (const fn of [Fast.fromValue, Ref.fromValue, Fast.canonicalValue, Ref.canonicalValue]) {
         if (codeOf(fn, value, options) !== b) throw new Error(`${fn.name} doesn't refuse the value ${hex(value)} with ${b}`);
       }
     }
-    if (b === 'WRONG_TYPE' && !why && !only && wrongTypeBytes++ % 20) continue;
+    if (b === 'WRONG_TYPE' && !why && !only && wrongTypeValues++ % 20) continue;
     seen.add(key);
     binaryInvalidCases.push({ kind, binary: hex(value), code: b, ...(why ? { why } : {}), ...(options ? { options } : {}) });
   }
@@ -1307,17 +1307,17 @@ function addBinValid(value, kind, why, options, to) {
   const key = 'B' + kind + ' ' + (options ? JSON.stringify(options) + ' ' : '') + (to ? JSON.stringify(to) + ' ' : '') + hex(value);
   if (seen.has(key)) return;
   seen.add(key);
-  const h = Ref.inspectBytes(value, options);
-  const g = kind === 'line' ? Ref.decodeLineBytes(value, options) : h.geometry;
-  const d = diff(kind === 'line' ? Fast.decodeLineBytes(value, options) : Fast.decodeBytes(value, options), g);
+  const h = Ref.inspectValue(value, options);
+  const g = kind === 'line' ? Ref.decodeLineValue(value, options) : h.geometry;
+  const d = diff(kind === 'line' ? Fast.decodeLineValue(value, options) : Fast.decodeValue(value, options), g);
   if (d) throw new Error(`the codecs disagree on the value ${hex(value)}: ${d}`);
-  const str = Ref.fromBytes(value, options);
-  if (Fast.fromBytes(value, options) !== str) throw new Error(`the codecs disagree on the string of the value ${hex(value)}`);
-  if (hex(Ref.toBytes(str)) !== hex(value) || hex(Fast.toBytes(str)) !== hex(value)) throw new Error(`the string of the value ${hex(value)} doesn't give it back`);
+  const str = Ref.fromValue(value, options);
+  if (Fast.fromValue(value, options) !== str) throw new Error(`the codecs disagree on the string of the value ${hex(value)}`);
+  if (hex(Ref.toValue(str)) !== hex(value) || hex(Fast.toValue(str)) !== hex(value)) throw new Error(`the string of the value ${hex(value)} doesn't give it back`);
   const same = { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum };
-  if (hex(Ref.encodeBytes(h.geometry, { ...same, choices: h.choices })) !== hex(value)) throw new Error(`the value ${hex(value)} isn't what its geometry and coding choices give`);
-  const canonical = Ref.canonical(str), canon = hex(Ref.toBytes(canonical));
-  if (hex(Fast.canonicalBytes(value, options)) !== canon || hex(Ref.canonicalBytes(value, options)) !== canon) throw new Error(`the codecs disagree on the canonical value of ${hex(value)}`);
+  if (hex(Ref.encodeValue(h.geometry, { ...same, choices: h.choices })) !== hex(value)) throw new Error(`the value ${hex(value)} isn't what its geometry and coding choices give`);
+  const canonical = Ref.canonical(str), canon = hex(Ref.toValue(canonical));
+  if (hex(Fast.canonicalValue(value, options)) !== canon || hex(Ref.canonicalValue(value, options)) !== canon) throw new Error(`the codecs disagree on the canonical value of ${hex(value)}`);
   const p = { precision: h.precision, zPrecision: h.zPrecision ?? null, mPrecision: h.mPrecision ?? null };
   const c = { kind, binary: hex(value), string: str, precision: h.precision };
   if (p.zPrecision !== null) c.zPrecision = p.zPrecision;
@@ -1326,12 +1326,12 @@ function addBinValid(value, kind, why, options, to) {
   else Object.assign(c, { geometry: g, integers: integersOf(g, p) });
   c.canonical = canonical === str ? true : canonical;
   if (canonical !== str) c.canonicalBinary = canon;
-  // canonical and canonicalBytes at a target: the canonical string and
+  // canonical and canonicalValue at a target: the canonical string and
   // value for the geometry at those settings, with the decoder's options.
   if (to) {
-    const t = Ref.canonical(str, { to }), tb = hex(Ref.toBytes(t));
+    const t = Ref.canonical(str, { to }), tb = hex(Ref.toValue(t));
     if (Fast.canonical(str, { to }) !== t) throw new Error(`the codecs disagree on the canonical string of ${str} at ${JSON.stringify(to)}`);
-    for (const M of [Fast, Ref]) if (hex(M.canonicalBytes(value, { ...options, to })) !== tb) throw new Error(`the codecs disagree on the canonical value of ${hex(value)} at ${JSON.stringify(to)}`);
+    for (const M of [Fast, Ref]) if (hex(M.canonicalValue(value, { ...options, to })) !== tb) throw new Error(`the codecs disagree on the canonical value of ${hex(value)} at ${JSON.stringify(to)}`);
     Object.assign(c, { to, canonicalTo: t, canonicalBinaryTo: tb });
   }
   if (why) c.why = why;
@@ -1366,7 +1366,7 @@ const carried = { kept: 0, moved: 0, valid: 0, none: 0 };
 for (const c of invalidCases.slice()) {
   const value = c.string === '' || (c.options && 'maxLength' in c.options) ? null : packed(c.string);
   if (value === null) { carried.none++; continue; }
-  const code = codeOf(c.kind === 'line' ? Ref.decodeLineBytes : Ref.decodeBytes, value, c.options);
+  const code = codeOf(c.kind === 'line' ? Ref.decodeLineValue : Ref.decodeValue, value, c.options);
   if (code === null) {
     carried.valid++;
     addBinValid(value, c.kind, `the bits of the string ${c.string}, which is ${c.code}: 8 to a byte they are a value`, c.options);
@@ -1379,9 +1379,9 @@ console.log(`refused strings as values: ${carried.kept} keep their code, ${carri
 
 {
   const LX = 'LIMIT_EXCEEDED', TD = 'TRAILING_DATA';
-  const point5 = Ref.encodeBytes({ type: 'Point', coordinates: [13.40495, 52.52001] }); // 54 bits in 7 bytes
+  const point5 = Ref.encodeValue({ type: 'Point', coordinates: [13.40495, 52.52001] }); // 54 bits in 7 bytes
   const pointG = { type: 'Point', coordinates: [13.404954, 52.520008] };
-  const full = Ref.encodeBytes(pointG, { precision: 6, checksum: true }), short = Ref.encodeBytes(pointG, { precision: 6, checksum: 'short' }); // 73 bits in 10 bytes, and the check
+  const full = Ref.encodeValue(pointG, { precision: 6, checksum: true }), short = Ref.encodeValue(pointG, { precision: 6, checksum: 'short' }); // 73 bits in 10 bytes, and the check
   const fullStr = Ref.encode(pointG, { precision: 6, checksum: true }), shortStr = Ref.encode(pointG, { precision: 6, checksum: 'short' });
   // the bytes, and the end of a value
   addBinInvalid(new Uint8Array(0), 'no bytes', TR);
@@ -1423,8 +1423,8 @@ console.log(`refused strings as values: ${carried.kept} keep their code, ${carri
     const whole = (what, make, options) => {
       for (let i = 0; i < 4000; i++) {
         let v;
-        try { v = Ref.encodeBytes(make(i), options); } catch (e) { if (e instanceof RangeError) continue; throw e; }
-        if (Ref.inspectBytes(v).bits === (v.length - tail(options.checksum)) * 8) return v;
+        try { v = Ref.encodeValue(make(i), options); } catch (e) { if (e instanceof RangeError) continue; throw e; }
+        if (Ref.inspectValue(v).bits === (v.length - tail(options.checksum)) * 8) return v;
       }
       throw new Error(`no ${what} whose payload fills its last byte`);
     };
@@ -1481,7 +1481,7 @@ console.log(`refused strings as values: ${carried.kept} keep their code, ${carri
   // would give too. So the cases about the 12 bits a string keeps use
   // another Point, whose check is e5 81.
   {
-    const other = { type: 'Point', coordinates: [13.40495, 52.52001] }, v = Ref.encodeBytes(other, { precision: 5, checksum: 'short' }), s = Ref.encode(other, { precision: 5, checksum: 'short' });
+    const other = { type: 'Point', coordinates: [13.40495, 52.52001] }, v = Ref.encodeValue(other, { precision: 5, checksum: 'short' }), s = Ref.encode(other, { precision: 5, checksum: 'short' });
     const body = v.slice(0, -2), sum = Ref.crc32c(body);
     if ((sum >>> 16) % 16 === 0) throw new Error('this Point has a short check that ends in 4 zero bits too');
     addBinValid(v, 'geometry', 'a Point at precision 5 with the short check');
@@ -1503,9 +1503,9 @@ console.log(`refused strings as values: ${carried.kept} keep their code, ${carri
   addBinInvalid(flipped(full, 100), 'a check is required, and the one that is there fails', CS, need);
   addBinInvalid(new Uint8Array(0), 'check required: no bytes', TR, need);
   // maxLength counts bytes. Each of these values is shorter than its string.
-  const line = Ref.toBytes('JXO9tgHjZgAJOtsCSe-KJgFAo4'), multi = Ref.toBytes('bVutuzxsmyoBYgEPHJye0tAkZA');
+  const line = Ref.toValue('JXO9tgHjZgAJOtsCSe-KJgFAo4'), multi = Ref.toValue('bVutuzxsmyoBYgEPHJye0tAkZA');
   for (const [v, kind, what] of [[point5, 'geometry', 'a Point'], [line, 'geometry', 'a LineString'], [line, 'line', 'a line'], [full, 'geometry', 'a Point with the full check'], [short, 'geometry', 'a Point with the short check'], [multi, 'geometry', 'a MultiPolygon']]) {
-    const chars = Ref.fromBytes(v).length;
+    const chars = Ref.fromValue(v).length;
     addBinValid(v, kind, `${what} of ${v.length} bytes at maxLength ${v.length}: the limit counts bytes, and its string has ${chars} characters`, { maxLength: v.length });
     addBinInvalid(v, `${what} of ${v.length} bytes at maxLength ${v.length - 1}`, LX, { maxLength: v.length - 1 }, kind);
   }
@@ -1520,7 +1520,7 @@ console.log(`refused strings as values: ${carried.kept} keep their code, ${carri
   addBinInvalid(line, 'both limits, and the positions one too many', LX, { maxLength: 20, maxPositions: 4 });
   // What isn't a value. These are here to be refused, so one that decodes stops the run.
   const foreign = (v, why, expect) => {
-    if (codeOf(Ref.decodeBytes, v) === null) throw new Error(`${why} decodes as a value`);
+    if (codeOf(Ref.decodeValue, v) === null) throw new Error(`${why} decodes as a value`);
     addBinInvalid(v, why, expect, undefined, 'geometry');
   };
   const ascii = (s) => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
@@ -1649,17 +1649,17 @@ for (const [kind, binary, why, options] of BIN_AUDIT_VALID) addBinValid(unhex(bi
   }
 }
 
-// canonical and canonicalBytes at a target (SPEC.md section 16.5): what the
+// canonical and canonicalValue at a target (SPEC.md section 16.5): what the
 // canonical encoder writes for the geometry at the target's settings,
 // whatever the value arrived with. These cases have `to`, the target, and
 // canonicalTo and canonicalBinaryTo, the canonical string and value there.
 {
   const targets = [
-    [Ref.encodeBytes({ type: 'Point', coordinates: [13.404954, 52.520008] }, { precision: 6 }), 'geometry', { precision: 7, checksum: true }, 'a Point at precision 6, to precision 7 with the full check'],
-    [Ref.encodeBytes({ type: 'Point', coordinates: [13.404954, 52.520008] }, { precision: 6, checksum: 'short' }), 'geometry', { precision: 5 }, 'a Point with the short check, to precision 5 without one: the check is the target\'s'],
-    [Ref.encodeBytes({ type: 'LineString', coordinates: [[1.5, 2.25, 100.5], [1.75, 2.5, 101], [2, 2, 99.25]] }, { precision: 5, zPrecision: 2, mode: 1 }), 'geometry', { precision: 6, zPrecision: 1, checksum: 'short' }, 'a LineString with Z in mode 1, to precision 6, Z at 1 and the short check'],
-    [Ref.encodeBytes({ type: 'LineString', coordinates: [[1.5, 2.25], [1.75, 2.5], [2, 2]] }, { precision: 5, checksum: true }), 'line', { precision: 5 }, 'a line with the full check, to its own precision without a check'],
-    [Ref.encodeBytes({ type: 'Polygon', coordinates: [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0]]] }, { precision: 9 }), 'geometry', { precision: 5, zPrecision: 3, mPrecision: 3 }, 'a wide Polygon at precision 9, to precision 5: zPrecision and mPrecision of a target without Z or M change nothing'],
+    [Ref.encodeValue({ type: 'Point', coordinates: [13.404954, 52.520008] }, { precision: 6 }), 'geometry', { precision: 7, checksum: true }, 'a Point at precision 6, to precision 7 with the full check'],
+    [Ref.encodeValue({ type: 'Point', coordinates: [13.404954, 52.520008] }, { precision: 6, checksum: 'short' }), 'geometry', { precision: 5 }, 'a Point with the short check, to precision 5 without one: the check is the target\'s'],
+    [Ref.encodeValue({ type: 'LineString', coordinates: [[1.5, 2.25, 100.5], [1.75, 2.5, 101], [2, 2, 99.25]] }, { precision: 5, zPrecision: 2, mode: 1 }), 'geometry', { precision: 6, zPrecision: 1, checksum: 'short' }, 'a LineString with Z in mode 1, to precision 6, Z at 1 and the short check'],
+    [Ref.encodeValue({ type: 'LineString', coordinates: [[1.5, 2.25], [1.75, 2.5], [2, 2]] }, { precision: 5, checksum: true }), 'line', { precision: 5 }, 'a line with the full check, to its own precision without a check'],
+    [Ref.encodeValue({ type: 'Polygon', coordinates: [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0]]] }, { precision: 9 }), 'geometry', { precision: 5, zPrecision: 3, mPrecision: 3 }, 'a wide Polygon at precision 9, to precision 5: zPrecision and mPrecision of a target without Z or M change nothing'],
   ];
   for (const [value, kind, to, why] of targets) addBinValid(value, kind, why, undefined, to);
   addBinValid(targets[1][0], 'geometry', 'the Point with the short check, to precision 7 with the full check, with a check required of the value', { checksum: true }, { precision: 7, checksum: true });
