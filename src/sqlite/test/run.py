@@ -280,7 +280,20 @@ def build(path, jsdiff_lines):
                           to_p INT, to_zp INT, to_mp INT, to_chk TEXT, canon_to TEXT, canon_to_code TEXT);
         CREATE TABLE jbdec(id INTEGER PRIMARY KEY, b BLOB, chk INT, ll INT, lp INT, gj TEXT, wkb BLOB, code TEXT,
                            line TEXT, line_code TEXT, s TEXT, canon BLOB, canon_code TEXT);
+        CREATE TABLE bto(id INTEGER PRIMARY KEY, s TEXT, b BLOB, chk INT, ll INT, lp INT,
+                         to_p INT, to_zp INT, to_mp INT, to_chk TEXT, canon_to TEXT, canon_bin_to BLOB);
     ''')
+    # The cases of binary-decode.json with a target: the canonical string at
+    # it, of the string read without options, and the canonical value at
+    # it, of the value read with the case's options.
+    for i, c in enumerate(load('binary-decode.json')):
+        to = c.get('to')
+        if to is None:
+            continue
+        db.execute('INSERT INTO bto VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (
+            i, c['string'], bytes.fromhex(c['binary']), *limits(c.get('options')), to['precision'],
+            to.get('zPrecision'), to.get('mPrecision'), checksum_word(to.get('checksum')), c['canonicalTo'],
+            bytes.fromhex(c['canonicalBinaryTo'])))
     # binary-decode.json's cases come after decode.json's, and its options
     # are for the value alone (own = 0): its string is converted without them.
     cases = [(c, 1) for c in load('decode.json')] + [(c, 0) for c in load('binary-decode.json')]
@@ -374,6 +387,11 @@ CHECKS = [
      f'SELECT id FROM dec WHERE line IS NOT NULL AND geotini_decode_line_bytes(b, {DEC}) IS NOT line'),
     ('bytes: canonical',
      f'SELECT id FROM dec WHERE geotini_canonical_bytes(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT cb'),
+    ('bytes: canonical at a target',
+     'SELECT id FROM bto WHERE geotini_canonical(s, to_p, to_zp, to_mp, to_chk) IS NOT canon_to'),
+    ('bytes: canonical value at a target',
+     f'SELECT id FROM bto WHERE geotini_canonical_bytes(b, to_p, to_zp, to_mp, to_chk, {DEC}) IS NOT canon_bin_to'),
+    ('bytes: every target case is there', 'SELECT 0 AS id WHERE (SELECT count(*) FROM bto) < 6'),
     ('bytes: try_decode', f'SELECT id FROM dec WHERE geotini_try_decode_bytes(b, {DEC}) IS NOT gj'),
     ('bytes: geotini_error_bytes is NULL', f'SELECT id FROM dec WHERE geotini_error_bytes(b, {DEC}) IS NOT NULL'),
     ('bytes: from_bytes', f'SELECT id FROM dec WHERE geotini_from_bytes(b, {DEC}) IS NOT s'),

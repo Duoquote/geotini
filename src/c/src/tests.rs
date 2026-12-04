@@ -1319,6 +1319,7 @@ fn encode_vectors_as_values() {
 
 #[test]
 fn decode_vectors_as_values() {
+    let mut targets = 0;
     for file in ["decode.json", "binary-decode.json"] {
         for (i, c) in vectors(file).iter().enumerate() {
             let v = unhex(c["binary"].as_str().unwrap());
@@ -1342,6 +1343,25 @@ fn decode_vectors_as_values() {
                 _ => unhex(c["canonicalBinary"].as_str().unwrap()),
             };
             assert_eq!(canonical_bytes(&v, &o), Ok(canon), "{file} case {i}");
+            // A target: the canonical string of the string, read without
+            // the case's options, and the canonical value of the value, read
+            // with them, at the target's settings.
+            if let Some(t) = c.get("to") {
+                let to = opts(t);
+                assert_eq!(
+                    canonical(s, ptr::null(), &to).as_deref(),
+                    Ok(c["canonicalTo"].as_str().unwrap()),
+                    "{file} case {i}: canonical at a target"
+                );
+                let (mut out, mut len) = (ptr::null_mut(), 0usize);
+                let r = unsafe { geotini_canonical_bytes(v.as_ptr(), v.len(), &o, &to, &mut out, &mut len) };
+                assert_eq!(
+                    bytes_result(r, out, len).map(|b| hex(&b)).as_deref(),
+                    Ok(c["canonicalBinaryTo"].as_str().unwrap()),
+                    "{file} case {i}: canonical_bytes at a target"
+                );
+                targets += 1;
+            }
             let mut info = geotini_info::default();
             assert_eq!(
                 unsafe { geotini_peek_bytes(v.as_ptr(), v.len(), &o, &mut info) },
@@ -1367,6 +1387,7 @@ fn decode_vectors_as_values() {
             }
         }
     }
+    assert!(targets >= 6, "{targets} cases with a target");
 }
 
 #[test]
