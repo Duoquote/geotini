@@ -1381,7 +1381,9 @@ type DecodeOptions struct {
 	// again, and one for each path, polygon and geometry, counted as
 	// SPEC.md section 14 says. A string over either is refused with
 	// LIMIT_EXCEEDED. Nil is the default, Limit(n) a limit of n from 0 up,
-	// and Limit(NoLimit) none. A negative limit is an error.
+	// and Limit(NoLimit) none. A negative limit is an error. For a binary
+	// value MaxLength counts bytes (SPEC.md section 23.4), and the same
+	// default applies.
 	MaxLength    *int
 	MaxPositions *int
 }

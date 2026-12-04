@@ -59,16 +59,17 @@ jobs:
           go test -run '^$' -fuzz '^FuzzDecodeOptions$' -fuzztime 20s .
           go test -run '^$' -fuzz '^FuzzEncode$' -fuzztime 30s .
           go test -run '^$' -fuzz '^FuzzEncodeLine$' -fuzztime 20s .
+          go test -run '^$' -fuzz '^FuzzDecodeBytes$' -fuzztime 30s .
       - name: orb adapter (its own module)
         working-directory: src/go/orb
         run: |
           go vet ./...
           go test -count=1 ./...
 
-  # The same strings, numbers and error codes as both JavaScript codecs in
-  # src/js, on random geometries, damaged and random strings, with random
-  # decoder options. It reads src/js/src directly; the package has no
-  # runtime dependencies to install.
+  # The same strings, values, numbers and error codes as both JavaScript
+  # codecs in src/js, on random geometries, damaged and random strings and
+  # values, with random decoder options. It reads src/js/src directly; the
+  # package has no runtime dependencies to install.
   javascript:
     runs-on: ubuntu-latest
     steps:
@@ -80,7 +81,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Same as src/js on 20,000 random geometries and their strings
+      - name: Same as src/js on 20,000 random geometries, their strings and values
         env:
           GEOTINI_JS: '1'
           GEOTINI_JS_CASES: '20000'
