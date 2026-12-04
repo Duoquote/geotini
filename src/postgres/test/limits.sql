@@ -228,6 +228,35 @@ BEGIN
   RAISE WARNING 'limits: binary values: options, limits, conversions, canonical values and literals pass';
 END $$;
 
+-- Positions with different numbers of values in one geometry are
+-- DIMENSION_MISMATCH in every encoder, as in the native extension. The
+-- PL/pgSQL GeoJSON reader once compared two jsonpath values to find where
+-- it was, and PostgreSQL has no = for jsonpath, so it failed with 42883.
+DO $$
+DECLARE g text; f text;
+BEGIN
+  FOREACH g IN ARRAY ARRAY[
+      '{"type":"LineString","coordinates":[[1,2],[3,4,5]]}',
+      '{"type":"MultiPoint","coordinates":[[1,2,3],[3,4]]}',
+      '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1,1],[0,0]]]}',
+      '{"type":"MultiLineString","coordinates":[[[0,0],[1,0]],[[0,0,0],[1,0,0]]]}',
+      '{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[1,1],[0,0]]],[[[0,0,0,0],[1,0,0,0],[1,1,0,0],[0,0,0,0]]]]}',
+      '{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[1,2,3],[3,4,5]]}]}',
+      '{"type":"GeometryCollection","geometries":[{"type":"LineString","coordinates":[[1,2],[3,4]]},{"type":"Point","coordinates":[1,2,3]}]}'] LOOP
+    FOREACH f IN ARRAY ARRAY['geotini.geotini_encode(%L::jsonb)', 'geotini.geotini_encode(%L::text)',
+        'encode(geotini.geotini_encode_bytes(%L::jsonb), ''hex'')', 'encode(geotini.geotini_encode_bytes(%L::text), ''hex'')',
+        'geotini.geotini_encode(%L::jsonb, favor => ''size'')', 'geotini.geotini_encode(%L::jsonb, favor => ''speed'')'] LOOP
+      PERFORM geotini_test.expect('SELECT ' || format(f, g), '22023 DIMENSION_MISMATCH');
+    END LOOP;
+  END LOOP;
+  -- WKB: a collection of a 2D and a 3D Point.
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_wkb('\x01070000000200000001010000000000000000000000000000000000000001e90300000000000000000000000000000000000000000000000000000000'::bytea)$q$,
+    '22023 DIMENSION_MISMATCH');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_wkb_bytes('\x01070000000200000001010000000000000000000000000000000000000001e90300000000000000000000000000000000000000000000000000000000'::bytea), 'hex')$q$,
+    '22023 DIMENSION_MISMATCH');
+  RAISE WARNING 'limits: mixed dimensions are DIMENSION_MISMATCH in every encoder';
+END $$;
+
 -- A string of the bits given, as base64url, then zero characters up to len.
 CREATE OR REPLACE FUNCTION geotini_test.bomb(head varbit, len integer) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE a constant text := 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'; s text := ''; i integer := 1;

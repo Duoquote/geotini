@@ -2041,7 +2041,7 @@ CREATE OR REPLACE FUNCTION geotini._from_json(j jsonb,
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
   stk jsonb[] := ARRAY[j]; dep integer[] := ARRAY[0]; sl integer := 1;
-  node jsonb; depth integer; t text; c jsonb; mem jsonb; n integer; k integer; i integer; jp jsonpath;
+  node jsonb; depth integer; t text; c jsonb; mem jsonb; n integer; k integer; i integer; jp jsonpath; lev integer;
   pn integer; ok boolean; lmin integer; lmax integer; px float8[]; py float8[]; pz float8[]; pm float8[];
   rc integer[]; pc integer[];
 BEGIN
@@ -2083,14 +2083,14 @@ BEGIN
 
     -- Ring and polygon sizes first: a NULL means one isn't an array.
     IF t IN ('LineString', 'MultiPoint') THEN
-      jp := 'strict $[*]';
+      jp := 'strict $[*]'; lev := 1;
     ELSIF t IN ('Polygon', 'MultiLineString') THEN
-      jp := 'strict $[*][*]';
+      jp := 'strict $[*][*]'; lev := 2;
       SELECT coalesce(array_agg(CASE WHEN jsonb_typeof(r) = 'array' THEN jsonb_array_length(r) END ORDER BY o), '{}')
         INTO rc FROM jsonb_array_elements(c) WITH ORDINALITY u(r, o);
       IF array_position(rc, NULL) IS NOT NULL THEN PERFORM geotini._gjcheck(c, 2, dims); END IF;
     ELSE
-      jp := 'strict $[*][*][*]';
+      jp := 'strict $[*][*][*]'; lev := 3;
       SELECT coalesce(array_agg(CASE WHEN jsonb_typeof(r) = 'array' THEN jsonb_array_length(r) END ORDER BY o), '{}')
         INTO pc FROM jsonb_array_elements(c) WITH ORDINALITY u(r, o);
       IF array_position(pc, NULL) IS NOT NULL THEN PERFORM geotini._gjcheck(c, 3, dims); END IF;
@@ -2113,7 +2113,8 @@ BEGIN
       FROM jsonb_path_query(c, jp, '{}', true) WITH ORDINALITY u(p, o);
     IF pn > 0 THEN
       IF NOT ok OR lmin < 2 OR lmax > 4 OR lmin <> lmax OR (dims <> 0 AND lmin <> dims) THEN
-        PERFORM geotini._gjcheck(c, CASE WHEN jp = 'strict $[*]' THEN 1 WHEN jp = 'strict $[*][*]' THEN 2 ELSE 3 END, dims);
+        -- jsonpath has no = operator, so the depth is kept beside it.
+        PERFORM geotini._gjcheck(c, lev, dims);
         PERFORM geotini._raise('INVALID_GEOJSON', false);
       END IF;
       dims := lmin;
