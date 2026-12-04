@@ -3,9 +3,13 @@ package io.github.duoquote.geotini;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -183,6 +187,242 @@ class VectorsTest {
     }
     assertTrue(failures.isEmpty(), failed(failures, cases.size()));
     assertTrue(limits > 20, "LIMIT_EXCEEDED cases: " + limits);
+  }
+
+  // ------------------------------------------------------------------ the binary form (SPEC.md section 23)
+
+  /**
+   * encode.json: the canonical encoder writes each case's binary value byte
+   * for byte, through every entry point, and it converts to the case's
+   * string and back.
+   */
+  @Test
+  void encodeBytes() {
+    List<Map<String, Object>> cases = TestUtil.cases("encode.json");
+    Encoder enc = new Encoder();
+    List<String> failures = new ArrayList<>();
+    int n = 0;
+    for (Map<String, Object> c : cases) {
+      Options o = TestUtil.options(cast(c.get("options")));
+      String want = (String) c.get("binary");
+      String s = (String) c.get("string");
+      try {
+        byte[] got;
+        if ("line".equals(c.get("kind"))) {
+          double[][] pts = TestUtil.line(c.get("input"));
+          got = enc.encodeLineBytes(pts, o);
+          assertEquals(want, TestUtil.hex(Geotini.encodeLineBytes(pts, o)), "static encodeLineBytes");
+          double[] flat = flat(pts);
+          if (flat != null) assertEquals(want, TestUtil.hex(Geotini.encodeLineFlatBytes(flat, pts[0].length, o)), "encodeLineFlatBytes");
+        } else {
+          Geometry g = GeoJson.geometry(c.get("input"), 0);
+          got = enc.encodeBytes(g, o);
+          assertEquals(want, TestUtil.hex(Geotini.encodeBytes(g, o)), "static encodeBytes");
+        }
+        assertEquals(want, TestUtil.hex(got), "encodeBytes");
+        assertEquals(want, TestUtil.hex(Geotini.toBytes(s)), "toBytes");
+        assertEquals(s, Geotini.fromBytes(got), "fromBytes");
+        assertEquals(want, TestUtil.hex(Geotini.canonicalBytes(got)), "canonicalBytes");
+      } catch (AssertionError | RuntimeException e) {
+        failures.add(e + "\n  " + describe(c));
+      }
+      n++;
+    }
+    assertTrue(failures.isEmpty(), failed(failures, cases.size()));
+    assertTrue(n > 1500, "cases: " + n);
+    System.out.println("[vectors] encode.json: " + n + " values written byte for byte");
+  }
+
+  /** The points of a line as one flat array, or null when they don't all have the same dimension. */
+  private static double[] flat(double[][] pts) {
+    if (pts.length == 0) return null;
+    int d = pts[0].length;
+    for (double[] p : pts) if (p.length != d) return null;
+    double[] flat = new double[pts.length * d];
+    for (int i = 0; i < pts.length; i++) System.arraycopy(pts[i], 0, flat, i * d, d);
+    return flat;
+  }
+
+  /**
+   * encode-informative.json, which isn't normative: the default and "speed"
+   * encoders write as a value the bits they write as a string.
+   */
+  @Test
+  void informativeBytes() {
+    for (Map<String, Object> c : TestUtil.cases("encode-informative.json")) {
+      Options o = TestUtil.options(cast(c.get("options")));
+      String s;
+      byte[] v;
+      if ("line".equals(c.get("kind"))) {
+        double[][] pts = TestUtil.line(c.get("input"));
+        s = Geotini.encodeLine(pts, o);
+        v = Geotini.encodeLineBytes(pts, o);
+      } else {
+        Geometry g = GeoJson.geometry(c.get("input"), 0);
+        s = Geotini.encode(g, o);
+        v = Geotini.encodeBytes(g, o);
+      }
+      assertEquals(TestUtil.hex(Geotini.toBytes(s)), TestUtil.hex(v), describe(c));
+      assertEquals(s, Geotini.fromBytes(v), describe(c));
+    }
+  }
+
+  /**
+   * decode.json and binary-decode.json: each value decodes to the case's
+   * numbers under the case's options, converts to its string and back, and
+   * gives the canonical value. The options of binary-decode.json are for the
+   * value alone, so its string is converted without them.
+   */
+  @Test
+  void decodeBytes() {
+    Decoder dec = new Decoder();
+    int n = 0, other = 0, optioned = 0;
+    List<String> failures = new ArrayList<>();
+    for (String file : new String[] {"decode.json", "binary-decode.json"}) {
+      for (Map<String, Object> c : TestUtil.cases(file)) {
+        try {
+          decodeBytesOne(dec, c, file.equals("decode.json"));
+        } catch (AssertionError | RuntimeException e) {
+          failures.add(file + ": " + e + "\n  " + describe(c));
+        }
+        if (!Boolean.TRUE.equals(c.get("canonical"))) other++;
+        if (c.get("options") != null) optioned++;
+        n++;
+      }
+    }
+    assertTrue(failures.isEmpty(), failed(failures, n));
+    assertTrue(n > 4000 && other > 500 && optioned > 30, n + " cases, " + other + " not canonical, " + optioned + " with options");
+    System.out.println("[vectors] decode.json and binary-decode.json: " + n + " values decoded, converted both ways and made canonical");
+  }
+
+  private static void decodeBytesOne(Decoder dec, Map<String, Object> c, boolean own) {
+    String hex = (String) c.get("binary");
+    byte[] v = TestUtil.unhex(hex);
+    String s = (String) c.get("string");
+    DecodeOptions o = TestUtil.decodeOptions(cast(c.get("options")));
+    assertTrue(v.length <= s.length(), "longer than its string");
+    // The same value inside a larger array, and in a direct buffer.
+    byte[] big = new byte[v.length + 7];
+    Arrays.fill(big, (byte) 0xA5);
+    System.arraycopy(v, 0, big, 3, v.length);
+    ByteBuffer direct = ByteBuffer.allocateDirect(v.length + 2);
+    direct.put((byte) 1).put(v).put((byte) 0xFF);
+    direct.position(1).limit(1 + v.length);
+    ByteBuffer heap = ByteBuffer.wrap(big, 3, v.length).slice();
+    if ("line".equals(c.get("kind"))) {
+      double[][] want = TestUtil.line(c.get("line"));
+      TestUtil.sameLine(want, dec.decodeLineBytes(v, o), hex);
+      TestUtil.sameLine(want, Geotini.decodeLineBytes(big, 3, v.length, o), hex + " at an offset");
+      TestUtil.sameLine(want, Geotini.decodeLineBytes(direct, o), hex + " direct");
+      TestUtil.sameLine(want, Geotini.decodeLineFlatBytes(heap, o).toArray(), hex + " flat");
+    } else {
+      Geometry want = GeoJson.geometry(c.get("geometry"), 0);
+      TestUtil.sameGeometry(want, dec.decodeBytes(v, o), hex);
+      TestUtil.sameGeometry(want, Geotini.decodeBytes(big, 3, v.length, o), hex + " at an offset");
+      TestUtil.sameGeometry(want, Geotini.decodeBytes(direct, o), hex + " direct");
+      TestUtil.sameGeometry(want, Geotini.decodeBytes(heap, o), hex + " heap");
+    }
+    assertEquals(1, direct.position(), "the buffer's position moved");
+    assertEquals(s, Geotini.fromBytes(v, o), "fromBytes");
+    assertEquals(s, Geotini.fromBytes(direct, o), "fromBytes direct");
+    assertEquals(hex, TestUtil.hex(Geotini.toBytes(s, own ? o : null)), "toBytes");
+    Object canon = c.get("canonical");
+    String wantCanon = Boolean.TRUE.equals(canon) ? hex : (String) c.get("canonicalBinary");
+    assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalBytes(v, o)), "canonicalBytes");
+    assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalBytes(big, 3, v.length, null, o)), "canonicalBytes at an offset");
+    if (!Boolean.TRUE.equals(canon)) assertEquals(wantCanon, TestUtil.hex(Geotini.toBytes((String) canon)), "canonicalBinary is the value of canonical");
+  }
+
+  /**
+   * binary-invalid.json: every value is refused with its code by the
+   * decoder its kind names, whatever was decoded before, and a geometry by
+   * fromBytes and canonicalBytes too.
+   */
+  @Test
+  void invalidBytes() {
+    List<Map<String, Object>> cases = TestUtil.cases("binary-invalid.json");
+    assertTrue(cases.size() > 3000, "cases: " + cases.size());
+    Decoder dec = new Decoder();
+    byte[] long_ = Geotini.encodeBytes(GeoJson.parse(longLine(3000)));
+    List<String> failures = new ArrayList<>();
+    Set<String> codes = new HashSet<>();
+    int optioned = 0;
+    for (Map<String, Object> c : cases) {
+      String hex = (String) c.get("binary");
+      byte[] v = TestUtil.unhex(hex);
+      String want = (String) c.get("code");
+      DecodeOptions o = TestUtil.decodeOptions(cast(c.get("options")));
+      boolean line = "line".equals(c.get("kind"));
+      List<String> got = new ArrayList<>();
+      for (int prior = 0; prior < 3; prior++) {
+        if (prior == 1) dec.decodeBytes(long_);
+        if (prior == 2) dec.decodeBytes(new byte[1]);
+        got.add(code(() -> {
+          if (line) dec.decodeLineBytes(v, o);
+          else dec.decodeBytes(v, o);
+        }));
+      }
+      ByteBuffer direct = ByteBuffer.allocateDirect(v.length);
+      direct.put(v).flip();
+      got.add(code(() -> {
+        if (line) Geotini.decodeLineBytes(direct, o);
+        else Geotini.decodeBytes(direct, o);
+      }));
+      if (!line) {
+        got.add(code(() -> Geotini.fromBytes(v, o)));
+        got.add(code(() -> Geotini.canonicalBytes(v, o)));
+        got.add(code(() -> Geotini.fromBytes(direct, o)));
+      }
+      for (String g : got) {
+        if (!want.equals(g)) {
+          failures.add(hex + " " + c.get("kind") + ": want " + want + ", got " + got + " (" + c.get("why") + ", " + c.get("options") + ")");
+          break;
+        }
+      }
+      codes.add(want);
+      if (c.get("options") != null) optioned++;
+    }
+    assertTrue(failures.isEmpty(), failed(failures, cases.size()));
+    assertTrue(optioned > 40, "cases with options: " + optioned);
+    System.out.println("[vectors] binary-invalid.json: " + cases.size() + " values refused with their codes");
+    assertEquals(12, codes.size(), "codes: " + codes);
+    assertTrue(!codes.contains("BAD_CHARACTER"));
+  }
+
+  /** invalid.json: a string that's refused has no value, and toBytes refuses it with the same code. */
+  @Test
+  void invalidToBytes() {
+    List<String> failures = new ArrayList<>();
+    int n = 0;
+    for (Map<String, Object> c : TestUtil.cases("invalid.json")) {
+      if (!"geometry".equals(c.get("kind"))) continue;
+      String s = (String) c.get("string");
+      String want = (String) c.get("code");
+      DecodeOptions o = TestUtil.decodeOptions(cast(c.get("options")));
+      String got = code(() -> Geotini.toBytes(s, o));
+      if (!want.equals(got)) failures.add(s + ": want " + want + ", got " + got + " (" + c.get("why") + ")");
+      n++;
+    }
+    assertTrue(failures.isEmpty(), failed(failures, n));
+    assertTrue(n > 1500, "cases: " + n);
+    System.out.println("[vectors] invalid.json: " + n + " strings refused by toBytes with their codes");
+  }
+
+  static String longLine(int n) {
+    StringBuilder sb = new StringBuilder("{\"type\":\"LineString\",\"coordinates\":[");
+    for (int i = 0; i < n; i++) sb.append(i == 0 ? "" : ",").append('[').append(i * 0.001).append(',').append(i * 0.002).append(']');
+    return sb.append("]}").toString();
+  }
+
+  /** The code a call is refused with, or "accepted". */
+  static String code(Runnable r) {
+    try {
+      r.run();
+      return "accepted";
+    } catch (GeotiniException e) {
+      assertTrue(e.code().isSpecCode(), e.toString());
+      return e.code().name();
+    }
   }
 
   @SuppressWarnings("unchecked")

@@ -113,8 +113,29 @@ public final class Encoder {
    *     {@link GeotiniException.Code}
    */
   public String encode(Geometry g, Options options) {
-    if (g == null) throw new GeotiniException(Code.INVALID_GEOMETRY, "null geometry");
     if (options == null) options = Options.DEFAULT;
+    write(g, options);
+    return w.text(options.checksum());
+  }
+
+  /**
+   * {@link #encode(Geometry, Options)} as a binary value (SPEC.md section
+   * 23): the bits of the string, 8 to a byte, with the value's own check.
+   *
+   * @param g the geometry
+   * @param options the options
+   * @return the value
+   * @throws GeotiniException for input the format can't hold
+   */
+  public byte[] encodeBytes(Geometry g, Options options) {
+    if (options == null) options = Options.DEFAULT;
+    write(g, options);
+    return w.bytes(options.checksum());
+  }
+
+  /** Writes the bits of g's string, all but the check, into the writer. */
+  private void write(Geometry g, Options options) {
+    if (g == null) throw new GeotiniException(Code.INVALID_GEOMETRY, "null geometry");
     int prec = options.precision();
     Checksum cs = options.checksum();
     Favor favor = options.favor();
@@ -125,29 +146,39 @@ public final class Encoder {
           // The same path as encodeLine: one line, one string, whichever
           // function it came through.
           np = 0;
-          String s = encodeLineFast(nq, options);
-          if (s != null) return s;
+          if (encodeLineFast(nq, options)) return;
         } else {
           if (prec >= 5 && cs == Checksum.NONE && g instanceof Polygon) {
             List<Coords> rings = ((Polygon) g).rings;
             if (rings.size() == 1) {
               int n = rings.get(0).size();
-              if (n > 1 && n <= 18 && shortEncode(true, n, prec, favor)) return w.text(Checksum.NONE);
+              if (n > 1 && n <= 18 && shortEncode(true, n, prec, favor)) return;
             }
           }
           if (fastGeo(g, prec, cs, favor, false)) {
             if (bad) throw tooMany();
-            return w.text(cs);
+            return;
           }
         }
       }
     }
-    return canonical(g, options);
+    writeCanonical(g, options);
   }
 
   /** The canonical encoder of SPEC.md section 16.4 at these options, whatever their favor. */
   String canonical(Geometry g, Options o) {
-    return canon.encode(g, o.precision(), o.zPrecision(), o.mPrecision(), o.checksum());
+    writeCanonical(g, o);
+    return w.text(o.checksum());
+  }
+
+  /** {@link #canonical(Geometry, Options)} as a binary value. */
+  byte[] canonicalBytes(Geometry g, Options o) {
+    writeCanonical(g, o);
+    return w.bytes(o.checksum());
+  }
+
+  private void writeCanonical(Geometry g, Options o) {
+    canon.write(g, o.precision(), o.zPrecision(), o.mPrecision(), o.checksum());
   }
 
   /**
@@ -160,8 +191,28 @@ public final class Encoder {
    * @throws GeotiniException for input the format can't hold
    */
   public String encodeLine(double[][] points, Options options) {
-    if (points == null) throw new GeotiniException(Code.INVALID_GEOMETRY, "null points");
     if (options == null) options = Options.DEFAULT;
+    writeLine(points, options);
+    return w.text(options.checksum());
+  }
+
+  /**
+   * {@link #encodeLine(double[][], Options)} as a binary value (SPEC.md
+   * section 23): the value of the string it writes.
+   *
+   * @param points the points, each of 2 to 4 values
+   * @param options the options
+   * @return the value
+   * @throws GeotiniException for input the format can't hold
+   */
+  public byte[] encodeLineBytes(double[][] points, Options options) {
+    if (options == null) options = Options.DEFAULT;
+    writeLine(points, options);
+    return w.bytes(options.checksum());
+  }
+
+  private void writeLine(double[][] points, Options options) {
+    if (points == null) throw new GeotiniException(Code.INVALID_GEOMETRY, "null points");
     int n = points.length;
     boolean two = true;
     for (double[] p : points) {
@@ -175,8 +226,7 @@ public final class Encoder {
       double f = POW10[options.precision()];
       for (int i = 0; i < n && ok; i++) ok = addPoint(points[i][0], points[i][1], f);
       if (ok || n == 0) {
-        String s = encodeLineFast(n, options);
-        if (s != null) return s;
+        if (encodeLineFast(n, options)) return;
       }
     }
     // [lat, lng, ...] to [lng, lat, ...] for the general encoder.
@@ -190,7 +240,7 @@ public final class Encoder {
       }
       coords[i] = q;
     }
-    return canonical(new LineString(Coords.of(coords)), options);
+    writeCanonical(new LineString(Coords.of(coords)), options);
   }
 
   /**
@@ -204,11 +254,31 @@ public final class Encoder {
    * @throws GeotiniException for input the format can't hold
    */
   public String encodeLineFlat(double[] values, int dimension, Options options) {
+    if (options == null) options = Options.DEFAULT;
+    writeLineFlat(values, dimension, options);
+    return w.text(options.checksum());
+  }
+
+  /**
+   * {@link #encodeLineFlat(double[], int, Options)} as a binary value.
+   *
+   * @param values the values
+   * @param dimension values per point, 2 to 4
+   * @param options the options
+   * @return the value
+   * @throws GeotiniException for input the format can't hold
+   */
+  public byte[] encodeLineFlatBytes(double[] values, int dimension, Options options) {
+    if (options == null) options = Options.DEFAULT;
+    writeLineFlat(values, dimension, options);
+    return w.bytes(options.checksum());
+  }
+
+  private void writeLineFlat(double[] values, int dimension, Options options) {
     Coords.checkDimension(dimension);
     if (values == null || values.length % dimension != 0) {
       throw new GeotiniException(Code.INVALID_GEOMETRY, "flat values must be a multiple of the dimension long");
     }
-    if (options == null) options = Options.DEFAULT;
     int n = values.length / dimension;
     if (dimension == 2 && options.precision() < 8 && options.favor() != Favor.SIZE) {
       resetCollect();
@@ -217,8 +287,7 @@ public final class Encoder {
       double f = POW10[options.precision()];
       for (int i = 0; i < n && ok; i++) ok = addPoint(values[2 * i], values[2 * i + 1], f);
       if (ok || n == 0) {
-        String s = encodeLineFast(n, options);
-        if (s != null) return s;
+        if (encodeLineFast(n, options)) return;
       }
     }
     double[] flat = values.clone();
@@ -226,36 +295,33 @@ public final class Encoder {
       flat[i * dimension] = values[i * dimension + 1];
       flat[i * dimension + 1] = values[i * dimension];
     }
-    return canonical(new LineString(new Coords(flat, dimension)), options);
+    writeCanonical(new LineString(new Coords(flat, dimension)), options);
   }
 
   static GeotiniException tooMany() {
     return new GeotiniException(Code.COUNT_TOO_LARGE, "more than 134,217,719 points in a path, or parts in a geometry");
   }
 
-  /** Lines already in qa and qb. Null when the general encoder has to take them. */
-  private String encodeLineFast(int n, Options o) {
+  /** Lines already in qa and qb, into the writer. False when the general encoder has to take them. */
+  private boolean encodeLineFast(int n, Options o) {
     int prec = o.precision();
     Checksum cs = o.checksum();
     Favor favor = o.favor();
     if (n == 0) {
       w.putHeader(1, prec, BitWriter.checkBits(cs), 0, false, 0, false);
       w.put(7, 8);
-      return w.text(cs);
+      return true;
     }
     addEntry(0, n, KIND_LINE);
     if (prec >= 5 && cs == Checksum.NONE) {
       if (n <= 18) {
-        if (shortEncode(false, n, prec, favor)) return w.text(cs);
+        if (shortEncode(false, n, prec, favor)) return true;
       } else if (n > 64) {
-        if (streamLine(n, prec, favor)) return w.text(cs);
+        if (streamLine(n, prec, favor)) return true;
       }
     }
-    if (fastGeo(null, prec, cs, favor, true)) {
-      if (bad) return null;
-      return w.text(cs);
-    }
-    return null;
+    if (fastGeo(null, prec, cs, favor, true)) return !bad;
+    return false;
   }
 
   /** Shrinks buffers that a large input made large. */

@@ -681,8 +681,8 @@ final class CanonicalEncoder {
     }
   }
 
-  /** The canonical string for g at these settings. */
-  String encode(Geometry g, int prec, int zp, int mp, Checksum check) {
+  /** Writes the bits of the canonical string for g at these settings, all but its check, into the writer. */
+  void write(Geometry g, int prec, int zp, int mp, Checksum check) {
     this.prec = prec;
     f = POW10[prec];
     xf[0] = POW10[zp];
@@ -737,7 +737,6 @@ final class CanonicalEncoder {
     xk[0] = xk[1] = 0;
     pi = 0;
     emit(g);
-    return w.text(check);
   }
 
   /** Shrinks buffers that a large input made large. */

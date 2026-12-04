@@ -116,9 +116,47 @@ final class Tables {
   }
 
   static int crc32c(byte[] s, int end) {
+    return crc32c(s, 0, end);
+  }
+
+  /** CRC-32C of len bytes of s from off. */
+  static int crc32c(byte[] s, int off, int len) {
     int crc = -1;
-    for (int i = 0; i < end; i++) crc = CRC[(crc ^ s[i]) & 0xFF] ^ (crc >>> 8);
+    for (int i = off, e = off + len; i < e; i++) crc = CRC[(crc ^ s[i]) & 0xFF] ^ (crc >>> 8);
     return ~crc;
+  }
+
+  /**
+   * Writes the check of a binary value after its first n bytes (SPEC.md
+   * section 23.2): the CRC-32C of those bytes, most significant byte first,
+   * all 4 bytes of it when tail is 4 and the high 2 when it's 2.
+   */
+  static void putCheckBytes(byte[] out, int n, int tail) {
+    int c = crc32c(out, 0, n);
+    out[n] = (byte) (c >>> 24);
+    out[n + 1] = (byte) (c >>> 16);
+    if (tail == 4) {
+      out[n + 2] = (byte) (c >>> 8);
+      out[n + 3] = (byte) c;
+    }
+  }
+
+  /**
+   * Writes the check of a string after its first n characters, held in out
+   * as ASCII (SPEC.md section 12): the 12 high bits of the CRC-32C in 2
+   * characters when tail is 2, or all 32 and 4 zero bits in 6.
+   */
+  static void putCheckChars(byte[] out, int n, int tail) {
+    byte[] al = ALPHA;
+    int c = crc32c(out, 0, n);
+    out[n] = al[c >>> 26];
+    out[n + 1] = al[(c >>> 20) & 63];
+    if (tail == 6) {
+      out[n + 2] = al[(c >>> 14) & 63];
+      out[n + 3] = al[(c >>> 8) & 63];
+      out[n + 4] = al[(c >>> 2) & 63];
+      out[n + 5] = al[(c << 4) & 63];
+    }
   }
 
   /** zig32, as an unsigned 32-bit value in a long. */
