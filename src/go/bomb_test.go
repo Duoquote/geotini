@@ -155,7 +155,7 @@ func TestBombLongStrings(t *testing.T) {
 
 type adversarialCase struct {
 	name string
-	s    string
+	s    string // a string, or the bytes of a value from adversarialBytes
 	code Code
 }
 
@@ -164,7 +164,13 @@ type adversarialCase struct {
 // refused right after the counts. A string can pass the rule at every level
 // at once: 32 nested collections of 1.5 million members each fit in a
 // megabyte, and so does a path of 24 million points.
-func adversarial(chars int) []adversarialCase {
+func adversarial(chars int) []adversarialCase { return adversarialIn(chars, 6) }
+
+// adversarialBytes is adversarial for binary values of n bytes (SPEC.md
+// section 23.4): the same counts for 8 bits a byte.
+func adversarialBytes(n int) []adversarialCase { return adversarialIn(n, 8) }
+
+func adversarialIn(chars, width int) []adversarialCase {
 	// After a path's count: a p5 first position of zero bits, then a block
 	// parameter in the long form the short one could write.
 	fail := strings.Repeat("0", 49) + "00000000 00011"
@@ -203,15 +209,19 @@ func adversarial(chars int) []adversarialCase {
 		}
 	}
 	build := func(f func()) string {
-		total, bits = 6*chars, nil
+		total, bits = width*chars, nil
 		f()
 		for len(bits) < total {
 			bits = append(bits, '1')
 		}
 		out := make([]byte, chars)
 		for i := range out {
-			v, _ := strconv.ParseUint(string(bits[6*i:6*i+6]), 2, 8)
-			out[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[v]
+			v, _ := strconv.ParseUint(string(bits[width*i:width*i+width]), 2, 8)
+			if width == 8 {
+				out[i] = byte(v)
+			} else {
+				out[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[v]
+			}
 		}
 		return string(out)
 	}
@@ -223,7 +233,7 @@ func adversarial(chars int) []adversarialCase {
 			container()
 		}
 	}
-	return []adversarialCase{
+	cases := []adversarialCase{
 		{"path", build(func() { put("0010 00 0"); path(false); put(fail) }), CodeNonCanonical},
 		{"split path", build(func() { put("0010 10 0"); path(true); put(fail) }), CodeNonCanonical},
 		{"wide path with Z", build(func() {
@@ -287,6 +297,120 @@ func adversarial(chars int) []adversarialCase {
 			put(fail)
 		}), CodeNonCanonical},
 	}
+	return cases
+}
+
+// TestBombBytes is the bomb tests for binary values (SPEC.md section 23.4):
+// a value expands by at most 32 positions a byte, forged counts are
+// refused before anything is allocated for them, the counts the bounds
+// rule lets through allocate what they would in a string of the same bits,
+// and the default limits refuse what they should without work.
+func TestBombBytes(t *testing.T) {
+	// Forged counts.
+	maxCountBits := func(n uint64) (int, uint64) {
+		v := n + 8
+		z := 0
+		for v>>(z+4) != 0 {
+			z++
+		}
+		return 2*z + 4, v
+	}
+	cb, cv := maxCountBits(maxCount)
+	for _, fields := range [][]uint64{
+		{4, 2, 2, 0, 1, 0, uint64(cb), cv, 64, 0},
+		{5, 18, 2, 0, uint64(cb), cv, 64, 0},
+		{4, 6, 2, 0, uint64(cb), cv, 64, 0},
+		{4, 4, 2, 0, 1, 0, uint64(cb), cv, 64, 0},
+		{5, 20, uint64(cb), cv, 64, 0},
+	} {
+		var w bitWriter
+		for i := 0; i < len(fields); i += 2 {
+			w.putBig(int(fields[i]), fields[i+1])
+		}
+		b := w.bytes(nil)
+		var err error
+		n := allocBytes(func() { _, err = DecodeBytes(b) })
+		if !errors.Is(err, ErrTruncated) {
+			t.Errorf("%x: %v, want TRUNCATED", b, err)
+		}
+		if n > 64<<10 {
+			t.Errorf("%x: allocated %d bytes", b, n)
+		}
+	}
+
+	// The densest real value: a closed line of one repeated point.
+	for _, n := range []int{1000, 1000000} {
+		pts := make([][2]float64, n)
+		for i := range pts {
+			pts[i] = [2]float64{52.5, 13.4}
+		}
+		b, err := EncodeLineBytes(pts, Options{Precision: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [][2]float64
+		alloc := allocBytes(func() { got, err = DecodeLineBytes(b) })
+		if err != nil || len(got) != n {
+			t.Fatalf("%d points: %d (%v)", n, len(got), err)
+		}
+		if ratio := float64(n) / float64(len(b)); ratio > 32 {
+			t.Errorf("%d points in %d bytes: %.1f per byte", n, len(b), ratio)
+		}
+		if limit := uint64(40*len(b)*32) + 1<<20; alloc > limit {
+			t.Errorf("%d points: %d bytes allocated, limit %d", n, alloc, limit)
+		}
+	}
+
+	// Every count as large as the bounds rule allows, without and with the
+	// default limits.
+	none := DecodeOptions{MaxPositions: Limit(NoLimit)}
+	for _, size := range []int{10_000, 1_000_000} {
+		eq := size * 4 / 3 // the characters of a string of as many bits
+		for _, c := range adversarialBytes(size) {
+			b := []byte(c.s)
+			var err error
+			var took time.Duration
+			n := allocBytes(func() {
+				start := time.Now()
+				_, err = none.DecodeBytes(b)
+				took = time.Since(start)
+			})
+			if !errors.Is(err, c.code.err()) {
+				t.Errorf("%s (%d bytes): %v, want %s", c.name, size, err, c.code)
+			}
+			limit := uint64(2*eq) + 4<<20
+			if strings.Contains(c.name, " at the exact-size limit") {
+				limit += uint64(52 * eq)
+			}
+			if n > limit {
+				t.Errorf("%s (%d bytes): allocated %d bytes, limit %d", c.name, size, n, limit)
+			}
+			if took > 100*time.Millisecond {
+				t.Errorf("%s (%d bytes): took %v", c.name, size, took)
+			}
+			if _, err := DecodeBytes(b); size == 1_000_000 && strings.Contains(c.name, "path") && !errors.Is(err, ErrLimitExceeded) {
+				t.Errorf("%s (%d bytes) at the default limits: %v, want LIMIT_EXCEEDED", c.name, size, err)
+			}
+		}
+	}
+
+	long := make([]byte, DefaultMaxLength+1)
+	if _, err := DecodeBytes(long); !errors.Is(err, ErrLimitExceeded) {
+		t.Errorf("2^24 + 1 bytes: %v", err)
+	}
+	if n := testing.AllocsPerRun(10, func() { _, _ = DecodeBytes(long) }); n != 0 {
+		t.Errorf("2^24 + 1 bytes: %v allocations", n)
+	}
+	// A value the default maxPositions can't be passed by isn't counted:
+	// 2^20 / 32 bytes.
+	d := getDecoder()
+	if d.begin(DefaultMaxPositions/32, true, defaultLimits); d.counting {
+		t.Error("a value of 2^15 bytes is counted")
+	}
+	if d.begin(DefaultMaxPositions/32+1, true, defaultLimits); !d.counting {
+		t.Error("a value of 2^15 + 1 bytes isn't counted")
+	}
+	putDecoder(d)
 }
 
 func TestBombCountsWithNothingBehind(t *testing.T) {
