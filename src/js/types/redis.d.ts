@@ -34,6 +34,8 @@ export interface StoreOptions extends CanonicalTarget {
   geoKey?: string | false;
   /** decode's options, for every string the store reads. */
   decode?: DecodeOptions;
+  /** Keep each geometry's binary value, read back with buffer replies, instead of its string. */
+  binary?: boolean;
 }
 
 /** What GEOSEARCH looks for. */
@@ -72,13 +74,16 @@ export interface SearchResult {
   geometry?: Geometry | null;
 }
 
-/** The store createStore returns. */
-export interface GeotiniStore {
-  /** Writes a geometry under id in one MULTI with its point, and returns the string written. */
-  set(id: string | number, input: GeometryInput, options?: { point?: readonly [number, number] }): Promise<string>;
+/**
+ * The store createStore returns. `W` is what it writes: a string, or with
+ * `binary: true` a Uint8Array holding the binary value.
+ */
+export interface GeotiniStore<W extends string | Uint8Array = string> {
+  /** Writes a geometry, a geotini string or a binary value under id in one MULTI with its point, and returns what it wrote. */
+  set(id: string | number, input: GeometryInput | Uint8Array, options?: { point?: readonly [number, number] }): Promise<W>;
   /** The geometry under id, or null. */
   get(id: string | number): Promise<Geometry | null>;
-  /** The string under id, or null. */
+  /** The string under id, or null. A binary store converts its value. */
   getString(id: string | number): Promise<string | null>;
   /** The geometries under several ids, in order, null where there's none. */
   getMany(ids: readonly (string | number)[]): Promise<(Geometry | null)[]>;
@@ -101,7 +106,11 @@ export interface CacheOptions extends DecodeOptions {
 /** The point a geometry goes into a GEO set at: its centroid, latitude within ±85.05112878. null without positions. */
 export function geoPoint(geometry: Geometry | Feature): [number, number] | null;
 /** A store of geometries under ids, in keys or one hash, with their points in a GEO set. */
-export function createStore(client: RedisClient, options?: StoreOptions): GeotiniStore;
+export function createStore(client: RedisClient, options?: StoreOptions & { binary?: false }): GeotiniStore<string>;
+/** A store that keeps each geometry's binary value, read back with buffer replies. */
+export function createStore(client: RedisClient, options: StoreOptions & { binary: true }): GeotiniStore<Uint8Array>;
+/** A store of strings, or of binary values with `binary: true`. */
+export function createStore(client: RedisClient, options?: StoreOptions): GeotiniStore<string> | GeotiniStore<Uint8Array>;
 /** The cache key: prefix and the canonical string at options.to. */
 export function cacheKey(input: GeometryInput, options: CacheOptions): string;
 /** The cached value for a geometry, or compute(geometry) stored under its key. */

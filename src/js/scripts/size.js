@@ -63,8 +63,10 @@ export const entries = [
   { name: '/turf', code: from('turf', '*'), budget: 28350 },
   { name: '/google', code: from('google', '*'), budget: 28900 },
   // The database adapters, with the whole codec and geoindex.js (31,250 and 30,961 when set).
-  { name: '/mongodb', code: from('mongodb', '*'), budget: 32200 },
-  { name: '/redis', code: from('redis', '*'), budget: 31900 },
+  // Raised from 32,200 and 31,900 with the binary form (binary: true), which
+  // brings in the codec's value functions: 33,123 and 32,865 bytes then.
+  { name: '/mongodb', code: from('mongodb', '*'), budget: 34100 },
+  { name: '/redis', code: from('redis', '*'), budget: 33850 },
 ];
 
 export async function measure(e) {

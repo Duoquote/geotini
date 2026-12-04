@@ -9,8 +9,12 @@
 //   await parcels.createIndex(indexSpec());               // { geom_index: '2dsphere' }
 //   await parcels.insertOne({ name, ...toDocument(geometry, { precision: 6 }) });
 //   for await (const doc of parcels.find(geoIntersects(viewport))) draw(fromDocument(doc));
+//
+// With `binary: true` the field holds the geometry's binary value (SPEC.md
+// section 23) instead of its string: a Uint8Array, which the driver stores
+// as BSON Binary, about three quarters of the string's bytes.
 /* @ts-self-types="../types/mongodb.d.ts" */
-import { encode, decode, canonical } from './geotini.js';
+import { encode, decode, canonical, encodeValue, decodeValue, canonicalValue, toValue, fromValue } from './geotini.js';
 import { bounds, cover, centroid, sphereGeometry, onGlobe as check } from './geoindex.js';
 
 const onGlobe = (g) => check(g, "MongoDB's 2dsphere index");
@@ -31,22 +35,44 @@ const fields = (o) => {
 // The options of decode, from an object that may hold others.
 const reading = (o) => (o == null ? undefined : { checksum: o.checksum, maxLength: o.maxLength, maxPositions: o.maxPositions });
 
+// A binary value as the driver gives it back: a Uint8Array (a Buffer with
+// promoteBuffers), or a BSON Binary of the generic subtype, whose buffer
+// can be longer than its content. null for anything else.
+const bytesOf = (v) => {
+  if (v instanceof Uint8Array) return v;
+  if (v?._bsontype === 'Binary' && v.buffer instanceof Uint8Array && (v.sub_type ?? 0) === 0) return v.buffer.subarray(0, v.position ?? v.buffer.length);
+  return null;
+};
+
+// What a geometry input decodes to: a geotini string, a binary value, or a
+// geometry or Feature as it is.
+const geometryOf = (input, read) => {
+  if (typeof input === 'string') return decode(input, read);
+  const b = bytesOf(input);
+  return b ? decodeValue(b, read) : input;
+};
+
 const target = (o) => {
   if (o?.favor !== undefined) throw new RangeError("the strings are always written with favor 'size', the canonical encoder");
   return { precision: o?.precision, zPrecision: o?.zPrecision, mPrecision: o?.mPrecision, checksum: o?.checksum };
 };
 
 /**
- * The canonical string for a geometry, a Feature or a geotini string, at the
- * settings in options (encode's, defaults included): what toDocument writes,
- * and so the value to look a geometry up by, or to keep unique. A string is
- * read with options.decode, decode's options, and written again at the
- * settings, so its own precision doesn't carry over.
+ * The canonical string for a geometry, a Feature, a geotini string or a
+ * binary value, at the settings in options (encode's, defaults included):
+ * what toDocument writes, and so the value to look a geometry up by, or to
+ * keep unique. With `binary: true` it's the canonical binary value, a
+ * Uint8Array. A string or a value is read with options.decode, decode's
+ * options, and written again at the settings, so its own precision doesn't
+ * carry over.
  */
 export function key(input, options) {
-  const to = target(options);
-  if (typeof input === 'string') return canonical(input, { ...reading(options?.decode), to });
-  return encode(input, { ...to, favor: 'size' });
+  const to = target(options), read = reading(options?.decode), binary = options?.binary === true;
+  if (options?.binary !== undefined && typeof options.binary !== 'boolean') throw new TypeError('binary must be true or false');
+  if (typeof input === 'string') return binary ? toValue(canonical(input, { ...read, to }), OWN) : canonical(input, { ...read, to });
+  const b = bytesOf(input);
+  if (b) return binary ? canonicalValue(b, { ...read, to }) : canonical(fromValue(b, read), { ...OWN, to });
+  return binary ? encodeValue(input, { ...to, favor: 'size' }) : encode(input, { ...to, favor: 'size' });
 }
 
 /**
@@ -70,10 +96,11 @@ export function indexGeometry(geometry, index = 'bbox') {
 
 /**
  * The fields to put in a document: the canonical geotini string at
- * options.field ('geom'), and the index geometry at options.indexField
- * (field + '_index'), null when there's nothing to index. options.index is
- * 'bbox' (the default), 'centroid', 'geometry', or false for no index
- * field. The other options are encode's, and options.decode reads a string.
+ * options.field ('geom'), or its binary value with `binary: true`, and the
+ * index geometry at options.indexField (field + '_index'), null when
+ * there's nothing to index. options.index is 'bbox' (the default),
+ * 'centroid', 'geometry', or false for no index field. The other options
+ * are encode's, and options.decode reads a string or a value.
  */
 export function toDocument(input, options) {
   const [field, indexField] = fields(options);
@@ -81,20 +108,24 @@ export function toDocument(input, options) {
   if (index !== false && !MODES.includes(index)) throw new RangeError(`index must be one of ${MODES.join(', ')}, or false`);
   const s = key(input, options);
   const out = { [field]: s };
-  if (index !== false) out[indexField] = indexGeometry(decode(s, OWN), index);
+  if (index !== false) out[indexField] = indexGeometry(typeof s === 'string' ? decode(s, OWN) : decodeValue(s, OWN), index);
   return out;
 }
 
 /**
  * The geometry of a document, decoded from options.field ('geom', a dotted
- * path works), or null when the document has none. The other options are
- * decode's: set them for documents others can write.
+ * path works), or null when the document has none. A string field is
+ * decoded as a string, and a binary one (a BSON Binary, a Buffer or a
+ * Uint8Array) as a binary value: BSON says which it is. The other options
+ * are decode's: set them for documents others can write.
  */
 export function fromDocument(doc, options) {
   const [field] = fields(options);
   let v = doc;
   for (const part of field.split('.')) v = v?.[part];
-  return v == null ? null : decode(v, reading(options));
+  if (v == null) return null;
+  const b = bytesOf(v);
+  return b ? decodeValue(b, reading(options)) : decode(v, reading(options));
 }
 
 /** The 2dsphere index on the index field, for createIndex: `{ geom_index: '2dsphere' }`. */
@@ -103,9 +134,9 @@ export function indexSpec(options) {
 }
 
 function area(input, options) {
-  let g = typeof input === 'string' ? decode(input, reading(options?.decode)) : input;
+  let g = geometryOf(input, reading(options?.decode));
   if (g?.type === 'Feature') g = g.geometry;
-  if (g == null || typeof g.type !== 'string') throw new TypeError('Expected a geometry, a Feature or a geotini string');
+  if (g == null || typeof g.type !== 'string') throw new TypeError('Expected a geometry, a Feature, a geotini string or a binary value');
   onGlobe(g);
   const out = sphereGeometry(g);
   if (!out) throw new RangeError('The query geometry is empty');
@@ -136,8 +167,7 @@ export function geoIntersects(input, options) {
  * minDistance are in metres. It needs the 2dsphere index.
  */
 export function near(point, options) {
-  let p = point;
-  if (typeof p === 'string') p = decode(p, reading(options?.decode));
+  let p = Array.isArray(point) ? point : geometryOf(point, reading(options?.decode));
   if (p?.type === 'Feature') p = p.geometry;
   if (p?.type === 'Point') p = p.coordinates;
   if (!Array.isArray(p) || p.length < 2) throw new TypeError('Expected [lng, lat], a Point or a geotini string of one');

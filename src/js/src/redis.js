@@ -10,8 +10,12 @@
 //   await parcels.set('p1', geometry);
 //   const near = await parcels.search({ lng: 14.42, lat: 50.08, radius: 500, withGeometry: true });
 //   const area = await cached(client, str, (g) => String(turf.area(g)), { to: { precision: 6 }, ttl: 3600 });
+//
+// With `binary: true` a store keeps each geometry's binary value (SPEC.md
+// section 23) instead of its string, about three quarters of the bytes, and
+// reads it back with buffer replies.
 /* @ts-self-types="../types/redis.d.ts" */
-import { encode, decode, canonical } from './geotini.js';
+import { encode, decode, canonical, encodeValue, decodeValue, canonicalValue, toValue, fromValue } from './geotini.js';
 import { centroid, onGlobe } from './geoindex.js';
 
 // Redis keeps GEO points as 52-bit geohashes in Web Mercator's latitude range.
@@ -19,12 +23,20 @@ const MAX_LAT = 85.05112878;
 const OWN = { maxLength: Infinity, maxPositions: Infinity };
 const reading = (o) => (o == null ? undefined : { checksum: o.checksum, maxLength: o.maxLength, maxPositions: o.maxPositions });
 
-// send(args) and transaction(list of args) for the two clients, from what
-// they have: ioredis has call(), node-redis has sendCommand(args).
+// Bytes as the clients send them: a Buffer, which both take as a binary
+// argument. A plain Uint8Array would be turned into text.
+const arg = (b) => (globalThis.Buffer ? globalThis.Buffer.from(b.buffer, b.byteOffset, b.byteLength) : b);
+
+// send(args), sendBuffer(args) for a reply of bytes, and transaction(list
+// of args) for the two clients, from what they have: ioredis has call()
+// and callBuffer(), node-redis has sendCommand(args, options). node-redis 4
+// takes returnBuffers there, and 5 and newer a typeMapping of blob strings
+// (RESP type 36, '$') to Buffer; each ignores the other's option.
 function driver(client) {
   if (client && typeof client.call === 'function' && typeof client.multi === 'function') {
     return {
       send: (args) => client.call(...args),
+      sendBuffer: (args) => client.callBuffer(...args),
       async transaction(cmds) {
         const out = await client.multi(cmds.map((c) => [c[0].toLowerCase(), ...c.slice(1)])).exec();
         for (const [err] of out ?? []) if (err) throw err;
@@ -35,6 +47,7 @@ function driver(client) {
   if (client && typeof client.sendCommand === 'function' && typeof client.multi === 'function') {
     return {
       send: (args) => client.sendCommand(args),
+      sendBuffer: (args) => client.sendCommand(args, { returnBuffers: true, typeMapping: { 36: globalThis.Buffer } }),
       transaction(cmds) {
         const m = client.multi();
         for (const c of cmds) (typeof m.addCommand === 'function' ? m.addCommand(c) : m.sendCommand(c));
@@ -52,8 +65,13 @@ const target = (o) => {
   return { precision: o?.precision, zPrecision: o?.zPrecision, mPrecision: o?.mPrecision, checksum: o?.checksum };
 };
 
-// The canonical string at the store's or the cache's settings.
-const write = (input, to, read) => (typeof input === 'string' ? canonical(input, { ...read, to }) : encode(input, { ...to, favor: 'size' }));
+// The canonical string at the store's or the cache's settings, or with
+// binary its value. The input is a geometry, a geotini string or a value.
+const write = (input, to, read, binary) => {
+  if (typeof input === 'string') return binary ? toValue(canonical(input, { ...read, to }), OWN) : canonical(input, { ...read, to });
+  if (input instanceof Uint8Array) return binary ? canonicalValue(input, { ...read, to }) : canonical(fromValue(input, read), { ...OWN, to });
+  return binary ? encodeValue(input, { ...to, favor: 'size' }) : encode(input, { ...to, favor: 'size' });
+};
 
 /**
  * The point a geometry goes into a GEO set at: its centroid (planar, by
@@ -71,14 +89,15 @@ export function geoPoint(geometry) {
 
 /**
  * A store of geometries under ids. Each is the canonical string at the
- * store's settings, in its own key (prefix + id) or, with `hash`, a field of
- * one hash; and its point is in the GEO set geoKey (prefix + 'geo' unless
- * given, false for none). Writes go in one MULTI, so the string and the
- * point change together.
+ * store's settings, or with `binary: true` its binary value, in its own key
+ * (prefix + id) or, with `hash`, a field of one hash; and its point is in
+ * the GEO set geoKey (prefix + 'geo' unless given, false for none). Writes
+ * go in one MULTI, so the geometry and the point change together.
  */
 export function createStore(client, options = {}) {
   const r = driver(client);
-  const prefix = options.prefix ?? 'geotini:', hash = options.hash, read = reading(options.decode);
+  const prefix = options.prefix ?? 'geotini:', hash = options.hash, read = reading(options.decode), binary = options.binary ?? false;
+  if (typeof binary !== 'boolean') throw new TypeError('binary must be true or false');
   const geoKey = options.geoKey === undefined ? prefix + 'geo' : options.geoKey;
   const to = target(options);
   if (hash !== undefined && (typeof hash !== 'string' || !hash)) throw new TypeError('hash must be a non-empty string');
@@ -90,15 +109,22 @@ export function createStore(client, options = {}) {
     return v;
   };
   const getCmd = (k) => (hash ? ['HGET', hash, k] : ['GET', prefix + k]);
-  const decodeOr = (s) => (s == null ? null : decode(text(s), read));
+  // A store's own form: a value comes back as a Buffer, a string as text.
+  const fetch = (args) => (binary ? r.sendBuffer(args) : r.send(args));
+  const decodeOr = (s) => (s == null ? null : binary ? decodeValue(s, read) : decode(text(s), read));
   const store = {
-    /** Writes a geometry, a Feature or a geotini string under id, and returns the string it wrote. `point` overrides the centroid. */
+    /**
+     * Writes a geometry, a Feature, a geotini string or a binary value under
+     * id, and returns what it wrote: the string, or the value in a binary
+     * store. `point` overrides the centroid.
+     */
     async set(k, input, o) {
       k = id(k);
-      const s = write(input, to, read);
-      const cmds = [hash ? ['HSET', hash, k, s] : ['SET', prefix + k, s]];
+      const s = write(input, to, read, binary);
+      const v = binary ? arg(s) : s;
+      const cmds = [hash ? ['HSET', hash, k, v] : ['SET', prefix + k, v]];
       if (geoKey !== false) {
-        const p = o?.point ?? geoPoint(decode(s, OWN));
+        const p = o?.point ?? geoPoint(binary ? decodeValue(s, OWN) : decode(s, OWN));
         if (p) {
           if (!(p[0] >= -180 && p[0] <= 180 && p[1] >= -MAX_LAT && p[1] <= MAX_LAT)) throw new RangeError('A GEO point needs a longitude and a latitude within ±85.05112878');
           cmds.push(['GEOADD', geoKey, String(p[0]), String(p[1]), k]);
@@ -109,17 +135,19 @@ export function createStore(client, options = {}) {
     },
     /** The geometry under id, or null. */
     async get(k) {
-      return decodeOr(await r.send(getCmd(id(k))));
+      return decodeOr(await fetch(getCmd(id(k))));
     },
-    /** The string under id, or null. */
+    /** The string under id, or null. A binary store converts its value. */
     async getString(k) {
-      return text(await r.send(getCmd(id(k))));
+      if (!binary) return text(await r.send(getCmd(id(k))));
+      const b = await fetch(getCmd(id(k)));
+      return b == null ? null : fromValue(b, read);
     },
     /** The geometries under several ids, in order, null where there's none. */
     async getMany(ids) {
       if (!ids.length) return [];
       const ks = ids.map(id);
-      const out = await r.send(hash ? ['HMGET', hash, ...ks] : ['MGET', ...ks.map((k) => prefix + k)]);
+      const out = await fetch(hash ? ['HMGET', hash, ...ks] : ['MGET', ...ks.map((k) => prefix + k)]);
       return out.map(decodeOr);
     },
     /** Removes the geometry under id and its point. */
