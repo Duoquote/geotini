@@ -1185,24 +1185,42 @@ static PyObject *py_encode_line(PyObject *self, PyObject *args, PyObject *kw) {
 
 /* ------------------------------------------------------------------ decoding */
 
-/* The text of a str argument as ASCII bytes, held in a bytes object. Any
- * other character becomes '?', one byte per character, so a string with
- * non-ASCII characters (or lone surrogates) is refused with the code the
- * pure decoder gives. A new reference, or NULL with TypeError. */
+/* The text of a str argument as ASCII bytes, held in a bytes object. A new
+ * reference, or NULL with TypeError.
+ *
+ * A string with a character outside ASCII is refused with BAD_CHARACTER,
+ * or with LIMIT_EXCEEDED when its UTF-8 bytes are more than max_length
+ * (SPEC.md section 14, where a lone surrogate counts 3, the bytes of
+ * U+FFFD). So such a string becomes its UTF-8 bytes with '?' for each byte
+ * outside ASCII: libgeotini counts the bytes and refuses the '?', with the
+ * codes the pure decoder gives. An ASCII string takes the first branch, as
+ * before. */
 static PyObject *text_of(PyObject *s) {
-    PyObject *b;
+    PyObject *b, *u;
+    char *p;
+    Py_ssize_t i, n;
     if (!PyUnicode_Check(s)) {
-        PyObject *n = type_name(s);
-        if (n) {
-            PyErr_Format(PyExc_TypeError, "Expected a str, got %U", n);
-            Py_DECREF(n);
+        PyObject *t = type_name(s);
+        if (t) {
+            PyErr_Format(PyExc_TypeError, "Expected a str, got %U", t);
+            Py_DECREF(t);
         }
         return NULL;
     }
     b = PyUnicode_AsASCIIString(s);
     if (b) return b;
     PyErr_Clear();
-    return PyObject_CallMethod(s, "encode", "ss", "ascii", "replace");
+    u = PyUnicode_AsEncodedString(s, "utf-8", "surrogatepass");
+    if (!u) return NULL;
+    n = PyBytes_Size(u);
+    b = PyBytes_FromStringAndSize(PyBytes_AsString(u), n);
+    Py_DECREF(u);
+    if (!b) return NULL;
+    /* A new bytes object, not yet seen by anything else. */
+    p = PyBytes_AsString(b);
+    for (i = 0; i < n; i++)
+        if ((unsigned char)p[i] >= 0x80) p[i] = '?';
+    return b;
 }
 
 /* Flat values, dims per row, as a list of lists of floats. */

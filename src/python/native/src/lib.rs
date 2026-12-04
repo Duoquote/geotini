@@ -296,11 +296,15 @@ pub(crate) fn encode_error(e: Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-/// The text of a str argument, as ASCII bytes the Rust decoder reads. Any
-/// other character becomes `?`, one byte per character, so a string with
-/// non-ASCII characters (or lone surrogates) is refused with the code and at
-/// the position the pure decoder gives: both see a character outside the
-/// alphabet at the same index, and the same length for max_length.
+/// The text of a str argument, as ASCII bytes the Rust decoder reads.
+///
+/// A string with a character outside ASCII is refused with BAD_CHARACTER,
+/// or with LIMIT_EXCEEDED when its UTF-8 bytes are more than max_length
+/// (SPEC.md section 14, where a lone surrogate counts 3, the bytes of
+/// U+FFFD). So such a string becomes its UTF-8 bytes, with `?` for each
+/// byte outside ASCII: the Rust decoder counts the bytes and refuses the
+/// `?`, with the codes the pure decoder gives. Only these strings are
+/// encoded twice; an ASCII one takes the first branch as before.
 ///
 /// The bytes object is kept and borrowed rather than copied into a String:
 /// under the stable ABI for 3.9 there's no way to borrow a str's text, and
@@ -321,10 +325,19 @@ pub(crate) fn text_of<'py>(s: &Bound<'py, PyAny>) -> PyResult<Text<'py>> {
     let ascii =
         unsafe { Bound::from_owned_ptr_or_err(py, ffi::PyUnicode_AsASCIIString(st.as_ptr())) };
     let b = match ascii {
-        Ok(b) => b,
-        Err(_) => st.call_method1("encode", ("ascii", "replace"))?,
+        Ok(b) => b.cast_into::<PyBytes>()?,
+        Err(_) => {
+            let utf8 = st.call_method1("encode", ("utf-8", "surrogatepass"))?;
+            let utf8 = utf8.cast::<PyBytes>()?.as_bytes();
+            PyBytes::new_with(py, utf8.len(), |out| {
+                for (o, &c) in out.iter_mut().zip(utf8) {
+                    *o = if c < 0x80 { c } else { b'?' };
+                }
+                Ok(())
+            })?
+        }
     };
-    Ok(Text(b.cast_into::<PyBytes>()?))
+    Ok(Text(b))
 }
 
 /// ASCII text held in a bytes object.

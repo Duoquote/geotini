@@ -17,6 +17,11 @@ from geotini import _dec, _ref
 
 from .helpers import bits, decode_options, holds, load, raised
 
+try:
+    from geotini import _native
+except ImportError:  # pragma: no cover - the pure-only runs
+    _native = None
+
 INF = float('inf')
 
 
@@ -42,13 +47,27 @@ class MaxLength(unittest.TestCase):
 
     def test_utf8_bytes(self):
         # max_length counts a string's UTF-8 bytes (SPEC.md section 14), and
-        # an unpaired surrogate 3, the bytes of U+FFFD.
+        # an unpaired surrogate 3, the bytes of U+FFFD. In every module that
+        # reads strings: the pure one, and the compiled one when it's built.
+        import sys
         from geotini import _pure
-        for fn in (_pure.decode, _pure.decode_line, _pure.canonical, _pure.to_value):
-            for s, n in (('\u00e9', 2), ('\U0001F600', 4), ('\ud800', 3), ('DZqSC6hPP\u00e9', 11),
-                         ('\ud83d\ude00', 6), ('A\u20ac', 4)):
+        cases = [('\u00e9', 2), ('\U0001F600', 4), ('\ud800', 3), ('DZqSC6hPP\u00e9', 11), ('A\u20ac', 4),
+                 ('\ud800DZqSC6hPP', 12), ('DZq\U0001F600SC6hPP', 13)]
+        # Two surrogates that are a pair: on a narrow build (3.2 and older
+        # built from source) that's the same string as U+1F600, 4 bytes.
+        if sys.maxunicode > 0xFFFF:
+            cases.append(('\ud83d\ude00', 6))
+        fns = [_pure.decode, _pure.decode_line, _pure.canonical, _pure.to_value]
+        if _native is not None:
+            fns += [getattr(_native, n) for n in ('decode', 'decode_line', 'canonical', 'to_value')
+                    if hasattr(_native, n)]
+            fns.append(lambda s, **kw: _native.decode_ragged([s], **kw))
+        for fn in fns:
+            for s, n in cases:
                 self.assertEqual(code(fn, s, max_length=n - 1), 'LIMIT_EXCEEDED', (fn, s))
                 self.assertEqual(code(fn, s, max_length=n), 'BAD_CHARACTER', (fn, s))
+                self.assertEqual(code(fn, s, max_length=n * 4), 'BAD_CHARACTER', (fn, s))
+                self.assertEqual(code(fn, s), 'BAD_CHARACTER', (fn, s))
                 self.assertEqual(code(_ref.decode, s, False, False, n - 1), 'LIMIT_EXCEEDED')
 
     def test_default(self):
