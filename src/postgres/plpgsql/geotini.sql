@@ -205,7 +205,7 @@ SELECT CASE WHEN NOT coalesce(abs(x) < 1e290, false) THEN NULL::bigint
 
 CREATE OR REPLACE FUNCTION geotini._describe(code text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE code
-  WHEN 'TRUNCATED' THEN 'the string ends too early'
+  WHEN 'TRUNCATED' THEN 'the string or value ends too early'
   WHEN 'BAD_CHARACTER' THEN 'a character outside base64url'
   WHEN 'UNSUPPORTED_VERSION' THEN 'a later version of the format'
   WHEN 'BAD_HEADER' THEN 'an invalid header'
@@ -227,6 +227,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE code
   WHEN 'INVALID_WKB' THEN 'not valid WKB'
   WHEN 'UNSUPPORTED_GEOMETRY' THEN 'a geometry GeoJSON can''t hold: curves, surfaces, XYM, or an empty point in a MultiPoint'
   WHEN 'INVALID_ARRAY' THEN 'points must be a two-dimensional float8 array of [lat, lng], 2 to 4 values each, without NULLs'
+  WHEN 'NOT_A_BLOB' THEN 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes'
   ELSE '' END $$;
 
 -- Raises 'geotini: CODE' with the code alone in DETAIL. Refused strings get
@@ -1375,7 +1376,15 @@ BEGIN
     w := geotini._bwords(bv);
   ELSE
     w := geotini._words(s);
-    IF w IS NULL THEN code := 'BAD_CHARACTER'; RETURN; END IF;
+    IF w IS NULL THEN
+      -- max_length counts UTF-8 bytes (SPEC.md section 14). len counts
+      -- characters, never more than the bytes, so it can only be wrong
+      -- for a string outside ASCII, which is refused here anyway. Its
+      -- bytes are counted only now, on the way out, and in UTF-8 whatever
+      -- the server's encoding.
+      IF octet_length(convert_to(s, 'UTF8')) > maxlen THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
+      code := 'BAD_CHARACTER'; RETURN;
+    END IF;
   END IF;
   nbits := len * unit;
   -- Nothing holds more than 4 a bit (24 a character, 32 a byte), so a
@@ -2041,7 +2050,7 @@ CREATE OR REPLACE FUNCTION geotini._from_json(j jsonb,
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
   stk jsonb[] := ARRAY[j]; dep integer[] := ARRAY[0]; sl integer := 1;
-  node jsonb; depth integer; t text; c jsonb; mem jsonb; n integer; k integer; i integer; jp jsonpath;
+  node jsonb; depth integer; t text; c jsonb; mem jsonb; n integer; k integer; i integer; jp jsonpath; lev integer;
   pn integer; ok boolean; lmin integer; lmax integer; px float8[]; py float8[]; pz float8[]; pm float8[];
   rc integer[]; pc integer[];
 BEGIN
@@ -2083,14 +2092,14 @@ BEGIN
 
     -- Ring and polygon sizes first: a NULL means one isn't an array.
     IF t IN ('LineString', 'MultiPoint') THEN
-      jp := 'strict $[*]';
+      jp := 'strict $[*]'; lev := 1;
     ELSIF t IN ('Polygon', 'MultiLineString') THEN
-      jp := 'strict $[*][*]';
+      jp := 'strict $[*][*]'; lev := 2;
       SELECT coalesce(array_agg(CASE WHEN jsonb_typeof(r) = 'array' THEN jsonb_array_length(r) END ORDER BY o), '{}')
         INTO rc FROM jsonb_array_elements(c) WITH ORDINALITY u(r, o);
       IF array_position(rc, NULL) IS NOT NULL THEN PERFORM geotini._gjcheck(c, 2, dims); END IF;
     ELSE
-      jp := 'strict $[*][*][*]';
+      jp := 'strict $[*][*][*]'; lev := 3;
       SELECT coalesce(array_agg(CASE WHEN jsonb_typeof(r) = 'array' THEN jsonb_array_length(r) END ORDER BY o), '{}')
         INTO pc FROM jsonb_array_elements(c) WITH ORDINALITY u(r, o);
       IF array_position(pc, NULL) IS NOT NULL THEN PERFORM geotini._gjcheck(c, 3, dims); END IF;
@@ -2113,7 +2122,8 @@ BEGIN
       FROM jsonb_path_query(c, jp, '{}', true) WITH ORDINALITY u(p, o);
     IF pn > 0 THEN
       IF NOT ok OR lmin < 2 OR lmax > 4 OR lmin <> lmax OR (dims <> 0 AND lmin <> dims) THEN
-        PERFORM geotini._gjcheck(c, CASE WHEN jp = 'strict $[*]' THEN 1 WHEN jp = 'strict $[*][*]' THEN 2 ELSE 3 END, dims);
+        -- jsonpath has no = operator, so the depth is kept beside it.
+        PERFORM geotini._gjcheck(c, lev, dims);
         PERFORM geotini._raise('INVALID_GEOJSON', false);
       END IF;
       dims := lmin;
@@ -2710,5 +2720,51 @@ BEGIN
 END $$;
 COMMENT ON FUNCTION geotini.geotini_from_bytes(bytea, boolean, bigint, bigint) IS
   'The string of a binary value: its bits 6 to a character, with a string''s check if it has one.';
+
+-- ---------------------------------------------------------------- text where a value goes
+
+-- A quoted literal has no type until a function takes it, and neither has
+-- an untyped parameter that a client sends. With bytea alone they went to
+-- bytea, whose escape format reads any text as its characters' bytes, so
+-- the characters of a geotini string decoded as a value now and then: the
+-- nine of the Point CYlrU1wjl are a valid Polygon (SPEC.md section 23.7).
+-- So each function that reads a value has a text twin, which PostgreSQL
+-- picks for such input. It takes bytea's hex form, '\x' and hex digits,
+-- exactly as bytea reads it, and refuses any other text with NOT_A_BLOB.
+-- A value in bytea, or cast to it ($1::bytea), goes to the bytea function.
+-- The native extension defines these same functions with the same text.
+CREATE OR REPLACE FUNCTION geotini._value(v text) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  -- E'\\x' is a backslash and an x whatever standard_conforming_strings is.
+  IF left(v, 2) = E'\\x' THEN RETURN v::bytea; END IF;
+  RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'geotini: NOT_A_BLOB', DETAIL = 'NOT_A_BLOB',
+    HINT = 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes';
+END $$;
+
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_try_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_line_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_bytes(value text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_wkb_bytes(geotini._value($1), $2, $3, $4, $5) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, to_precision integer, to_z_precision integer DEFAULT -1,
+  to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4, $5, $6, $7, $8) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_from_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_from_bytes(geotini._value($1), $2, $3, $4) $$;
+COMMENT ON FUNCTION geotini.geotini_decode_bytes(text, boolean, bigint, bigint) IS
+  'A binary value given as text, in bytea''s hex form; other text is NOT_A_BLOB. Untyped literals and parameters come here.';
 
 COMMIT;

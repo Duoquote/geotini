@@ -207,25 +207,179 @@ BEGIN
     '2573bdb601e36600093adb0249ef8a260140a380');
   PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_wkb_bytes(geotini.geotini_decode_wkb('DZqSC6hPP')), 'hex')$q$, '0d9a920ba84f3c');
   -- The functions without _bytes take such a literal as text, and a
-  -- backslash isn't base64url. A literal without \x is bytea in its escape
-  -- format, so a string's characters given to a _bytes function are read
-  -- as bytes. The nine of CYlrU1wjl, a Point, make a valid Polygon there
-  -- (SPEC.md section 23.7).
+  -- backslash isn't base64url.
   PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode('\x0d9a920ba84f3c')::text$q$, '22P02 BAD_CHARACTER');
   PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode('CYlrU1wjl') ->> 'type'$q$, 'Point');
-  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('CYlrU1wjl') ->> 'type'$q$, 'Polygon');
-  PERFORM geotini_test.expect($q$SELECT (geotini.geotini_decode_bytes('CYlrU1wjl') = geotini.geotini_decode_bytes(convert_to('CYlrU1wjl', 'UTF8')))::text$q$, 'true');
-  -- A value typed as text, or a string typed as bytea, finds no function:
-  -- PostgreSQL has no implicit cast between the two.
-  FOREACH q IN ARRAY ARRAY['geotini_decode_bytes(%L::text)', 'geotini_try_decode_bytes(%L::text)', 'geotini_decode_line_bytes(%L::text)',
-      'geotini_decode_wkb_bytes(%L::text)', 'geotini_canonical_bytes(%L::text)', 'geotini_canonical_bytes(%L::text, 6)',
-      'geotini_from_bytes(%L::text)', 'geotini_to_bytes(%L::bytea)', 'geotini_decode(%L::bytea)', 'geotini_try_decode(%L::bytea)',
+  -- A string typed as bytea finds no function: PostgreSQL has no implicit
+  -- cast from bytea to text.
+  FOREACH q IN ARRAY ARRAY['geotini_to_bytes(%L::bytea)', 'geotini_decode(%L::bytea)', 'geotini_try_decode(%L::bytea)',
       'geotini_decode_line(%L::bytea)', 'geotini_decode_wkb(%L::bytea)', 'geotini_canonical(%L::bytea)', 'geotini_canonical(%L::bytea, 6)'] LOOP
     IF geotini_test.sqlstate_of('SELECT geotini.' || format(q, 'DZqSC6hPP')) <> '42883' THEN
       RAISE EXCEPTION '% found a function', format(q, 'DZqSC6hPP');
     END IF;
   END LOOP;
   RAISE WARNING 'limits: binary values: options, limits, conversions, canonical values and literals pass';
+END $$;
+
+-- What a statement gives, the way expect() writes it.
+CREATE OR REPLACE FUNCTION geotini_test.result_of(q text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE r text; st text; msg text; det text;
+BEGIN
+  EXECUTE q INTO r;
+  RETURN coalesce(r, 'NULL');
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS st = RETURNED_SQLSTATE, msg = MESSAGE_TEXT, det = PG_EXCEPTION_DETAIL;
+  RETURN CASE WHEN msg = 'geotini: ' || det THEN st || ' ' || det ELSE st || ' ' || msg END;
+END $$;
+
+-- Text where a value goes. A quoted literal, an untyped parameter of a
+-- prepared statement or a client's query, and a text column all reach the
+-- text twin of each function that reads a value. It takes the hex form
+-- '\x...' as bytea does and refuses any other text with NOT_A_BLOB.
+-- Without it a literal went to bytea, whose escape format reads a string's
+-- characters as bytes: the nine of the Point CYlrU1wjl make a valid Polygon
+-- (SPEC.md section 23.7), and that decoded without an error.
+DO $$
+DECLARE q text;
+BEGIN
+  -- Both forms have the same text twins, with the same arguments.
+  FOREACH q IN ARRAY ARRAY['geotini_decode_bytes(text,boolean,bigint,bigint)', 'geotini_try_decode_bytes(text,boolean,bigint,bigint)',
+      'geotini_decode_line_bytes(text,boolean,bigint,bigint)', 'geotini_decode_wkb_bytes(text,integer,boolean,bigint,bigint)',
+      'geotini_canonical_bytes(text,boolean,bigint,bigint)', 'geotini_canonical_bytes(text,integer,integer,integer,text,boolean,bigint,bigint)',
+      'geotini_from_bytes(text,boolean,bigint,bigint)'] LOOP
+    IF to_regprocedure('geotini.' || q) IS NULL THEN RAISE EXCEPTION 'no function %', q; END IF;
+  END LOOP;
+  FOREACH q IN ARRAY ARRAY['geotini_decode_bytes(%L)::text', 'geotini_try_decode_bytes(%L)::text', 'geotini_decode_line_bytes(%L)::text',
+      'geotini_decode_wkb_bytes(%L)::text', 'geotini_canonical_bytes(%L)::text', 'geotini_canonical_bytes(%L, 6)::text', 'geotini_from_bytes(%L)',
+      'geotini_decode_bytes(%L::text)::text', 'geotini_try_decode_bytes(%L::text)::text', 'geotini_decode_line_bytes(%L::text)::text',
+      'geotini_decode_wkb_bytes(%L::text)::text', 'geotini_canonical_bytes(%L::text)::text', 'geotini_canonical_bytes(%L::text, 6)::text',
+      'geotini_from_bytes(%L::text)', 'geotini_decode_bytes(%L, checksum => true)::text', 'geotini_decode_wkb_bytes(%L, srid => 4326)::text',
+      'geotini_canonical_bytes(%L, to_precision => 6, to_checksum => ''full'')::text'] LOOP
+    -- the characters of a string, of other text, and bytea's escape format
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, 'CYlrU1wjl'), '22023 NOT_A_BLOB');
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, 'DZqSC6hPP'), '22023 NOT_A_BLOB');
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, ''), '22023 NOT_A_BLOB');
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, 'x0d9a'), '22023 NOT_A_BLOB');
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, '\\x0d9a'), '22023 NOT_A_BLOB');
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, '\015\232'), '22023 NOT_A_BLOB');
+    -- and the hex form, which bytea reads: here a value, its ...::bytea
+    -- twin gives the same, and bad hex is bytea's own error.
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, '\x0d9a920ba84f3c'),
+      geotini_test.result_of('SELECT geotini.' || format(replace(q, '%L', '%L::bytea'), '\x0d9a920ba84f3c')));
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, '\x0d9a920ba84f3c'),
+      geotini_test.result_of('SELECT geotini.' || format(replace(q, '%L', '%L::bytea'), decode('0d9a920ba84f3c', 'hex'))));
+    IF geotini_test.sqlstate_of('SELECT geotini.' || format(q, '\x0d9a920ba84f3')) <> '22023' THEN
+      RAISE EXCEPTION '% with odd hex digits isn''t 22023', q;
+    END IF;
+  END LOOP;
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c')::text$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0D9A920BA84F3C')::text$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c'::text)::text$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c'::bytea)::text$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c', max_length => 6)::text$q$, '22P02 LIMIT_EXCEEDED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x', max_length => 0)::text$q$, '22P02 TRUNCATED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_try_decode_bytes('\x0d9a920ba84f')::text$q$, 'NULL');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_try_decode_bytes(NULL)::text$q$, 'NULL');
+  -- The characters of a string as bytes still decode when they're typed as
+  -- bytea, which is what the caller asked for.
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes(convert_to('CYlrU1wjl', 'UTF8')) ->> 'type'$q$, 'Polygon');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('CYlrU1wjl'::bytea) ->> 'type'$q$, 'Polygon');
+  RAISE WARNING 'limits: text where a value goes: hex or NOT_A_BLOB';
+END $$;
+
+-- The same through prepared statements, the way a client sends a
+-- parameter: untyped, it's text and must be hex; as $1::bytea, or in a
+-- statement declared with bytea, it's a value.
+PREPARE geotini_untyped AS SELECT geotini.geotini_decode_bytes($1)::text;
+PREPARE geotini_cast AS SELECT geotini.geotini_decode_bytes($1::bytea)::text;
+PREPARE geotini_typed(bytea) AS SELECT geotini.geotini_decode_bytes($1)::text;
+CREATE TEMP TABLE geotini_cols (b bytea, s text);
+INSERT INTO geotini_cols VALUES ('\x0d9a920ba84f3c', 'CYlrU1wjl'), ('\x0d9a920ba84f3c', '\x0d9a920ba84f3c');
+DO $$
+BEGIN
+  IF (SELECT parameter_types::text FROM pg_prepared_statements WHERE name = 'geotini_untyped') <> '{text}' THEN
+    RAISE EXCEPTION 'an untyped parameter is %', (SELECT parameter_types FROM pg_prepared_statements WHERE name = 'geotini_untyped');
+  END IF;
+  PERFORM geotini_test.expect($q$EXECUTE geotini_untyped('CYlrU1wjl')$q$, '22023 NOT_A_BLOB');
+  PERFORM geotini_test.expect($q$EXECUTE geotini_untyped('\x0d9a920ba84f3c')$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$EXECUTE geotini_cast('CYlrU1wjl')$q$, '{"type": "Polygon", "coordinates": [[[82.2271, 68.29298], [82.2272, 68.29291], [82.2271, 68.29298]]]}');
+  PERFORM geotini_test.expect($q$EXECUTE geotini_cast('\x0d9a920ba84f3c')$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$EXECUTE geotini_typed('\x0d9a920ba84f3c')$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  -- columns: bytea is a value; text is refused unless it's hex
+  PERFORM geotini_test.expect($q$SELECT string_agg(geotini.geotini_decode_bytes(b) ->> 'type', ',') FROM geotini_cols$q$, 'Point,Point');
+  PERFORM geotini_test.expect($q$SELECT string_agg(geotini.geotini_decode_bytes(s) ->> 'type', ',') FROM geotini_cols$q$, '22023 NOT_A_BLOB');
+  PERFORM geotini_test.expect($q$SELECT string_agg(geotini.geotini_decode_bytes(s) ->> 'type', ',') FROM geotini_cols WHERE s LIKE '\\x%'$q$, 'Point');
+  RAISE WARNING 'limits: text where a value goes: prepared statements and columns';
+END $$;
+DEALLOCATE geotini_untyped;
+DEALLOCATE geotini_cast;
+DEALLOCATE geotini_typed;
+
+-- The HINT of TRUNCATED fits a value as well as a string.
+DO $$
+DECLARE h text;
+BEGIN
+  BEGIN
+    PERFORM geotini.geotini_decode_bytes('\x0d9a920ba84f'::bytea);
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT;
+  END;
+  IF h IS DISTINCT FROM 'the string or value ends too early' THEN RAISE EXCEPTION 'the HINT of a cut value is %', h; END IF;
+END $$;
+
+-- max_length counts the UTF-8 bytes of a string (SPEC.md section 14). A
+-- character outside ASCII is BAD_CHARACTER, but over the limit it's
+-- LIMIT_EXCEEDED first: é is 2 bytes and U+1F600 is 4.
+DO $$
+DECLARE f text;
+BEGIN
+  FOREACH f IN ARRAY ARRAY['geotini_decode(%L, max_length => %s)::text', 'geotini_try_decode(%L, max_length => %s)::text',
+      'geotini_decode_line(%L, max_length => %s)::text', 'geotini_decode_wkb(%L, 0, max_length => %s)::text',
+      'geotini_canonical(%L, max_length => %s)', 'geotini_canonical(%L, 6, max_length => %s)',
+      'geotini_to_bytes(%L, max_length => %s)::text'] LOOP
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\00E9', 1),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 LIMIT_EXCEEDED' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\00E9', 2),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 BAD_CHARACTER' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\+01F600', 3),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 LIMIT_EXCEEDED' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, U&'\+01F600', 4),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 BAD_CHARACTER' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, 'DZqSC6hPP' || U&'\00E9', 10),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 LIMIT_EXCEEDED' END);
+    PERFORM geotini_test.expect('SELECT geotini.' || format(f, 'DZqSC6hPP' || U&'\00E9', 11),
+      CASE WHEN f LIKE '%try_decode%' THEN 'NULL' ELSE '22P02 BAD_CHARACTER' END);
+  END LOOP;
+  RAISE WARNING 'limits: max_length counts UTF-8 bytes';
+END $$;
+
+-- Positions with different numbers of values in one geometry are
+-- DIMENSION_MISMATCH in every encoder, as in the native extension. The
+-- PL/pgSQL GeoJSON reader once compared two jsonpath values to find where
+-- it was, and PostgreSQL has no = for jsonpath, so it failed with 42883.
+DO $$
+DECLARE g text; f text;
+BEGIN
+  FOREACH g IN ARRAY ARRAY[
+      '{"type":"LineString","coordinates":[[1,2],[3,4,5]]}',
+      '{"type":"MultiPoint","coordinates":[[1,2,3],[3,4]]}',
+      '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1,1],[0,0]]]}',
+      '{"type":"MultiLineString","coordinates":[[[0,0],[1,0]],[[0,0,0],[1,0,0]]]}',
+      '{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[1,1],[0,0]]],[[[0,0,0,0],[1,0,0,0],[1,1,0,0],[0,0,0,0]]]]}',
+      '{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[1,2,3],[3,4,5]]}]}',
+      '{"type":"GeometryCollection","geometries":[{"type":"LineString","coordinates":[[1,2],[3,4]]},{"type":"Point","coordinates":[1,2,3]}]}'] LOOP
+    FOREACH f IN ARRAY ARRAY['geotini.geotini_encode(%L::jsonb)', 'geotini.geotini_encode(%L::text)',
+        'encode(geotini.geotini_encode_bytes(%L::jsonb), ''hex'')', 'encode(geotini.geotini_encode_bytes(%L::text), ''hex'')',
+        'geotini.geotini_encode(%L::jsonb, favor => ''size'')', 'geotini.geotini_encode(%L::jsonb, favor => ''speed'')'] LOOP
+      PERFORM geotini_test.expect('SELECT ' || format(f, g), '22023 DIMENSION_MISMATCH');
+    END LOOP;
+  END LOOP;
+  -- WKB: a collection of a 2D and a 3D Point.
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_wkb('\x01070000000200000001010000000000000000000000000000000000000001e90300000000000000000000000000000000000000000000000000000000'::bytea)$q$,
+    '22023 DIMENSION_MISMATCH');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_wkb_bytes('\x01070000000200000001010000000000000000000000000000000000000001e90300000000000000000000000000000000000000000000000000000000'::bytea), 'hex')$q$,
+    '22023 DIMENSION_MISMATCH');
+  RAISE WARNING 'limits: mixed dimensions are DIMENSION_MISMATCH in every encoder';
 END $$;
 
 -- A string of the bits given, as base64url, then zero characters up to len.

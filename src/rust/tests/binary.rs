@@ -137,7 +137,7 @@ fn decode_file(name: &str) -> (usize, usize) {
     let mut dec = Decoder::new();
     let mut plain = Decoder::new();
     let mut failures = Vec::new();
-    let (mut optioned, mut other) = (0, 0);
+    let (mut optioned, mut other, mut targets) = (0, 0, 0);
     for (i, c) in cases.iter().enumerate() {
         let b = unhex(c["binary"].as_str().unwrap());
         let s = c["string"].as_str().unwrap();
@@ -207,6 +207,25 @@ fn decode_file(name: &str) -> (usize, usize) {
             if got != want {
                 return Err(format!("canonical_bytes gave {}, want {}", hex(&got), hex(&want)));
             }
+            // A target: the canonical string and value at its settings
+            // (SPEC.md section 16.5). Nothing but the geometry is taken from
+            // the case.
+            if let Some(to) = c.get("to") {
+                let t = options(to);
+                let cs = plain
+                    .canonical(s, Some(&t))
+                    .map_err(|e| format!("canonical at a target {}", e.code()))?;
+                if cs != c["canonicalTo"].as_str().unwrap() {
+                    return Err(format!("canonical at a target gave {cs}"));
+                }
+                let cb = dec
+                    .canonical_bytes(&b, Some(&t))
+                    .map_err(|e| format!("canonical_bytes at a target {}", e.code()))?;
+                if hex(&cb) != c["canonicalBinaryTo"].as_str().unwrap() {
+                    return Err(format!("canonical_bytes at a target gave {}", hex(&cb)));
+                }
+                targets += 1;
+            }
             let h = dec.peek_bytes(&b).map_err(|e| format!("peek_bytes {}", e.code()))?;
             let p = |k: &str| c.get(k).and_then(Value::as_u64).map(|x| x as u8);
             if Some(h.precision) != p("precision")
@@ -222,6 +241,9 @@ fn decode_file(name: &str) -> (usize, usize) {
         }
     }
     check(failures, cases.len(), name);
+    if name == "binary-decode.json" {
+        assert!(targets >= 6, "{targets} cases with a target");
+    }
     (optioned, other)
 }
 

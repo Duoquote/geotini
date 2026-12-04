@@ -48,7 +48,7 @@ pub fn entrypoint(extension: &Extension) -> Result<()> {
 /// SPEC.md section 14's; the rest are the encoder's and this extension's.
 fn describe(code: &str) -> &'static str {
     match code {
-        "TRUNCATED" => "the string ends too early",
+        "TRUNCATED" => "the string or value ends too early",
         "BAD_CHARACTER" => "a character outside base64url",
         "UNSUPPORTED_VERSION" => "a later version of the format",
         "BAD_HEADER" => "an invalid header",

@@ -94,7 +94,7 @@ Every encoder takes these after its input:
 | `checksum` | `'none'` | `'full'` adds a CRC-32C in 6 more characters, `'short'` 12 bits of it in 2, so a damaged copy gets refused (SPEC.md section 12). `'false'` and `'true'` are the same as `'none'` and `'full'`. |
 | `favor` | `'default'` | `'size'` writes the canonical string. The default is a faster encoder whose strings are about 1% longer, and `'speed'` faster still. |
 
-The decoders take `checksum` (`false` by default: `true` refuses a string without a check), `max_length` (16,777,216 characters) and `max_positions` (1,048,576), the limits of SPEC.md section 14; -1 is no limit. A string over a limit is refused with `LIMIT_EXCEEDED` before the work. A NULL argument gives NULL, except `to_precision` of `geotini_canonical` (below).
+The decoders take `checksum` (`false` by default: `true` refuses a string without a check), `max_length` (16,777,216) and `max_positions` (1,048,576), the limits of SPEC.md section 14; -1 is no limit. `max_length` counts a string's UTF-8 bytes: a valid string is ASCII, one byte a character, and `é` counts 2. A string over a limit is refused with `LIMIT_EXCEEDED` before the work. A NULL argument gives NULL, except `to_precision` of `geotini_canonical` (below).
 
 ## GEOMETRY
 
@@ -187,7 +187,7 @@ The GeoJSON encoder takes a geometry object: `Point`, `MultiPoint`, `LineString`
 A refused string or a bad input stops the query with an Invalid Input Error whose message is `geotini: `, the code and what it means:
 
 ```
-Invalid Input Error: geotini: TRUNCATED: the string ends too early
+Invalid Input Error: geotini: TRUNCATED: the string or value ends too early
 ```
 
 The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add the same ones as PostgreSQL: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE`, `COORDINATE_TOO_LARGE`, `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. `NOT_A_BLOB` is this extension's, for a string where a binary value goes. To keep going past bad strings, use `geotini_try_decode` or filter with `geotini_error`.

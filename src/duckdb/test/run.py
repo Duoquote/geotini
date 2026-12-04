@@ -209,6 +209,8 @@ def build(c, jsdiff_lines):
         CREATE TABLE jdec(id INT, s VARCHAR, chk BOOLEAN, ll BIGINT, lp BIGINT, gj VARCHAR, wkb BLOB, code VARCHAR,
                           line DOUBLE[][], line_code VARCHAR, canon VARCHAR, canon_code VARCHAR,
                           to_p INT, to_zp INT, to_mp INT, to_chk VARCHAR, canon_to VARCHAR, canon_to_code VARCHAR);
+        CREATE TABLE bto(id INT, s VARCHAR, b BLOB, chk BOOLEAN, ll BIGINT, lp BIGINT,
+                         to_p INT, to_zp INT, to_mp INT, to_chk VARCHAR, canon_to VARCHAR, canon_bin_to BLOB);
     ''')
     dec, inv, binv, enc, jdec, jbdec = [], [], [], [], [], []
     # binary-decode.json's cases come after decode.json's, and its options
@@ -260,7 +262,18 @@ def build(c, jsdiff_lines):
                      k['canonical'], k['canonicalCode'], to['precision'], to.get('zPrecision', -1),
                      to.get('mPrecision', -1), checksum_word(to.get('checksum')), k['canonicalTo'],
                      k['canonicalToCode']))
-    tables = (('dec', dec), ('inv', inv), ('binv', binv), ('enc', enc), ('jdec', jdec), ('jbdec', jbdec))
+    # The cases of binary-decode.json with a target: the canonical string at
+    # it, of the string read without options, and the canonical value at it,
+    # of the value read with the case's options.
+    bto = []
+    for i, k in enumerate(load('binary-decode.json')):
+        to = k.get('to')
+        if to is not None:
+            bto.append((i, k['string'], bytes.fromhex(k['binary']), *limits(k.get('options')), to['precision'],
+                        to.get('zPrecision', -1), to.get('mPrecision', -1), checksum_word(to.get('checksum')),
+                        k['canonicalTo'], bytes.fromhex(k['canonicalBinaryTo'])))
+    tables = (('dec', dec), ('inv', inv), ('binv', binv), ('enc', enc), ('jdec', jdec), ('jbdec', jbdec),
+              ('bto', bto))
     for table, rows in tables:
         if rows:
             c.executemany('INSERT INTO %s VALUES (%s)' % (table, ','.join('?' * len(rows[0]))), rows)
@@ -292,6 +305,12 @@ CHECKS = [
     ('bytes: line',
      f'SELECT id FROM dec WHERE line IS NOT NULL AND geotini_decode_line_bytes(b, {DEC}) IS DISTINCT FROM line'),
     ('bytes: canonical', f'SELECT id FROM dec WHERE geotini_canonical_bytes(b, {OWN}, {DEC}) IS DISTINCT FROM cb'),
+    ('bytes: canonical at a target',
+     'SELECT id FROM bto WHERE geotini_canonical(s, to_p, to_zp, to_mp, to_chk) IS DISTINCT FROM canon_to'),
+    ('bytes: canonical value at a target',
+     f'SELECT id FROM bto WHERE geotini_canonical_bytes(b, to_p, to_zp, to_mp, to_chk, {DEC}) '
+     'IS DISTINCT FROM canon_bin_to'),
+    ('bytes: every target case is there', 'SELECT 0 AS id WHERE (SELECT count(*) FROM bto) < 6'),
     ('bytes: try_decode', f'SELECT id FROM dec WHERE geotini_try_decode_bytes(b, {DEC}) IS DISTINCT FROM gj'),
     ('bytes: geotini_error_bytes is NULL', f'SELECT id FROM dec WHERE geotini_error_bytes(b, {DEC}) IS NOT NULL'),
     ('bytes: from_bytes', f'SELECT id FROM dec WHERE geotini_from_bytes(b, {DEC}) IS DISTINCT FROM s'),

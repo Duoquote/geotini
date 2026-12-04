@@ -20,8 +20,8 @@ both ways.
 
 Through Python's module the errors get checked too, one statement each:
 every invalid string and value must raise its code from every decoder, the
-options must be refused with theirs, and TEXT where a value goes must be
-refused with NOT_A_BLOB. The shell can't catch an error inside
+options must be refused with theirs, TEXT where a value goes must be
+refused with NOT_A_BLOB, and a BLOB where a string goes with NOT_TEXT. The shell can't catch an error inside
 a query, so there it only runs a few statements that must fail.
 
 --jsdiff N runs test/jsdiff.mjs with Node for N random geometries: their
@@ -280,7 +280,20 @@ def build(path, jsdiff_lines):
                           to_p INT, to_zp INT, to_mp INT, to_chk TEXT, canon_to TEXT, canon_to_code TEXT);
         CREATE TABLE jbdec(id INTEGER PRIMARY KEY, b BLOB, chk INT, ll INT, lp INT, gj TEXT, wkb BLOB, code TEXT,
                            line TEXT, line_code TEXT, s TEXT, canon BLOB, canon_code TEXT);
+        CREATE TABLE bto(id INTEGER PRIMARY KEY, s TEXT, b BLOB, chk INT, ll INT, lp INT,
+                         to_p INT, to_zp INT, to_mp INT, to_chk TEXT, canon_to TEXT, canon_bin_to BLOB);
     ''')
+    # The cases of binary-decode.json with a target: the canonical string at
+    # it, of the string read without options, and the canonical value at
+    # it, of the value read with the case's options.
+    for i, c in enumerate(load('binary-decode.json')):
+        to = c.get('to')
+        if to is None:
+            continue
+        db.execute('INSERT INTO bto VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (
+            i, c['string'], bytes.fromhex(c['binary']), *limits(c.get('options')), to['precision'],
+            to.get('zPrecision'), to.get('mPrecision'), checksum_word(to.get('checksum')), c['canonicalTo'],
+            bytes.fromhex(c['canonicalBinaryTo'])))
     # binary-decode.json's cases come after decode.json's, and its options
     # are for the value alone (own = 0): its string is converted without them.
     cases = [(c, 1) for c in load('decode.json')] + [(c, 0) for c in load('binary-decode.json')]
@@ -374,6 +387,11 @@ CHECKS = [
      f'SELECT id FROM dec WHERE line IS NOT NULL AND geotini_decode_line_bytes(b, {DEC}) IS NOT line'),
     ('bytes: canonical',
      f'SELECT id FROM dec WHERE geotini_canonical_bytes(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT cb'),
+    ('bytes: canonical at a target',
+     'SELECT id FROM bto WHERE geotini_canonical(s, to_p, to_zp, to_mp, to_chk) IS NOT canon_to'),
+    ('bytes: canonical value at a target',
+     f'SELECT id FROM bto WHERE geotini_canonical_bytes(b, to_p, to_zp, to_mp, to_chk, {DEC}) IS NOT canon_bin_to'),
+    ('bytes: every target case is there', 'SELECT 0 AS id WHERE (SELECT count(*) FROM bto) < 6'),
     ('bytes: try_decode', f'SELECT id FROM dec WHERE geotini_try_decode_bytes(b, {DEC}) IS NOT gj'),
     ('bytes: geotini_error_bytes is NULL', f'SELECT id FROM dec WHERE geotini_error_bytes(b, {DEC}) IS NOT NULL'),
     ('bytes: from_bytes', f'SELECT id FROM dec WHERE geotini_from_bytes(b, {DEC}) IS NOT s'),
@@ -442,6 +460,7 @@ MUST_FAIL = [
     ("SELECT geotini_decode('DZqSC6hPP', 0, 3)", 'LIMIT_EXCEEDED'),
     ("SELECT geotini_decode_bytes(X'0d9a920ba84f')", 'TRUNCATED'),
     ("SELECT geotini_decode_bytes('DZqSC6hPP')", 'NOT_A_BLOB'),
+    ("SELECT geotini_decode(X'43596c725531776a6c')", 'NOT_TEXT'),
     ("SELECT geotini_from_bytes(X'0000')", 'TRAILING_DATA'),
     ("SELECT geotini_to_bytes('DZqSC6hP')", 'TRUNCATED'),
 ]
@@ -672,7 +691,43 @@ def per_statement(m, failures):
         ("SELECT geotini_canonical('DZqSC6hPP', 16)", (), 'INVALID_PRECISION'),
         ("SELECT geotini_canonical('DZqSC6hPP', 5, NULL, NULL, 'crc')", (), 'INVALID_OPTION'),
         ("SELECT geotini_canonical('DZqSC6hPP', 5, NULL, NULL, NULL, 0, -5)", (), 'INVALID_OPTION'),
-        ("SELECT geotini_decode(?)", (b'DZq\xffhPP',), 'BAD_CHARACTER'),
+        # Bytes that aren't UTF-8, in TEXT: outside base64url.
+        ("SELECT geotini_decode(CAST(X'445a71ff685050' AS TEXT))", (), 'BAD_CHARACTER'),
+        # A BLOB where a string goes: a value is not its string, and its bytes
+        # read as characters could even decode. X'43596c725531776a6c' is the
+        # Polygon whose bytes are the characters of the Point CYlrU1wjl.
+        ("SELECT geotini_decode(?)", (b'DZq\xffhPP',), 'NOT_TEXT'),
+        ("SELECT geotini_decode(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_try_decode(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_error(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_decode_line(X'4a584f3974674866')", (), 'NOT_TEXT'),
+        ("SELECT geotini_decode_wkb(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_decode_gpkg(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_decode_spatialite(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_canonical(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_canonical(X'43596c725531776a6c', 6)", (), 'NOT_TEXT'),
+        ("SELECT geotini_to_bytes(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_to_bytes(geotini_encode_bytes(?))", (pt,), 'NOT_TEXT'),
+        # The type before the options.
+        ("SELECT geotini_decode(X'43596c725531776a6c', 2)", (), 'NOT_TEXT'),
+        # A number is read as its text: a column without TEXT affinity
+        # stores a string of digits as a number. 1 is a reserved header.
+        ("SELECT geotini_decode(1)", (), 'UNSUPPORTED_VERSION'),
+        # max_length counts a string's UTF-8 bytes (SPEC.md section 14), and
+        # comes before the characters are looked at. Bytes that aren't UTF-8
+        # count one each.
+        ("SELECT geotini_decode('\u00e9', 0, 1)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_decode('\u00e9', 0, 2)", (), 'BAD_CHARACTER'),
+        ("SELECT geotini_decode('\U0001F600', 0, 3)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_decode('\U0001F600', 0, 4)", (), 'BAD_CHARACTER'),
+        ("SELECT geotini_decode('DZqSC6hPP\u00e9', 0, 10)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_decode('DZqSC6hPP\u00e9', 0, 11)", (), 'BAD_CHARACTER'),
+        ("SELECT geotini_decode_line('\u00e9', 0, 1)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_canonical('\u00e9', NULL, NULL, NULL, NULL, 0, 1)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_to_bytes('\u00e9', 0, 1)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_to_bytes('\u00e9', 0, 2)", (), 'BAD_CHARACTER'),
+        ("SELECT geotini_decode(CAST(X'ffffffffffffffffffff' AS TEXT), 0, 9)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_decode(CAST(X'ffffffffffffffffffff' AS TEXT), 0, 10)", (), 'BAD_CHARACTER'),
         # TEXT where a value goes (SPEC.md section 23.7): a string is not its
         # value, and its characters as bytes could even decode. A number
         # isn't a value either.

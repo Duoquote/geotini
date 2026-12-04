@@ -78,5 +78,16 @@ BEGIN
     COMMENT ON FUNCTION geotini.geotini_decode_geometry_bytes(bytea, integer, boolean, bigint, bigint) IS
       'Decodes a binary value to a PostGIS geometry with the given SRID (default 4326).'
   $f$;
+  -- Its text twin, for quoted literals and untyped parameters: bytea's hex
+  -- form, or NOT_A_BLOB, as geotini_decode_wkb_bytes(text, ...) has it. A
+  -- geotini without that twin gets none here either.
+  IF to_regprocedure('geotini.geotini_decode_wkb_bytes(text,integer,boolean,bigint,bigint)') IS NOT NULL THEN
+    EXECUTE format($f$
+      CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry_bytes(value text, srid integer DEFAULT 4326,
+        checksum boolean DEFAULT false, max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576)
+      RETURNS %1$I.geometry LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+      AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb_bytes($1, $2, $3, $4, $5))'
+    $f$, s);
+  END IF;
 END
 $install$;

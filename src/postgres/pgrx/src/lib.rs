@@ -25,7 +25,7 @@ mod json;
 /// 14's; the rest are the encoder's and this extension's own.
 fn describe(code: &str) -> &'static str {
     match code {
-        "TRUNCATED" => "the string ends too early",
+        "TRUNCATED" => "the string or value ends too early",
         "BAD_CHARACTER" => "a character outside base64url",
         "UNSUPPORTED_VERSION" => "a later version of the format",
         "BAD_HEADER" => "an invalid header",
@@ -47,6 +47,7 @@ fn describe(code: &str) -> &'static str {
         "INVALID_WKB" => "not valid WKB",
         "UNSUPPORTED_GEOMETRY" => "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint",
         "INVALID_ARRAY" => "points must be a two-dimensional float8 array of [lat, lng], 2 to 4 values each, without NULLs",
+        "NOT_A_BLOB" => "a binary value must be bytea, or text in bytea's hex form: other text is a geotini string, for the functions without _bytes",
         _ => "",
     }
 }
@@ -65,7 +66,8 @@ fn raise(code: &str) -> ! {
         | "INVALID_GEOJSON"
         | "INVALID_WKB"
         | "UNSUPPORTED_GEOMETRY"
-        | "INVALID_ARRAY" => PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+        | "INVALID_ARRAY"
+        | "NOT_A_BLOB" => PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
         // TOO_DEEP and COUNT_TOO_LARGE come from both sides; when encoding
         // they're raised through `encode_error`.
         _ => PgSqlErrorCode::ERRCODE_INVALID_TEXT_REPRESENTATION,
@@ -152,6 +154,18 @@ fn decode_options(checksum: bool, max_length: i64, max_positions: i64) -> Decode
         .with_required_checksum(checksum)
         .with_max_length(length.map(|v| usize::try_from(v).unwrap_or(usize::MAX)))
         .with_max_positions(positions)
+}
+
+/// What to reserve for the WKB of an input of `len` characters or bytes,
+/// `per` bytes of WKB for each: nothing for one over `max_length`, which
+/// the decoder refuses before it reads anything, so that a refused input
+/// costs no more than its own size.
+fn reserve(len: usize, o: &DecodeOptions, per: usize) -> usize {
+    if o.max_length.is_some_and(|m| len > m) {
+        0
+    } else {
+        len.saturating_mul(per).saturating_add(16)
+    }
 }
 
 fn encode_geometry(g: &Geometry, o: &Options) -> String {
@@ -422,7 +436,7 @@ fn geotini_decode_wkb(
     let o = decode_options(checksum, max_length, max_positions);
     // The same bytes the PL/pgSQL implementation writes.
     let w = WriteOptions::ewkb((srid > 0).then_some(srid)).with_byte_order(ByteOrder::Big);
-    let mut out = Vec::with_capacity(s.len() * 6 + 16);
+    let mut out = Vec::with_capacity(reserve(s.len(), &o, 6));
     codec::Decoder::with_options(o)
         .decode_wkb_into(s, &w, &mut out)
         .unwrap_or_else(|e| decode_error(e));
@@ -621,7 +635,7 @@ fn geotini_decode_wkb_bytes(
 ) -> Vec<u8> {
     let o = decode_options(checksum, max_length, max_positions);
     let w = WriteOptions::ewkb((srid > 0).then_some(srid)).with_byte_order(ByteOrder::Big);
-    let mut out = Vec::with_capacity(value.len() * 8 + 16);
+    let mut out = Vec::with_capacity(reserve(value.len(), &o, 8));
     codec::Decoder::with_options(o)
         .decode_wkb_bytes_into(value, &w, &mut out)
         .unwrap_or_else(|e| decode_error(e));
@@ -700,6 +714,56 @@ fn geotini_from_bytes(
     let o = decode_options(checksum, max_length, max_positions);
     codec::from_bytes(value, &o).unwrap_or_else(|e| decode_error(e))
 }
+
+// ---------------------------------------------------------------- text where a value goes
+
+// A quoted literal or an untyped parameter has no type until a function
+// takes it. With bytea alone it went to bytea, whose escape format reads
+// any text as its characters' bytes, so the characters of a geotini string
+// decoded as a value now and then (SPEC.md section 23.7). Each function
+// that reads a value has a text twin, which PostgreSQL picks for such
+// input: it takes bytea's hex form and refuses other text with NOT_A_BLOB.
+// The SQL is the PL/pgSQL version's, character for character, so that both
+// forms behave the same; test/limits.sql checks them.
+extension_sql!(
+    r#"
+CREATE OR REPLACE FUNCTION geotini._value(v text) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  -- E'\\x' is a backslash and an x whatever standard_conforming_strings is.
+  IF left(v, 2) = E'\\x' THEN RETURN v::bytea; END IF;
+  RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'geotini: NOT_A_BLOB', DETAIL = 'NOT_A_BLOB',
+    HINT = 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes';
+END $$;
+
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_try_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_line_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_bytes(value text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_wkb_bytes(geotini._value($1), $2, $3, $4, $5) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, to_precision integer, to_z_precision integer DEFAULT -1,
+  to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4, $5, $6, $7, $8) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_from_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_from_bytes(geotini._value($1), $2, $3, $4) $$;
+COMMENT ON FUNCTION geotini.geotini_decode_bytes(text, boolean, bigint, bigint) IS
+  'A binary value given as text, in bytea''s hex form; other text is NOT_A_BLOB. Untyped literals and parameters come here.';
+"#,
+    name = "text_values",
+    finalize,
+);
 
 // ---------------------------------------------------------------- tests
 

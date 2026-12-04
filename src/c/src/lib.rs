@@ -413,7 +413,7 @@ fn wkb_status(e: WkbError) -> geotini_status {
 /// geotini_error_message().
 const CODES: [(geotini_status, &CStr, &CStr); 26] = [
     (GEOTINI_OK, c"OK", c"success"),
-    (GEOTINI_TRUNCATED, c"TRUNCATED", c"the string ends too early"),
+    (GEOTINI_TRUNCATED, c"TRUNCATED", c"the string or value ends too early"),
     (
         GEOTINI_BAD_CHARACTER,
         c"BAD_CHARACTER",
@@ -562,9 +562,15 @@ unsafe fn input_str<'a>(p: *const c_char, len: usize) -> R<&'a [u8]> {
     unsafe { input(p.cast::<u8>(), len) }
 }
 
-/// A geotini string to decode. Anything that isn't UTF-8 has a byte outside
-/// ASCII, which the format refuses with BAD_CHARACTER before anything else.
-fn geotini_text(b: &[u8]) -> R<&str> {
+/// A geotini string to decode. Its length comes first of all (SPEC.md
+/// section 14), in bytes, which is the unit max_length counts for a string
+/// (UTF-8 bytes): a string over it is LIMIT_EXCEEDED whatever its bytes are,
+/// without being looked at. Then anything that isn't UTF-8 has a byte outside
+/// ASCII, which the format refuses with BAD_CHARACTER.
+fn geotini_text<'a>(b: &'a [u8], o: &DecodeOptions) -> R<&'a str> {
+    if o.max_length.is_some_and(|m| b.len() > m) {
+        return Err(GEOTINI_LIMIT_EXCEEDED);
+    }
     std::str::from_utf8(b).map_err(|_| GEOTINI_BAD_CHARACTER)
 }
 
@@ -742,7 +748,7 @@ pub extern "C" fn geotini_error_name(code: i32) -> *const c_char {
 }
 
 /// A short English description of a geotini_status code, such as "the
-/// string ends too early". "unknown error code" for a value that isn't a
+/// string or value ends too early". "unknown error code" for a value that isn't a
 /// code. A static string: don't free it.
 #[no_mangle]
 pub extern "C" fn geotini_error_message(code: i32) -> *const c_char {
@@ -865,7 +871,7 @@ pub unsafe extern "C" fn geotini_decode_geojson_with(
         // SAFETY: pointer rules of the header.
         let o = unsafe { read_decode_options(options)? };
         // SAFETY: pointer rules of the header.
-        let text = geotini_text(unsafe { input_str(s, s_len)? })?;
+        let text = geotini_text(unsafe { input_str(s, s_len)? }, &o)?;
         let g = with_decoder(&o, |d| d.decode(text)).map_err(status)?;
         let json = serde_json::to_string(&g).map_err(|_| GEOTINI_INTERNAL_ERROR)?;
         let (p, n) = give_string(json)?;
@@ -926,7 +932,7 @@ pub unsafe extern "C" fn geotini_canonical(
             Some(unsafe { read_options(to)? })
         };
         // SAFETY: pointer rules of the header.
-        let text = geotini_text(unsafe { input_str(s, s_len)? })?;
+        let text = geotini_text(unsafe { input_str(s, s_len)? }, &o)?;
         let c = with_decoder(&o, |d| d.canonical(text, target.as_ref())).map_err(status)?;
         let (p, n) = give_string(c)?;
         // SAFETY: as above.
@@ -1019,7 +1025,7 @@ pub unsafe extern "C" fn geotini_decode_line_with(
         // SAFETY: pointer rules of the header.
         let o = unsafe { read_decode_options(options)? };
         // SAFETY: pointer rules of the header.
-        let text = geotini_text(unsafe { input_str(s, s_len)? })?;
+        let text = geotini_text(unsafe { input_str(s, s_len)? }, &o)?;
         let mut flat = Vec::new();
         let (_, dim) = with_decoder(&o, |d| d.decode_line_into(text, &mut flat)).map_err(status)?;
         let (coords, len) = give(flat);
@@ -1157,7 +1163,7 @@ pub unsafe extern "C" fn geotini_decode_wkb(
         // SAFETY: pointer rules of the header.
         let o = unsafe { read_decode_options(options)? };
         // SAFETY: pointer rules of the header.
-        let text = geotini_text(unsafe { input_str(s, s_len)? })?;
+        let text = geotini_text(unsafe { input_str(s, s_len)? }, &o)?;
         let mut b = Vec::new();
         with_decoder(&o, |d| d.decode_wkb_into(text, &w, &mut b)).map_err(status)?;
         // WKB is never empty, so give() never gives NULL here.
@@ -1234,7 +1240,7 @@ pub unsafe extern "C" fn geotini_peek_with(
         // SAFETY: pointer rules of the header.
         let o = unsafe { read_decode_options(options)? };
         // SAFETY: pointer rules of the header.
-        let text = geotini_text(unsafe { input_str(s, s_len)? })?;
+        let text = geotini_text(unsafe { input_str(s, s_len)? }, &o)?;
         let info = with_decoder(&o, |d| d.peek(text)).map_err(status)?;
         let p = |x: Option<u8>| x.map_or(GEOTINI_SAME_PRECISION, i32::from);
         let i = geotini_info {
@@ -1461,7 +1467,7 @@ fn infer(
             let info: Info = if values {
                 dec.peek_bytes(s).map_err(status)
             } else {
-                geotini_text(s).and_then(|s| dec.peek(s).map_err(status))
+                geotini_text(s, o).and_then(|s| dec.peek(s).map_err(status))
             }
             .map_err(|c| (i, c))?;
             if ty.is_none() {
@@ -1573,7 +1579,7 @@ pub unsafe extern "C" fn geotini_decode_ragged_with(
         let mut arr = RaggedArray::new(t, d).map_err(status)?;
         with_decoder(&o, |dec| {
             for (i, s) in texts.iter().enumerate() {
-                let s = geotini_text(s).map_err(|c| fail(i, c))?;
+                let s = geotini_text(s, &o).map_err(|c| fail(i, c))?;
                 dec.decode_ragged_push(s, &mut arr).map_err(|e| fail(i, status(e)))?;
             }
             Ok(())
@@ -1955,7 +1961,7 @@ pub unsafe extern "C" fn geotini_to_bytes(
         // SAFETY: pointer rules of the header.
         let o = unsafe { read_decode_options(options)? };
         // SAFETY: pointer rules of the header.
-        let text = geotini_text(unsafe { input_str(s, s_len)? })?;
+        let text = geotini_text(unsafe { input_str(s, s_len)? }, &o)?;
         let mut b = Vec::new();
         with_decoder(&o, |d| d.to_bytes_into(text, &mut b)).map_err(status)?;
         // SAFETY: checked by bytes_start().
