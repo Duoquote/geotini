@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -397,7 +398,9 @@ func TestJavaScript(t *testing.T) {
 		if r.IntN(50) == 0 {
 			b[r.IntN(len(b))] = "+/= .\x00\xff"[r.IntN(7)]
 		}
-		addDecode([]string{"geometry", "line"}[r.IntN(2)], string(b))
+		// JSON carries a stray 0xff to Node as U+FFFD, 3 bytes in UTF-8, so Go
+		// is given that same string; maxLength counts UTF-8 bytes (SPEC.md 14).
+		addDecode([]string{"geometry", "line"}[r.IntN(2)], strings.ToValidUTF8(string(b), "�"))
 		// Random bytes, and the characters of a string as bytes (SPEC.md
 		// section 23.7).
 		v := make([]byte, r.IntN(41))
