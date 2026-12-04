@@ -1342,12 +1342,6 @@ def fast_decode(s, line, require=False, left=None):
     d = _start(s, line, require)
     if d is None:
         _bail()
-    return _run(d, line, left, 5)
-
-
-def _run(d, line, left, pad):
-    """The geometry after the header in d, and the end of it: at most pad
-    zero bits after it, 5 in a string and 7 in a value."""
     d.left = left
     if line:
         # The line is a geometry, and counts 1 like any other.
@@ -1370,7 +1364,44 @@ def _run(d, line, left, pad):
     nx = d.nx
     if nx and (not d.started or (not d.steps and (d.xpred[0] or (nx > 1 and d.xpred[1])))):
         _bail()
-    # Then fewer than 6 bits (8 in a value), all zero.
+    # Then fewer than 6 bits, all zero.
+    p = d.p
+    left = d.end - p
+    if left < 0 or left > 5 or (left and (d.B >> (d.S + 64 - p - left)) & ((1 << left) - 1)):
+        _bail()
+    return g
+
+
+# fast_decode from its header on, for a value and for the conversions: pad
+# is the most zero bits after the geometry, 5 in a string and 7 in a value.
+# It's a copy so that decoding a string pays nothing for values: calling
+# this from fast_decode made 10-point lines 1 to 2% slower to decode on 3.12,
+# in paired runs where the old code against itself moved under 1.2%.
+# tests/test_bytes.py compares the two texts.
+def _run(d, line, left, pad):
+    d.left = left
+    if line:
+        # The line is a geometry, and counts 1 like any other.
+        if left is not None:
+            d.left = left - 1
+            if left < 1:
+                _bail()
+        p = d.p
+        mode, used = _MODES[(d.B >> (d.S + 60 - p)) & 15]
+        d.p = p + used
+        g = _path(d, mode, 0, False)
+        if mode and not d.steps:
+            _bail()
+    else:
+        g = _body(d, d.typ, 0)
+    # The end of the string (SPEC.md section 13): openRings without an open
+    # ring, Z without a position, a predictor bit without a step.
+    if d.open_rings and not d.open_ring:
+        _bail()
+    nx = d.nx
+    if nx and (not d.started or (not d.steps and (d.xpred[0] or (nx > 1 and d.xpred[1])))):
+        _bail()
+    # Then fewer than 6 bits, all zero.
     p = d.p
     left = d.end - p
     if left < 0 or left > pad or (left and (d.B >> (d.S + 64 - p - left)) & ((1 << left) - 1)):

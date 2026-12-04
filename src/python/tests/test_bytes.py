@@ -327,6 +327,16 @@ class Api(unittest.TestCase):
                                                    **kw))
             self.assertEqual(diff(_pure.decode_line_bytes(v), _pure.decode_line(s)), '')
 
+    def test_copy_of_fast_decode(self):
+        # _dec._run is fast_decode from the header on, with the padding as a
+        # parameter: a change to one goes into the other.
+        import inspect
+        a = inspect.getsource(_dec.fast_decode)
+        b = inspect.getsource(_dec._run)
+        a = a[a.index('    d.left = left\n'):]
+        b = b[b.index('    d.left = left\n'):].replace('left > pad', 'left > 5')
+        self.assertEqual(a, b)
+
     def test_dispatch(self):
         # The binary functions come from the compiled module only when it has all seven.
         names = ('encode_bytes', 'decode_bytes', 'encode_line_bytes', 'decode_line_bytes', 'canonical_bytes',
