@@ -7,7 +7,7 @@
 //! vector in one call. README.md describes the API.
 //!
 //! The binary form (SPEC.md section 23) has the same functions with
-//! `_bytes` at the end of their names: a value is a BLOB where a string is
+//! `_value` at the end of their names: a value is a BLOB where a string is
 //! VARCHAR. Each function body below serves both forms; `Function`'s flag
 //! says which one its input or output is.
 
@@ -73,7 +73,7 @@ fn describe(code: &str) -> &'static str {
         "UNSUPPORTED_GEOMETRY" => {
             "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint"
         }
-        "NOT_A_BLOB" => "a binary value must be a BLOB: VARCHAR is a geotini string, for the functions without _bytes",
+        "NOT_A_BLOB" => "a binary value must be a BLOB: VARCHAR is a geotini string, for the functions without _value",
         "INVALID_ARRAY" => {
             "points must be a list of [lat, lng] lists, 2 to 4 values each, the same in every point, without NULLs"
         }
@@ -340,7 +340,7 @@ fn out_writer<'x, 'o>(
 fn decode_in(d: &mut Decoder, i: In<'_>) -> std::result::Result<codec::Geometry, codec::Error> {
     match i {
         In::Text(s) => d.decode(s),
-        In::Value(b) => d.decode_bytes(b),
+        In::Value(b) => d.decode_value(b),
     }
 }
 
@@ -364,8 +364,8 @@ enum Kind {
     DecodeLine,
     DecodeWkb,
     Canonical,
-    ToBytes,
-    FromBytes,
+    ToValue,
+    FromValue,
     /// A function of values given VARCHAR: an error for any row that isn't
     /// NULL. Registered so that a string literal, which DuckDB would cast
     /// to BLOB, never reaches the BLOB function (SPEC.md section 23.7).
@@ -409,8 +409,8 @@ impl ScalarCallbacks for Function {
             Kind::DecodeLine => decode_line(self.1, vectors, output, n),
             Kind::DecodeWkb => decode_wkb(self.1, vectors, output, n),
             Kind::Canonical => canonical(self.1, vectors, output, n),
-            Kind::ToBytes => to_bytes(vectors, output, n),
-            Kind::FromBytes => from_bytes(vectors, output, n),
+            Kind::ToValue => to_value(vectors, output, n),
+            Kind::FromValue => from_value(vectors, output, n),
             Kind::NotABlob => not_a_blob(vectors, output, n),
         }
     }
@@ -467,7 +467,7 @@ fn encode(input: Input, value: bool, v: &VectorCollection, output: Vector<'_, Un
             }
             (Row::Json(g), Out::Value(w)) => {
                 encoder
-                    .encode_bytes_into(&g.map_err(fail)?, &o, &mut bytes)
+                    .encode_value_into(&g.map_err(fail)?, &o, &mut bytes)
                     .map_err(codec_error)?;
                 w.set(row, &bytes)?;
             }
@@ -479,7 +479,7 @@ fn encode(input: Input, value: bool, v: &VectorCollection, output: Vector<'_, Un
             }
             (Row::Wkb(b), Out::Value(w)) => {
                 encoder
-                    .encode_wkb_bytes_into(b, &read, &o, &mut bytes)
+                    .encode_wkb_value_into(b, &read, &o, &mut bytes)
                     .map_err(|e| fail(e.code()))?;
                 w.set(row, &bytes)?;
             }
@@ -537,7 +537,7 @@ fn encode_line(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n
             Out::Value(w) => {
                 bytes.clear();
                 encoder
-                    .encode_line_bytes_into(&flat, dim, &o, &mut bytes)
+                    .encode_line_value_into(&flat, dim, &o, &mut bytes)
                     .map_err(codec_error)?;
                 w.set(row, &bytes)?;
             }
@@ -617,7 +617,7 @@ fn decode_wkb(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n:
             bytes.clear();
             match s {
                 In::Text(s) => d.decode_wkb_into(s, &WriteOptions::iso(), &mut bytes),
-                In::Value(b) => d.decode_wkb_bytes_into(b, &WriteOptions::iso(), &mut bytes),
+                In::Value(b) => d.decode_wkb_value_into(b, &WriteOptions::iso(), &mut bytes),
             }
             .map_err(codec_error)?;
             w.set(row, &bytes)?;
@@ -655,7 +655,7 @@ fn decode_line(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n
             one.clear();
             let (count, dim) = match s {
                 In::Text(s) => d.decode_line_into(s, &mut one),
-                In::Value(b) => d.decode_line_bytes_into(b, &mut one),
+                In::Value(b) => d.decode_line_value_into(b, &mut one),
             }
             .map_err(codec_error)?;
             flat.extend_from_slice(&one);
@@ -731,7 +731,7 @@ fn canonical(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: 
             }
             (In::Value(b), Out::Value(w)) => w.set(
                 row,
-                &codec::canonical_bytes_with(b, &o, to.as_ref()).map_err(codec_error)?,
+                &codec::canonical_value_with(b, &o, to.as_ref()).map_err(codec_error)?,
             )?,
             _ => return Err(fail("INTERNAL_ERROR")),
         }
@@ -739,9 +739,9 @@ fn canonical(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: 
     Ok(())
 }
 
-/// geotini_to_bytes(s, checksum, max_length, max_positions): the value of a
+/// geotini_to_value(s, checksum, max_length, max_positions): the value of a
 /// string, which is decoded with those options first.
-fn to_bytes(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+fn to_value(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
     let mut out = output.cast::<BlobValue>()?;
     out.set_size(n)?;
     let mut w = out.writer()?;
@@ -761,16 +761,16 @@ fn to_bytes(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Resu
             };
             d.set_options(o);
             bytes.clear();
-            d.to_bytes_into(s, &mut bytes).map_err(codec_error)?;
+            d.to_value_into(s, &mut bytes).map_err(codec_error)?;
             w.set(row, &bytes)?;
         }
         Ok(())
     })
 }
 
-/// geotini_from_bytes(value, checksum, max_length, max_positions): the
+/// geotini_from_value(value, checksum, max_length, max_positions): the
 /// string of a value.
-fn from_bytes(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+fn from_value(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
     let mut out = output.cast::<String>()?;
     out.set_size(n)?;
     let mut w = out.writer()?;
@@ -790,7 +790,7 @@ fn from_bytes(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Re
             };
             d.set_options(o);
             s.clear();
-            d.from_bytes_into(b, &mut s).map_err(codec_error)?;
+            d.from_value_into(b, &mut s).map_err(codec_error)?;
             w.set(row, &s)?;
         }
         Ok(())
@@ -844,7 +844,7 @@ fn scalar(ext: &Extension, name: &str, sig: SignatureBuilder, kind: Kind) -> Res
 }
 
 /// A function of the binary form, and its VARCHAR twin that refuses text.
-fn scalar_bytes(ext: &Extension, name: &str, sig: SignatureBuilder, kind: Kind) -> Result<()> {
+fn scalar_value(ext: &Extension, name: &str, sig: SignatureBuilder, kind: Kind) -> Result<()> {
     ScalarFunctionBuilder::new(name, sig, Function(kind, true)).register(ext)
 }
 
@@ -976,7 +976,7 @@ fn register(ext: &Extension) -> Result<()> {
     .set_property(duckdb_neo::enums::FunctionProperty::HasSpecialNullHandling(true))
     .register(ext)?;
 
-    register_bytes(ext)?;
+    register_value(ext)?;
 
     // GEOMETRY out goes through DuckDB's own cast, which checks the WKB.
     MacroFunctionBuilder::new(
@@ -1019,12 +1019,12 @@ fn register(ext: &Extension) -> Result<()> {
 }
 
 /// The binary form (SPEC.md section 23): each function above that has a
-/// geotini side, with `_bytes` at the end of its name and BLOB for the
+/// geotini side, with `_value` at the end of its name and BLOB for the
 /// value, and the conversions between the forms. Each function that takes
 /// a value also has a VARCHAR twin that raises NOT_A_BLOB: DuckDB casts a
 /// string literal to BLOB on its own, and a string's characters taken as a
 /// value can decode to a geometry nobody wrote (section 23.7).
-fn register_bytes(ext: &Extension) -> Result<()> {
+fn register_value(ext: &Extension) -> Result<()> {
     let text = || String::logical_type(ext);
     let blob = || BlobValue::logical_type(ext);
     let geometry = || LogicalType::from_text(ext, "GEOMETRY");
@@ -1037,44 +1037,44 @@ fn register_bytes(ext: &Extension) -> Result<()> {
             "geojson",
             text()?,
             "Encodes a GeoJSON geometry, given as text, to a geotini binary value.",
-            format!("geotini_encode_bytes({pt}, precision := 6)"),
+            format!("geotini_encode_value({pt}, precision := 6)"),
         ),
         (
             Input::Geometry,
             "geom",
             geometry()?,
             "Encodes a GEOMETRY to a geotini binary value.",
-            "geotini_encode_bytes('POINT (13.40495 52.52001)'::GEOMETRY)".to_string(),
+            "geotini_encode_value('POINT (13.40495 52.52001)'::GEOMETRY)".to_string(),
         ),
     ] {
-        scalar_bytes(
+        scalar_value(
             ext,
-            "geotini_encode_bytes",
+            "geotini_encode_value",
             encoder_params(SignatureBuilder::new().param(FunctionParameter::with_type(param, ty)))
                 .return_type(blob()?)
                 .documentation(docs(description, &example)),
             Kind::Encode(input),
         )?;
     }
-    scalar_bytes(
+    scalar_value(
         ext,
-        "geotini_encode_wkb_bytes",
+        "geotini_encode_wkb_value",
         encoder_params(SignatureBuilder::new().param(FunctionParameter::with_type("wkb", blob()?)))
             .return_type(blob()?)
             .documentation(docs(
                 "Encodes WKB or EWKB to a geotini binary value.",
-                "geotini_encode_wkb_bytes(ST_AsWKB(geom), precision := 6)",
+                "geotini_encode_wkb_value(ST_AsWKB(geom), precision := 6)",
             )),
         Kind::Encode(Input::Wkb),
     )?;
-    scalar_bytes(
+    scalar_value(
         ext,
-        "geotini_encode_line_bytes",
+        "geotini_encode_line_value",
         encoder_params(SignatureBuilder::new().param(FunctionParameter::with_type("points", rows()?)))
             .return_type(blob()?)
             .documentation(docs(
                 "Encodes [lat, lng(, z(, m))] points as a LineString, to a geotini binary value.",
-                "geotini_encode_line_bytes([[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]])",
+                "geotini_encode_line_value([[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]])",
             )),
         Kind::EncodeLine,
     )?;
@@ -1090,43 +1090,43 @@ fn register_bytes(ext: &Extension) -> Result<()> {
     let example = "from_hex('0d9a920ba84f3c')";
     for (name, kind, ty, description) in [
         (
-            "geotini_decode_bytes",
+            "geotini_decode_value",
             Kind::Decode,
             0,
             "Decodes a geotini binary value to GeoJSON text.",
         ),
         (
-            "geotini_try_decode_bytes",
+            "geotini_try_decode_value",
             Kind::TryDecode,
             0,
             "Decodes a geotini binary value to GeoJSON text, or NULL when the value is refused.",
         ),
         (
-            "geotini_error_bytes",
+            "geotini_error_value",
             Kind::ErrorCode,
             0,
-            "The code geotini_decode_bytes would refuse the value with, or NULL when it decodes.",
+            "The code geotini_decode_value would refuse the value with, or NULL when it decodes.",
         ),
         (
-            "geotini_decode_line_bytes",
+            "geotini_decode_line_value",
             Kind::DecodeLine,
             1,
             "Decodes a geotini binary value that holds a LineString to [lat, lng(, z(, m))] points.",
         ),
         (
-            "geotini_decode_wkb_bytes",
+            "geotini_decode_wkb_value",
             Kind::DecodeWkb,
             2,
             "Decodes a geotini binary value to little-endian ISO WKB.",
         ),
         (
-            "geotini_from_bytes",
-            Kind::FromBytes,
+            "geotini_from_value",
+            Kind::FromValue,
             0,
             "The geotini string of a binary value: the same bits, 6 to a character.",
         ),
     ] {
-        scalar_bytes(
+        scalar_value(
             ext,
             name,
             decoder_params(SignatureBuilder::new().param(FunctionParameter::with_type("value", blob()?)))
@@ -1142,16 +1142,16 @@ fn register_bytes(ext: &Extension) -> Result<()> {
         )?;
     }
 
-    scalar_bytes(
+    scalar_value(
         ext,
-        "geotini_to_bytes",
+        "geotini_to_value",
         decoder_params(SignatureBuilder::new().param(FunctionParameter::new::<String>("s")))
             .return_type(blob()?)
             .documentation(docs(
                 "The geotini binary value of a string: the same bits, 8 to a byte.",
-                "geotini_to_bytes('DZqSC6hPP')",
+                "geotini_to_value('DZqSC6hPP')",
             )),
-        Kind::ToBytes,
+        Kind::ToValue,
     )?;
 
     let target = |sig: SignatureBuilder| {
@@ -1163,13 +1163,13 @@ fn register_bytes(ext: &Extension) -> Result<()> {
         )
     };
     ScalarFunctionBuilder::new(
-        "geotini_canonical_bytes",
+        "geotini_canonical_value",
         target(SignatureBuilder::new().param(FunctionParameter::with_type("value", blob()?)))
             .return_type(blob()?)
             .documentation(docs(
                 "The canonical value for what a binary value decodes to: at its own precisions and kind of \
                  check, or at the target's when to_precision is given.",
-                "geotini_canonical_bytes(value, to_precision := 6)",
+                "geotini_canonical_value(value, to_precision := 6)",
             )),
         Function(Kind::Canonical, true),
     )
@@ -1177,12 +1177,12 @@ fn register_bytes(ext: &Extension) -> Result<()> {
     .register(ext)?;
     refuse_text(
         ext,
-        "geotini_canonical_bytes",
+        "geotini_canonical_value",
         target(SignatureBuilder::new().param(FunctionParameter::new::<String>("value"))).return_type(blob()?),
     )?;
 
     MacroFunctionBuilder::new(
-        "geotini_decode_geometry_bytes",
+        "geotini_decode_geometry_value",
         SignatureBuilder::new()
             .param(FunctionParameter::with_type("value", blob()?))
             .param(FunctionParameter::with_default("checksum", false))
@@ -1190,10 +1190,10 @@ fn register_bytes(ext: &Extension) -> Result<()> {
             .param(FunctionParameter::with_default("max_positions", 1_048_576i64))
             .documentation(docs(
                 "Decodes a geotini binary value to a GEOMETRY.",
-                &format!("geotini_decode_geometry_bytes({example})"),
+                &format!("geotini_decode_geometry_value({example})"),
             )),
         MacroBody::Scalar(
-            "geotini_decode_wkb_bytes(value, checksum := checksum, max_length := max_length, \
+            "geotini_decode_wkb_value(value, checksum := checksum, max_length := max_length, \
              max_positions := max_positions)::GEOMETRY"
                 .to_string(),
         ),
