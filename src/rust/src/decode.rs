@@ -9,7 +9,7 @@
 
 use crate::geometry::{Coords, Dim, Geometry, GeometryType, Position};
 use crate::tables::*;
-use crate::text::{crc32c, decode_bits, DECODE};
+use crate::text::{crc32c, decode_bits, DECODE, SLACK};
 use crate::{Checksum, DecodeOptions, Error};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,9 @@ pub(crate) struct Dec<'a> {
     /// can't hold more, so it isn't counted.
     counted: bool,
     left: u64,
+    /// The most padding bits after the geometry: 5 in a string, 7 in a
+    /// binary value (SPEC.md sections 13 and 23.3).
+    pad: usize,
 }
 
 /// The most elements a container count reserves up front. The bounds rule
@@ -1057,7 +1060,8 @@ impl<'a> Dec<'a> {
     }
 
     /// The end of the string (SPEC.md section 13): an option the string
-    /// didn't need is a second spelling of it, then at most 5 zero bits.
+    /// didn't need is a second spelling of it, then at most 5 zero bits, or
+    /// 7 in a binary value (section 23.3).
     pub(crate) fn finish(&self) -> Result<(), Error> {
         if self.pos > self.end {
             return Err(Error::Truncated);
@@ -1073,7 +1077,7 @@ impl<'a> Dec<'a> {
             }
         }
         let left = self.end - self.pos;
-        if left > 5 || take(self.peek(self.pos), left as u32) != 0 {
+        if left > self.pad || take(self.peek(self.pos), left as u32) != 0 {
             return Err(Error::TrailingData);
         }
         Ok(())
@@ -1405,8 +1409,11 @@ impl Ortho {
 
 /// Reads the header of `s` into a fresh decoder over `buf`, in the order of
 /// SPEC.md section 3, after the caller's limit on length. `line` asks for a
-/// LineString (decodeLine).
-pub(crate) fn start<'b>(
+/// LineString (decodeLine). `BIN` says `s` is a binary value (section 23)
+/// and not a string: 8 bits a byte instead of 6 a character, and its own
+/// check, padding and limits. Everything after the header reads bits and
+/// is the same for both.
+pub(crate) fn start<'b, const BIN: bool>(
     s: &[u8],
     buf: &'b mut Vec<u8>,
     line: bool,
@@ -1419,12 +1426,24 @@ pub(crate) fn start<'b>(
     if s.is_empty() {
         return Err(Error::Truncated);
     }
-    decode_bits(s, buf)?;
+    // Bits per unit: a character or a byte.
+    let unit = if BIN { 8 } else { 6 };
+    if BIN {
+        // Every byte can occur, so there's nothing to check. The copy has
+        // zero bytes after it, as the bits of a string have, so the reader
+        // never loads past the end of its buffer.
+        buf.clear();
+        buf.reserve(s.len() + SLACK);
+        buf.extend_from_slice(s);
+        buf.resize(s.len() + SLACK, 0);
+    } else {
+        decode_bits(s, buf)?;
+    }
     let need = o.require_checksum;
     let mut d = Dec {
         buf: &buf[..],
         pos: 0,
-        end: s.len() * 6,
+        end: s.len() * unit,
         wide: false,
         open: false,
         prec: 5,
@@ -1446,6 +1465,7 @@ pub(crate) fn start<'b>(
         big: false,
         counted: false,
         left: 0,
+        pad: unit - 1,
     };
     let h = d.peek(0);
     let ty: u32;
@@ -1492,25 +1512,36 @@ pub(crate) fn start<'b>(
             return Err(Error::UnsupportedVersion);
         }
         if check != 0 {
-            let tail = if check == 2 { 6 } else { 2 };
+            // A value's check is whole bytes: the CRC's 32 bits in 4, or
+            // its 16 high bits in 2 (SPEC.md section 23.2).
+            let tail = match (BIN, check) {
+                (false, 2) => 6,
+                (true, 2) => 4,
+                _ => 2,
+            };
             if s.len() < 3 + tail {
                 return Err(Error::Truncated);
             }
             let body = s.len() - tail;
-            let mut bits = 0u64;
-            for &c in &s[body..] {
-                bits = bits << 6 | DECODE[c as usize] as u64;
-            }
             let crc = crc32c(&s[..body]) as u64;
-            let ok = if check == 2 {
-                bits >> 4 == crc && bits & 15 == 0
+            let ok = if BIN {
+                let raw = s[body..].iter().fold(0u64, |a, &b| a << 8 | b as u64);
+                raw == if check == 2 { crc } else { crc >> 16 }
             } else {
-                bits == crc >> 20
+                let mut bits = 0u64;
+                for &c in &s[body..] {
+                    bits = bits << 6 | DECODE[c as usize] as u64;
+                }
+                if check == 2 {
+                    bits >> 4 == crc && bits & 15 == 0
+                } else {
+                    bits == crc >> 20
+                }
             };
             if !ok {
                 return Err(Error::Checksum);
             }
-            d.end = body * 6;
+            d.end = body * unit;
         } else if need {
             return Err(Error::Checksum);
         }
@@ -1552,10 +1583,11 @@ pub(crate) fn start<'b>(
     d.prec = prec;
     d.f = POW[prec];
     d.k1 = KI[prec];
-    // Nothing holds more than 4 positions a bit, 24 a character, so a string
-    // of at most maxPositions / 24 characters isn't counted.
+    // Nothing holds more than 4 positions a bit, 24 a character or 32 a
+    // byte, so a string of at most maxPositions / 24 characters, or a value
+    // of at most maxPositions / 32 bytes, isn't counted.
     if let Some(max) = o.max_positions {
-        if (s.len() as u64).saturating_mul(24) > max {
+        if (s.len() as u64).saturating_mul(4 * unit as u64) > max {
             d.counted = true;
             d.left = max;
         }
@@ -1574,9 +1606,13 @@ pub(crate) fn start<'b>(
     Ok((d, header))
 }
 
-/// Decodes a geometry.
-pub(crate) fn decode_geometry(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions) -> Result<Geometry, Error> {
-    let (mut d, h) = start(s, buf, false, o)?;
+/// Decodes a geometry: a string, or with `BIN` a binary value.
+pub(crate) fn decode_geometry<const BIN: bool>(
+    s: &[u8],
+    buf: &mut Vec<u8>,
+    o: &DecodeOptions,
+) -> Result<Geometry, Error> {
+    let (mut d, h) = start::<BIN>(s, buf, false, o)?;
     d.begin()?;
     let g = d.body(h.ty, 0)?;
     d.finish()?;
@@ -1584,8 +1620,12 @@ pub(crate) fn decode_geometry(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions) ->
 }
 
 /// Decodes a geometry and gives its header too, for canonical().
-pub(crate) fn decode_with_header(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions) -> Result<(Geometry, Header), Error> {
-    let (mut d, h) = start(s, buf, false, o)?;
+pub(crate) fn decode_with_header<const BIN: bool>(
+    s: &[u8],
+    buf: &mut Vec<u8>,
+    o: &DecodeOptions,
+) -> Result<(Geometry, Header), Error> {
+    let (mut d, h) = start::<BIN>(s, buf, false, o)?;
     d.begin()?;
     let g = d.body(h.ty, 0)?;
     d.finish()?;
@@ -1595,13 +1635,13 @@ pub(crate) fn decode_with_header(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions)
 /// Decodes a LineString into `out` as `[lat, lng(, z(, m))]`, appended.
 /// Returns the number of positions. It counts against maxPositions like
 /// the LineString it is.
-pub(crate) fn decode_line(
+pub(crate) fn decode_line<const BIN: bool>(
     s: &[u8],
     buf: &mut Vec<u8>,
     out: &mut Vec<f64>,
     o: &DecodeOptions,
 ) -> Result<(usize, Dim), Error> {
-    let (mut d, _) = start(s, buf, true, o)?;
+    let (mut d, _) = start::<BIN>(s, buf, true, o)?;
     d.begin()?;
     let mode = d.mode()?;
     let n = d.path(mode, Kind::Line, out)?;
@@ -1611,23 +1651,55 @@ pub(crate) fn decode_line(
 }
 
 /// Decodes a geometry as WKB into `w`, at the dimension its header says.
-pub(crate) fn decode_wkb(
+pub(crate) fn decode_wkb<const BIN: bool>(
     s: &[u8],
     buf: &mut Vec<u8>,
     o: &DecodeOptions,
     w: &mut crate::wkb::Out<'_>,
     tmp: &mut Vec<f64>,
 ) -> Result<(), Error> {
-    let (mut d, h) = start(s, buf, false, o)?;
+    let (mut d, h) = start::<BIN>(s, buf, false, o)?;
     d.begin()?;
     w.set_dim(d.dim());
     d.body_wkb(h.ty, 0, true, w, tmp)?;
     d.finish()
 }
 
+/// Decodes `s`, a string or with `BIN` a binary value, by every rule, and
+/// gives `B`, the number of payload bits (SPEC.md section 23.5): where the
+/// reader is after the geometry, before the checks of section 13, which
+/// read nothing. The bits are in `buf` from its start, 8 to a byte, and
+/// the header's check field comes with them.
+///
+/// The geometry goes to `scratch` as WKB, through [`Dec::body_wkb`], which
+/// makes the reads of [`Dec::body`] in the same order: the same refusals,
+/// without a tree of vectors for a geometry nobody keeps.
+pub(crate) fn payload<const BIN: bool>(
+    s: &[u8],
+    buf: &mut Vec<u8>,
+    o: &DecodeOptions,
+    scratch: &mut Vec<u8>,
+    tmp: &mut Vec<f64>,
+) -> Result<(usize, Checksum), Error> {
+    scratch.clear();
+    let wo = crate::wkb::WriteOptions::iso();
+    let mut w = crate::wkb::Out::new(scratch, &wo);
+    let (mut d, h) = start::<BIN>(s, buf, false, o)?;
+    d.begin()?;
+    w.set_dim(d.dim());
+    d.body_wkb(h.ty, 0, true, &mut w, tmp)?;
+    let b = d.pos;
+    d.finish()?;
+    Ok((b, h.check))
+}
+
 /// Reads only the header.
-pub(crate) fn peek_header(s: &[u8], buf: &mut Vec<u8>, o: &DecodeOptions) -> Result<crate::Info, Error> {
-    let (d, h) = start(s, buf, false, o)?;
+pub(crate) fn peek_header<const BIN: bool>(
+    s: &[u8],
+    buf: &mut Vec<u8>,
+    o: &DecodeOptions,
+) -> Result<crate::Info, Error> {
+    let (d, h) = start::<BIN>(s, buf, false, o)?;
     if d.pos > d.end {
         return Err(Error::Truncated);
     }
