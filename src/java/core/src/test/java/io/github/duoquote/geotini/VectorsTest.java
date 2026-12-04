@@ -292,6 +292,7 @@ class VectorsTest {
     }
     assertTrue(failures.isEmpty(), failed(failures, n));
     assertTrue(n > 4000 && other > 500 && optioned > 30, n + " cases, " + other + " not canonical, " + optioned + " with options");
+    assertTrue(TARGETS[0] >= 6, TARGETS[0] + " cases with a target");
     System.out.println("[vectors] decode.json and binary-decode.json: " + n + " values decoded, converted both ways and made canonical");
   }
 
@@ -331,7 +332,20 @@ class VectorsTest {
     assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalBytes(v, o)), "canonicalBytes");
     assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalBytes(big, 3, v.length, null, o)), "canonicalBytes at an offset");
     if (!Boolean.TRUE.equals(canon)) assertEquals(wantCanon, TestUtil.hex(Geotini.toBytes((String) canon)), "canonicalBinary is the value of canonical");
+    // At a target, nothing but the geometry comes from the value or the string.
+    if (c.get("to") != null) {
+      TARGETS[0]++;
+      Options to = TestUtil.options(cast(c.get("to")));
+      String wantTo = (String) c.get("canonicalBinaryTo");
+      assertEquals(c.get("canonicalTo"), Geotini.canonical(s, to), "canonical at the target");
+      assertEquals(wantTo, TestUtil.hex(Geotini.canonicalBytes(v, to, o)), "canonicalBytes at the target");
+      assertEquals(wantTo, TestUtil.hex(Geotini.canonicalBytes(direct, to, o)), "canonicalBytes direct at the target");
+      assertEquals(wantTo, TestUtil.hex(Geotini.toBytes((String) c.get("canonicalTo"))), "canonicalBinaryTo is the value of canonicalTo");
+    }
   }
+
+  /** How many binary-decode.json cases had a target. */
+  private static final int[] TARGETS = {0};
 
   /**
    * binary-invalid.json: every value is refused with its code by the

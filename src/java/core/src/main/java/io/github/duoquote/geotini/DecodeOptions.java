@@ -10,7 +10,7 @@ package io.github.duoquote.geotini;
  * Geometry g = Geotini.decode(s, o);
  * }</pre>
  *
- * <p>The defaults are no check required, 2^24 characters (16,777,216) and
+ * <p>The defaults are no check required, 2^24 bytes (16,777,216) and
  * 2^20 positions (1,048,576), so no call builds more than about a million
  * positions, paths and geometries, whatever the string. For strings from
  * outside, set both limits to what the application expects: the longest
@@ -20,7 +20,7 @@ public final class DecodeOptions {
   /** A limit that never refuses a string. */
   public static final long NO_LIMIT = Long.MAX_VALUE;
 
-  /** The default {@link #maxLength()}: 2^24 characters. */
+  /** The default {@link #maxLength()}: 2^24 bytes. */
   public static final long DEFAULT_MAX_LENGTH = 1L << 24;
 
   /** The default {@link #maxPositions()}: 2^20. */
@@ -71,7 +71,10 @@ public final class DecodeOptions {
   }
 
   /**
-   * The most characters a string may have, or {@link #NO_LIMIT}.
+   * The most UTF-8 bytes a string may have, which are its characters when
+   * it holds only the base64url alphabet, or the most bytes a binary value
+   * may have; or {@link #NO_LIMIT}. A string with a character outside the
+   * alphabet is judged by its UTF-8 bytes before it is refused for it.
    *
    * @return the limit
    */

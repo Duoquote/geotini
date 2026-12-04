@@ -90,7 +90,7 @@ Geotini.decode(s, need); // CHECKSUM for a string without a check, short or full
 
 A string can expand to 24 positions per character, so a megabyte of characters can hold 24 million positions. Every decode method takes a `DecodeOptions` with two limits, and a string over either is refused with `LIMIT_EXCEEDED` before the work is done:
 
-- `maxLength` is the most characters a string may have, 2^24 (16,777,216) by default. It's checked before anything else.
+- `maxLength` is the most UTF-8 bytes a string may have, 2^24 (16,777,216) by default. For a string of the base64url alphabet that's its characters, and a string with `é` in it is judged by its bytes before it's refused for the `é`. It's checked before anything else.
 - `maxPositions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, which take memory even when empty. The default is 2^20, about a million. A LineString of n positions counts n + 2. A path's count comes before its points, so a string that holds too much is refused at that count.
 
 ```java
@@ -137,7 +137,7 @@ The encoders (`encodeBytes`, `encodeLineBytes`, `encodeLineFlatBytes`) write the
 
 Some things work a little differently for values:
 
-- `maxLength` counts bytes when a value is read. `toBytes` reads a string, so there it counts characters.
+- `maxLength` counts bytes when a value is read. `toBytes` reads a string, so there it counts the string's bytes.
 - A value can expand to 32 positions per byte. The decoder refuses a value of more than 268,435,440 bytes, the same number of bits as its longest string.
 - `BAD_CHARACTER` never happens, since every byte is allowed.
 - A value doesn't say that it's a geotini value. Whatever stores it has to know. WKB is refused (`TRAILING_DATA`), and so are nearly all strings given as bytes, but random bytes do decode now and then. Where a value could be taken for something else, write it with a check and read it with `requireChecksum(true)`.

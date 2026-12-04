@@ -378,12 +378,34 @@ public final class Decoder {
         nb = r;
       }
     }
-    if (bad < 0) throw err(Code.BAD_CHARACTER);
+    // maxLength counts UTF-8 bytes (SPEC.md section 14), and s.length()
+    // counts UTF-16 units, which are never more. They differ only when s
+    // has a character past ASCII, and such a string is refused here: so its
+    // bytes are counted only now, and a valid string never pays for it.
+    if (bad < 0) throw err(utf8Length(s) > maxLength ? Code.LIMIT_EXCEEDED : Code.BAD_CHARACTER);
     if (nb > 0) wd[wi++] = acc << (64 - nb);
     Arrays.fill(wd, wi, need, 0L);
     pos = 0;
     end = n * 6;
     pad = 5;
+  }
+
+  /**
+   * The UTF-8 bytes of s: 1, 2 or 3 a char, and 4 for a surrogate pair. A
+   * lone surrogate counts 3, as it would encoded on its own.
+   */
+  static long utf8Length(String s) {
+    long n = 0;
+    for (int i = 0, len = s.length(); i < len; i++) {
+      char c = s.charAt(i);
+      if (c < 0x80) n++;
+      else if (c < 0x800) n += 2;
+      else if (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+        n += 4;
+        i++;
+      } else n += 3;
+    }
+    return n;
   }
 
   /**
@@ -1641,7 +1663,7 @@ public final class Decoder {
    * a byte with the value's own check.
    *
    * @param s the string
-   * @param options the options, or null for the defaults; maxLength counts characters
+   * @param options the options, or null for the defaults; maxLength counts the string's UTF-8 bytes
    * @return the value
    * @throws GeotiniException with the code of the first rule the string breaks
    */

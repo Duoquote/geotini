@@ -767,7 +767,7 @@ public final class Geotini {
 
   /**
    * {@link #toBytes(String)}, decoding the string with options.
-   * {@link DecodeOptions#maxLength()} counts the string's characters.
+   * {@link DecodeOptions#maxLength()} counts the string's UTF-8 bytes.
    *
    * @param s the string
    * @param options the options, or null for the defaults
