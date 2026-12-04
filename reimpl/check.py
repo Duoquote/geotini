@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from decode import GeotiniError, decode, decode_line  # noqa: E402
-from decode_bin import decode_bytes, decode_line_bytes, from_bytes, to_bytes  # noqa: E402
+from decode_bin import decode_value, decode_line_value, from_value, to_value  # noqa: E402
 
 VECTORS = Path(__file__).resolve().parent.parent / 'vectors'
 
@@ -170,7 +170,7 @@ def code_of(fn, *args, **kwargs):
     return None
 
 
-def has_checksum_bytes(v):
+def has_checksum_value(v):
     """has_checksum for a value: the same two bits, the last of the second
     byte and the first of the third."""
     return len(v) >= 3 and v[0] >> 4 == 14 and ((v[1] & 1) << 1 | v[2] >> 7) in (1, 2)
@@ -190,7 +190,7 @@ def binary():
             opts = options(case)
             optioned += bool(opts)
             try:
-                got = decode_line_bytes(v, **opts) if line else decode_bytes(v, **opts)
+                got = decode_line_value(v, **opts) if line else decode_value(v, **opts)
             except GeotiniError as e:
                 fail(f'{name}: refused the valid value {case["binary"]} {opts}: {e.code} {e}')
             for what, expected in (('value', case['line'] if line else case['geometry']), ('integers', divided(case))):
@@ -201,25 +201,25 @@ def binary():
             # The two forms correspond (section 23.5), and convert both ways
             # (section 23.6). In binary-decode.json the options are for the
             # value alone, so the string is converted without them.
-            if from_bytes(v, **opts) != s:
-                fail(f'{name}: from_bytes({case["binary"]}) is {from_bytes(v, **opts)!r}, expected {s!r}')
-            if to_bytes(s, **(opts if name == 'decode.json' else {})) != v:
-                fail(f'{name}: to_bytes({s!r}) is not {case["binary"]}')
-            if case['canonical'] is not True and to_bytes(case['canonical']).hex() != case['canonicalBinary']:
-                fail(f'{name}: to_bytes({case["canonical"]!r}) is not {case["canonicalBinary"]}')
+            if from_value(v, **opts) != s:
+                fail(f'{name}: from_value({case["binary"]}) is {from_value(v, **opts)!r}, expected {s!r}')
+            if to_value(s, **(opts if name == 'decode.json' else {})) != v:
+                fail(f'{name}: to_value({s!r}) is not {case["binary"]}')
+            if case['canonical'] is not True and to_value(case['canonical']).hex() != case['canonicalBinary']:
+                fail(f'{name}: to_value({case["canonical"]!r}) is not {case["canonicalBinary"]}')
             converted += 1
     for case in json.loads((VECTORS / 'binary-invalid.json').read_text(encoding='utf-8'))['cases']:
         v, line = bytes.fromhex(case['binary']), case['kind'] == 'line'
         opts = options(case)
         optioned += bool(opts)
-        fn = decode_line_bytes if line else decode_bytes
+        fn = decode_line_value if line else decode_value
         code = code_of(fn, v, **opts)
         if code != case['code']:
             fail(f'{case["kind"]} value {case["binary"]} {opts}: {code or "accepted"}, expected {case["code"]}')
-        if not line and code_of(from_bytes, v, **opts) != code:
-            fail(f'from_bytes({case["binary"]}) {opts}: {code_of(from_bytes, v, **opts)}, expected {code}')
+        if not line and code_of(from_value, v, **opts) != code:
+            fail(f'from_value({case["binary"]}) {opts}: {code_of(from_value, v, **opts)}, expected {code}')
         refused += 1
-        if code not in LENGTH_CODES and not has_checksum_bytes(v) and 'max_length' not in opts:
+        if code not in LENGTH_CODES and not has_checksum_value(v) and 'max_length' not in opts:
             for tail in BYTE_TAILS:
                 if code_of(fn, v + tail, **opts) != code:
                     fail(f'{case["kind"]} value {case["binary"]} + {tail.hex()}: {code_of(fn, v + tail, **opts)}, expected {code} as without it')
@@ -228,15 +228,15 @@ def binary():
     for case in json.loads((VECTORS / 'invalid.json').read_text(encoding='utf-8'))['cases']:
         if case['kind'] == 'line':
             continue
-        code = code_of(to_bytes, case['string'], **options(case))
+        code = code_of(to_value, case['string'], **options(case))
         if code != case['code']:
-            fail(f'to_bytes({case["string"]!r}) {options(case)}: {code or "accepted"}, expected {case["code"]}')
+            fail(f'to_value({case["string"]!r}) {options(case)}: {code or "accepted"}, expected {case["code"]}')
         strings += 1
     if optioned < 100:
         fail(f'only {optioned} cases of the binary form set a decoder option')
     print(f'PASS, the binary form: {decoded} values decoded exactly, {converted} turned into their string and back, '
           f'{refused} invalid values refused with the expected code, {appended} with bytes appended still refused with it, '
-          f'{strings} invalid strings refused by to_bytes with their code; {optioned} of the cases set a decoder option')
+          f'{strings} invalid strings refused by to_value with their code; {optioned} of the cases set a decoder option')
 
 
 def allocation(size=100_000):
@@ -292,7 +292,7 @@ def allocation(size=100_000):
         ('32 collections', gcs + ['111'], 'UNSUPPORTED_VERSION'),
         ('32 collections, MultiPolygon', gcs + ['101 00', 'n', '0', 'n', 'm', fail_bits], 'NON_CANONICAL'),
     ]
-    for form, unit, make, read in (('string', 6, as_string, decode), ('value', 8, as_value, decode_bytes)):
+    for form, unit, make, read in (('string', 6, as_string, decode), ('value', 8, as_value, decode_value)):
         limited = 0
         for name, steps, code in cases:
             s = make(forge(steps, unit * size))
@@ -341,7 +341,7 @@ def linear(small=20_000, large=200_000):
         m = 1 + 16 * len(blocks)
         return '0010' + '00' + '0' + eg3(m) + '0' * 49 + ''.join(blocks), m
 
-    for form, unit, read in (('string', 6, decode_line), ('value', 8, decode_line_bytes)):
+    for form, unit, read in (('string', 6, decode_line), ('value', 8, decode_line_value)):
         per = []
         for size in (small, large):
             bits, m = line(unit * size)

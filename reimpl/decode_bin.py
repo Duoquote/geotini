@@ -33,10 +33,10 @@ __all__ = [
     'GeotiniError',
     'DEFAULT_MAX_LENGTH',
     'DEFAULT_MAX_POSITIONS',
-    'decode_bytes',
-    'decode_line_bytes',
-    'to_bytes',
-    'from_bytes',
+    'decode_value',
+    'decode_line_value',
+    'to_value',
+    'from_value',
 ]
 
 _ALPHABET = _text._ALPHABET
@@ -296,7 +296,7 @@ def _repack(units, width_in: int, nbits: int, width_out: int) -> bytearray:
     return out
 
 
-def decode_bytes(
+def decode_value(
     b: bytes,
     checksum: bool = False,
     max_length: int | None = DEFAULT_MAX_LENGTH,
@@ -312,7 +312,7 @@ def decode_bytes(
     return _decode_form(b, True, False, checksum, max_length, max_positions)[0]
 
 
-def decode_line_bytes(
+def decode_line_value(
     b: bytes,
     checksum: bool = False,
     max_length: int | None = DEFAULT_MAX_LENGTH,
@@ -324,7 +324,7 @@ def decode_line_bytes(
     return [[pt[1], pt[0], *pt[2:]] for pt in geom['coordinates']]
 
 
-def to_bytes(
+def to_value(
     s: str,
     checksum: bool = False,
     max_length: int | None = DEFAULT_MAX_LENGTH,
@@ -343,7 +343,7 @@ def to_bytes(
     return bytes(out)
 
 
-def from_bytes(
+def from_value(
     b: bytes,
     checksum: bool = False,
     max_length: int | None = DEFAULT_MAX_LENGTH,
