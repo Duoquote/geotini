@@ -108,6 +108,7 @@ fn describe(code: &str) -> &'static str {
             "a geometry the target can't hold: curves, surfaces, XYM, empties where they can't be"
         }
         "NOT_A_BLOB" => "a binary value must be a BLOB: TEXT is a geotini string, for the functions without _bytes",
+        "NOT_TEXT" => "a geotini string must not be a BLOB: a BLOB is a binary value, for the functions with _bytes",
         "INVALID_ARRAY" => {
             "points must be a JSON array of [lat, lng] arrays, 2 to 4 numbers each, the same in every point"
         }
@@ -153,8 +154,33 @@ impl Args<'_> {
         }
         Ok(self.blob(i))
     }
-    /// Argument `i` as text. Bytes that aren't UTF-8 become U+FFFD, which
-    /// is outside base64url like any other wrong character.
+    /// Argument `i` as a geotini string, which must not be a BLOB. A BLOB
+    /// is most likely a binary value given to a function of strings, and the
+    /// bytes of a value read as characters can decode, to a geometry nobody
+    /// wrote, or be packed again by geotini_to_bytes. So a BLOB is NOT_TEXT,
+    /// the other side of NOT_A_BLOB. A number is read as its text, as
+    /// before: a column without TEXT affinity stores a string of digits as
+    /// one. Bytes that aren't UTF-8 count one each against max_length, which
+    /// counts a string's UTF-8 bytes, and become '!', which is outside
+    /// base64url, so they're BAD_CHARACTER like any other wrong byte.
+    fn string(&self, i: usize) -> Result<Cow<'_, str>, Fail> {
+        if self.ty(i) == ffi::SQLITE_BLOB {
+            return Err(Fail("NOT_TEXT"));
+        }
+        let v = self.v[i];
+        let p = sqlite!(value_text(v));
+        let n = sqlite!(value_bytes(v)).max(0) as usize;
+        if p.is_null() || n == 0 {
+            return Ok(Cow::Borrowed(""));
+        }
+        // SAFETY: as in `blob`.
+        let b = unsafe { std::slice::from_raw_parts(p, n) };
+        Ok(match std::str::from_utf8(b) {
+            Ok(s) => Cow::Borrowed(s),
+            Err(_) => Cow::Owned(b.iter().map(|&c| if c < 128 { c as char } else { '!' }).collect()),
+        })
+    }
+    /// Argument `i` as text. Bytes that aren't UTF-8 become U+FFFD.
     fn text(&self, i: usize) -> Cow<'_, str> {
         let v = self.v[i];
         let p = sqlite!(value_text(v));
@@ -531,8 +557,9 @@ fn decode(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let o = decoder_options(a, 1)?;
-    Ok(Out::Text(geojson(&a.text(0), &o)?))
+    Ok(Out::Text(geojson(&s, &o)?))
 }
 
 /// Like decode, but NULL for a string it refuses. Options that aren't one
@@ -541,8 +568,9 @@ fn try_decode(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let o = decoder_options(a, 1)?;
-    Ok(geojson(&a.text(0), &o).map_or(Out::Null, Out::Text))
+    Ok(geojson(&s, &o).map_or(Out::Null, Out::Text))
 }
 
 /// The code `geotini_decode` would refuse the string with, or NULL when
@@ -552,8 +580,9 @@ fn error(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let o = decoder_options(a, 1)?;
-    Ok(match codec::decode_with(&a.text(0), &o) {
+    Ok(match codec::decode_with(&s, &o) {
         Ok(_) => Out::Null,
         Err(e) => Out::Static(e.code()),
     })
@@ -563,8 +592,8 @@ fn decode_line(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let o = decoder_options(a, 1)?;
-    let s = a.text(0);
     let mut flat = Vec::new();
     let dim = DECODER.with(|d| {
         let mut d = d.borrow_mut();
@@ -580,8 +609,8 @@ fn decode_wkb(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let o = decoder_options(a, 1)?;
-    let s = a.text(0);
     let mut out = Vec::new();
     DECODER.with(|d| {
         let mut d = d.borrow_mut();
@@ -595,9 +624,10 @@ fn decode_gpkg(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let srs_id = srid(a, 1, 4326)?;
     let o = decoder_options(a, 2)?;
-    let (g, dim) = decode_with_dim(&a.text(0), &o)?;
+    let (g, dim) = decode_with_dim(&s, &o)?;
     let mut out = Vec::new();
     gpkg::write(&g, dim, srs_id, &mut out);
     Ok(Out::Blob(out))
@@ -607,9 +637,10 @@ fn decode_spatialite(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let srid = srid(a, 1, 4326)?;
     let o = decoder_options(a, 2)?;
-    let (g, dim) = decode_with_dim(&a.text(0), &o)?;
+    let (g, dim) = decode_with_dim(&s, &o)?;
     let mut out = Vec::new();
     spatialite::write(&g, dim, srid, &mut out).map_err(Fail)?;
     Ok(Out::Blob(out))
@@ -618,12 +649,13 @@ fn decode_spatialite(a: &Args) -> Result<Out, Fail> {
 /// geotini_canonical(s [, to_precision, to_z_precision, to_m_precision,
 /// to_checksum, checksum, max_length, max_positions]). With to_precision
 /// NULL or missing it's the canonical string at the string's own settings;
-/// with it, at the target's. The decoder's options are checked first, then
-/// the target's, then `s` is read.
+/// with it, at the target's. A BLOB is refused first, then the decoder's
+/// options are checked, then the target's, then `s` is read.
 fn canonical(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let o = decoder_options(a, 5)?;
     let to = if a.is_null(1) {
         if (2..=4).any(|i| !a.is_null(i)) {
@@ -635,7 +667,7 @@ fn canonical(a: &Args) -> Result<Out, Fail> {
         // replaced: a canonical string always comes from favor 'size'.
         Some(options(a, [1, 2, 3, 4, 8])?.with_favor(Favor::Size))
     };
-    Ok(Out::Text(codec::canonical_with(&a.text(0), &o, to.as_ref())?))
+    Ok(Out::Text(codec::canonical_with(&s, &o, to.as_ref())?))
 }
 
 // ---------------------------------------------------------------- the binary form
@@ -841,8 +873,9 @@ fn to_bytes(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
+    let s = a.string(0)?;
     let o = decoder_options(a, 1)?;
-    Ok(Out::Blob(codec::to_bytes(&a.text(0), &o)?))
+    Ok(Out::Blob(codec::to_bytes(&s, &o)?))
 }
 
 /// geotini_from_bytes(value [, checksum, max_length, max_positions]): the
