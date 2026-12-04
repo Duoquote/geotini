@@ -205,7 +205,7 @@ SELECT CASE WHEN NOT coalesce(abs(x) < 1e290, false) THEN NULL::bigint
 
 CREATE OR REPLACE FUNCTION geotini._describe(code text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE code
-  WHEN 'TRUNCATED' THEN 'the string ends too early'
+  WHEN 'TRUNCATED' THEN 'the string or value ends too early'
   WHEN 'BAD_CHARACTER' THEN 'a character outside base64url'
   WHEN 'UNSUPPORTED_VERSION' THEN 'a later version of the format'
   WHEN 'BAD_HEADER' THEN 'an invalid header'

@@ -231,7 +231,7 @@ A string that breaks a rule of the format raises an error with SQLSTATE `22P02` 
 ```
 ERROR:  geotini: TRUNCATED
 DETAIL:  TRUNCATED
-HINT:  the string ends too early
+HINT:  the string or value ends too early
 ```
 
 The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add their own: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE` (NaN or infinite), `COORDINATE_TOO_LARGE` (past 2^50 after rounding), `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. An option that isn't one of its values, for an encoder or a decoder, is `INVALID_PRECISION` or `INVALID_OPTION` with `22023`, before the input is looked at.

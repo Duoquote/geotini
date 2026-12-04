@@ -228,6 +228,18 @@ BEGIN
   RAISE WARNING 'limits: binary values: options, limits, conversions, canonical values and literals pass';
 END $$;
 
+-- The HINT of TRUNCATED fits a value as well as a string.
+DO $$
+DECLARE h text;
+BEGIN
+  BEGIN
+    PERFORM geotini.geotini_decode_bytes('\x0d9a920ba84f'::bytea);
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT;
+  END;
+  IF h IS DISTINCT FROM 'the string or value ends too early' THEN RAISE EXCEPTION 'the HINT of a cut value is %', h; END IF;
+END $$;
+
 -- max_length counts the UTF-8 bytes of a string (SPEC.md section 14). A
 -- character outside ASCII is BAD_CHARACTER, but over the limit it's
 -- LIMIT_EXCEEDED first: é is 2 bytes and U+1F600 is 4.
