@@ -192,6 +192,20 @@ JMH benchmarks on synthetic data at precision 6, in nanoseconds per position, wi
 
 They're from a Ryzen 7 5800X on Windows, Temurin 21.0.3 and 8u412, on a machine that had other work running, so treat them as about ±10%. Decoding on Java 21 is the median of 5 runs of 5 one-second iterations each; the rest is one run. Against the decoder before the format change, the same strings decoded within 5% either way on every set, paired in alternating runs, which is inside that noise. The default encoder takes about twice as long as decoding, because it picks a predictor and a Rice parameter per block of 16 points. The canonical encoder (`Favor.SIZE`, also what `Geotini.canonical` runs) costs every predictor and every parameter exactly, and takes 160 to 240 ns a position: 0.2 seconds for a string that holds the default limit of a million positions. Where strangers can call `canonical`, set `maxPositions` to what you expect. `java -jar bench/target/benchmarks.jar` runs them after `./mvnw package`.
 
+Binary values decode faster than strings, by 13 to 28% here. A value is shorter, and its bytes go into the decoder's buffer 8 at a time without the base64url step. The same sets as values, on Java 21, the median of 2 runs, with 100,000 Points at precision 5 added:
+
+| Set | Bytes per position | Call | Decode a string | Decode a value |
+|---|--:|---|--:|--:|
+| short lines | 2.31 | `decodeLineFlat` / `decodeLineFlatBytes` | 16.3 | 12.2 |
+| short lines | | `decodeLine` / `decodeLineBytes` | 27.1 | 23.5 |
+| long lines | 1.37 | `decodeLineFlat` / `decodeLineFlatBytes` | 8.7 | 6.9 |
+| long lines | | `decode` / `decodeBytes` | 9.1 | 7.1 |
+| buildings | 2.64 | `decode` / `decodeBytes` | 25.5 | 19.6 |
+| MultiPolygons | 1.74 | `decode` / `decodeBytes` | 14.0 | 11.2 |
+| Points | 7 bytes each | `decode` / `decodeBytes` | 41.9 | 30.2 |
+
+Writing a value takes about as long as writing the string, or a little less: 31.8 ns a position for the buildings against 40.8 with the default encoder, and the same 202 with `Favor.SIZE`. `toBytes` and `fromBytes` decode, so they cost what decoding costs, 31.9 and 28.8 ns a position for the buildings. Adding values didn't change how fast strings decode: in 5 paired rounds against the decoder before them, every set came out within 2%, inside the noise of this machine.
+
 ## JTS
 
 `io.github.duoquote:geotini-jts` converts to and from [JTS](https://github.com/locationtech/jts) geometries. It's a separate artifact, so the core doesn't pull in JTS:
