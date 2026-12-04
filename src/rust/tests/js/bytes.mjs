@@ -10,9 +10,9 @@
 //   and the reference codec must write the same one.
 // - mode 'decode': cases are {kind, value, options, to} or {kind, string,
 //   options}. For a value, out is {ref, fast, from, canon}: what
-//   decodeBytes (or decodeLineBytes) gives, fromBytes, and canonicalBytes
+//   decodeValue (or decodeLineValue) gives, fromValue, and canonicalValue
 //   with `to`, each as a value or {code}. For a string, out is {to}:
-//   toBytes(string, options), as hex or {code}.
+//   toValue(string, options), as hex or {code}.
 import { readFileSync, writeFileSync } from 'node:fs';
 import * as Fast from '../../../js/src/geotini.js';
 import * as Ref from '../../../js/src/reference.js';
@@ -36,7 +36,7 @@ let out;
 if (mode === 'encode') {
   out = cases.map((c) => {
     const o = { ...c.options, favor: 'size' };
-    const run = (M) => attempt(() => hex(c.kind === 'line' ? M.encodeLineBytes(c.input, o) : M.encodeBytes(c.input, o)));
+    const run = (M) => attempt(() => hex(c.kind === 'line' ? M.encodeLineValue(c.input, o) : M.encodeValue(c.input, o)));
     const a = run(Fast), b = run(Ref);
     if (typeof a === 'string' && a !== b) return { error: 'the two JavaScript encoders differ: ' + a + ' ' + JSON.stringify(b) };
     return typeof a === 'string' ? a : { error: a.code };
@@ -44,15 +44,15 @@ if (mode === 'encode') {
 } else {
   out = cases.map((c) => {
     if (c.string !== undefined) {
-      const a = attempt(() => hex(Ref.toBytes(c.string, c.options))), b = attempt(() => hex(Fast.toBytes(c.string, c.options)));
+      const a = attempt(() => hex(Ref.toValue(c.string, c.options))), b = attempt(() => hex(Fast.toValue(c.string, c.options)));
       return same(a, b) ? { to: a } : { to: { code: 'the two JavaScript codecs differ: ' + JSON.stringify([a, b]) } };
     }
     const v = unhex(c.value);
-    const dec = (M) => attempt(() => (c.kind === 'line' ? M.decodeLineBytes(v, c.options) : M.decodeBytes(v, c.options)));
-    const from = (M) => attempt(() => M.fromBytes(v, c.options));
-    const canon = (M) => attempt(() => hex(M.canonicalBytes(v, c.to === undefined ? c.options : { ...c.options, to: c.to })));
+    const dec = (M) => attempt(() => (c.kind === 'line' ? M.decodeLineValue(v, c.options) : M.decodeValue(v, c.options)));
+    const from = (M) => attempt(() => M.fromValue(v, c.options));
+    const canon = (M) => attempt(() => hex(M.canonicalValue(v, c.to === undefined ? c.options : { ...c.options, to: c.to })));
     const f = from(Ref), cr = canon(Ref);
-    if (!same(f, from(Fast)) || !same(cr, canon(Fast))) return { ref: { code: 'the two JavaScript codecs differ on fromBytes or canonicalBytes' } };
+    if (!same(f, from(Fast)) || !same(cr, canon(Fast))) return { ref: { code: 'the two JavaScript codecs differ on fromValue or canonicalValue' } };
     return { ref: dec(Ref), fast: dec(Fast), from: f, canon: cr };
   });
 }

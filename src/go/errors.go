@@ -68,7 +68,7 @@ func (c Code) String() string {
 
 // Error is the error Decode, DecodeLine, DecodeLinePositions, Canonical and
 // the methods of DecodeOptions return for a string they refuse, and their
-// Bytes counterparts, ToBytes and FromBytes return for a string or a value
+// Value counterparts, ToValue and FromValue return for a string or a value
 // they refuse. Its message speaks of a string either way. Compare it with
 // errors.Is against the Err variables, or get the code with errors.As:
 //

@@ -27,13 +27,13 @@ fn non_ascii_counts_its_utf8_bytes() {
                 "canonical at a target",
                 d.canonical(s, Some(&Options::precision(6))).err(),
             ),
-            ("to_bytes_into", d.to_bytes_into(s, &mut Vec::new()).err()),
+            ("to_value_into", d.to_value_into(s, &mut Vec::new()).err()),
             ("peek", d.peek(s).err()),
             (
                 "decode_wkb_into",
                 d.decode_wkb_into(s, &wkb::WriteOptions::iso(), &mut Vec::new()).err(),
             ),
-            ("to_bytes", to_bytes(s, &o).err()),
+            ("to_value", to_value(s, &o).err()),
             ("decode_wkb", decode_wkb(s, &o).err()),
         ];
         for (name, e) in got {

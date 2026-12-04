@@ -3,9 +3,9 @@
 // requests from stdin and writes a JSON array of results to stdout.
 //
 // A request is { f, codec, s, b, g, options }: f one of decode, decodeLine,
-// canonical, encode, encodeLine, or of the binary form decodeBytes,
-// decodeLineBytes, canonicalBytes, fromBytes, toBytes, encodeBytes,
-// encodeLineBytes; codec 'fast' (src/geotini.js) or 'ref'
+// canonical, encode, encodeLine, or of the binary form decodeValue,
+// decodeLineValue, canonicalValue, fromValue, toValue, encodeValue,
+// encodeLineValue; codec 'fast' (src/geotini.js) or 'ref'
 // (src/reference.js). b is a binary value in hexadecimal, given instead of
 // the string s. A result is { ok: value }, with bytes in hexadecimal too,
 // { code } for a GeotiniError, or { err: name } for any other error.

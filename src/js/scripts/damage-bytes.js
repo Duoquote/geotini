@@ -14,8 +14,8 @@
 //   added     each of the 256 bytes, at every place, the end included
 //   swapped   every two neighbours that differ
 //   cut       at every length from 1 up
-// A damaged value passes when decodeBytes returns a geometry, and passes with
-// the check required when decodeBytes(value, { checksum: true }) does.
+// A damaged value passes when decodeValue returns a geometry, and passes with
+// the check required when decodeValue(value, { checksum: true }) does.
 // Nothing is random, so every run prints the same numbers. It takes a few
 // minutes.
 //
@@ -23,12 +23,12 @@
 // amount that depends only on the two bytes and on how many bytes follow
 // before the check, so where the short check can miss one is computed for
 // every value at once.
-import { decodeBytes, encode, encodeBytes } from '../src/geotini.js';
+import { decodeValue, encode, encodeValue } from '../src/geotini.js';
 import { corpus } from '../test/corpus.js';
 
 Error.stackTraceLimit = 0; // nearly every call throws, and a stack trace is most of what a throw costs
 const REQUIRED = { checksum: true };
-const passes = (v, options) => { try { decodeBytes(v, options); return true; } catch (e) { if (!e.code) throw e; return false; } };
+const passes = (v, options) => { try { decodeValue(v, options); return true; } catch (e) { if (!e.code) throw e; return false; } };
 
 const KINDS = ['replaced', 'flipped', 'dropped', 'added', 'swapped', 'cut'];
 const CHECKS = [['none', false], ['short', 'short'], ['full', true]];
@@ -47,7 +47,7 @@ for (const { geometry, precision, options } of corpus()) {
   if (encode(geometry, base).length >= 400) continue;
   values++;
   for (const [name, checksum] of CHECKS) {
-    const v = encodeBytes(geometry, { ...base, checksum }), n = v.length, c = counts[name];
+    const v = encodeValue(geometry, { ...base, checksum }), n = v.length, c = counts[name];
     if (name === 'none') bytes += n;
     const tally = (kind, t, at) => {
       const k = c[kind];

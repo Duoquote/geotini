@@ -53,14 +53,14 @@ class BinaryApiTest {
     };
     for (String[] c : cases) {
       byte[] v = unhex(c[1]);
-      assertEquals(hex(v), hex(Geotini.toBytes(c[0])), c[0]);
-      assertEquals(c[0], Geotini.fromBytes(v), c[1]);
-      assertEquals(Geotini.decode(c[0]).toString(), Geotini.decodeBytes(v).toString(), c[1]);
+      assertEquals(hex(v), hex(Geotini.toValue(c[0])), c[0]);
+      assertEquals(c[0], Geotini.fromValue(v), c[1]);
+      assertEquals(Geotini.decode(c[0]).toString(), Geotini.decodeValue(v).toString(), c[1]);
     }
     // Section 20's worked examples.
-    assertEquals("0d9a920ba84f3c", hex(Geotini.encodeBytes(Point.of(13.40495, 52.52001))));
+    assertEquals("0d9a920ba84f3c", hex(Geotini.encodeValue(Point.of(13.40495, 52.52001))));
     assertEquals("2573bdb601e36600093adb0249ef8a260140a380",
-        hex(Geotini.encodeLineBytes(new double[][] {{38.5, -120.2}, {40.7, -120.95}, {43.252, -126.453}})));
+        hex(Geotini.encodeLineValue(new double[][] {{38.5, -120.2}, {40.7, -120.95}, {43.252, -126.453}})));
   }
 
   /** SPEC.md section 23.9: some values a decoder refuses. */
@@ -82,15 +82,15 @@ class BinaryApiTest {
     };
     for (String[] c : cases) {
       byte[] v = unhex(c[0]);
-      assertEquals(c[1], code(() -> Geotini.decodeBytes(v)).name(), c[0]);
-      assertEquals(c[1], code(() -> Geotini.fromBytes(v)).name(), c[0]);
-      assertEquals(c[1], code(() -> Geotini.canonicalBytes(v)).name(), c[0]);
+      assertEquals(c[1], code(() -> Geotini.decodeValue(v)).name(), c[0]);
+      assertEquals(c[1], code(() -> Geotini.fromValue(v)).name(), c[0]);
+      assertEquals(c[1], code(() -> Geotini.canonicalValue(v)).name(), c[0]);
     }
     DecodeOptions need = DecodeOptions.builder().requireChecksum(true).build();
-    assertEquals(Code.CHECKSUM, code(() -> Geotini.decodeBytes(unhex("00"), need)));
+    assertEquals(Code.CHECKSUM, code(() -> Geotini.decodeValue(unhex("00"), need)));
     // A string's characters aren't its value, and a value's bytes aren't its string.
     assertEquals(Code.BAD_CHARACTER, code(() -> Geotini.decode(new String(unhex("0d 9a 92 0b a8 4f 3c"), "ISO-8859-1"))));
-    assertEquals(Code.WRONG_TYPE, code(() -> Geotini.decodeLineBytes(unhex("00"))));
+    assertEquals(Code.WRONG_TYPE, code(() -> Geotini.decodeLineValue(unhex("00"))));
   }
 
   @Test
@@ -99,20 +99,20 @@ class BinaryApiTest {
     String s = "JXO9tgHjZgAJOtsCSe-KJgFAo4";
     DecodeOptions twenty = DecodeOptions.builder().maxLength(20).build();
     DecodeOptions nineteen = DecodeOptions.builder().maxLength(19).build();
-    assertEquals(3, Geotini.decodeLineBytes(v, twenty).length);
-    assertEquals(s, Geotini.fromBytes(v, twenty));
-    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.decodeBytes(v, nineteen)));
-    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.fromBytes(v, nineteen)));
-    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.canonicalBytes(v, nineteen)));
-    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.decodeBytes(directOf(v), nineteen)));
-    assertEquals(3, Geotini.decodeLineBytes(directOf(v), twenty).length);
-    // toBytes reads a string: its limit counts characters.
-    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.toBytes(s, DecodeOptions.builder().maxLength(25).build())));
-    assertEquals(hex(v), hex(Geotini.toBytes(s, DecodeOptions.builder().maxLength(26).maxPositions(5).build())));
-    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.toBytes(s, DecodeOptions.builder().maxPositions(4).build())));
+    assertEquals(3, Geotini.decodeLineValue(v, twenty).length);
+    assertEquals(s, Geotini.fromValue(v, twenty));
+    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.decodeValue(v, nineteen)));
+    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.fromValue(v, nineteen)));
+    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.canonicalValue(v, nineteen)));
+    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.decodeValue(directOf(v), nineteen)));
+    assertEquals(3, Geotini.decodeLineValue(directOf(v), twenty).length);
+    // toValue reads a string: its limit counts characters.
+    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.toValue(s, DecodeOptions.builder().maxLength(25).build())));
+    assertEquals(hex(v), hex(Geotini.toValue(s, DecodeOptions.builder().maxLength(26).maxPositions(5).build())));
+    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.toValue(s, DecodeOptions.builder().maxPositions(4).build())));
     // The empty value is TRUNCATED at any limit, and a limit of 0 refuses everything else.
-    assertEquals(Code.TRUNCATED, code(() -> Geotini.decodeBytes(new byte[0], DecodeOptions.builder().maxLength(0).build())));
-    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.decodeBytes(new byte[1], DecodeOptions.builder().maxLength(0).build())));
+    assertEquals(Code.TRUNCATED, code(() -> Geotini.decodeValue(new byte[0], DecodeOptions.builder().maxLength(0).build())));
+    assertEquals(Code.LIMIT_EXCEEDED, code(() -> Geotini.decodeValue(new byte[1], DecodeOptions.builder().maxLength(0).build())));
   }
 
   private static ByteBuffer directOf(byte[] v) {
@@ -128,15 +128,15 @@ class BinaryApiTest {
     byte[] big = new byte[v.length + 10];
     java.util.Arrays.fill(big, (byte) 0xFF);
     System.arraycopy(v, 0, big, 4, v.length);
-    String want = java.util.Arrays.deepToString(Geotini.decodeLineBytes(v));
-    assertEquals(want, java.util.Arrays.deepToString(Geotini.decodeLineBytes(big, 4, v.length, null)));
-    assertEquals(Code.TRAILING_DATA, code(() -> Geotini.decodeLineBytes(big, 4, v.length + 1, null)));
-    assertEquals(Code.TRUNCATED, code(() -> Geotini.decodeLineBytes(big, 4, v.length - 1, null)));
-    assertThrows(IndexOutOfBoundsException.class, () -> Geotini.decodeBytes(big, 11, v.length, null));
-    assertThrows(IndexOutOfBoundsException.class, () -> Geotini.decodeBytes(big, -1, 2, null));
-    assertThrows(IndexOutOfBoundsException.class, () -> Geotini.fromBytes(big, 0, -1, null));
-    assertThrows(NullPointerException.class, () -> Geotini.decodeBytes((byte[]) null));
-    assertThrows(NullPointerException.class, () -> Geotini.toBytes(null));
+    String want = java.util.Arrays.deepToString(Geotini.decodeLineValue(v));
+    assertEquals(want, java.util.Arrays.deepToString(Geotini.decodeLineValue(big, 4, v.length, null)));
+    assertEquals(Code.TRAILING_DATA, code(() -> Geotini.decodeLineValue(big, 4, v.length + 1, null)));
+    assertEquals(Code.TRUNCATED, code(() -> Geotini.decodeLineValue(big, 4, v.length - 1, null)));
+    assertThrows(IndexOutOfBoundsException.class, () -> Geotini.decodeValue(big, 11, v.length, null));
+    assertThrows(IndexOutOfBoundsException.class, () -> Geotini.decodeValue(big, -1, 2, null));
+    assertThrows(IndexOutOfBoundsException.class, () -> Geotini.fromValue(big, 0, -1, null));
+    assertThrows(NullPointerException.class, () -> Geotini.decodeValue((byte[]) null));
+    assertThrows(NullPointerException.class, () -> Geotini.toValue(null));
     assertThrows(NullPointerException.class, () -> Geotini.decode(null));
 
     // Heap, sliced, read-only and direct buffers: the bytes from position to
@@ -148,10 +148,10 @@ class BinaryApiTest {
     ByteBuffer[] buffers = {heap, heap.slice(), heap.asReadOnlyBuffer(), direct(big, 4, v.length)};
     for (ByteBuffer b : buffers) {
       int p = b.position(), l = b.limit();
-      assertEquals(want, java.util.Arrays.deepToString(Geotini.decodeLineBytes(b, null)), b.toString());
-      assertEquals("JXO9tgHjZgAJOtsCSe-KJgFAo4", Geotini.fromBytes(b, null));
-      assertEquals(hex(v), hex(Geotini.canonicalBytes(b, null, null)));
-      assertEquals(want, java.util.Arrays.deepToString(Geotini.decodeLineFlatBytes(b, null).toArray()));
+      assertEquals(want, java.util.Arrays.deepToString(Geotini.decodeLineValue(b, null)), b.toString());
+      assertEquals("JXO9tgHjZgAJOtsCSe-KJgFAo4", Geotini.fromValue(b, null));
+      assertEquals(hex(v), hex(Geotini.canonicalValue(b, null, null)));
+      assertEquals(want, java.util.Arrays.deepToString(Geotini.decodeLineFlatValue(b, null).toArray()));
       assertEquals(p, b.position());
       assertEquals(l, b.limit());
     }
@@ -171,36 +171,36 @@ class BinaryApiTest {
   @Test
   void freshArrays() {
     Geometry g = LineString.of(new double[][] {{1, 2}, {3, 4}});
-    byte[] a = Geotini.encodeBytes(g);
-    byte[] b = Geotini.encodeBytes(g);
+    byte[] a = Geotini.encodeValue(g);
+    byte[] b = Geotini.encodeValue(g);
     assertNotSame(a, b);
     assertEquals(hex(a), hex(b));
     a[0] = 0;
-    assertEquals(hex(b), hex(Geotini.encodeBytes(g)));
-    byte[] c = Geotini.canonicalBytes(b);
+    assertEquals(hex(b), hex(Geotini.encodeValue(g)));
+    byte[] c = Geotini.canonicalValue(b);
     assertNotSame(b, c);
     // A decoder holds no reference to a value: decoding another one, or a
     // string, between two calls doesn't change what the first gives.
     Decoder d = new Decoder();
-    byte[] v = Geotini.encodeBytes(g);
-    String first = d.decodeBytes(v).toString();
+    byte[] v = Geotini.encodeValue(g);
+    String first = d.decodeValue(v).toString();
     d.decode("A");
     v[1] ^= 1;
-    d.decodeBytes(unhex("00"));
+    d.decodeValue(unhex("00"));
     v[1] ^= 1;
-    assertEquals(first, d.decodeBytes(v).toString());
+    assertEquals(first, d.decodeValue(v).toString());
   }
 
   @Test
-  void canonicalBytesAtATarget() {
-    byte[] v = Geotini.encodeBytes(Point.of(13.404954, 52.520008), Options.builder().precision(6).build());
+  void canonicalValueAtATarget() {
+    byte[] v = Geotini.encodeValue(Point.of(13.404954, 52.520008), Options.builder().precision(6).build());
     Options to = Options.builder().precision(5).checksum(Checksum.SHORT).build();
-    assertEquals(hex(Geotini.toBytes(Geotini.canonical(Geotini.fromBytes(v), to))), hex(Geotini.canonicalBytes(v, to)));
-    byte[] c = Geotini.canonicalBytes(v, to);
-    assertEquals(c.length, Geotini.encodeBytes(Point.of(13.40495, 52.52001), to).length);
-    assertThrows(IllegalArgumentException.class, () -> Geotini.canonicalBytes(v, Options.builder().favor(Favor.SPEED).build()));
+    assertEquals(hex(Geotini.toValue(Geotini.canonical(Geotini.fromValue(v), to))), hex(Geotini.canonicalValue(v, to)));
+    byte[] c = Geotini.canonicalValue(v, to);
+    assertEquals(c.length, Geotini.encodeValue(Point.of(13.40495, 52.52001), to).length);
+    assertThrows(IllegalArgumentException.class, () -> Geotini.canonicalValue(v, Options.builder().favor(Favor.SPEED).build()));
     // The target is judged before the value: a wrong one is the caller's error whatever the value is.
-    assertThrows(IllegalArgumentException.class, () -> Geotini.canonicalBytes(new byte[0], Options.builder().favor(Favor.SPEED).build()));
+    assertThrows(IllegalArgumentException.class, () -> Geotini.canonicalValue(new byte[0], Options.builder().favor(Favor.SPEED).build()));
   }
 
   /** Every encoder writes for a value the bits it writes for the string, with each kind of check. */
@@ -216,9 +216,9 @@ class BinaryApiTest {
       } catch (GeotiniException e) {
         continue;
       }
-      byte[] v = Geotini.encodeBytes(geo, o);
-      assertEquals(hex(Geotini.toBytes(s, DecodeOptions.builder().maxPositions(DecodeOptions.NO_LIMIT).build())), hex(v), s);
-      assertEquals(s, Geotini.fromBytes(v, DecodeOptions.builder().maxPositions(DecodeOptions.NO_LIMIT).build()), s);
+      byte[] v = Geotini.encodeValue(geo, o);
+      assertEquals(hex(Geotini.toValue(s, DecodeOptions.builder().maxPositions(DecodeOptions.NO_LIMIT).build())), hex(v), s);
+      assertEquals(s, Geotini.fromValue(v, DecodeOptions.builder().maxPositions(DecodeOptions.NO_LIMIT).build()), s);
       int tail = o.checksum() == Checksum.FULL ? 4 : o.checksum() == Checksum.SHORT ? 2 : 0;
       int charTail = o.checksum() == Checksum.FULL ? 6 : o.checksum() == Checksum.SHORT ? 2 : 0;
       // ceil(B / 8) bytes and ceil(B / 6) characters before the check.

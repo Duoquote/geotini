@@ -152,7 +152,7 @@ fn damage_bytes(r: &mut Rng, v: &[u8]) -> Vec<u8> {
 /// values and the values of random geometries. The decoder refuses or
 /// decodes, never panics and never answers BAD_CHARACTER; a value that
 /// decodes and its string turn into each other; a value that's refused is
-/// refused with the same code by from_bytes and canonical_bytes.
+/// refused with the same code by from_value and canonical_value.
 #[test]
 fn random_and_damaged_values() {
     let iters = std::env::var("GEOTINI_FUZZ_ITERS")
@@ -188,7 +188,7 @@ fn random_and_damaged_values() {
                 let o = gen::options(&mut r);
                 let dim = gen::dim(&mut r);
                 let g = gen::geometry(&mut r, o.precision, dim, 0);
-                match enc.encode_bytes(&g, &o) {
+                match enc.encode_value(&g, &o) {
                     Ok(v) => {
                         if valid.len() < 2000 {
                             valid.push(v.clone());
@@ -204,8 +204,8 @@ fn random_and_damaged_values() {
             }
         };
         let mut s = String::new();
-        let from = dec.from_bytes_into(&v, &mut s);
-        match dec.decode_bytes(&v) {
+        let from = dec.from_value_into(&v, &mut s);
+        match dec.decode_value(&v) {
             Ok(g) => {
                 accepted += 1;
                 assert!(from.is_ok(), "iteration {i}: {v:02x?}");
@@ -214,14 +214,14 @@ fn random_and_damaged_values() {
                     .unwrap_or_else(|e| panic!("iteration {i}: {s} refused: {e}"));
                 assert!(same_values(&g, &g2), "iteration {i}: {v:02x?} -> {s}");
                 let mut back = Vec::new();
-                dec.to_bytes_into(&s, &mut back).unwrap();
+                dec.to_value_into(&s, &mut back).unwrap();
                 assert_eq!(back, v, "iteration {i}: {s}");
-                let info = dec.peek_bytes(&v).unwrap();
+                let info = dec.peek_value(&v).unwrap();
                 let v2 = enc
-                    .encode_bytes(&g, &info.options())
+                    .encode_value(&g, &info.options())
                     .unwrap_or_else(|e| panic!("iteration {i}: {v:02x?}: {e}"));
                 let mut t = Vec::new();
-                dec.to_bytes_into(&enc.encode(&g, &info.options()).unwrap(), &mut t)
+                dec.to_value_into(&enc.encode(&g, &info.options()).unwrap(), &mut t)
                     .unwrap();
                 assert_eq!(v2, t, "iteration {i}: {v:02x?}");
             }
@@ -229,11 +229,11 @@ fn random_and_damaged_values() {
                 refused += 1;
                 assert_ne!(e, Error::BadCharacter);
                 assert_eq!(from.err(), Some(e), "iteration {i}: {v:02x?}");
-                assert_eq!(dec.canonical_bytes(&v, None).err(), Some(e), "iteration {i}: {v:02x?}");
+                assert_eq!(dec.canonical_value(&v, None).err(), Some(e), "iteration {i}: {v:02x?}");
                 *codes.entry(e.code()).or_insert(0u64) += 1;
             }
         }
-        let _ = dec.decode_line_bytes_into(&v, &mut Vec::new());
+        let _ = dec.decode_line_value_into(&v, &mut Vec::new());
     }
     eprintln!("{iters} values: {accepted} decoded, {refused} refused {codes:?}");
     assert!(accepted > 0 && refused > 0);

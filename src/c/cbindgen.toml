@@ -43,7 +43,7 @@ header = """
  *   call and keeps no pointer to them afterwards. Outputs are allocated by
  *   the library and belong to the caller until freed with the matching
  *   function: geotini_free_string() for a char * result,
- *   geotini_free_bytes() for a uint8_t * one (with its length),
+ *   geotini_free_value() for a uint8_t * one (with its length),
  *   geotini_free_line(), geotini_free_strings(), geotini_free_values() and
  *   geotini_free_ragged() for the structs. Each output is written only on success; on failure it
  *   is NULL or zeroed, and freeing it is a no-op. Don't change a result

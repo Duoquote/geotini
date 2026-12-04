@@ -1,18 +1,18 @@
 /* The binary form (SPEC.md section 23) through the C API, on every case of
  * the vectors that has a value:
  *
- * - encode.json: geotini_encode_geojson_bytes() and
- *   geotini_encode_line_bytes() write each case's value byte for byte, and
- *   geotini_to_bytes() and geotini_from_bytes() turn its string and its
+ * - encode.json: geotini_encode_geojson_value() and
+ *   geotini_encode_line_value() write each case's value byte for byte, and
+ *   geotini_to_value() and geotini_from_value() turn its string and its
  *   value into each other.
- * - decode.json and binary-decode.json: geotini_decode_geojson_bytes() and
- *   geotini_decode_line_bytes() give the case's geometry or line under its
+ * - decode.json and binary-decode.json: geotini_decode_geojson_value() and
+ *   geotini_decode_line_value() give the case's geometry or line under its
  *   options, both conversions give the other form, and
- *   geotini_canonical_bytes() gives the canonical value.
+ *   geotini_canonical_value() gives the canonical value.
  * - binary-invalid.json: every value refused with its code by the decoders,
- *   geotini_from_bytes(), geotini_canonical_bytes() and
- *   geotini_decode_wkb_bytes().
- * - invalid.json: geotini_to_bytes() refuses every string with its code.
+ *   geotini_from_value(), geotini_canonical_value() and
+ *   geotini_decode_wkb_value().
+ * - invalid.json: geotini_to_value() refuses every string with its code.
  *
  * Usage: test_bytes <path to vectors/>
  */
@@ -69,24 +69,24 @@ static double *flatten_line(const cJSON *points, size_t *len, int32_t *dim) {
     return v;
 }
 
-/* geotini_to_bytes() of s against hexadecimal want. */
-static void check_to_bytes(const char *what, size_t i, const char *s, const geotini_decode_options *o,
+/* geotini_to_value() of s against hexadecimal want. */
+static void check_to_value(const char *what, size_t i, const char *s, const geotini_decode_options *o,
                            const char *want) {
     uint8_t *out = NULL;
     size_t len = 99;
-    int32_t r = geotini_to_bytes(s, strlen(s), o, &out, &len);
-    CHECK(r == GEOTINI_OK && same_hex(out, len, want), "%s case %zu: to_bytes(%s) %s, want %s", what, i, s,
+    int32_t r = geotini_to_value(s, strlen(s), o, &out, &len);
+    CHECK(r == GEOTINI_OK && same_hex(out, len, want), "%s case %zu: to_value(%s) %s, want %s", what, i, s,
           geotini_error_name(r), want);
-    geotini_free_bytes(out, len);
+    geotini_free_value(out, len);
 }
 
-/* geotini_from_bytes() of v against the string want. */
-static void check_from_bytes(const char *what, size_t i, const uint8_t *v, size_t n,
+/* geotini_from_value() of v against the string want. */
+static void check_from_value(const char *what, size_t i, const uint8_t *v, size_t n,
                              const geotini_decode_options *o, const char *want) {
     char *out = NULL;
     size_t len = 99;
-    int32_t r = geotini_from_bytes(v, n, o, &out, &len);
-    CHECK(r == GEOTINI_OK && strcmp(out, want) == 0 && len == strlen(want), "%s case %zu: from_bytes %s %s, want %s",
+    int32_t r = geotini_from_value(v, n, o, &out, &len);
+    CHECK(r == GEOTINI_OK && strcmp(out, want) == 0 && len == strlen(want), "%s case %zu: from_value %s %s, want %s",
           what, i, geotini_error_name(r), out ? out : "-", want);
     geotini_free_string(out);
 }
@@ -102,19 +102,19 @@ static void encode_case(size_t i, const cJSON *c) {
         size_t flat_len;
         int32_t dim;
         double *flat = flatten_line(input, &flat_len, &dim);
-        r = geotini_encode_line_bytes(flat, flat_len, dim, &o, &out, &len);
+        r = geotini_encode_line_value(flat, flat_len, dim, &o, &out, &len);
         free(flat);
     } else {
         char *json = print_exact(input);
-        r = geotini_encode_geojson_bytes(json, strlen(json), &o, &out, &len);
+        r = geotini_encode_geojson_value(json, strlen(json), &o, &out, &len);
         cJSON_free(json);
     }
     CHECK(r == GEOTINI_OK && same_hex(out, len, want), "encode case %zu: %s, want %s (%s)", i, geotini_error_name(r),
           want, s);
-    geotini_free_bytes(out, len);
-    check_to_bytes("encode", i, s, NULL, want);
+    geotini_free_value(out, len);
+    check_to_value("encode", i, s, NULL, want);
     v = unhex(want, &n);
-    check_from_bytes("encode", i, v, n, NULL, s);
+    check_from_value("encode", i, v, n, NULL, s);
     free(v);
     encoded++;
 }
@@ -131,7 +131,7 @@ static void decode_case(size_t i, const cJSON *c, int own_options) {
         int32_t want_dim;
         double *want = flatten_line(cJSON_GetObjectItemCaseSensitive(c, "line"), &want_len, &want_dim);
         geotini_line line;
-        r = geotini_decode_line_bytes(v, n, &o, &line);
+        r = geotini_decode_line_value(v, n, &o, &line);
         CHECK(r == GEOTINI_OK && line.len == want_len && (want_len == 0 || line.dim == want_dim) &&
                   same_doubles(line.coords, want, want_len),
               "decode case %zu (line) %s: %s", i, hex, geotini_error_name(r));
@@ -142,22 +142,22 @@ static void decode_case(size_t i, const cJSON *c, int own_options) {
         char *out = NULL;
         size_t out_len = 0;
         cJSON *got;
-        r = geotini_decode_geojson_bytes(v, n, &o, &out, &out_len);
+        r = geotini_decode_geojson_value(v, n, &o, &out, &out_len);
         got = r == GEOTINI_OK ? cJSON_ParseWithLength(out, out_len) : NULL;
         CHECK(got != NULL && same_json(got, want), "decode case %zu %s: %s, got %s", i, hex, geotini_error_name(r),
               out ? out : "-");
         cJSON_Delete(got);
         geotini_free_string(out);
     }
-    check_from_bytes("decode", i, v, n, &o, s);
-    check_to_bytes("decode", i, s, own_options ? &o : NULL, hex);
-    r = geotini_canonical_bytes(v, n, &o, NULL, &cv, &len);
+    check_from_value("decode", i, v, n, &o, s);
+    check_to_value("decode", i, s, own_options ? &o : NULL, hex);
+    r = geotini_canonical_value(v, n, &o, NULL, &cv, &len);
     {
         const char *want = cJSON_IsString(canon) ? str_field(c, "canonicalBinary") : hex;
-        CHECK(r == GEOTINI_OK && same_hex(cv, len, want), "decode case %zu %s: canonical_bytes %s, want %s", i, hex,
+        CHECK(r == GEOTINI_OK && same_hex(cv, len, want), "decode case %zu %s: canonical_value %s, want %s", i, hex,
               geotini_error_name(r), want);
     }
-    geotini_free_bytes(cv, len);
+    geotini_free_value(cv, len);
     free(v);
     decoded++;
 }
@@ -171,23 +171,23 @@ static void invalid_value(size_t i, const cJSON *c) {
     CHECK(want > 0 && want != GEOTINI_BAD_CHARACTER, "invalid case %zu: code %s", i, str_field(c, "code"));
     if (strcmp(str_field(c, "kind"), "line") == 0) {
         geotini_line l;
-        r = geotini_decode_line_bytes(v, n, &o, &l);
+        r = geotini_decode_line_value(v, n, &o, &l);
         CHECK(r == want && l.coords == NULL && l.len == 0, "invalid case %zu (line) %s: %s, want %s", i, hex,
               geotini_error_name(r), geotini_error_name(want));
     } else {
         char *out = (char *)&r, *str = (char *)&r;
         uint8_t *b = (uint8_t *)&r, *w = (uint8_t *)&r;
         size_t bl = 99, wl = 99;
-        r = geotini_decode_geojson_bytes(v, n, &o, &out, NULL);
+        r = geotini_decode_geojson_value(v, n, &o, &out, NULL);
         CHECK(r == want && out == NULL, "invalid case %zu %s: %s, want %s (%s)", i, hex, geotini_error_name(r),
               geotini_error_name(want), str_field(c, "why"));
-        r = geotini_from_bytes(v, n, &o, &str, NULL);
-        CHECK(r == want && str == NULL, "invalid case %zu %s: from_bytes %s", i, hex, geotini_error_name(r));
-        r = geotini_canonical_bytes(v, n, &o, NULL, &b, &bl);
-        CHECK(r == want && b == NULL && bl == 0, "invalid case %zu %s: canonical_bytes %s", i, hex,
+        r = geotini_from_value(v, n, &o, &str, NULL);
+        CHECK(r == want && str == NULL, "invalid case %zu %s: from_value %s", i, hex, geotini_error_name(r));
+        r = geotini_canonical_value(v, n, &o, NULL, &b, &bl);
+        CHECK(r == want && b == NULL && bl == 0, "invalid case %zu %s: canonical_value %s", i, hex,
               geotini_error_name(r));
-        r = geotini_decode_wkb_bytes(v, n, &o, 0, 0, &w, &wl);
-        CHECK(r == want && w == NULL && wl == 0, "invalid case %zu %s: decode_wkb_bytes %s", i, hex,
+        r = geotini_decode_wkb_value(v, n, &o, 0, 0, &w, &wl);
+        CHECK(r == want && w == NULL && wl == 0, "invalid case %zu %s: decode_wkb_value %s", i, hex,
               geotini_error_name(r));
     }
     free(v);
@@ -201,8 +201,8 @@ static void invalid_string(size_t i, const cJSON *c) {
     uint8_t *out = (uint8_t *)&r;
     size_t len = 99;
     if (strcmp(str_field(c, "kind"), "line") == 0) return;
-    r = geotini_to_bytes(s, strlen(s), &o, &out, &len);
-    CHECK(r == want && out == NULL && len == 0, "invalid case %zu %s: to_bytes %s, want %s", i, s,
+    r = geotini_to_value(s, strlen(s), &o, &out, &len);
+    CHECK(r == want && out == NULL && len == 0, "invalid case %zu %s: to_value %s, want %s", i, s,
           geotini_error_name(r), geotini_error_name(want));
     strings++;
 }

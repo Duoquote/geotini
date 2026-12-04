@@ -9,11 +9,11 @@
 //   {op: 'decode', kind: 'geometry' | 'line', string, options}
 //   {op: 'canonical', string, options}
 // or, for binary values (SPEC.md section 23), given in hexadecimal,
-//   {op: 'encodeBytes', kind: 'geometry' | 'line', input, options}
-//   {op: 'decodeBytes', kind: 'geometry' | 'line', hex, options}
-//   {op: 'canonicalBytes', hex, options}
-//   {op: 'toBytes', string, options}
-//   {op: 'fromBytes', hex, options}
+//   {op: 'encodeValue', kind: 'geometry' | 'line', input, options}
+//   {op: 'decodeValue', kind: 'geometry' | 'line', hex, options}
+//   {op: 'canonicalValue', hex, options}
+//   {op: 'toValue', string, options}
+//   {op: 'fromValue', hex, options}
 // and gets {fast, ref}: the result, or {code} for a GeotiniError and
 // {error} for any other exception. A value comes back as {hex}. Options
 // pass through as they are, with maxLength or maxPositions of -1 meaning
@@ -43,11 +43,11 @@ const run = (codec, j) => {
       case 'encode': return j.kind === 'line' ? codec.encodeLine(j.input, o) : codec.encode(j.input, o);
       case 'decode': return j.kind === 'line' ? codec.decodeLine(j.string, o) : codec.decode(j.string, o);
       case 'canonical': return codec.canonical(j.string, o);
-      case 'encodeBytes': return hex(j.kind === 'line' ? codec.encodeLineBytes(j.input, o) : codec.encodeBytes(j.input, o));
-      case 'decodeBytes': return j.kind === 'line' ? codec.decodeLineBytes(unhex(j.hex), o) : codec.decodeBytes(unhex(j.hex), o);
-      case 'canonicalBytes': return hex(codec.canonicalBytes(unhex(j.hex), o));
-      case 'toBytes': return hex(codec.toBytes(j.string, o));
-      case 'fromBytes': return codec.fromBytes(unhex(j.hex), o);
+      case 'encodeValue': return hex(j.kind === 'line' ? codec.encodeLineValue(j.input, o) : codec.encodeValue(j.input, o));
+      case 'decodeValue': return j.kind === 'line' ? codec.decodeLineValue(unhex(j.hex), o) : codec.decodeValue(unhex(j.hex), o);
+      case 'canonicalValue': return hex(codec.canonicalValue(unhex(j.hex), o));
+      case 'toValue': return hex(codec.toValue(j.string, o));
+      case 'fromValue': return codec.fromValue(unhex(j.hex), o);
     }
     return { error: 'unknown op ' + j.op };
   } catch (e) {

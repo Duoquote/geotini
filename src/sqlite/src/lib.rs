@@ -107,8 +107,8 @@ fn describe(code: &str) -> &'static str {
         "UNSUPPORTED_GEOMETRY" => {
             "a geometry the target can't hold: curves, surfaces, XYM, empties where they can't be"
         }
-        "NOT_A_BLOB" => "a binary value must be a BLOB: TEXT is a geotini string, for the functions without _bytes",
-        "NOT_TEXT" => "a geotini string must not be a BLOB: a BLOB is a binary value, for the functions with _bytes",
+        "NOT_A_BLOB" => "a binary value must be a BLOB: TEXT is a geotini string, for the functions without _value",
+        "NOT_TEXT" => "a geotini string must not be a BLOB: a BLOB is a binary value, for the functions with _value",
         "INVALID_ARRAY" => {
             "points must be a JSON array of [lat, lng] arrays, 2 to 4 numbers each, the same in every point"
         }
@@ -157,7 +157,7 @@ impl Args<'_> {
     /// Argument `i` as a geotini string, which must not be a BLOB. A BLOB
     /// is most likely a binary value given to a function of strings, and the
     /// bytes of a value read as characters can decode, to a geometry nobody
-    /// wrote, or be packed again by geotini_to_bytes. So a BLOB is NOT_TEXT,
+    /// wrote, or be packed again by geotini_to_value. So a BLOB is NOT_TEXT,
     /// the other side of NOT_A_BLOB. A number is read as its text, as
     /// before: a column without TEXT affinity stores a string of digits as
     /// one. Bytes that aren't UTF-8 count one each against max_length, which
@@ -290,21 +290,21 @@ const FUNCTIONS: &[(&CStr, c_int, c_int, Imp)] = &[
     (c"geotini_canonical", 1, 8, canonical),
     // The binary form (SPEC.md section 23): the same functions for values,
     // and the conversions between the forms.
-    (c"geotini_encode_bytes", 1, 6, encode_bytes),
-    (c"geotini_encode_wkb_bytes", 1, 6, encode_wkb_bytes),
-    (c"geotini_encode_gpkg_bytes", 1, 6, encode_gpkg_bytes),
-    (c"geotini_encode_spatialite_bytes", 1, 6, encode_spatialite_bytes),
-    (c"geotini_encode_line_bytes", 1, 6, encode_line_bytes),
-    (c"geotini_decode_bytes", 1, 4, decode_bytes),
-    (c"geotini_try_decode_bytes", 1, 4, try_decode_bytes),
-    (c"geotini_error_bytes", 1, 4, error_bytes),
-    (c"geotini_decode_line_bytes", 1, 4, decode_line_bytes),
-    (c"geotini_decode_wkb_bytes", 1, 4, decode_wkb_bytes),
-    (c"geotini_decode_gpkg_bytes", 1, 5, decode_gpkg_bytes),
-    (c"geotini_decode_spatialite_bytes", 1, 5, decode_spatialite_bytes),
-    (c"geotini_canonical_bytes", 1, 8, canonical_bytes),
-    (c"geotini_to_bytes", 1, 4, to_bytes),
-    (c"geotini_from_bytes", 1, 4, from_bytes),
+    (c"geotini_encode_value", 1, 6, encode_value),
+    (c"geotini_encode_wkb_value", 1, 6, encode_wkb_value),
+    (c"geotini_encode_gpkg_value", 1, 6, encode_gpkg_value),
+    (c"geotini_encode_spatialite_value", 1, 6, encode_spatialite_value),
+    (c"geotini_encode_line_value", 1, 6, encode_line_value),
+    (c"geotini_decode_value", 1, 4, decode_value),
+    (c"geotini_try_decode_value", 1, 4, try_decode_value),
+    (c"geotini_error_value", 1, 4, error_value),
+    (c"geotini_decode_line_value", 1, 4, decode_line_value),
+    (c"geotini_decode_wkb_value", 1, 4, decode_wkb_value),
+    (c"geotini_decode_gpkg_value", 1, 5, decode_gpkg_value),
+    (c"geotini_decode_spatialite_value", 1, 5, decode_spatialite_value),
+    (c"geotini_canonical_value", 1, 8, canonical_value),
+    (c"geotini_to_value", 1, 4, to_value),
+    (c"geotini_from_value", 1, 4, from_value),
 ];
 
 unsafe fn init(db: *mut ffi::sqlite3, err: *mut *mut c_char, api: *mut ffi::sqlite3_api_routines) -> c_int {
@@ -476,7 +476,7 @@ fn value_from_wkb(wkb: &[u8], o: &Options) -> Result<Out, Fail> {
     let mut b = Vec::new();
     ENCODER.with(|e| {
         e.borrow_mut()
-            .encode_wkb_bytes_into(wkb, &Default::default(), o, &mut b)
+            .encode_wkb_value_into(wkb, &Default::default(), o, &mut b)
     })?;
     Ok(Out::Blob(b))
 }
@@ -679,26 +679,26 @@ fn canonical(a: &Args) -> Result<Out, Fail> {
 
 /// Decodes a value with `o`, and gives the geometry and the dimension its
 /// header says.
-fn decode_value_with_dim(b: &[u8], o: &DecodeOptions) -> Result<(Geometry, Dim), Fail> {
+fn geometry_and_dim_of_value(b: &[u8], o: &DecodeOptions) -> Result<(Geometry, Dim), Fail> {
     DECODER.with(|d| {
         let mut d = d.borrow_mut();
         d.set_options(*o);
-        let g = d.decode_bytes(b)?;
-        let dim = d.peek_bytes(b)?.dim;
+        let g = d.decode_value(b)?;
+        let dim = d.peek_value(b)?.dim;
         Ok((g, dim))
     })
 }
 
-fn decode_value(b: &[u8], o: &DecodeOptions) -> Result<Geometry, codec::Error> {
+fn geometry_of_value(b: &[u8], o: &DecodeOptions) -> Result<Geometry, codec::Error> {
     DECODER.with(|d| {
         let mut d = d.borrow_mut();
         d.set_options(*o);
-        d.decode_bytes(b)
+        d.decode_value(b)
     })
 }
 
 fn geojson_of_value(b: &[u8], o: &DecodeOptions) -> Result<String, Fail> {
-    let g = decode_value(b, o)?;
+    let g = geometry_of_value(b, o)?;
     let mut out = String::with_capacity(b.len() * 6 + 32);
     geo::write_geojson(&g, &mut out);
     Ok(out)
@@ -706,11 +706,11 @@ fn geojson_of_value(b: &[u8], o: &DecodeOptions) -> Result<String, Fail> {
 
 fn value_of(g: &Geometry, o: &Options) -> Result<Out, Fail> {
     let mut b = Vec::new();
-    ENCODER.with(|e| e.borrow_mut().encode_bytes_into(g, o, &mut b))?;
+    ENCODER.with(|e| e.borrow_mut().encode_value_into(g, o, &mut b))?;
     Ok(Out::Blob(b))
 }
 
-fn encode_bytes(a: &Args) -> Result<Out, Fail> {
+fn encode_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -719,7 +719,7 @@ fn encode_bytes(a: &Args) -> Result<Out, Fail> {
     value_of(&g, &o)
 }
 
-fn encode_wkb_bytes(a: &Args) -> Result<Out, Fail> {
+fn encode_wkb_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -727,7 +727,7 @@ fn encode_wkb_bytes(a: &Args) -> Result<Out, Fail> {
     value_from_wkb(a.blob(0), &o)
 }
 
-fn encode_gpkg_bytes(a: &Args) -> Result<Out, Fail> {
+fn encode_gpkg_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -735,7 +735,7 @@ fn encode_gpkg_bytes(a: &Args) -> Result<Out, Fail> {
     value_from_wkb(gpkg::body(a.blob(0)).map_err(Fail)?, &o)
 }
 
-fn encode_spatialite_bytes(a: &Args) -> Result<Out, Fail> {
+fn encode_spatialite_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -744,18 +744,18 @@ fn encode_spatialite_bytes(a: &Args) -> Result<Out, Fail> {
     value_of(&g, &o)
 }
 
-fn encode_line_bytes(a: &Args) -> Result<Out, Fail> {
+fn encode_line_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
     let o = encoder_options(a)?;
     let (flat, dim) = geo::parse_points(&a.text(0)).map_err(Fail)?;
     let mut b = Vec::new();
-    ENCODER.with(|e| e.borrow_mut().encode_line_bytes_into(&flat, dim, &o, &mut b))?;
+    ENCODER.with(|e| e.borrow_mut().encode_line_value_into(&flat, dim, &o, &mut b))?;
     Ok(Out::Blob(b))
 }
 
-fn decode_bytes(a: &Args) -> Result<Out, Fail> {
+fn decode_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -764,9 +764,9 @@ fn decode_bytes(a: &Args) -> Result<Out, Fail> {
     Ok(Out::Text(geojson_of_value(b, &o)?))
 }
 
-/// Like decode_bytes, but NULL for a value it refuses. TEXT and options
+/// Like decode_value, but NULL for a value it refuses. TEXT and options
 /// that aren't one of their values still raise.
-fn try_decode_bytes(a: &Args) -> Result<Out, Fail> {
+fn try_decode_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -775,20 +775,20 @@ fn try_decode_bytes(a: &Args) -> Result<Out, Fail> {
     Ok(geojson_of_value(b, &o).map_or(Out::Null, Out::Text))
 }
 
-/// The code `geotini_decode_bytes` would refuse the value with, or NULL.
-fn error_bytes(a: &Args) -> Result<Out, Fail> {
+/// The code `geotini_decode_value` would refuse the value with, or NULL.
+fn error_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
     let b = a.value(0)?;
     let o = decoder_options(a, 1)?;
-    Ok(match decode_value(b, &o) {
+    Ok(match geometry_of_value(b, &o) {
         Ok(_) => Out::Null,
         Err(e) => Out::Static(e.code()),
     })
 }
 
-fn decode_line_bytes(a: &Args) -> Result<Out, Fail> {
+fn decode_line_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -798,14 +798,14 @@ fn decode_line_bytes(a: &Args) -> Result<Out, Fail> {
     let dim = DECODER.with(|d| {
         let mut d = d.borrow_mut();
         d.set_options(o);
-        d.decode_line_bytes_into(b, &mut flat).map(|(_, dim)| dim)
+        d.decode_line_value_into(b, &mut flat).map(|(_, dim)| dim)
     })?;
     let mut out = String::with_capacity(flat.len() * 12 + 2);
     geo::write_coords(&flat, dim.size(), &mut out);
     Ok(Out::Text(out))
 }
 
-fn decode_wkb_bytes(a: &Args) -> Result<Out, Fail> {
+fn decode_wkb_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -815,41 +815,41 @@ fn decode_wkb_bytes(a: &Args) -> Result<Out, Fail> {
     DECODER.with(|d| {
         let mut d = d.borrow_mut();
         d.set_options(o);
-        d.decode_wkb_bytes_into(b, &WriteOptions::iso(), &mut out)
+        d.decode_wkb_value_into(b, &WriteOptions::iso(), &mut out)
     })?;
     Ok(Out::Blob(out))
 }
 
-fn decode_gpkg_bytes(a: &Args) -> Result<Out, Fail> {
+fn decode_gpkg_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
     let b = a.value(0)?;
     let srs_id = srid(a, 1, 4326)?;
     let o = decoder_options(a, 2)?;
-    let (g, dim) = decode_value_with_dim(b, &o)?;
+    let (g, dim) = geometry_and_dim_of_value(b, &o)?;
     let mut out = Vec::new();
     gpkg::write(&g, dim, srs_id, &mut out);
     Ok(Out::Blob(out))
 }
 
-fn decode_spatialite_bytes(a: &Args) -> Result<Out, Fail> {
+fn decode_spatialite_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
     let b = a.value(0)?;
     let srid = srid(a, 1, 4326)?;
     let o = decoder_options(a, 2)?;
-    let (g, dim) = decode_value_with_dim(b, &o)?;
+    let (g, dim) = geometry_and_dim_of_value(b, &o)?;
     let mut out = Vec::new();
     spatialite::write(&g, dim, srid, &mut out).map_err(Fail)?;
     Ok(Out::Blob(out))
 }
 
-/// geotini_canonical_bytes(value [, to_precision, to_z_precision,
+/// geotini_canonical_value(value [, to_precision, to_z_precision,
 /// to_m_precision, to_checksum, checksum, max_length, max_positions]), as
 /// geotini_canonical for strings: the canonical value.
-fn canonical_bytes(a: &Args) -> Result<Out, Fail> {
+fn canonical_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
@@ -863,28 +863,28 @@ fn canonical_bytes(a: &Args) -> Result<Out, Fail> {
     } else {
         Some(options(a, [1, 2, 3, 4, 8])?.with_favor(Favor::Size))
     };
-    Ok(Out::Blob(codec::canonical_bytes_with(b, &o, to.as_ref())?))
+    Ok(Out::Blob(codec::canonical_value_with(b, &o, to.as_ref())?))
 }
 
-/// geotini_to_bytes(s [, checksum, max_length, max_positions]): the value
+/// geotini_to_value(s [, checksum, max_length, max_positions]): the value
 /// of a string. The string is decoded with those options first, and one
 /// that's refused raises its code.
-fn to_bytes(a: &Args) -> Result<Out, Fail> {
+fn to_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
     let s = a.string(0)?;
     let o = decoder_options(a, 1)?;
-    Ok(Out::Blob(codec::to_bytes(&s, &o)?))
+    Ok(Out::Blob(codec::to_value(&s, &o)?))
 }
 
-/// geotini_from_bytes(value [, checksum, max_length, max_positions]): the
+/// geotini_from_value(value [, checksum, max_length, max_positions]): the
 /// string of a value, which must be a BLOB.
-fn from_bytes(a: &Args) -> Result<Out, Fail> {
+fn from_value(a: &Args) -> Result<Out, Fail> {
     if a.is_null(0) {
         return Ok(Out::Null);
     }
     let b = a.value(0)?;
     let o = decoder_options(a, 1)?;
-    Ok(Out::Text(codec::from_bytes(b, &o)?))
+    Ok(Out::Text(codec::from_value(b, &o)?))
 }

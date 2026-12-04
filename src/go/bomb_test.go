@@ -300,12 +300,12 @@ func adversarialIn(chars, width int) []adversarialCase {
 	return cases
 }
 
-// TestBombBytes is the bomb tests for binary values (SPEC.md section 23.4):
+// TestBombValue is the bomb tests for binary values (SPEC.md section 23.4):
 // a value expands by at most 32 positions a byte, forged counts are
 // refused before anything is allocated for them, the counts the bounds
 // rule lets through allocate what they would in a string of the same bits,
 // and the default limits refuse what they should without work.
-func TestBombBytes(t *testing.T) {
+func TestBombValue(t *testing.T) {
 	// Forged counts.
 	maxCountBits := func(n uint64) (int, uint64) {
 		v := n + 8
@@ -329,7 +329,7 @@ func TestBombBytes(t *testing.T) {
 		}
 		b := w.bytes(nil)
 		var err error
-		n := allocBytes(func() { _, err = DecodeBytes(b) })
+		n := allocBytes(func() { _, err = DecodeValue(b) })
 		if !errors.Is(err, ErrTruncated) {
 			t.Errorf("%x: %v, want TRUNCATED", b, err)
 		}
@@ -344,12 +344,12 @@ func TestBombBytes(t *testing.T) {
 		for i := range pts {
 			pts[i] = [2]float64{52.5, 13.4}
 		}
-		b, err := EncodeLineBytes(pts, Options{Precision: 5})
+		b, err := EncodeLineValue(pts, Options{Precision: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var got [][2]float64
-		alloc := allocBytes(func() { got, err = DecodeLineBytes(b) })
+		alloc := allocBytes(func() { got, err = DecodeLineValue(b) })
 		if err != nil || len(got) != n {
 			t.Fatalf("%d points: %d (%v)", n, len(got), err)
 		}
@@ -372,7 +372,7 @@ func TestBombBytes(t *testing.T) {
 			var took time.Duration
 			n := allocBytes(func() {
 				start := time.Now()
-				_, err = none.DecodeBytes(b)
+				_, err = none.DecodeValue(b)
 				took = time.Since(start)
 			})
 			if !errors.Is(err, c.code.err()) {
@@ -388,17 +388,17 @@ func TestBombBytes(t *testing.T) {
 			if took > 100*time.Millisecond {
 				t.Errorf("%s (%d bytes): took %v", c.name, size, took)
 			}
-			if _, err := DecodeBytes(b); size == 1_000_000 && strings.Contains(c.name, "path") && !errors.Is(err, ErrLimitExceeded) {
+			if _, err := DecodeValue(b); size == 1_000_000 && strings.Contains(c.name, "path") && !errors.Is(err, ErrLimitExceeded) {
 				t.Errorf("%s (%d bytes) at the default limits: %v, want LIMIT_EXCEEDED", c.name, size, err)
 			}
 		}
 	}
 
 	long := make([]byte, DefaultMaxLength+1)
-	if _, err := DecodeBytes(long); !errors.Is(err, ErrLimitExceeded) {
+	if _, err := DecodeValue(long); !errors.Is(err, ErrLimitExceeded) {
 		t.Errorf("2^24 + 1 bytes: %v", err)
 	}
-	if n := testing.AllocsPerRun(10, func() { _, _ = DecodeBytes(long) }); n != 0 {
+	if n := testing.AllocsPerRun(10, func() { _, _ = DecodeValue(long) }); n != 0 {
 		t.Errorf("2^24 + 1 bytes: %v allocations", n)
 	}
 	// A value the default maxPositions can't be passed by isn't counted:

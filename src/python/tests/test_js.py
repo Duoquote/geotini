@@ -14,8 +14,8 @@ string must be it.
 
 The binary form (SPEC.md section 23) the same way: each geometry's value from
 the canonical encoder, and the value of each string from the others, with
-damaged copies of it, through decode_bytes, decode_line_bytes,
-canonical_bytes and from_bytes, and every string through to_bytes. Random
+damaged copies of it, through decode_value, decode_line_value,
+canonical_value and from_value, and every string through to_value. Random
 bytes too.
 
 Skipped without node on the PATH, or outside the source tree unless
@@ -213,11 +213,11 @@ class AgainstJavaScript(unittest.TestCase):
             self.assertEqual(o, size)
         return o
 
-    def has_bytes(self):
+    def has_values(self):
         # A compiled module built before the binary form has the text functions only.
-        return hasattr(self.M, 'to_bytes')
+        return hasattr(self.M, 'to_value')
 
-    def encode_bytes(self, fn, text_fn, name, g, kw, size, requests, mine):
+    def encode_value(self, fn, text_fn, name, g, kw, size, requests, mine):
         """The canonical encoder's value, against JavaScript's, and every
         encoder's value is the value of its string."""
         b = outcome(fn, g, favor='size', **kw)
@@ -228,7 +228,7 @@ class AgainstJavaScript(unittest.TestCase):
         for favor in ('size', None, 'speed'):
             o = outcome(fn, g, favor=favor, **kw)
             if 'ok' in o:
-                text = self.M.from_bytes(binascii.unhexlify(o['ok'].encode('ascii')))
+                text = self.M.from_value(binascii.unhexlify(o['ok'].encode('ascii')))
                 self.assertEqual(text, text_fn(g, favor=favor, **kw), (g, favor, kw))
             else:
                 self.assertEqual(o, size, (g, favor, kw))
@@ -250,24 +250,24 @@ class AgainstJavaScript(unittest.TestCase):
             for codec in ('fast', 'ref'):
                 requests.append({'f': 'canonical', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
                 mine.append(b)
-            if not self.has_bytes():
+            if not self.has_values():
                 continue
             kw = rand_decode_options(r, t)
-            b = outcome(self.M.to_bytes, t, **kw)
+            b = outcome(self.M.to_value, t, **kw)
             for codec in ('fast', 'ref'):
-                requests.append({'f': 'toBytes', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
+                requests.append({'f': 'toValue', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
                 mine.append(b)
             if 'ok' in b and not kw:
                 self.values(r, binascii.unhexlify(b['ok'].encode('ascii')), requests, mine, t == s)
 
     def values(self, r, v, requests, mine, damage=True):
         """A value and its damaged copies through every decoder of values,
-        canonical_bytes and from_bytes."""
+        canonical_value and from_value."""
         for t in [v] + (damaged_bytes(r, v) if damage else []):
-            for f, fn in (('decodeBytes', self.M.decode_bytes), ('decodeLineBytes', self.M.decode_line_bytes),
-                          ('fromBytes', self.M.from_bytes), ('canonicalBytes', self.M.canonical_bytes)):
+            for f, fn in (('decodeValue', self.M.decode_value), ('decodeLineValue', self.M.decode_line_value),
+                          ('fromValue', self.M.from_value), ('canonicalValue', self.M.canonical_value)):
                 kw = rand_decode_options(r, t)
-                if f == 'canonicalBytes' and r.random() < 0.5:
+                if f == 'canonicalValue' and r.random() < 0.5:
                     kw['to'] = rand_target(r)
                 b = outcome(fn, t, **kw)
                 for codec in ('fast', 'ref'):
@@ -286,8 +286,8 @@ class AgainstJavaScript(unittest.TestCase):
                 requests.append({'f': 'encode', 'codec': codec, 'g': g,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
-            if self.has_bytes():
-                self.encode_bytes(self.M.encode_bytes, self.M.encode, 'encodeBytes', g, kw, size, requests, mine)
+            if self.has_values():
+                self.encode_value(self.M.encode_value, self.M.encode, 'encodeValue', g, kw, size, requests, mine)
             for favor in (None, 'speed'):
                 o = self.other_encoder(self.M.encode, g, favor, kw, size)
                 if 'ok' in o and o['ok'] != size['ok'] and favor is None:
@@ -310,8 +310,8 @@ class AgainstJavaScript(unittest.TestCase):
                 requests.append({'f': 'encodeLine', 'codec': codec, 'g': pts,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
-            if self.has_bytes():
-                self.encode_bytes(self.M.encode_line_bytes, self.M.encode_line, 'encodeLineBytes', pts, kw, size,
+            if self.has_values():
+                self.encode_value(self.M.encode_line_value, self.M.encode_line, 'encodeLineValue', pts, kw, size,
                                   requests, mine)
             if 'ok' in size:
                 self.strings(r, size['ok'], requests, mine, True)
@@ -324,7 +324,7 @@ class AgainstJavaScript(unittest.TestCase):
     def test_random_bytes(self):
         # Values that are mostly refused, and some that decode: random bytes,
         # and random bytes behind a header with a check.
-        if not self.has_bytes():
+        if not self.has_values():
             self.skipTest('%s has no binary form' % self.M.__name__)
         r = random.Random(0x18)
         requests = []

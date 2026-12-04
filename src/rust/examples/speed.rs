@@ -231,11 +231,11 @@ fn main() {
     );
 
     // The binary form (SPEC.md section 23): the same geometries as values.
-    println!("\n| Binary values | decode | decode_bytes | bytes per character |");
+    println!("\n| Binary values | decode | decode_value | bytes per character |");
     println!("|---|--:|--:|--:|");
     for s in &sets {
         let strings: Vec<String> = s.geometries.iter().map(|g| enc.encode(g, &o).unwrap()).collect();
-        let values: Vec<Vec<u8>> = s.geometries.iter().map(|g| enc.encode_bytes(g, &o).unwrap()).collect();
+        let values: Vec<Vec<u8>> = s.geometries.iter().map(|g| enc.encode_value(g, &o).unwrap()).collect();
         let t = time(s.points, || {
             for st in &strings {
                 black_box(dec.decode(st).unwrap());
@@ -243,7 +243,7 @@ fn main() {
         });
         let b = time(s.points, || {
             for v in &values {
-                black_box(dec.decode_bytes(v).unwrap());
+                black_box(dec.decode_value(v).unwrap());
             }
         });
         let bytes: usize = values.iter().map(Vec::len).sum();
@@ -260,7 +260,7 @@ fn main() {
         let lines = data::lines(n, len);
         let points = n * len;
         let strings: Vec<String> = lines.iter().map(|l| encode_line(l, &o).unwrap()).collect();
-        let values: Vec<Vec<u8>> = lines.iter().map(|l| encode_line_bytes(l, &o).unwrap()).collect();
+        let values: Vec<Vec<u8>> = lines.iter().map(|l| encode_line_value(l, &o).unwrap()).collect();
         let mut flat = Vec::new();
         let t = time(points, || {
             for s in &strings {
@@ -271,7 +271,7 @@ fn main() {
         let b = time(points, || {
             for v in &values {
                 flat.clear();
-                dec.decode_line_bytes_into(v, &mut flat).unwrap();
+                dec.decode_line_value_into(v, &mut flat).unwrap();
             }
         });
         let bytes: usize = values.iter().map(Vec::len).sum();

@@ -1217,7 +1217,7 @@ fn bytes_result(r: geotini_status, out: *mut u8, len: usize) -> Result<Vec<u8>, 
     }
     assert!(!out.is_null() && len > 0);
     let v = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
-    unsafe { geotini_free_bytes(out, len) };
+    unsafe { geotini_free_value(out, len) };
     Ok(v)
 }
 
@@ -1242,29 +1242,29 @@ fn encode_value(c: &Value) -> Result<Vec<u8>, &'static str> {
             .iter()
             .flat_map(|p| p.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()))
             .collect();
-        unsafe { geotini_encode_line_bytes(flat.as_ptr(), flat.len(), dim, &o, &mut out, &mut len) }
+        unsafe { geotini_encode_line_value(flat.as_ptr(), flat.len(), dim, &o, &mut out, &mut len) }
     } else {
         let json = c["input"].to_string();
-        unsafe { geotini_encode_geojson_bytes(json.as_ptr().cast(), json.len(), &o, &mut out, &mut len) }
+        unsafe { geotini_encode_geojson_value(json.as_ptr().cast(), json.len(), &o, &mut out, &mut len) }
     };
     bytes_result(r, out, len)
 }
 
-fn to_bytes(s: &str, o: *const geotini_decode_options) -> Result<Vec<u8>, &'static str> {
+fn to_value(s: &str, o: *const geotini_decode_options) -> Result<Vec<u8>, &'static str> {
     let (mut out, mut len) = (ptr::null_mut(), 99usize);
-    let r = unsafe { geotini_to_bytes(s.as_ptr().cast(), s.len(), o, &mut out, &mut len) };
+    let r = unsafe { geotini_to_value(s.as_ptr().cast(), s.len(), o, &mut out, &mut len) };
     bytes_result(r, out, len)
 }
 
-fn from_bytes(v: &[u8], o: *const geotini_decode_options) -> Result<String, &'static str> {
+fn from_value(v: &[u8], o: *const geotini_decode_options) -> Result<String, &'static str> {
     let (mut out, mut len) = (ptr::null_mut(), 99usize);
-    let r = unsafe { geotini_from_bytes(v.as_ptr(), v.len(), o, &mut out, &mut len) };
+    let r = unsafe { geotini_from_value(v.as_ptr(), v.len(), o, &mut out, &mut len) };
     string_result(r, out, len)
 }
 
-fn canonical_bytes(v: &[u8], o: *const geotini_decode_options) -> Result<Vec<u8>, &'static str> {
+fn canonical_value(v: &[u8], o: *const geotini_decode_options) -> Result<Vec<u8>, &'static str> {
     let (mut out, mut len) = (ptr::null_mut(), 99usize);
-    let r = unsafe { geotini_canonical_bytes(v.as_ptr(), v.len(), o, ptr::null(), &mut out, &mut len) };
+    let r = unsafe { geotini_canonical_value(v.as_ptr(), v.len(), o, ptr::null(), &mut out, &mut len) };
     bytes_result(r, out, len)
 }
 
@@ -1275,7 +1275,7 @@ fn decode_value(v: &[u8], line: bool, o: *const geotini_decode_options) -> Resul
             len: 9,
             dim: 9,
         };
-        let r = unsafe { geotini_decode_line_bytes(v.as_ptr(), v.len(), o, &mut l) };
+        let r = unsafe { geotini_decode_line_value(v.as_ptr(), v.len(), o, &mut l) };
         if r != GEOTINI_OK {
             assert!(l.coords.is_null() && l.len == 0);
             return Err(name(r));
@@ -1290,7 +1290,7 @@ fn decode_value(v: &[u8], line: bool, o: *const geotini_decode_options) -> Resul
         return Ok(Value::Array(pts));
     }
     let (mut out, mut len) = (ptr::null_mut(), 99usize);
-    let r = unsafe { geotini_decode_geojson_bytes(v.as_ptr(), v.len(), o, &mut out, &mut len) };
+    let r = unsafe { geotini_decode_geojson_value(v.as_ptr(), v.len(), o, &mut out, &mut len) };
     string_result(r, out, len).map(|t| serde_json::from_str(&t).unwrap())
 }
 
@@ -1302,13 +1302,13 @@ fn encode_vectors_as_values() {
             let want = c["binary"].as_str().unwrap();
             assert_eq!(encode_value(c).map(|b| hex(&b)).as_deref(), Ok(want), "{file} case {i}");
             assert_eq!(
-                to_bytes(c["string"].as_str().unwrap(), ptr::null())
+                to_value(c["string"].as_str().unwrap(), ptr::null())
                     .map(|b| hex(&b))
                     .as_deref(),
                 Ok(want)
             );
             assert_eq!(
-                from_bytes(&unhex(want), ptr::null()).as_deref(),
+                from_value(&unhex(want), ptr::null()).as_deref(),
                 Ok(c["string"].as_str().unwrap())
             );
             n += 1;
@@ -1331,18 +1331,18 @@ fn decode_vectors_as_values() {
                 same(&got, &c[if line { "line" } else { "geometry" }]),
                 "{file} case {i}: {got}"
             );
-            assert_eq!(from_bytes(&v, &o).as_deref(), Ok(s), "{file} case {i}");
+            assert_eq!(from_value(&v, &o).as_deref(), Ok(s), "{file} case {i}");
             let own = if file == "decode.json" {
                 &o as *const _
             } else {
                 ptr::null()
             };
-            assert_eq!(to_bytes(s, own), Ok(v.clone()), "{file} case {i}");
+            assert_eq!(to_value(s, own), Ok(v.clone()), "{file} case {i}");
             let canon = match &c["canonical"] {
                 Value::Bool(true) => v.clone(),
                 _ => unhex(c["canonicalBinary"].as_str().unwrap()),
             };
-            assert_eq!(canonical_bytes(&v, &o), Ok(canon), "{file} case {i}");
+            assert_eq!(canonical_value(&v, &o), Ok(canon), "{file} case {i}");
             // A target: the canonical string of the string, read without
             // the case's options, and the canonical value of the value, read
             // with them, at the target's settings.
@@ -1354,24 +1354,24 @@ fn decode_vectors_as_values() {
                     "{file} case {i}: canonical at a target"
                 );
                 let (mut out, mut len) = (ptr::null_mut(), 0usize);
-                let r = unsafe { geotini_canonical_bytes(v.as_ptr(), v.len(), &o, &to, &mut out, &mut len) };
+                let r = unsafe { geotini_canonical_value(v.as_ptr(), v.len(), &o, &to, &mut out, &mut len) };
                 assert_eq!(
                     bytes_result(r, out, len).map(|b| hex(&b)).as_deref(),
                     Ok(c["canonicalBinaryTo"].as_str().unwrap()),
-                    "{file} case {i}: canonical_bytes at a target"
+                    "{file} case {i}: canonical_value at a target"
                 );
                 targets += 1;
             }
             let mut info = geotini_info::default();
             assert_eq!(
-                unsafe { geotini_peek_bytes(v.as_ptr(), v.len(), &o, &mut info) },
+                unsafe { geotini_peek_value(v.as_ptr(), v.len(), &o, &mut info) },
                 GEOTINI_OK
             );
             assert_eq!(i64::from(info.precision), c["precision"].as_i64().unwrap());
             if !line {
                 // To WKB and back: the canonical value at the value's settings.
                 let (mut w, mut wl) = (ptr::null_mut(), 0usize);
-                let r = unsafe { geotini_decode_wkb_bytes(v.as_ptr(), v.len(), &o, 0, 0, &mut w, &mut wl) };
+                let r = unsafe { geotini_decode_wkb_value(v.as_ptr(), v.len(), &o, 0, 0, &mut w, &mut wl) };
                 let wkb = bytes_result(r, w, wl).unwrap();
                 let to = geotini_options {
                     precision: info.precision,
@@ -1381,8 +1381,8 @@ fn decode_vectors_as_values() {
                     favor: 1,
                 };
                 let (mut b, mut bl) = (ptr::null_mut(), 0usize);
-                let r = unsafe { geotini_encode_wkb_bytes(wkb.as_ptr(), wkb.len(), &to, 0, &mut b, &mut bl) };
-                let want = canonical_bytes(&v, &o).unwrap();
+                let r = unsafe { geotini_encode_wkb_value(wkb.as_ptr(), wkb.len(), &to, 0, &mut b, &mut bl) };
+                let want = canonical_value(&v, &o).unwrap();
                 assert_eq!(bytes_result(r, b, bl), Ok(want), "{file} case {i}: WKB");
             }
         }
@@ -1401,17 +1401,17 @@ fn invalid_values() {
         let line = c["kind"] == "line";
         assert_eq!(decode_value(&v, line, &o).err(), Some(want), "case {i} {}", c["binary"]);
         if !line {
-            assert_eq!(from_bytes(&v, &o).err(), Some(want), "case {i}");
-            assert_eq!(canonical_bytes(&v, &o).err(), Some(want), "case {i}");
+            assert_eq!(from_value(&v, &o).err(), Some(want), "case {i}");
+            assert_eq!(canonical_value(&v, &o).err(), Some(want), "case {i}");
             let (mut w, mut wl) = (ptr::null_mut(), 9usize);
-            let r = unsafe { geotini_decode_wkb_bytes(v.as_ptr(), v.len(), &o, 0, 0, &mut w, &mut wl) };
+            let r = unsafe { geotini_decode_wkb_value(v.as_ptr(), v.len(), &o, 0, 0, &mut w, &mut wl) };
             assert_eq!(bytes_result(r, w, wl).err(), Some(want), "case {i}");
         }
     }
     // A string that's refused has no value.
     for c in vectors("invalid.json").iter().filter(|c| c["kind"] == "geometry") {
         let o = dopts(c);
-        assert_eq!(to_bytes(c["string"].as_str().unwrap(), &o).err(), c["code"].as_str());
+        assert_eq!(to_value(c["string"].as_str().unwrap(), &o).err(), c["code"].as_str());
     }
 }
 
@@ -1420,42 +1420,42 @@ fn value_arguments() {
     let (mut out, mut len) = (ptr::null_mut(), 9usize);
     // An empty value is TRUNCATED, and may be NULL.
     assert_eq!(
-        unsafe { geotini_canonical_bytes(ptr::null(), 0, ptr::null(), ptr::null(), &mut out, &mut len) },
+        unsafe { geotini_canonical_value(ptr::null(), 0, ptr::null(), ptr::null(), &mut out, &mut len) },
         GEOTINI_TRUNCATED
     );
     assert!(out.is_null() && len == 0);
     assert_eq!(
-        unsafe { geotini_canonical_bytes(ptr::null(), 3, ptr::null(), ptr::null(), &mut out, &mut len) },
+        unsafe { geotini_canonical_value(ptr::null(), 3, ptr::null(), ptr::null(), &mut out, &mut len) },
         GEOTINI_NULL_POINTER
     );
     // out_len is required for bytes.
     let v = [0u8];
     assert_eq!(
-        unsafe { geotini_canonical_bytes(v.as_ptr(), 1, ptr::null(), ptr::null(), &mut out, ptr::null_mut()) },
+        unsafe { geotini_canonical_value(v.as_ptr(), 1, ptr::null(), ptr::null(), &mut out, ptr::null_mut()) },
         GEOTINI_NULL_POINTER
     );
     // GEOTINI_NUL_TERMINATED is a length like any other for a value: far too
     // large for memory.
     assert_eq!(
-        unsafe { geotini_from_bytes(v.as_ptr(), NUL, ptr::null(), &mut ptr::null_mut(), ptr::null_mut()) },
+        unsafe { geotini_from_value(v.as_ptr(), NUL, ptr::null(), &mut ptr::null_mut(), ptr::null_mut()) },
         GEOTINI_INVALID_ARGUMENT
     );
-    // A string's length can be NUL-terminated in to_bytes.
+    // A string's length can be NUL-terminated in to_value.
     let (mut b, mut bl) = (ptr::null_mut(), 0usize);
-    let r = unsafe { geotini_to_bytes(c"DZqSC6hPP".as_ptr(), NUL, ptr::null(), &mut b, &mut bl) };
+    let r = unsafe { geotini_to_value(c"DZqSC6hPP".as_ptr(), NUL, ptr::null(), &mut b, &mut bl) };
     assert_eq!(bytes_result(r, b, bl).map(|b| hex(&b)).as_deref(), Ok("0d9a920ba84f3c"));
     // max_length counts bytes: the Point is 7 of them, and 9 characters.
     let mut o = dopts(&Value::Null);
     o.max_length = 7;
-    assert_eq!(from_bytes(&unhex("0d9a920ba84f3c"), &o).as_deref(), Ok("DZqSC6hPP"));
-    assert_eq!(to_bytes("DZqSC6hPP", &o).err(), Some("LIMIT_EXCEEDED"));
+    assert_eq!(from_value(&unhex("0d9a920ba84f3c"), &o).as_deref(), Ok("DZqSC6hPP"));
+    assert_eq!(to_value("DZqSC6hPP", &o).err(), Some("LIMIT_EXCEEDED"));
     o.max_length = 6;
-    assert_eq!(from_bytes(&unhex("0d9a920ba84f3c"), &o).err(), Some("LIMIT_EXCEEDED"));
+    assert_eq!(from_value(&unhex("0d9a920ba84f3c"), &o).err(), Some("LIMIT_EXCEEDED"));
     // No value is BAD_CHARACTER.
     for b in 0..=255u8 {
         assert_ne!(decode_value(&[b], false, ptr::null()).err(), Some("BAD_CHARACTER"));
     }
-    unsafe { geotini_free_bytes(ptr::null_mut(), 0) };
+    unsafe { geotini_free_value(ptr::null_mut(), 0) };
 }
 
 #[test]
@@ -1466,7 +1466,7 @@ fn values_in_batches() {
     let mut vals = empty_values();
     let mut at = 7usize;
     let r = unsafe {
-        geotini_encode_lines_bytes(
+        geotini_encode_lines_value(
             coords.as_ptr(),
             coords.len(),
             2,
@@ -1488,14 +1488,14 @@ fn values_in_batches() {
     for (k, p) in parts.iter().enumerate() {
         let (mut out, mut len) = (ptr::null_mut(), 0usize);
         let c = &coords[2 * offsets[k] as usize..2 * offsets[k + 1] as usize];
-        let r = unsafe { geotini_encode_line_bytes(c.as_ptr(), c.len(), 2, ptr::null(), &mut out, &mut len) };
+        let r = unsafe { geotini_encode_line_value(c.as_ptr(), c.len(), 2, ptr::null(), &mut out, &mut len) };
         assert_eq!(bytes_result(r, out, len).as_deref(), Ok(*p));
     }
     let ptrs = [parts[0].as_ptr(), parts[1].as_ptr()];
     let lens = [parts[0].len(), parts[1].len()];
     let mut arr = empty_ragged();
     let r = unsafe {
-        geotini_decode_ragged_bytes(
+        geotini_decode_ragged_value(
             ptrs.as_ptr(),
             lens.as_ptr(),
             2,
@@ -1513,7 +1513,7 @@ fn values_in_batches() {
     unsafe { geotini_free_ragged(&mut arr) };
     // lens can't be NULL; a bad value is its index.
     let r = unsafe {
-        geotini_decode_ragged_bytes(
+        geotini_decode_ragged_value(
             ptrs.as_ptr(),
             ptr::null(),
             2,
@@ -1529,12 +1529,12 @@ fn values_in_batches() {
     let ptrs = [parts[0].as_ptr(), bad.as_ptr()];
     let lens = [parts[0].len(), 3];
     let r =
-        unsafe { geotini_decode_ragged_bytes(ptrs.as_ptr(), lens.as_ptr(), 2, 1, 2, ptr::null(), &mut arr, &mut at) };
+        unsafe { geotini_decode_ragged_value(ptrs.as_ptr(), lens.as_ptr(), 2, 1, 2, ptr::null(), &mut arr, &mut at) };
     assert_eq!((r, at), (GEOTINI_TRAILING_DATA, 1));
     // The ragged encoder of values: a Point column.
     let pts = [13.40495, 52.52001, f64::NAN, f64::NAN];
     let r = unsafe {
-        geotini_encode_ragged_bytes(
+        geotini_encode_ragged_value(
             0,
             2,
             pts.as_ptr(),
@@ -1595,10 +1595,10 @@ fn max_length_comes_before_utf8() {
             let mut i = geotini_info::default();
             unsafe { geotini_peek_with(s.as_ptr().cast(), s.len(), o, &mut i) }
         }),
-        ("to_bytes", |s, o| {
+        ("to_value", |s, o| {
             let (mut out, mut len) = (ptr::null_mut(), 0usize);
-            let r = unsafe { geotini_to_bytes(s.as_ptr().cast(), s.len(), o, &mut out, &mut len) };
-            unsafe { geotini_free_bytes(out, len) };
+            let r = unsafe { geotini_to_value(s.as_ptr().cast(), s.len(), o, &mut out, &mut len) };
+            unsafe { geotini_free_value(out, len) };
             r
         }),
         ("decode_ragged_with", |s, o| {

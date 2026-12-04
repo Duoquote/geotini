@@ -15,7 +15,7 @@ how an old SQLite gets tested. Each check returns the cases that fail.
 
 The binary form (SPEC.md section 23) runs the same way: the value of each
 case, from the vectors' `binary` fields, through every function ending in
-_bytes, binary-decode.json and binary-invalid.json, and the conversions
+_value, binary-decode.json and binary-invalid.json, and the conversions
 both ways.
 
 Through Python's module the errors get checked too, one statement each:
@@ -378,29 +378,29 @@ CHECKS = [
     ('decode: geotini_error is NULL', f'SELECT id FROM dec WHERE own AND geotini_error(s, {DEC}) IS NOT NULL'),
     # The binary form: each case's value, under the same options, and in
     # binary-decode.json under options for the value alone.
-    ('bytes: GeoJSON text', f'SELECT id FROM dec WHERE geotini_decode_bytes(b, {DEC}) IS NOT gj'),
-    ('bytes: WKB', f'SELECT id FROM dec WHERE geotini_decode_wkb_bytes(b, {DEC}) IS NOT wkb'),
-    ('bytes: GeoPackage', f'SELECT id FROM dec WHERE geotini_decode_gpkg_bytes(b, 4326, {DEC}) IS NOT gpkg'),
+    ('bytes: GeoJSON text', f'SELECT id FROM dec WHERE geotini_decode_value(b, {DEC}) IS NOT gj'),
+    ('bytes: WKB', f'SELECT id FROM dec WHERE geotini_decode_wkb_value(b, {DEC}) IS NOT wkb'),
+    ('bytes: GeoPackage', f'SELECT id FROM dec WHERE geotini_decode_gpkg_value(b, 4326, {DEC}) IS NOT gpkg'),
     ('bytes: SpatiaLite',
-     f'SELECT id FROM dec WHERE spl IS NOT NULL AND geotini_decode_spatialite_bytes(b, 4326, {DEC}) IS NOT spl'),
+     f'SELECT id FROM dec WHERE spl IS NOT NULL AND geotini_decode_spatialite_value(b, 4326, {DEC}) IS NOT spl'),
     ('bytes: line',
-     f'SELECT id FROM dec WHERE line IS NOT NULL AND geotini_decode_line_bytes(b, {DEC}) IS NOT line'),
+     f'SELECT id FROM dec WHERE line IS NOT NULL AND geotini_decode_line_value(b, {DEC}) IS NOT line'),
     ('bytes: canonical',
-     f'SELECT id FROM dec WHERE geotini_canonical_bytes(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT cb'),
+     f'SELECT id FROM dec WHERE geotini_canonical_value(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT cb'),
     ('bytes: canonical at a target',
      'SELECT id FROM bto WHERE geotini_canonical(s, to_p, to_zp, to_mp, to_chk) IS NOT canon_to'),
     ('bytes: canonical value at a target',
-     f'SELECT id FROM bto WHERE geotini_canonical_bytes(b, to_p, to_zp, to_mp, to_chk, {DEC}) IS NOT canon_bin_to'),
+     f'SELECT id FROM bto WHERE geotini_canonical_value(b, to_p, to_zp, to_mp, to_chk, {DEC}) IS NOT canon_bin_to'),
     ('bytes: every target case is there', 'SELECT 0 AS id WHERE (SELECT count(*) FROM bto) < 6'),
-    ('bytes: try_decode', f'SELECT id FROM dec WHERE geotini_try_decode_bytes(b, {DEC}) IS NOT gj'),
-    ('bytes: geotini_error_bytes is NULL', f'SELECT id FROM dec WHERE geotini_error_bytes(b, {DEC}) IS NOT NULL'),
-    ('bytes: from_bytes', f'SELECT id FROM dec WHERE geotini_from_bytes(b, {DEC}) IS NOT s'),
-    ('bytes: to_bytes', f'SELECT id FROM dec WHERE own AND geotini_to_bytes(s, {DEC}) IS NOT b'),
-    ('bytes: to_bytes without options', 'SELECT id FROM dec WHERE NOT own AND geotini_to_bytes(s) IS NOT b'),
-    ('bytes: invalid, geotini_error_bytes',
-     f"SELECT id FROM binv WHERE kind = 'geometry' AND geotini_error_bytes(b, {DEC}) IS NOT code"),
+    ('bytes: try_decode', f'SELECT id FROM dec WHERE geotini_try_decode_value(b, {DEC}) IS NOT gj'),
+    ('bytes: geotini_error_value is NULL', f'SELECT id FROM dec WHERE geotini_error_value(b, {DEC}) IS NOT NULL'),
+    ('bytes: from_value', f'SELECT id FROM dec WHERE geotini_from_value(b, {DEC}) IS NOT s'),
+    ('bytes: to_value', f'SELECT id FROM dec WHERE own AND geotini_to_value(s, {DEC}) IS NOT b'),
+    ('bytes: to_value without options', 'SELECT id FROM dec WHERE NOT own AND geotini_to_value(s) IS NOT b'),
+    ('bytes: invalid, geotini_error_value',
+     f"SELECT id FROM binv WHERE kind = 'geometry' AND geotini_error_value(b, {DEC}) IS NOT code"),
     ('bytes: invalid, try_decode',
-     f"SELECT id FROM binv WHERE kind = 'geometry' AND geotini_try_decode_bytes(b, {DEC}) IS NOT NULL"),
+     f"SELECT id FROM binv WHERE kind = 'geometry' AND geotini_try_decode_value(b, {DEC}) IS NOT NULL"),
     ('invalid: geotini_error', f"SELECT id FROM inv WHERE kind = 'geometry' AND geotini_error(s, {DEC}) IS NOT code"),
     ('invalid: try_decode', f"SELECT id FROM inv WHERE kind = 'geometry' AND geotini_try_decode(s, {DEC}) IS NOT NULL"),
     ('encode: GeoJSON text', f'SELECT id FROM enc WHERE geotini_encode(gj, {ENC}) IS NOT s'),
@@ -408,20 +408,20 @@ CHECKS = [
     ('encode: GeoPackage', f'SELECT id FROM enc WHERE geotini_encode_gpkg(gpkg, {ENC}) IS NOT s'),
     ('encode: SpatiaLite', f'SELECT id FROM enc WHERE spl IS NOT NULL AND geotini_encode_spatialite(spl, {ENC}) IS NOT s'),
     ('encode: line', f'SELECT id FROM enc WHERE pts IS NOT NULL AND geotini_encode_line(pts, {ENC}) IS NOT s'),
-    ('encode bytes: GeoJSON text', f'SELECT id FROM enc WHERE geotini_encode_bytes(gj, {ENC}) IS NOT b'),
-    ('encode bytes: WKB', f'SELECT id FROM enc WHERE geotini_encode_wkb_bytes(wkb, {ENC}) IS NOT b'),
-    ('encode bytes: GeoPackage', f'SELECT id FROM enc WHERE geotini_encode_gpkg_bytes(gpkg, {ENC}) IS NOT b'),
+    ('encode bytes: GeoJSON text', f'SELECT id FROM enc WHERE geotini_encode_value(gj, {ENC}) IS NOT b'),
+    ('encode bytes: WKB', f'SELECT id FROM enc WHERE geotini_encode_wkb_value(wkb, {ENC}) IS NOT b'),
+    ('encode bytes: GeoPackage', f'SELECT id FROM enc WHERE geotini_encode_gpkg_value(gpkg, {ENC}) IS NOT b'),
     ('encode bytes: SpatiaLite',
-     f'SELECT id FROM enc WHERE spl IS NOT NULL AND geotini_encode_spatialite_bytes(spl, {ENC}) IS NOT b'),
+     f'SELECT id FROM enc WHERE spl IS NOT NULL AND geotini_encode_spatialite_value(spl, {ENC}) IS NOT b'),
     ('encode bytes: line',
-     f'SELECT id FROM enc WHERE pts IS NOT NULL AND geotini_encode_line_bytes(pts, {ENC}) IS NOT b'),
-    ('encode bytes: the value of the string', 'SELECT id FROM enc WHERE geotini_to_bytes(s) IS NOT b'),
-    ('encode bytes: the string of the value', 'SELECT id FROM enc WHERE geotini_from_bytes(b) IS NOT s'),
+     f'SELECT id FROM enc WHERE pts IS NOT NULL AND geotini_encode_line_value(pts, {ENC}) IS NOT b'),
+    ('encode bytes: the value of the string', 'SELECT id FROM enc WHERE geotini_to_value(s) IS NOT b'),
+    ('encode bytes: the string of the value', 'SELECT id FROM enc WHERE geotini_from_value(b) IS NOT s'),
     ('encode bytes: favor default, the value of its string',
-     'SELECT id FROM enc WHERE geotini_encode_bytes(gj, p, zp, mpr, chk) IS NOT '
-     'geotini_to_bytes(geotini_encode(gj, p, zp, mpr, chk))'),
+     'SELECT id FROM enc WHERE geotini_encode_value(gj, p, zp, mpr, chk) IS NOT '
+     'geotini_to_value(geotini_encode(gj, p, zp, mpr, chk))'),
     ('encode bytes: favor speed, canonical of it',
-     "SELECT id FROM enc WHERE geotini_canonical_bytes(geotini_encode_bytes(gj, p, zp, mpr, chk, 'speed')) IS NOT b"),
+     "SELECT id FROM enc WHERE geotini_canonical_value(geotini_encode_value(gj, p, zp, mpr, chk, 'speed')) IS NOT b"),
     # The other encoders aren't normative: their strings must be valid and
     # stand for the same geometry, so their canonical string is s.
     ('encode: favor default, canonical of it',
@@ -437,16 +437,16 @@ CHECKS = [
     ('jsdiff: canonical at a target',
      f'SELECT id FROM jdec WHERE canon_to IS NOT NULL AND '
      f'geotini_canonical(s, to_p, to_zp, to_mp, to_chk, {DEC}) IS NOT canon_to'),
-    ('jsdiff bytes: geotini_error_bytes', f'SELECT id FROM jbdec WHERE geotini_error_bytes(b, {DEC}) IS NOT code'),
-    ('jsdiff bytes: decode', f'SELECT id FROM jbdec WHERE code IS NULL AND geotini_decode_bytes(b, {DEC}) IS NOT gj'),
+    ('jsdiff bytes: geotini_error_value', f'SELECT id FROM jbdec WHERE geotini_error_value(b, {DEC}) IS NOT code'),
+    ('jsdiff bytes: decode', f'SELECT id FROM jbdec WHERE code IS NULL AND geotini_decode_value(b, {DEC}) IS NOT gj'),
     ('jsdiff bytes: decode WKB',
-     f'SELECT id FROM jbdec WHERE wkb IS NOT NULL AND geotini_decode_wkb_bytes(b, {DEC}) IS NOT wkb'),
+     f'SELECT id FROM jbdec WHERE wkb IS NOT NULL AND geotini_decode_wkb_value(b, {DEC}) IS NOT wkb'),
     ('jsdiff bytes: decode line',
-     f'SELECT id FROM jbdec WHERE line IS NOT NULL AND geotini_decode_line_bytes(b, {DEC}) IS NOT line'),
-    ('jsdiff bytes: from_bytes', f'SELECT id FROM jbdec WHERE s IS NOT NULL AND geotini_from_bytes(b, {DEC}) IS NOT s'),
+     f'SELECT id FROM jbdec WHERE line IS NOT NULL AND geotini_decode_line_value(b, {DEC}) IS NOT line'),
+    ('jsdiff bytes: from_value', f'SELECT id FROM jbdec WHERE s IS NOT NULL AND geotini_from_value(b, {DEC}) IS NOT s'),
     ('jsdiff bytes: canonical',
      f'SELECT id FROM jbdec WHERE canon IS NOT NULL AND '
-     f'geotini_canonical_bytes(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT canon'),
+     f'geotini_canonical_value(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT canon'),
 ]
 
 # Statements that must fail with a code, for --cli, where a failure can't be
@@ -458,11 +458,11 @@ MUST_FAIL = [
     ("SELECT geotini_encode('{\"type\":\"Point\",\"coordinates\":[1,2]}', 16)", 'INVALID_PRECISION'),
     ("SELECT geotini_encode('[1,2]')", 'INVALID_GEOJSON'),
     ("SELECT geotini_decode('DZqSC6hPP', 0, 3)", 'LIMIT_EXCEEDED'),
-    ("SELECT geotini_decode_bytes(X'0d9a920ba84f')", 'TRUNCATED'),
-    ("SELECT geotini_decode_bytes('DZqSC6hPP')", 'NOT_A_BLOB'),
+    ("SELECT geotini_decode_value(X'0d9a920ba84f')", 'TRUNCATED'),
+    ("SELECT geotini_decode_value('DZqSC6hPP')", 'NOT_A_BLOB'),
     ("SELECT geotini_decode(X'43596c725531776a6c')", 'NOT_TEXT'),
-    ("SELECT geotini_from_bytes(X'0000')", 'TRAILING_DATA'),
-    ("SELECT geotini_to_bytes('DZqSC6hP')", 'TRUNCATED'),
+    ("SELECT geotini_from_value(X'0000')", 'TRAILING_DATA'),
+    ("SELECT geotini_to_value('DZqSC6hP')", 'TRUNCATED'),
 ]
 
 # ---------------------------------------------------------------- running
@@ -554,18 +554,18 @@ def per_statement(m, failures):
     for i, kind, b, code, chk, ll, lp in db.execute('SELECT * FROM binv').fetchall():
         a = (b, chk, ll, lp)
         if kind == 'geometry':
-            expect('invalid bytes: decode', 'SELECT geotini_decode_bytes(?, ?, ?, ?)', a, code)
-            expect('invalid bytes: decode_wkb', 'SELECT geotini_decode_wkb_bytes(?, ?, ?, ?)', a, code)
-            expect('invalid bytes: decode_gpkg', 'SELECT geotini_decode_gpkg_bytes(?, 4326, ?, ?, ?)', a, code)
-            expect('invalid bytes: decode_spatialite', 'SELECT geotini_decode_spatialite_bytes(?, 4326, ?, ?, ?)', a,
+            expect('invalid bytes: decode', 'SELECT geotini_decode_value(?, ?, ?, ?)', a, code)
+            expect('invalid bytes: decode_wkb', 'SELECT geotini_decode_wkb_value(?, ?, ?, ?)', a, code)
+            expect('invalid bytes: decode_gpkg', 'SELECT geotini_decode_gpkg_value(?, 4326, ?, ?, ?)', a, code)
+            expect('invalid bytes: decode_spatialite', 'SELECT geotini_decode_spatialite_value(?, 4326, ?, ?, ?)', a,
                    code)
-            expect('invalid bytes: canonical', 'SELECT geotini_canonical_bytes(?, NULL, NULL, NULL, NULL, ?, ?, ?)', a,
+            expect('invalid bytes: canonical', 'SELECT geotini_canonical_value(?, NULL, NULL, NULL, NULL, ?, ?, ?)', a,
                    code)
-            expect('invalid bytes: from_bytes', 'SELECT geotini_from_bytes(?, ?, ?, ?)', a, code)
+            expect('invalid bytes: from_value', 'SELECT geotini_from_value(?, ?, ?, ?)', a, code)
         else:
-            expect('invalid bytes: decode_line', 'SELECT geotini_decode_line_bytes(?, ?, ?, ?)', a, code)
+            expect('invalid bytes: decode_line', 'SELECT geotini_decode_line_value(?, ?, ?, ?)', a, code)
     for i, kind, s, code, chk, ll, lp in db.execute("SELECT * FROM inv WHERE kind = 'geometry'").fetchall():
-        expect('invalid: to_bytes', 'SELECT geotini_to_bytes(?, ?, ?, ?)', (s, chk, ll, lp), code)
+        expect('invalid: to_value', 'SELECT geotini_to_value(?, ?, ?, ?)', (s, chk, ll, lp), code)
     for s, chk, ll, lp in db.execute("SELECT s, chk, ll, lp FROM dec WHERE own AND line IS NULL").fetchall():
         expect('decode: decode_line of another type', 'SELECT geotini_decode_line(?, ?, ?, ?)', (s, chk, ll, lp),
                'WRONG_TYPE')
@@ -587,11 +587,11 @@ def per_statement(m, failures):
             'SELECT b, chk, ll, lp, code, line_code, canon_code FROM jbdec').fetchall():
         a = (b, chk, ll, lp)
         if code:
-            expect('jsdiff bytes: from_bytes code', 'SELECT geotini_from_bytes(?, ?, ?, ?)', a, code)
+            expect('jsdiff bytes: from_value code', 'SELECT geotini_from_value(?, ?, ?, ?)', a, code)
         if line_code:
-            expect('jsdiff bytes: decode_line code', 'SELECT geotini_decode_line_bytes(?, ?, ?, ?)', a, line_code)
+            expect('jsdiff bytes: decode_line code', 'SELECT geotini_decode_line_value(?, ?, ?, ?)', a, line_code)
         if canon_code:
-            expect('jsdiff bytes: canonical code', 'SELECT geotini_canonical_bytes(?, NULL, NULL, NULL, NULL, ?, ?, ?)',
+            expect('jsdiff bytes: canonical code', 'SELECT geotini_canonical_value(?, NULL, NULL, NULL, NULL, ?, ?, ?)',
                    a, canon_code)
 
     # Options, NULLs, and what each function refuses before it looks at
@@ -631,25 +631,25 @@ def per_statement(m, failures):
         ("SELECT geotini_decode(geotini_encode(?, 6, NULL, NULL, 'short'), 1)", (pt,),
          '{"type":"Point","coordinates":[13.404954,52.520008]}'),
         # The binary form, with SPEC.md section 23.9's values.
-        ("SELECT hex(geotini_encode_bytes(?))", (pt,), '0D9A920BA84F3C'),
-        ("SELECT hex(geotini_encode_bytes(?, 6, NULL, NULL, 'full'))", (pt,), 'E0C16032304 14B274D00803F65F9'.replace(' ', '')),
-        ("SELECT hex(geotini_encode_bytes(?, 6, NULL, NULL, 'short'))", (pt,), 'E0C0E03230414B274D004000'),
-        ("SELECT hex(geotini_to_bytes('4MFgMjBBSydNAh6svhg'))", (), 'E0C16032304 14B274D00803F65F9'.replace(' ', '')),
-        ("SELECT geotini_from_bytes(X'0d9a920ba84f3c')", (), 'DZqSC6hPP'),
-        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c')", (), '{"type":"Point","coordinates":[13.40495,52.52001]}'),
-        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c', 0, 7)", (), '{"type":"Point","coordinates":[13.40495,52.52001]}'),
-        ("SELECT geotini_error_bytes(X'0d9a920ba84f3c', 0, 6)", (), 'LIMIT_EXCEEDED'),
-        ("SELECT geotini_error_bytes(X'00', 1)", (), 'CHECKSUM'),
-        ("SELECT geotini_error_bytes(X'')", (), 'TRUNCATED'),
-        ("SELECT geotini_error_bytes(X'0000')", (), 'TRAILING_DATA'),
-        ("SELECT geotini_error_bytes(X'445a71534336685050')", (), 'TRUNCATED'),
-        ("SELECT geotini_decode_bytes(NULL, 'nonsense')", (), None),
-        ("SELECT geotini_from_bytes(NULL)", (), None),
-        ("SELECT geotini_to_bytes(NULL)", (), None),
-        ("SELECT hex(geotini_canonical_bytes(geotini_to_bytes('4MDgMjBBSydNArK'), 6))", (), '1C0646082964E9A0'),
-        ("SELECT geotini_decode_line_bytes(geotini_encode_line_bytes('[[38.5,-120.2],[40.7,-120.95],[43.252,-126.453]]'))",
+        ("SELECT hex(geotini_encode_value(?))", (pt,), '0D9A920BA84F3C'),
+        ("SELECT hex(geotini_encode_value(?, 6, NULL, NULL, 'full'))", (pt,), 'E0C16032304 14B274D00803F65F9'.replace(' ', '')),
+        ("SELECT hex(geotini_encode_value(?, 6, NULL, NULL, 'short'))", (pt,), 'E0C0E03230414B274D004000'),
+        ("SELECT hex(geotini_to_value('4MFgMjBBSydNAh6svhg'))", (), 'E0C16032304 14B274D00803F65F9'.replace(' ', '')),
+        ("SELECT geotini_from_value(X'0d9a920ba84f3c')", (), 'DZqSC6hPP'),
+        ("SELECT geotini_decode_value(X'0d9a920ba84f3c')", (), '{"type":"Point","coordinates":[13.40495,52.52001]}'),
+        ("SELECT geotini_decode_value(X'0d9a920ba84f3c', 0, 7)", (), '{"type":"Point","coordinates":[13.40495,52.52001]}'),
+        ("SELECT geotini_error_value(X'0d9a920ba84f3c', 0, 6)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_error_value(X'00', 1)", (), 'CHECKSUM'),
+        ("SELECT geotini_error_value(X'')", (), 'TRUNCATED'),
+        ("SELECT geotini_error_value(X'0000')", (), 'TRAILING_DATA'),
+        ("SELECT geotini_error_value(X'445a71534336685050')", (), 'TRUNCATED'),
+        ("SELECT geotini_decode_value(NULL, 'nonsense')", (), None),
+        ("SELECT geotini_from_value(NULL)", (), None),
+        ("SELECT geotini_to_value(NULL)", (), None),
+        ("SELECT hex(geotini_canonical_value(geotini_to_value('4MDgMjBBSydNArK'), 6))", (), '1C0646082964E9A0'),
+        ("SELECT geotini_decode_line_value(geotini_encode_line_value('[[38.5,-120.2],[40.7,-120.95],[43.252,-126.453]]'))",
          (), '[[38.5,-120.2],[40.7,-120.95],[43.252,-126.453]]'),
-        ("SELECT length(geotini_encode_bytes(?)) * 9 = length(geotini_encode(?)) * 7", (pt, pt), 1),
+        ("SELECT length(geotini_encode_value(?)) * 9 = length(geotini_encode(?)) * 7", (pt, pt), 1),
     ]
     for sql, args, want in values:
         got = m.one(sql, args)
@@ -706,8 +706,8 @@ def per_statement(m, failures):
         ("SELECT geotini_decode_spatialite(X'43596c725531776a6c')", (), 'NOT_TEXT'),
         ("SELECT geotini_canonical(X'43596c725531776a6c')", (), 'NOT_TEXT'),
         ("SELECT geotini_canonical(X'43596c725531776a6c', 6)", (), 'NOT_TEXT'),
-        ("SELECT geotini_to_bytes(X'43596c725531776a6c')", (), 'NOT_TEXT'),
-        ("SELECT geotini_to_bytes(geotini_encode_bytes(?))", (pt,), 'NOT_TEXT'),
+        ("SELECT geotini_to_value(X'43596c725531776a6c')", (), 'NOT_TEXT'),
+        ("SELECT geotini_to_value(geotini_encode_value(?))", (pt,), 'NOT_TEXT'),
         # The type before the options.
         ("SELECT geotini_decode(X'43596c725531776a6c', 2)", (), 'NOT_TEXT'),
         # A number is read as its text: a column without TEXT affinity
@@ -724,32 +724,32 @@ def per_statement(m, failures):
         ("SELECT geotini_decode('DZqSC6hPP\u00e9', 0, 11)", (), 'BAD_CHARACTER'),
         ("SELECT geotini_decode_line('\u00e9', 0, 1)", (), 'LIMIT_EXCEEDED'),
         ("SELECT geotini_canonical('\u00e9', NULL, NULL, NULL, NULL, 0, 1)", (), 'LIMIT_EXCEEDED'),
-        ("SELECT geotini_to_bytes('\u00e9', 0, 1)", (), 'LIMIT_EXCEEDED'),
-        ("SELECT geotini_to_bytes('\u00e9', 0, 2)", (), 'BAD_CHARACTER'),
+        ("SELECT geotini_to_value('\u00e9', 0, 1)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_to_value('\u00e9', 0, 2)", (), 'BAD_CHARACTER'),
         ("SELECT geotini_decode(CAST(X'ffffffffffffffffffff' AS TEXT), 0, 9)", (), 'LIMIT_EXCEEDED'),
         ("SELECT geotini_decode(CAST(X'ffffffffffffffffffff' AS TEXT), 0, 10)", (), 'BAD_CHARACTER'),
         # TEXT where a value goes (SPEC.md section 23.7): a string is not its
         # value, and its characters as bytes could even decode. A number
         # isn't a value either.
-        ("SELECT geotini_decode_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_decode_bytes(?)", ('CYlrU1wjl',), 'NOT_A_BLOB'),
-        ("SELECT geotini_try_decode_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_error_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_decode_line_bytes('JXO9tgHjZgAJOtsCSe-KJgFAo4')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_decode_wkb_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_decode_gpkg_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_decode_spatialite_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_canonical_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_from_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_from_bytes(7)", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_from_bytes(0.5)", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_value(?)", ('CYlrU1wjl',), 'NOT_A_BLOB'),
+        ("SELECT geotini_try_decode_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_error_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_line_value('JXO9tgHjZgAJOtsCSe-KJgFAo4')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_wkb_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_gpkg_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_spatialite_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_canonical_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_from_value('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_from_value(7)", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_from_value(0.5)", (), 'NOT_A_BLOB'),
         # The type before the options.
-        ("SELECT geotini_decode_bytes('DZqSC6hPP', 2)", (), 'NOT_A_BLOB'),
-        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c', 2)", (), 'INVALID_OPTION'),
-        ("SELECT geotini_canonical_bytes(X'0d9a920ba84f3c', 16)", (), 'INVALID_PRECISION'),
-        ("SELECT geotini_encode_bytes(?, 16)", (pt,), 'INVALID_PRECISION'),
-        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c', 0, 6)", (), 'LIMIT_EXCEEDED'),
-        ("SELECT geotini_to_bytes('DZqSC6hPP', 0, 8)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_decode_value('DZqSC6hPP', 2)", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_value(X'0d9a920ba84f3c', 2)", (), 'INVALID_OPTION'),
+        ("SELECT geotini_canonical_value(X'0d9a920ba84f3c', 16)", (), 'INVALID_PRECISION'),
+        ("SELECT geotini_encode_value(?, 16)", (pt,), 'INVALID_PRECISION'),
+        ("SELECT geotini_decode_value(X'0d9a920ba84f3c', 0, 6)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_to_value('DZqSC6hPP', 0, 8)", (), 'LIMIT_EXCEEDED'),
     ]
     for sql, args, want in errors:
         expect('errors', sql, args, want)

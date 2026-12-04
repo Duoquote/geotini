@@ -471,11 +471,11 @@ fn hex(b: &[u8]) -> String {
 }
 
 impl Case {
-    fn encode_bytes(&self, enc: &mut Encoder, o: &Options) -> Result<Vec<u8>, geotini::Error> {
+    fn encode_value(&self, enc: &mut Encoder, o: &Options) -> Result<Vec<u8>, geotini::Error> {
         let mut b = Vec::new();
         match self {
-            Case::Geometry(g) => enc.encode_bytes_into(g, o, &mut b)?,
-            Case::Line(flat, dim) => enc.encode_line_bytes_into(flat, *dim, o, &mut b)?,
+            Case::Geometry(g) => enc.encode_value_into(g, o, &mut b)?,
+            Case::Line(flat, dim) => enc.encode_line_value_into(flat, *dim, o, &mut b)?,
         }
         Ok(b)
     }
@@ -508,7 +508,7 @@ fn encoders_write_the_canonical_values() {
             favor: Favor::Size,
             ..*o
         };
-        let r = match (case.encode_bytes(&mut enc, &size), w) {
+        let r = match (case.encode_value(&mut enc, &size), w) {
             (Ok(b), Value::String(w)) if hex(&b) == *w => Ok(()),
             (Err(_), Value::Object(_)) => {
                 refused += 1;
@@ -519,11 +519,11 @@ fn encoders_write_the_canonical_values() {
         // The other encoders: the value of their own string, and its
         // canonical value is JavaScript's.
         let r = r.and_then(
-            |_| match (case.encode_bytes(&mut enc, o), case.encode(&mut enc, o), w) {
+            |_| match (case.encode_value(&mut enc, o), case.encode(&mut enc, o), w) {
                 (Ok(b), Ok(s), Value::String(w)) => {
                     let mut tb = Vec::new();
-                    let t = dec.to_bytes_into(&s, &mut tb);
-                    match (t, dec.canonical_bytes(&b, None)) {
+                    let t = dec.to_value_into(&s, &mut tb);
+                    match (t, dec.canonical_value(&b, None)) {
                         (Ok(()), Ok(c)) if tb == b && hex(&c) == *w => Ok(()),
                         (t, c) => Err(format!(
                             "{:?}: rust {}, string {s} {t:?}, canonical {:?}, js {w}",
@@ -584,9 +584,9 @@ fn mutate_bytes(r: &mut Rng, v: &[u8]) -> Vec<u8> {
     b
 }
 
-/// Values, valid and damaged, through decode_bytes, decode_line_bytes,
-/// from_bytes and canonical_bytes, under random decoder options and
-/// targets; and strings, valid and damaged, through to_bytes. Each gives
+/// Values, valid and damaged, through decode_value, decode_line_value,
+/// from_value and canonical_value, under random decoder options and
+/// targets; and strings, valid and damaged, through to_value. Each gives
 /// what the JavaScript reference gives, number for number and code for code.
 #[test]
 #[ignore = "needs Node.js; run with --ignored"]
@@ -603,7 +603,7 @@ fn binary_form_agrees_with_the_reference() {
         } else {
             "geometry"
         };
-        if let Ok(b) = case.encode_bytes(&mut enc, &o) {
+        if let Ok(b) = case.encode_value(&mut enc, &o) {
             for _ in 0..3 {
                 items.push((kind, mutate_bytes(&mut r, &b), true));
             }
@@ -651,10 +651,10 @@ fn binary_form_agrees_with_the_reference() {
         if !value {
             let s = std::str::from_utf8(b).unwrap();
             let mut got = Vec::new();
-            let r = match (dec.to_bytes_into(s, &mut got), &w["to"]) {
+            let r = match (dec.to_value_into(s, &mut got), &w["to"]) {
                 (Ok(()), Value::String(j)) if hex(&got) == *j => Ok(()),
                 (Err(e), j) if code_of(j).as_deref() == Some(e.code()) => Ok(()),
-                (g, j) => Err(format!("to_bytes {g:?} {}, js {j}", hex(&got))),
+                (g, j) => Err(format!("to_value {g:?} {}, js {j}", hex(&got))),
             };
             if let Err(e) = r {
                 failures.push(format!("string {s} {ov}: {e}"));
@@ -669,7 +669,7 @@ fn binary_form_agrees_with_the_reference() {
         let want_code = code_of(reference);
         let r = if *kind == "line" {
             let mut flat = Vec::new();
-            match (dec.decode_line_bytes_into(b, &mut flat), want_code.as_deref()) {
+            match (dec.decode_line_value_into(b, &mut flat), want_code.as_deref()) {
                 (Err(e), Some(c)) if e.code() == c => Ok(()),
                 (Ok((_, dim)), None) => {
                     let pts = reference.as_array().unwrap();
@@ -685,7 +685,7 @@ fn binary_form_agrees_with_the_reference() {
                 (got, _) => Err(format!("{:?}", got.map(|_| ()))),
             }
         } else {
-            match (dec.decode_bytes(b), want_code.as_deref()) {
+            match (dec.decode_value(b), want_code.as_deref()) {
                 (Err(e), Some(c)) if e.code() == c => Ok(()),
                 (Ok(g), None) => same_geometry(&g, reference, ""),
                 (got, _) => Err(format!("{:?}", got.map(|_| ()))),
@@ -693,13 +693,13 @@ fn binary_form_agrees_with_the_reference() {
         };
         let r = r.and_then(|_| {
             let mut s = String::new();
-            match (dec.from_bytes_into(b, &mut s), &w["from"]) {
+            match (dec.from_value_into(b, &mut s), &w["from"]) {
                 (Ok(()), Value::String(j)) if s == *j => Ok(()),
                 (Err(e), j) if code_of(j).as_deref() == Some(e.code()) => Ok(()),
-                (g, j) => Err(format!("from_bytes {g:?} {s}, js {j}")),
+                (g, j) => Err(format!("from_value {g:?} {s}, js {j}")),
             }
         });
-        let r = r.and_then(|_| match (dec.canonical_bytes(b, to.as_ref()), &w["canon"]) {
+        let r = r.and_then(|_| match (dec.canonical_value(b, to.as_ref()), &w["canon"]) {
             (Ok(c), Value::String(j)) if hex(&c) == *j => Ok(()),
             (Err(e), j) if j.is_object() => {
                 let code = code_of(j).unwrap_or_default();
@@ -708,10 +708,10 @@ fn binary_form_agrees_with_the_reference() {
                 {
                     Ok(())
                 } else {
-                    Err(format!("canonical_bytes {e:?}, js {j}"))
+                    Err(format!("canonical_value {e:?}, js {j}"))
                 }
             }
-            (g, j) => Err(format!("canonical_bytes {:?}, js {j}", g.map(|c| hex(&c)))),
+            (g, j) => Err(format!("canonical_value {:?}, js {j}", g.map(|c| hex(&c)))),
         });
         refused += want_code.is_some() as usize;
         if let Err(e) = r {

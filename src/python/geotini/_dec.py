@@ -1227,7 +1227,7 @@ def _start(s, line, require):
 _ZEROS = b'\0' * 24
 
 
-def _start_bytes(b, line, require):
+def _start_value(b, line, require):
     """_start for a value (SPEC.md section 23): the same header, 8 bits a
     byte, with the check over the bytes and in whole bytes. None when _ref.py
     should decode it."""
@@ -1540,7 +1540,7 @@ def decode_line(s, *, checksum=False, max_length=None, max_positions=None):
 #
 # The same bits, 8 to a byte. Both decoders read bytes already: a string is
 # turned into them first. So a value goes to the same functions without
-# that step. What differs is in _start_bytes and _ref.read_form: the check,
+# that step. What differs is in _start_value and _ref.read_form: the check,
 # over the bytes and in whole bytes; the padding, fewer than 8 zero bits;
 # and max_length, which counts bytes.
 
@@ -1578,7 +1578,7 @@ def value_bits(b, line, require, max_length, max_positions):
     try:
         if max_length is not None and n > max_length:
             _bail()
-        d = _start_bytes(b, line, require)
+        d = _start_value(b, line, require)
         if d is None:
             _bail()
         g = _run(d, line, None if max_positions is None or 32 * n <= max_positions else max_positions, 7)
@@ -1605,7 +1605,7 @@ def string_bits(s, require, max_length, max_positions):
         return r[4], r[3]
 
 
-def decode_bytes(b, *, checksum=False, max_length=None, max_positions=None):
+def decode_value(b, *, checksum=False, max_length=None, max_positions=None):
     """Decode a binary value (SPEC.md section 23) to a GeoJSON geometry dict.
 
     b is bytes, a bytearray or a memoryview. The geometry is the one decode()
@@ -1622,8 +1622,8 @@ def decode_bytes(b, *, checksum=False, max_length=None, max_positions=None):
             if n <= 32768:
                 try:
                     if n <= 8 and b[0] < 32:
-                        return _point_bytes(b)
-                    d = _start_bytes(b, False, False)
+                        return _point_value(b)
+                    d = _start_value(b, False, False)
                     if d is None:
                         _bail()
                     return _run(d, False, None, 7)
@@ -1637,7 +1637,7 @@ def decode_bytes(b, *, checksum=False, max_length=None, max_positions=None):
         raise
 
 
-def _point_bytes(b):
+def _point_value(b):
     """A Point at precision 5 or 6 with the short header: first byte under 0x20."""
     S = len(b) << 3
     B = bytes_to_int(b + _ZEROS[:8], 'big')
@@ -1656,7 +1656,7 @@ def _point_bytes(b):
     return {'type': 'Point', 'coordinates': coordinates}
 
 
-def decode_line_bytes(b, *, checksum=False, max_length=None, max_positions=None):
+def decode_line_value(b, *, checksum=False, max_length=None, max_positions=None):
     """Decode a binary LineString value to [[lat, lng], ...], as decode_line()
     does its string. Any other type is refused with WRONG_TYPE."""
     b = value_bytes(b)
@@ -1664,7 +1664,7 @@ def decode_line_bytes(b, *, checksum=False, max_length=None, max_positions=None)
         if checksum is False and max_length is None and max_positions is None:
             if len(b) <= 32768:
                 try:
-                    d = _start_bytes(b, True, False)
+                    d = _start_value(b, True, False)
                     if d is None:
                         _bail()
                     return _run(d, True, None, 7)

@@ -1,6 +1,6 @@
 // Compiles against the published types through the package's own name, the
 // way an app resolves them: `npx tsc -p test/types`.
-import { encode, decode, encodeLine, decodeLine, canonical, encodeBytes, decodeBytes, encodeLineBytes, decodeLineBytes, canonicalBytes, toBytes, fromBytes, GeotiniError, type Geometry, type GeotiniErrorCode, type Polygon, type DecodeOptions, type CanonicalOptions, type CanonicalTarget } from '@duoquote/geotini';
+import { encode, decode, encodeLine, decodeLine, canonical, encodeValue, decodeValue, encodeLineValue, decodeLineValue, canonicalValue, toValue, fromValue, GeotiniError, type Geometry, type GeotiniErrorCode, type Polygon, type DecodeOptions, type CanonicalOptions, type CanonicalTarget } from '@duoquote/geotini';
 import * as ref from '@duoquote/geotini/reference';
 import { toFeature, toFeatureCollection, fromFeature, fromFeatureCollection } from '@duoquote/geotini/turf';
 import { geotiniData, geotiniSource, addGeotiniLayer, setGeotiniData } from '@duoquote/geotini/maplibre';
@@ -55,23 +55,23 @@ gone + limit;
 encode(g, { favor: 'small' });
 
 // the binary form: bytes in and out, with the options of the string functions
-const value: Uint8Array = encodeBytes(g, { precision: 6, checksum: 'short' });
-const fromValue: Geometry = decodeBytes(value, { checksum: true, maxLength: 64 });
-const lineValue: Uint8Array = encodeLineBytes([[1, 2], [3, 4]], 5);
-const latLngs: number[][] = decodeLineBytes(lineValue, caps);
-const keyValue: Uint8Array = canonicalBytes(value, { to: 6 });
-const asValue: Uint8Array = toBytes(s, { maxPositions: 1000 });
-const asString: string = fromBytes(asValue);
-fromValue.type + latLngs.length + keyValue.length + asString.length;
+const value: Uint8Array = encodeValue(g, { precision: 6, checksum: 'short' });
+const decoded: Geometry = decodeValue(value, { checksum: true, maxLength: 64 });
+const lineAsValue: Uint8Array = encodeLineValue([[1, 2], [3, 4]], 5);
+const latLngs: number[][] = decodeLineValue(lineAsValue, caps);
+const keyValue: Uint8Array = canonicalValue(value, { to: 6 });
+const asValue: Uint8Array = toValue(s, { maxPositions: 1000 });
+const asString: string = fromValue(asValue);
+decoded.type + latLngs.length + keyValue.length + asString.length;
 // @ts-expect-error a value is a Uint8Array, not a string
-decodeBytes(s);
+decodeValue(s);
 // @ts-expect-error and a string isn't bytes
-toBytes(value);
+toValue(value);
 // @ts-expect-error an ArrayBuffer isn't a Uint8Array either
-decodeBytes(value.buffer);
-const refValue: Uint8Array = ref.encodeBytes(g, { precision: 5, mode: 3 });
-ref.decodeBytes(refValue).type + ref.decodeLineBytes(ref.encodeLineBytes([[1, 2]])).length + ref.inspectBytes(refValue).bits + ref.inspect(s).bits;
-ref.fromBytes(ref.toBytes(s)).length + ref.canonicalBytes(refValue, { to: 5 }).length + ref.crc32c(refValue) + ref.crc32c(s, 2);
+decodeValue(value.buffer);
+const refValue: Uint8Array = ref.encodeValue(g, { precision: 5, mode: 3 });
+ref.decodeValue(refValue).type + ref.decodeLineValue(ref.encodeLineValue([[1, 2]])).length + ref.inspectValue(refValue).bits + ref.inspect(s).bits;
+ref.fromValue(ref.toValue(s)).length + ref.canonicalValue(refValue, { to: 5 }).length + ref.crc32c(refValue) + ref.crc32c(s, 2);
 
 ref.encode(g, { precision: 5, mode: 3 }, (label: string, bits: string) => label + bits);
 ref.decode(s, { checksum: true }).type;

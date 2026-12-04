@@ -51,9 +51,9 @@
 // Where bytes are stored as they are, a []byte column or a key in a
 // key-value store, the same bits take about three quarters of the room at
 // 8 to a byte. That's the binary form of SPEC.md section 23, and each
-// function has a counterpart for it: EncodeBytes and AppendBytes,
-// DecodeBytes, EncodeLineBytes and DecodeLineBytes, CanonicalBytes and
-// CanonicalBytesTo. ToBytes and FromBytes convert between the two forms.
+// function has a counterpart for it: EncodeValue and AppendValue,
+// DecodeValue, EncodeLineValue and DecodeLineValue, CanonicalValue and
+// CanonicalValueTo. ToValue and FromValue convert between the two forms.
 // A value isn't marked as one, so whatever stores it has to know which
 // form it holds; where a value must not be taken for anything else, write
 // it with a check and require one when reading it.

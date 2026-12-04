@@ -52,8 +52,8 @@ decodeLine('JXO9tgHjZgAJOtsCSe-KJgFAo4');                           // [[38.5, -
 | `encodeLine(points, options?)` | `[lat, lng]` points to a LineString string, the same one `encode` writes for that LineString. `[lat, lng, z]` and `[lat, lng, z, m]` work too, with the same options as `encode`. |
 | `decodeLine(str, options?)` | A LineString string to `[lat, lng]` points, with the options of `decode`. Other types throw `WRONG_TYPE`. |
 | `canonical(str, options?)` | The canonical string for the geometry `str` decodes to: at the settings `str` has, or at the ones in `options.to`. It reads `str` with the options of `decode`. |
-| `encodeBytes(geometry, options?)`, `decodeBytes(bytes, options?)` | The same as a `Uint8Array` three quarters as long as the string: see [Binary values](#binary-values). `encodeLineBytes`, `decodeLineBytes` and `canonicalBytes` are the other three. |
-| `toBytes(str, options?)`, `fromBytes(bytes, options?)` | A string to its binary value, and back. |
+| `encodeValue(geometry, options?)`, `decodeValue(bytes, options?)` | The same as a `Uint8Array` three quarters as long as the string: see [Binary values](#binary-values). `encodeLineValue`, `decodeLineValue` and `canonicalValue` are the other three. |
+| `toValue(str, options?)`, `fromValue(bytes, options?)` | A string to its binary value, and back. |
 | `GeotiniError` | What decoding throws, with a `code`. |
 
 Options are a precision number, or `{ precision, zPrecision, mPrecision, checksum, favor }`:
@@ -119,32 +119,32 @@ The canonical encoder doesn't always write the shortest possible string, by the 
 
 ## Binary values
 
-A string spends a character on every 6 bits, which is what makes it safe in a URL. Where bytes can be stored as they are, `encodeBytes` writes the same bits 8 to a byte:
+A string spends a character on every 6 bits, which is what makes it safe in a URL. Where bytes can be stored as they are, `encodeValue` writes the same bits 8 to a byte:
 
 ```js
-import { encodeBytes, decodeBytes, toBytes, fromBytes } from '@duoquote/geotini';
+import { encodeValue, decodeValue, toValue, fromValue } from '@duoquote/geotini';
 
-const value = encodeBytes({ type: 'Point', coordinates: [13.40495, 52.52001] });
+const value = encodeValue({ type: 'Point', coordinates: [13.40495, 52.52001] });
 // Uint8Array(7) [0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c]. The string, 'DZqSC6hPP', has 9 characters.
 
-decodeBytes(value);    // { type: 'Point', coordinates: [13.40495, 52.52001] }
-fromBytes(value);      // 'DZqSC6hPP'
-toBytes('DZqSC6hPP');  // the same 7 bytes
+decodeValue(value);    // { type: 'Point', coordinates: [13.40495, 52.52001] }
+fromValue(value);      // 'DZqSC6hPP'
+toValue('DZqSC6hPP');  // the same 7 bytes
 ```
 
-It isn't a second format. A value holds the bits of its string, every valid string has exactly one value, and both decode to the same numbers. So `encodeBytes`, `decodeBytes`, `encodeLineBytes`, `decodeLineBytes` and `canonicalBytes` take the options of the functions without `Bytes` and refuse with the same codes, except that `maxLength` counts bytes and there's no `BAD_CHARACTER`. Any `Uint8Array` goes in, a Node `Buffer`, a view into a larger buffer and one from another realm (an iframe, a `vm` context) included, and a new `Uint8Array` comes out. SPEC.md section 23 has the rules.
+It isn't a second format. A value holds the bits of its string, every valid string has exactly one value, and both decode to the same numbers. So `encodeValue`, `decodeValue`, `encodeLineValue`, `decodeLineValue` and `canonicalValue` take the options of the functions without `Value` and refuse with the same codes, except that `maxLength` counts bytes and there's no `BAD_CHARACTER`. Any `Uint8Array` goes in, a Node `Buffer`, a view into a larger buffer and one from another realm (an iframe, a `vm` context) included, and a new `Uint8Array` comes out. SPEC.md section 23 has the rules.
 
 A value is 0.75 of its string for long geometries and a little more for short ones: 0.753 on buildings, 0.754 on lines of 3 to 17 points, and 0.775 on Points, which are 7 bytes for 9 or 10 characters. That's for a `bytea` or `BLOB` column, a Redis value, a field of MessagePack or Protocol Buffers. It doesn't help where something compresses the data anyway, because a compressor finds the 6 bits in a character on its own. On 27 sets of real geometries, each written as a column both ways and compressed, the values came out between 0.7% smaller and 4.7% larger than the strings with gzip, up to 9.7% larger with brotli and up to 16% larger with zstd. The worst were the short geometries, points of interest and streets of a few points, not the long ones. Over HTTP, in JSON and in URLs, use strings.
 
 Three things differ from strings:
 
-- The check. A value's check covers its bytes. `checksum: true` is the CRC-32C in 4 bytes, and `'short'` is 16 bits of it in 2, which catches every single wrong byte in a value of up to 1,139 bytes. So `toBytes` and `fromBytes` compute the check again and don't copy it. As with strings, it only protects when the reader requires it.
-- Converting costs a decode. Nothing in a string or a value marks where its padding starts, so `toBytes` and `fromBytes` read the whole geometry to know how long the other form is. They also refuse whatever `decode` or `decodeBytes` would refuse, with the same code. If you need both forms of the same geometries often, keep both.
-- A value isn't marked. Nothing in it says geotini, and bytes that were never a value can decode as one. The characters of a string given to `decodeBytes` are usually refused, but 4 of our 6,470 test strings decoded to some other geometry that way, and Points do it far more often: 5 to 6% of random Points at precision 5, whose first character is a byte that starts a Polygon, and 0.7 to 5.8% of real ones. WKB never does: it starts with a byte `00` or `01`, and no value does unless it's the single byte `00`. WKB as hex text, what PostGIS prints, decoded for about 0.1% of real geometries. Keep values and strings in fields of their own type. Where values come from elsewhere, write them with `checksum` and read them with `{ checksum: true }`, which refuses every string and let none of 13 million random byte sequences through. `node scripts/foreign-bytes.js` prints these numbers.
+- The check. A value's check covers its bytes. `checksum: true` is the CRC-32C in 4 bytes, and `'short'` is 16 bits of it in 2, which catches every single wrong byte in a value of up to 1,139 bytes. So `toValue` and `fromValue` compute the check again and don't copy it. As with strings, it only protects when the reader requires it.
+- Converting costs a decode. Nothing in a string or a value marks where its padding starts, so `toValue` and `fromValue` read the whole geometry to know how long the other form is. They also refuse whatever `decode` or `decodeValue` would refuse, with the same code. If you need both forms of the same geometries often, keep both.
+- A value isn't marked. Nothing in it says geotini, and bytes that were never a value can decode as one. The characters of a string given to `decodeValue` are usually refused, but 4 of our 6,470 test strings decoded to some other geometry that way, and Points do it far more often: 5 to 6% of random Points at precision 5, whose first character is a byte that starts a Polygon, and 0.7 to 5.8% of real ones. WKB never does: it starts with a byte `00` or `01`, and no value does unless it's the single byte `00`. WKB as hex text, what PostGIS prints, decoded for about 0.1% of real geometries. Keep values and strings in fields of their own type. Where values come from elsewhere, write them with `checksum` and read them with `{ checksum: true }`, which refuses every string and let none of 13 million random byte sequences through. `node scripts/foreign-bytes.js` prints these numbers.
 
-Decoding a value skips base64, and that shows on short geometries. `decodeBytes` took 0.62 of `decode`'s time for Points on Node and 0.68 on Deno, 0.72 to 0.74 for lines of 3 to 17 points, and 0.74 to 0.91 for buildings. On Bun the gain is smaller: 0.85 to 0.90 for lines and buildings, and Points came out anywhere from 0.92 to 1.05. Long lines decode in about the same time either way, because base64 is a small part of the work there: 0.98 to 1.01 of it with both forms decoded in turn in one process. The paired runs can't tell them apart. Their ratios were between 0.92 and 1.11 on a machine that was busy with other work, and two runs of the same code differed by as much.
+Decoding a value skips base64, and that shows on short geometries. `decodeValue` took 0.62 of `decode`'s time for Points on Node and 0.68 on Deno, 0.72 to 0.74 for lines of 3 to 17 points, and 0.74 to 0.91 for buildings. On Bun the gain is smaller: 0.85 to 0.90 for lines and buildings, and Points came out anywhere from 0.92 to 1.05. Long lines decode in about the same time either way, because base64 is a small part of the work there: 0.98 to 1.01 of it with both forms decoded in turn in one process. The paired runs can't tell them apart. Their ratios were between 0.92 and 1.11 on a machine that was busy with other work, and two runs of the same code differed by as much.
 
-`encodeBytes` takes the time of `encode` on Node and Bun: 0.99 and 0.97 as geometric means over 15 kinds of input. On Deno it's slower for small geometries, 6.5 times for Points and 1.2 times for short lines and building outlines. A new `Uint8Array` took 0.5 to 1 microsecond there, even one of 7 bytes, which is more than encoding a Point takes. Each call returns an array of its own with its own buffer and not a view into a shared one, and that's what it costs. `toBytes` took 0.9 to 1.5 times as long as decoding the string for lines and polygons on Node and Bun, and 2.5 to 3.2 times for Points, where `decode` has a shortcut. These are medians of paired runs in fresh processes on a Linux machine with Node 26, Bun 1.4.5 and Deno 2.9.8.
+`encodeValue` takes the time of `encode` on Node and Bun: 0.99 and 0.97 as geometric means over 15 kinds of input. On Deno it's slower for small geometries, 6.5 times for Points and 1.2 times for short lines and building outlines. A new `Uint8Array` took 0.5 to 1 microsecond there, even one of 7 bytes, which is more than encoding a Point takes. Each call returns an array of its own with its own buffer and not a view into a shared one, and that's what it costs. `toValue` took 0.9 to 1.5 times as long as decoding the string for lines and polygons on Node and Bun, and 2.5 to 3.2 times for Points, where `decode` has a shortcut. These are medians of paired runs in fresh processes on a Linux machine with Node 26, Bun 1.4.5 and Deno 2.9.8.
 
 The Rust crate has the binary form too, and so has everything built on it: libgeotini in C, the SQLite and DuckDB extensions and the native PostgreSQL extension. So has the PL/pgSQL version. The Go, Java and Python packages don't have it yet.
 
@@ -163,11 +163,11 @@ Gzipped, bundled with esbuild:
 | everything | 31,888 B |
 | `import { decode }` | 12,512 B |
 | `import { encode }` | 16,233 B |
-| `import { decodeBytes }` | 11,593 B |
-| `import { encodeBytes, decodeBytes }` | 26,922 B |
+| `import { decodeValue }` | 11,593 B |
+| `import { encodeValue, decodeValue }` | 26,922 B |
 | `@duoquote/geotini/reference` | 11,488 B |
 
-It's large for a codec because the decoder has a separate loop for each predictor with no function calls inside, which is what made it fast on V8. `encode` is two encoders: the fast one, and the canonical one that also writes every wide string and every string with Z or M. The functions for binary values add about 2.9 KB to "everything" and almost nothing to an import that doesn't use them: `decodeBytes` has its own copy of the header and of the two short paths, so that decoding a string costs what it did.
+It's large for a codec because the decoder has a separate loop for each predictor with no function calls inside, which is what made it fast on V8. `encode` is two encoders: the fast one, and the canonical one that also writes every wide string and every string with Z or M. The functions for binary values add about 2.9 KB to "everything" and almost nothing to an import that doesn't use them: `decodeValue` has its own copy of the header and of the two short paths, so that decoding a string costs what it did.
 
 Decoding a geometry took 0.15 to 0.16 of the time `JSON.parse` takes for the same geometry as GeoJSON on Node 25 and Deno 2.5, and 0.30 on Bun 1.4.3. Encoding took 0.75 to 0.81 of `JSON.stringify`'s time, and 0.51 to 0.55 with `favor: 'speed'`. A single line decodes at about the speed of a Google polyline with polytini: 1.02 to 1.12 of its time by default and 0.93 to 1.04 with strings written using `favor: 'speed'`. All of these are medians of paired runs in fresh processes on one Windows machine.
 

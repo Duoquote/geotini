@@ -139,8 +139,8 @@ class BombTest {
     for (int i = 0; i < pts.length; i++) pts[i] = new double[] {52.5, 13.4};
     pts[pts.length - 1] = new double[] {52.5, 13.40001};
     for (Favor f : Favor.values()) {
-      byte[] v = Geotini.encodeLineBytes(pts, Options.builder().favor(f).build());
-      double[][] back = Geotini.decodeLineBytes(v, LIFTED);
+      byte[] v = Geotini.encodeLineValue(pts, Options.builder().favor(f).build());
+      double[][] back = Geotini.decodeLineValue(v, LIFTED);
       assertEquals(pts.length, back.length);
       assertTrue(back.length <= 32L * v.length, back.length + " points from " + v.length + " bytes");
     }
@@ -160,9 +160,9 @@ class BombTest {
       byte[] v = w.bytes(Checksum.NONE);
       long start = System.nanoTime();
       for (DecodeOptions o : new DecodeOptions[] {DecodeOptions.DEFAULT, LIFTED}) {
-        GeotiniException e = assertThrows(GeotiniException.class, () -> Geotini.decodeBytes(v, o));
+        GeotiniException e = assertThrows(GeotiniException.class, () -> Geotini.decodeValue(v, o));
         assertEquals(Code.TRUNCATED, e.code(), "type " + t);
-        e = assertThrows(GeotiniException.class, () -> Geotini.fromBytes(v, o));
+        e = assertThrows(GeotiniException.class, () -> Geotini.fromValue(v, o));
         assertEquals(Code.TRUNCATED, e.code(), "type " + t);
       }
       assertTrue(System.nanoTime() - start < 500_000_000L, "took too long");
@@ -180,7 +180,7 @@ class BombTest {
       b[i] = 0x20;
       for (DecodeOptions o : new DecodeOptions[] {DecodeOptions.DEFAULT, LIFTED}) {
         try {
-          Geotini.decodeBytes(b, i, b.length - i, o);
+          Geotini.decodeValue(b, i, b.length - i, o);
         } catch (GeotiniException e) {
           // expected for nearly every value
         }

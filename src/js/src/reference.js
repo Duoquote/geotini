@@ -9,9 +9,9 @@
 //
 // The binary form (SPEC.md section 23) holds the same bits, 8 to a byte:
 //
-//   encodeBytes, decodeBytes, encodeLineBytes, decodeLineBytes, inspectBytes
-//   and canonicalBytes are the six above for a Uint8Array
-//   toBytes(string) -> Uint8Array and fromBytes(Uint8Array) -> string convert
+//   encodeValue, decodeValue, encodeLineValue, decodeLineValue, inspectValue
+//   and canonicalValue are the six above for a Uint8Array
+//   toValue(string) -> Uint8Array and fromValue(Uint8Array) -> string convert
 //
 // options: precision (0..15) or { precision, zPrecision, mPrecision, checksum, mode, choices }
 // trace(label, bits): optional callback used by scripts/example.js to print worked examples.
@@ -792,9 +792,9 @@ export function inspect(str, options) {
 
 // ---------------------------------------------------------------- the binary form (SPEC.md section 23)
 
-export function decodeBytes(bytes, options) { return decodeCore(bytes, false, null, options, true); }
-export function decodeLineBytes(bytes, options) { return decodeCore(bytes, true, null, options, true); }
-export function inspectBytes(bytes, options) {
+export function decodeValue(bytes, options) { return decodeCore(bytes, false, null, options, true); }
+export function decodeLineValue(bytes, options) { return decodeCore(bytes, true, null, options, true); }
+export function inspectValue(bytes, options) {
   const rec = {};
   rec.geometry = decodeCore(bytes, false, rec, options, true);
   return rec;
@@ -817,7 +817,7 @@ const kindOf = (checksum) => (checksum === true ? 2 : checksum === 'short' ? 1 :
 // with the same code: only a decoder knows where the geometry of a string
 // ends, and the number of bytes depends on it. Then the header and body bits
 // are written 8 to a byte, and the check is computed again, over the bytes.
-export function toBytes(str, options) {
+export function toValue(str, options) {
   const rec = {};
   decodeCore(str, false, rec, options);
   const kind = kindOf(rec.checksum), payload = Math.ceil(rec.bits / 8);
@@ -830,7 +830,7 @@ export function toBytes(str, options) {
 }
 
 // The string for a binary value: the same the other way.
-export function fromBytes(bytes, options) {
+export function fromValue(bytes, options) {
   const rec = {};
   decodeCore(bytes, false, rec, options, true);
   const kind = kindOf(rec.checksum);
@@ -845,17 +845,17 @@ export function fromBytes(bytes, options) {
 
 // The canonical binary value for what a binary value decodes to: the binary
 // form of canonical()'s string, with the same options.
-export function canonicalBytes(bytes, options) {
+export function canonicalValue(bytes, options) {
   if (!isBytes(bytes)) throw new TypeError('Expected a Uint8Array');
   const to = options == null ? null : options.to;
   if (to == null) {
-    const h = inspectBytes(bytes, options);
-    return encodeBytes(h.geometry, { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum });
+    const h = inspectValue(bytes, options);
+    return encodeValue(h.geometry, { precision: h.precision, zPrecision: h.zPrecision, mPrecision: h.mPrecision, checksum: h.checksum });
   }
   const target = typeof to === 'object' ? { precision: to.precision, zPrecision: to.zPrecision, mPrecision: to.mPrecision, checksum: to.checksum, favor: to.favor } : to;
   decodeOptions(options, true);
   encode({ type: 'Point', coordinates: [] }, target);
-  return encodeBytes(decodeBytes(bytes, options), target);
+  return encodeValue(decodeValue(bytes, options), target);
 }
 
 // The canonical string for what str decodes to.
@@ -964,7 +964,7 @@ class Writer {
     return out;
   }
   // The bits 8 to a byte, with room after them for a check of `extra` bytes.
-  toBytes(extra) {
+  toValue(extra) {
     const out = new Uint8Array(Math.ceil(this.bits.length / 8) + extra);
     for (let i = 0; i < this.bits.length; i++) if (this.bits[i]) out[i >> 3] |= 128 >> (i & 7);
     return out;
@@ -1119,7 +1119,7 @@ const checkKind = (v) => {
 export function encode(geometry, options, trace) { return encodeCore(geometry, options, trace, false); }
 // The same geometry and options as a binary value: the same bits, 8 to a
 // byte, with the binary form's check (SPEC.md section 23).
-export function encodeBytes(geometry, options, trace) { return encodeCore(geometry, options, trace, true); }
+export function encodeValue(geometry, options, trace) { return encodeCore(geometry, options, trace, true); }
 
 function encodeCore(geometry, options, trace, binary) {
   // An option that's left out (undefined or null) takes its default. One
@@ -1443,7 +1443,7 @@ function encodeCore(geometry, options, trace, binary) {
 
   putNode(tree);
   if (binary) {
-    const out = w.toBytes(checkBytes(check));
+    const out = w.toValue(checkBytes(check));
     if (check) putCheck(out, out.length - checkBytes(check), check);
     return out;
   }
@@ -1460,4 +1460,4 @@ const lineString = (points) => {
   return { type: 'LineString', coordinates };
 };
 export function encodeLine(points, options) { return encode(lineString(points), options); }
-export function encodeLineBytes(points, options) { return encodeBytes(lineString(points), options); }
+export function encodeLineValue(points, options) { return encodeValue(lineString(points), options); }

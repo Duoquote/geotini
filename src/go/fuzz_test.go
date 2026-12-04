@@ -45,8 +45,8 @@ func decodeWithSettings(s string, o DecodeOptions) (Geometry, Options, Code) {
 	return g, d.settings(), 0
 }
 
-// decodeBytesWithSettings is decodeWithSettings for a binary value.
-func decodeBytesWithSettings(b []byte, o DecodeOptions) (Geometry, Options, Code) {
+// decodeValueWithSettings is decodeWithSettings for a binary value.
+func decodeValueWithSettings(b []byte, o DecodeOptions) (Geometry, Options, Code) {
 	l, err := o.limits()
 	if err != nil {
 		panic(err)
@@ -166,13 +166,13 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("DecodeLine %v, DecodeLinePositions %v", err1, err2)
 		}
 		canon, err := Canonical(s)
-		b, errB := ToBytes(s)
+		b, errB := ToValue(s)
 		if c != 0 {
 			if !errors.Is(err, c.err()) {
 				t.Fatalf("Decode %v, Canonical %v", c.err(), err)
 			}
 			if !errors.Is(errB, c.err()) {
-				t.Fatalf("Decode %v, ToBytes %v", c.err(), errB)
+				t.Fatalf("Decode %v, ToValue %v", c.err(), errB)
 			}
 			return
 		}
@@ -184,13 +184,13 @@ func FuzzDecode(f *testing.F) {
 		// The string's value decodes to the same numbers and turns back
 		// into the string (SPEC.md section 23.6).
 		if errB != nil {
-			t.Fatalf("ToBytes(%q): %v", s, errB)
+			t.Fatalf("ToValue(%q): %v", s, errB)
 		}
-		if gb, err := DecodeBytes(b); err != nil || !sameGeometry(g, gb) {
+		if gb, err := DecodeValue(b); err != nil || !sameGeometry(g, gb) {
 			t.Fatalf("%q: its value %x decodes differently (%v)", s, b, err)
 		}
-		if s2, err := FromBytes(b); err != nil || s2 != s {
-			t.Fatalf("%q: ToBytes %x, FromBytes %q (%v)", s, b, s2, err)
+		if s2, err := FromValue(b); err != nil || s2 != s {
+			t.Fatalf("%q: ToValue %x, FromValue %q (%v)", s, b, s2, err)
 		}
 		// The canonical string is what FavorSize writes at the string's
 		// settings, it's its own canonical string, and it decodes to the
@@ -276,15 +276,15 @@ func FuzzDecodeOptions(f *testing.F) {
 	})
 }
 
-// FuzzDecodeBytes decodes any bytes as a binary value (SPEC.md section 23).
+// FuzzDecodeValue decodes any bytes as a binary value (SPEC.md section 23).
 // The decoder and the conversion refuse the same values with the same
 // code. A value that decodes turns into a string that decodes to the same
 // numbers and turns back into the value, its canonical value is the value
 // of its canonical string, every encoder writes for it the value of what
 // it writes as a string, and the options refuse exactly what they should.
 //
-//	go test -run '^$' -fuzz '^FuzzDecodeBytes$' -fuzztime 10m
-func FuzzDecodeBytes(f *testing.F) {
+//	go test -run '^$' -fuzz '^FuzzDecodeValue$' -fuzztime 10m
+func FuzzDecodeValue(f *testing.F) {
 	i := 0
 	add := func(h *string, n int) {
 		if h == nil {
@@ -312,28 +312,28 @@ func FuzzDecodeBytes(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte, maxPos, maxLen uint32, require bool) {
 		maxPos, maxLen = maxPos>>1, maxLen>>1 // within an int on 32-bit platforms
 		keep := append([]byte(nil), b...)
-		g, opts, c := decodeBytesWithSettings(b, DecodeOptions{})
-		_, err1 := DecodeLineBytes(b)
-		_, err2 := DecodeLinePositionsBytes(b)
+		g, opts, c := decodeValueWithSettings(b, DecodeOptions{})
+		_, err1 := DecodeLineValue(b)
+		_, err2 := DecodeLinePositionsValue(b)
 		if !errors.Is(err1, err2) && !(err1 == nil && err2 == nil) {
-			t.Fatalf("DecodeLineBytes %v, DecodeLinePositionsBytes %v", err1, err2)
+			t.Fatalf("DecodeLineValue %v, DecodeLinePositionsValue %v", err1, err2)
 		}
 		if c == CodeBadCharacter {
 			t.Fatalf("%x: BAD_CHARACTER from a value", b)
 		}
-		canon, errC := CanonicalBytes(b)
-		s, errS := FromBytes(b)
+		canon, errC := CanonicalValue(b)
+		s, errS := FromValue(b)
 		if !bytes.Equal(b, keep) {
 			t.Fatalf("the decoders changed the caller's bytes: %x, was %x", b, keep)
 		}
 
 		// The options, against the value decoded without them.
 		none := DecodeOptions{MaxLength: Limit(NoLimit), MaxPositions: Limit(NoLimit)}
-		if _, _, c0 := decodeBytesWithSettings(b, none); c0 != c && c != CodeLimitExceeded {
+		if _, _, c0 := decodeValueWithSettings(b, none); c0 != c && c != CodeLimitExceeded {
 			t.Fatalf("%x: %v with the default limits, %v without", b, c, c0)
 		}
 		o := DecodeOptions{RequireChecksum: require, MaxPositions: Limit(int(maxPos)), MaxLength: Limit(int(maxLen))}
-		_, _, c2 := decodeBytesWithSettings(b, o)
+		_, _, c2 := decodeValueWithSettings(b, o)
 		switch {
 		case len(b) > int(maxLen):
 			if c2 != CodeLimitExceeded {
@@ -363,7 +363,7 @@ func FuzzDecodeBytes(f *testing.F) {
 
 		if c != 0 {
 			if !errors.Is(errC, c.err()) || !errors.Is(errS, c.err()) {
-				t.Fatalf("%x: DecodeBytes %v, CanonicalBytes %v, FromBytes %v", b, c.err(), errC, errS)
+				t.Fatalf("%x: DecodeValue %v, CanonicalValue %v, FromValue %v", b, c.err(), errC, errS)
 			}
 			return
 		}
@@ -373,7 +373,7 @@ func FuzzDecodeBytes(f *testing.F) {
 			t.Fatalf("%d points from %d bytes", n, len(b))
 		}
 		if errC != nil || errS != nil {
-			t.Fatalf("%x decodes, but CanonicalBytes %v, FromBytes %v", b, errC, errS)
+			t.Fatalf("%x decodes, but CanonicalValue %v, FromValue %v", b, errC, errS)
 		}
 		if len(b) > len(s) {
 			t.Fatalf("%x is longer than its string %q", b, s)
@@ -382,15 +382,15 @@ func FuzzDecodeBytes(f *testing.F) {
 		if err != nil || !sameGeometry(g, gs) {
 			t.Fatalf("%x: its string %q decodes differently (%v)", b, s, err)
 		}
-		if b2, err := ToBytes(s); err != nil || !bytes.Equal(b2, b) {
-			t.Fatalf("%x: FromBytes %q, ToBytes %x (%v)", b, s, b2, err)
+		if b2, err := ToValue(s); err != nil || !bytes.Equal(b2, b) {
+			t.Fatalf("%x: FromValue %q, ToValue %x (%v)", b, s, b2, err)
 		}
 		cs, err := Canonical(s)
 		if err != nil {
 			t.Fatalf("Canonical(%q): %v", s, err)
 		}
-		if want, err := ToBytes(cs); err != nil || !bytes.Equal(canon, want) {
-			t.Fatalf("%x: CanonicalBytes %x, the value of Canonical %q is %x (%v)", b, canon, cs, want, err)
+		if want, err := ToValue(cs); err != nil || !bytes.Equal(canon, want) {
+			t.Fatalf("%x: CanonicalValue %x, the value of Canonical %q is %x (%v)", b, canon, cs, want, err)
 		}
 		for _, f := range []Favor{FavorSize, FavorDefault, FavorSpeed} {
 			opts.Favor = f
@@ -398,12 +398,12 @@ func FuzzDecodeBytes(f *testing.F) {
 			if err != nil {
 				t.Fatalf("re-encoding %x: %v", b, err)
 			}
-			want, err := ToBytes(s2)
+			want, err := ToValue(s2)
 			if err != nil {
-				t.Fatalf("ToBytes(%q): %v", s2, err)
+				t.Fatalf("ToValue(%q): %v", s2, err)
 			}
-			if got, err := EncodeBytes(g, opts); err != nil || !bytes.Equal(got, want) {
-				t.Fatalf("%x favor %d: EncodeBytes %x (%v), the value of Encode %q is %x", b, f, got, err, s2, want)
+			if got, err := EncodeValue(g, opts); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("%x favor %d: EncodeValue %x (%v), the value of Encode %q is %x", b, f, got, err, s2, want)
 			}
 		}
 	})

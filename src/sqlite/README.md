@@ -135,38 +135,38 @@ DELETE FROM inbox WHERE geotini_error(s, TRUE) IS NOT NULL;
 
 A column of BLOBs can hold the same bits as the strings at 8 to a byte instead of 6 to a character: the binary form of SPEC.md section 23. A value takes about three quarters of the room of its string. A Point at precision 5 is 7 bytes where its string is 9 characters.
 
-Every function above has a twin ending in `_bytes` that writes or reads a value instead of a string, with the same options in the same order:
+Every function above has a twin ending in `_value` that writes or reads a value instead of a string, with the same options in the same order:
 
 ```sql
-SELECT hex(geotini_encode_bytes('{"type":"Point","coordinates":[13.40495,52.52001]}'));
+SELECT hex(geotini_encode_value('{"type":"Point","coordinates":[13.40495,52.52001]}'));
 -- 0D9A920BA84F3C
-SELECT geotini_decode_bytes(X'0d9a920ba84f3c');
+SELECT geotini_decode_value(X'0d9a920ba84f3c');
 -- {"type":"Point","coordinates":[13.40495,52.52001]}
 
 -- From strings to values and back. Each one decodes its input first.
-UPDATE trips SET g_bytes = geotini_to_bytes(g);
-SELECT geotini_from_bytes(g_bytes) FROM trips;
+UPDATE trips SET g_value = geotini_to_value(g);
+SELECT geotini_from_value(g_value) FROM trips;
 ```
 
 The value is always a BLOB. SQLite lets a column hold any type, and nothing in a value says it's one, so a string passed by mistake would be read as bytes, and now and then its characters make a valid value for a geometry nobody wrote. So every function that takes a value refuses TEXT (and numbers) with `NOT_A_BLOB` before it looks at anything else:
 
 ```sql
-SELECT geotini_decode_bytes('DZqSC6hPP');
--- geotini: NOT_A_BLOB: a binary value must be a BLOB: TEXT is a geotini string, for the functions without _bytes
+SELECT geotini_decode_value('DZqSC6hPP');
+-- geotini: NOT_A_BLOB: a binary value must be a BLOB: TEXT is a geotini string, for the functions without _value
 ```
 
-It works the other way too. A value's bytes read as characters can be a valid string of another geometry: the bytes `43 59 6c 72 55 31 77 6a 6c` are a Polygon as a value and the Point `CYlrU1wjl` as a string. So every function that takes a geotini string refuses a BLOB with `NOT_TEXT`, and `geotini_to_bytes` can't pack a value a second time:
+It works the other way too. A value's bytes read as characters can be a valid string of another geometry: the bytes `43 59 6c 72 55 31 77 6a 6c` are a Polygon as a value and the Point `CYlrU1wjl` as a string. So every function that takes a geotini string refuses a BLOB with `NOT_TEXT`, and `geotini_to_value` can't pack a value a second time:
 
 ```sql
 SELECT geotini_decode(X'43596c725531776a6c');
--- geotini: NOT_TEXT: a geotini string must not be a BLOB: a BLOB is a binary value, for the functions with _bytes
+-- geotini: NOT_TEXT: a geotini string must not be a BLOB: a BLOB is a binary value, for the functions with _value
 ```
 
 A number is still read as its text, because a column without TEXT affinity stores a string of digits as a number. GeoJSON and points can come as TEXT or as a BLOB of UTF-8, as `readfile()` gives them.
 
 A value's check is its own, a CRC-32C over its bytes: `'full'` adds 4 bytes and `'short'` adds 2. `max_length` counts bytes for a value. If values share a column with other blobs, write them with a check and read them with `checksum` true.
 
-`geotini_canonical_bytes(value, 6)` works as a key like `geotini_canonical(s, 6)`: two values are equal exactly when their strings are. They sort differently, since base64url's alphabet isn't in ASCII order, so `ORDER BY` a column of values and `ORDER BY` its strings give different orders.
+`geotini_canonical_value(value, 6)` works as a key like `geotini_canonical(s, 6)`: two values are equal exactly when their strings are. They sort differently, since base64url's alphabet isn't in ASCII order, so `ORDER BY` a column of values and `ORDER BY` its strings give different orders.
 
 ## GeoPackage
 
@@ -223,11 +223,11 @@ SpatiaLite has no empty geometries and no collections inside collections, so `ge
 | `geotini_decode_spatialite(s, srid, decoder options...)` | blob, a SpatiaLite geometry blob |
 | `geotini_canonical(s, to_precision, to_z_precision, to_m_precision, to_checksum, decoder options...)` | text |
 | `geotini_version()` | text |
-| `geotini_encode_bytes`, `geotini_encode_wkb_bytes`, `geotini_encode_gpkg_bytes`, `geotini_encode_spatialite_bytes`, `geotini_encode_line_bytes` | blob, a binary value; the arguments of the functions without `_bytes` |
-| `geotini_decode_bytes`, `geotini_try_decode_bytes`, `geotini_error_bytes`, `geotini_decode_line_bytes`, `geotini_decode_wkb_bytes`, `geotini_decode_gpkg_bytes`, `geotini_decode_spatialite_bytes` | what the functions without `_bytes` return, from a value, which must be a blob |
-| `geotini_canonical_bytes(value, to_precision, ..., decoder options...)` | blob, the canonical value |
-| `geotini_to_bytes(s, decoder options...)` | blob, the value of a string |
-| `geotini_from_bytes(value, decoder options...)` | text, the string of a value |
+| `geotini_encode_value`, `geotini_encode_wkb_value`, `geotini_encode_gpkg_value`, `geotini_encode_spatialite_value`, `geotini_encode_line_value` | blob, a binary value; the arguments of the functions without `_value` |
+| `geotini_decode_value`, `geotini_try_decode_value`, `geotini_error_value`, `geotini_decode_line_value`, `geotini_decode_wkb_value`, `geotini_decode_gpkg_value`, `geotini_decode_spatialite_value` | what the functions without `_value` return, from a value, which must be a blob |
+| `geotini_canonical_value(value, to_precision, ..., decoder options...)` | blob, the canonical value |
+| `geotini_to_value(s, decoder options...)` | blob, the value of a string |
+| `geotini_from_value(value, decoder options...)` | text, the string of a value |
 
 The options are `precision, z_precision, m_precision, checksum, favor` for the encoders, and `checksum, max_length, max_positions` for the decoders, each optional from the right.
 
@@ -262,7 +262,7 @@ python test/run.py --ext target/release/geotini_sqlite --jsdiff 1500 --seed 7
 - Encoding: the 1,703 canonical strings byte for byte, from GeoJSON, WKB, GeoPackage and SpatiaLite blobs and, for lines, JSON points. The default and `'speed'` encoders must give strings whose canonical string is the same.
 - Decoding: the 4,416 strings to GeoJSON text, WKB, GeoPackage and SpatiaLite blobs and lines, compared byte for byte, and their canonical strings. A case's decoder options go to every decoder.
 - The 3,290 invalid strings must give their code from `geotini_error` and NULL from `geotini_try_decode`. Through Python, each must also raise its code from every decoder and from `geotini_canonical`, one statement at a time, and so must the options and NULL handling cases at the end of the file.
-- Binary values: every case's value from the vectors' `binary` fields, written by each `_bytes` encoder, decoded by each `_bytes` decoder, converted both ways and given its canonical value, the cases of `binary-decode.json` with their options and, for six of them, the canonical string and value at a target, and the 5,980 values of `binary-invalid.json` with their codes. Through Python, TEXT and numbers where a value goes must raise `NOT_A_BLOB`, and a BLOB where a string goes `NOT_TEXT`.
+- Binary values: every case's value from the vectors' `binary` fields, written by each `_value` encoder, decoded by each `_value` decoder, converted both ways and given its canonical value, the cases of `binary-decode.json` with their options and, for six of them, the canonical string and value at a target, and the 5,980 values of `binary-invalid.json` with their codes. Through Python, TEXT and numbers where a value goes must raise `NOT_A_BLOB`, and a BLOB where a string goes `NOT_TEXT`.
 - `--jsdiff N` runs `test/jsdiff.mjs` with Node: N random geometries, their canonical strings and values, the JavaScript default encoder's strings, the values of those strings, and damaged copies of each with random decoder options, compared with what the JavaScript package gives for each, `geotini_canonical` at a random target included.
 
 `test/linux.sh` runs what needs Linux: the vectors through SQLite 3.8.3 and the latest release, each built from the amalgamation with its shell, the static library linked into `test/static.c`, and `test/interop.py` against SpatiaLite and GDAL when they're installed. `cargo test` runs the unit tests, among them one that checks the fast GeoJSON reader against serde_json on every geometry of the vectors.

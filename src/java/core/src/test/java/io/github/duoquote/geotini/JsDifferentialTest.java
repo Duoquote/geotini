@@ -418,7 +418,7 @@ class JsDifferentialTest {
   // ------------------------------------------------------------------ the binary form (SPEC.md section 23)
 
   /**
-   * encodeBytes with favor "size" writes JavaScript's values byte for byte,
+   * encodeValue with favor "size" writes JavaScript's values byte for byte,
    * from both of its codecs. The default and "speed" encoders write the
    * value of the string they write.
    */
@@ -448,7 +448,7 @@ class JsDifferentialTest {
       byte[] got;
       String text = null;
       try {
-        got = c.geometry != null ? enc.encodeBytes(c.geometry, c.options) : enc.encodeLineBytes(c.line, c.options);
+        got = c.geometry != null ? enc.encodeValue(c.geometry, c.options) : enc.encodeLineValue(c.line, c.options);
         text = c.encode(enc);
       } catch (GeotiniException e) {
         got = null;
@@ -459,7 +459,7 @@ class JsDifferentialTest {
         continue;
       }
       String hex = TestUtil.hex(got);
-      if (!hex.equals(TestUtil.hex(Geotini.toBytes(text))) || !text.equals(Geotini.fromBytes(got))) {
+      if (!hex.equals(TestUtil.hex(Geotini.toValue(text))) || !text.equals(Geotini.fromValue(got))) {
         failures.add("case " + i + ": " + hex + " isn't the value of " + text);
       }
       if (c.options.favor() == Favor.SIZE) {
@@ -549,9 +549,9 @@ class JsDifferentialTest {
   }
 
   /**
-   * decodeBytes, decodeLineBytes, fromBytes and canonicalBytes against both
+   * decodeValue, decodeLineValue, fromValue and canonicalValue against both
    * JavaScript codecs, on valid and damaged values with random decoder
-   * options, and toBytes on valid and damaged strings.
+   * options, and toValue on valid and damaged strings.
    */
   @Test
   void valuesAgreeWithJavaScript() throws Exception {
@@ -568,7 +568,7 @@ class JsDifferentialTest {
       byte[] v;
       String s;
       try {
-        v = c.geometry != null ? enc.encodeBytes(c.geometry, c.options) : enc.encodeLineBytes(c.line, c.options);
+        v = c.geometry != null ? enc.encodeValue(c.geometry, c.options) : enc.encodeLineValue(c.line, c.options);
         s = c.encode(enc);
       } catch (GeotiniException e) {
         continue;
@@ -578,11 +578,11 @@ class JsDifferentialTest {
         String o;
         StringBuilder sb;
         if (k >= 5) {
-          // toBytes of the string and of a damaged copy.
+          // toValue of the string and of a damaged copy.
           String str = k == 5 ? s : g.mutate(s);
           o = decodeOptions(g, str.length());
-          sb = new StringBuilder("{\"op\":\"toBytes\",\"string\":\"").append(str).append('"');
-          kinds.add("toBytes");
+          sb = new StringBuilder("{\"op\":\"toValue\",\"string\":\"").append(str).append('"');
+          kinds.add("toValue");
           values.add(null);
           strings.add(str);
           targets.add(null);
@@ -615,11 +615,11 @@ class JsDifferentialTest {
       String kind = kinds.get(i);
       DecodeOptions o = parse(opts.get(i));
       Map<?, ?> w = (Map<?, ?>) want.get(i);
-      if (kind.equals("toBytes")) {
+      if (kind.equals("toValue")) {
         String s = strings.get(i);
         if (!text(w.get("ref")).equals(text(w.get("fast"))) && jsSplit++ < 3) System.out.println("[js] codecs differ on " + items.get(i) + ": " + abbreviate(w));
-        String got = javaText(() -> Geotini.toBytes(s, o));
-        if (!got.equals(text(w.get("fast")))) failures.add(items.get(i) + ": toBytes java " + got + ", js " + text(w.get("fast")));
+        String got = javaText(() -> Geotini.toValue(s, o));
+        if (!got.equals(text(w.get("fast")))) failures.add(items.get(i) + ": toValue java " + got + ", js " + text(w.get("fast")));
         if (codeOf(w.get("fast")) == null) converted++;
         continue;
       }
@@ -636,11 +636,11 @@ class JsDifferentialTest {
       if ("LIMIT_EXCEEDED".equals(wantCode)) limits++;
       try {
         if (kind.equals("line")) {
-          double[][] got = dec.decodeLineBytes(v, o);
+          double[][] got = dec.decodeLineValue(v, o);
           if (wantCode != null) throw new AssertionError("accepted, reference refused with " + wantCode);
           TestUtil.sameLine(TestUtil.line(ref), got, TestUtil.hex(v));
         } else {
-          Geometry got = dec.decodeBytes(v, o);
+          Geometry got = dec.decodeValue(v, o);
           if (wantCode != null) throw new AssertionError("accepted, reference refused with " + wantCode);
           TestUtil.sameGeometry(GeoJson.geometry(ref, 0), got, TestUtil.hex(v));
         }
@@ -649,10 +649,10 @@ class JsDifferentialTest {
       } catch (AssertionError e) {
         failures.add(items.get(i) + ": " + e.getMessage());
       }
-      String from = javaText(() -> Geotini.fromBytes(v, o));
-      if (!from.equals(text(w.get("fromFast")))) failures.add(items.get(i) + ": fromBytes java " + from + ", js " + text(w.get("fromFast")));
-      String canon = javaText(() -> Geotini.canonicalBytes(v, to, o));
-      if (!canon.equals(text(w.get("canonFast")))) failures.add(items.get(i) + ": canonicalBytes java " + canon + ", js " + text(w.get("canonFast")));
+      String from = javaText(() -> Geotini.fromValue(v, o));
+      if (!from.equals(text(w.get("fromFast")))) failures.add(items.get(i) + ": fromValue java " + from + ", js " + text(w.get("fromFast")));
+      String canon = javaText(() -> Geotini.canonicalValue(v, to, o));
+      if (!canon.equals(text(w.get("canonFast")))) failures.add(items.get(i) + ": canonicalValue java " + canon + ", js " + text(w.get("canonFast")));
     }
     System.out.println("[js] " + items.size() + " values and strings: " + decoded + " values decoded, " + refused + " refused (" + limits
         + " by a limit), " + converted + " strings converted; the two JavaScript codecs differ on " + jsSplit);

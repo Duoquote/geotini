@@ -42,12 +42,12 @@ fn geometries(c: &mut Criterion) {
         let values: Vec<Vec<u8>> = s
             .geometries
             .iter()
-            .map(|x| enc.encode_bytes(x, &Options::default()).unwrap())
+            .map(|x| enc.encode_value(x, &Options::default()).unwrap())
             .collect();
-        g.bench_function("decode_bytes", |b| {
+        g.bench_function("decode_value", |b| {
             b.iter(|| {
                 for v in &values {
-                    black_box(dec.decode_bytes(v).unwrap());
+                    black_box(dec.decode_value(v).unwrap());
                 }
             })
         });
@@ -101,13 +101,13 @@ fn lines(c: &mut Criterion) {
         });
         let values: Vec<Vec<u8>> = lines
             .iter()
-            .map(|l| encode_line_bytes(l, &Options::default()).unwrap())
+            .map(|l| encode_line_value(l, &Options::default()).unwrap())
             .collect();
-        g.bench_function("geotini decode_line_bytes_into", |b| {
+        g.bench_function("geotini decode_line_value_into", |b| {
             b.iter(|| {
                 for v in &values {
                     flat.clear();
-                    dec.decode_line_bytes_into(v, &mut flat).unwrap();
+                    dec.decode_line_value_into(v, &mut flat).unwrap();
                 }
             })
         });

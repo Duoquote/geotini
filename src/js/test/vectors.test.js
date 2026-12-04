@@ -114,22 +114,22 @@ test('encode.json and encode-informative.json: the encoders write each value in 
   let n = 0;
   for (const file of ['encode.json', 'encode-informative.json']) {
     for (const c of load(file).cases) {
-      const got = c.kind === 'line' ? Fast.encodeLineBytes(c.input, c.options) : Fast.encodeBytes(c.input, c.options);
+      const got = c.kind === 'line' ? Fast.encodeLineValue(c.input, c.options) : Fast.encodeValue(c.input, c.options);
       ok(got instanceof Uint8Array && hex(got) === c.binary, `${file} ${JSON.stringify(c.options)}: wrote ${hex(got)}, expected ${c.binary} (${c.string})`);
       if (file === 'encode.json') {
         const { favor, ...rest } = c.options;
-        const ref = c.kind === 'line' ? Ref.encodeLineBytes(c.input, rest) : Ref.encodeBytes(c.input, rest);
+        const ref = c.kind === 'line' ? Ref.encodeLineValue(c.input, rest) : Ref.encodeValue(c.input, rest);
         ok(hex(ref) === c.binary, `reference ${JSON.stringify(rest)}: wrote ${hex(ref)}, expected ${c.binary}`);
-        ok(hex(Fast.canonicalBytes(got)) === c.binary, `${c.binary} isn't its own canonical form`);
+        ok(hex(Fast.canonicalValue(got)) === c.binary, `${c.binary} isn't its own canonical form`);
       }
       // One value per line.
       if (c.kind === 'geometry' && c.input.type === 'LineString') {
         const pts = c.input.coordinates.map(([x, y, ...e]) => [y, x, ...e]);
-        ok(hex(Fast.encodeLineBytes(pts, c.options)) === c.binary, `encodeLineBytes differs from encodeBytes for ${c.string}`);
+        ok(hex(Fast.encodeLineValue(pts, c.options)) === c.binary, `encodeLineValue differs from encodeValue for ${c.string}`);
       }
       for (const [name, M] of [['Fast', Fast], ['Ref', Ref]]) {
-        ok(hex(M.toBytes(c.string)) === c.binary, `${name}.toBytes(${c.string})`);
-        ok(M.fromBytes(got) === c.string, `${name}.fromBytes(${c.binary})`);
+        ok(hex(M.toValue(c.string)) === c.binary, `${name}.toValue(${c.string})`);
+        ok(M.fromValue(got) === c.string, `${name}.fromValue(${c.binary})`);
       }
       n++;
     }
@@ -151,21 +151,21 @@ test('decode.json and binary-decode.json: both decoders return every value\'s ge
       const value = unhex(c.binary), want = c.kind === 'line' ? c.line : c.geometry, own = file === 'decode.json' ? c.options : undefined;
       ok(value.length <= c.string.length, `${c.binary} is longer than ${c.string}`);
       for (const [name, M] of [['Fast', Fast], ['Ref', Ref]]) {
-        exact(c.kind === 'line' ? M.decodeLineBytes(value, c.options) : M.decodeBytes(value, c.options), want, `${name} ${c.binary}`);
-        ok(M.fromBytes(value, c.options) === c.string, `${name}.fromBytes(${c.binary}) isn't ${c.string}`);
-        ok(hex(M.toBytes(c.string, own)) === c.binary, `${name}.toBytes(${c.string}) isn't ${c.binary}`);
+        exact(c.kind === 'line' ? M.decodeLineValue(value, c.options) : M.decodeValue(value, c.options), want, `${name} ${c.binary}`);
+        ok(M.fromValue(value, c.options) === c.string, `${name}.fromValue(${c.binary}) isn't ${c.string}`);
+        ok(hex(M.toValue(c.string, own)) === c.binary, `${name}.toValue(${c.string}) isn't ${c.binary}`);
         const canon = c.canonical === true ? c.binary : c.canonicalBinary;
-        ok(hex(M.canonicalBytes(value, c.options)) === canon, `${name}.canonicalBytes(${c.binary})`);
-        if (c.canonical !== true) ok(hex(M.toBytes(c.canonical)) === c.canonicalBinary, `${name}: canonicalBinary isn't the value of canonical for ${c.string}`);
+        ok(hex(M.canonicalValue(value, c.options)) === canon, `${name}.canonicalValue(${c.binary})`);
+        if (c.canonical !== true) ok(hex(M.toValue(c.canonical)) === c.canonicalBinary, `${name}: canonicalBinary isn't the value of canonical for ${c.string}`);
         // at a target: the canonical string and value there
         if (c.to) {
-          ok(hex(M.canonicalBytes(value, { ...c.options, to: c.to })) === c.canonicalBinaryTo, `${name}.canonicalBytes(${c.binary}) at ${JSON.stringify(c.to)}`);
+          ok(hex(M.canonicalValue(value, { ...c.options, to: c.to })) === c.canonicalBinaryTo, `${name}.canonicalValue(${c.binary}) at ${JSON.stringify(c.to)}`);
           ok(M.canonical(c.string, { to: c.to }) === c.canonicalTo, `${name}.canonical(${c.string}) at ${JSON.stringify(c.to)}`);
-          ok(hex(M.toBytes(c.canonicalTo)) === c.canonicalBinaryTo, `${name}: canonicalBinaryTo isn't the value of canonicalTo`);
+          ok(hex(M.toValue(c.canonicalTo)) === c.canonicalBinaryTo, `${name}: canonicalBinaryTo isn't the value of canonicalTo`);
           targets++;
         }
       }
-      const h = Ref.inspectBytes(value, c.options);
+      const h = Ref.inspectValue(value, c.options);
       ok(h.precision === c.precision && h.zPrecision === c.zPrecision && h.mPrecision === c.mPrecision, `${c.binary}: precisions`);
       if (c.canonical !== true) other++;
       if (c.options) optioned++;
@@ -177,16 +177,16 @@ test('decode.json and binary-decode.json: both decoders return every value\'s ge
 
 // As for strings, the fast codec refuses each value three times: after a
 // long valid value, after a one-byte one, and right after the previous case.
-test('binary-invalid.json: both decoders refuse every value with its code, whatever was decoded before, and so do fromBytes and canonicalBytes', () => {
+test('binary-invalid.json: both decoders refuse every value with its code, whatever was decoded before, and so do fromValue and canonicalValue', () => {
   const { cases, normative } = load('binary-invalid.json');
   ok(normative === true && cases.length > 3000, 'too few invalid values');
-  const long = Fast.encodeBytes({ type: 'LineString', coordinates: Array.from({ length: 3000 }, (_, i) => [i * 0.001, i * 0.002]) });
-  const before = [() => Fast.decodeBytes(long), () => Fast.decodeBytes(Uint8Array.of(0)), () => {}];
+  const long = Fast.encodeValue({ type: 'LineString', coordinates: Array.from({ length: 3000 }, (_, i) => [i * 0.001, i * 0.002]) });
+  const before = [() => Fast.decodeValue(long), () => Fast.decodeValue(Uint8Array.of(0)), () => {}];
   let optioned = 0;
   const codes = new Set();
   for (const c of cases) {
     const value = unhex(c.binary);
-    for (const [name, fn] of c.kind === 'line' ? [['Fast', Fast.decodeLineBytes], ['Ref', Ref.decodeLineBytes]] : [['Fast', Fast.decodeBytes], ['Ref', Ref.decodeBytes]]) {
+    for (const [name, fn] of c.kind === 'line' ? [['Fast', Fast.decodeLineValue], ['Ref', Ref.decodeLineValue]] : [['Fast', Fast.decodeValue], ['Ref', Ref.decodeValue]]) {
       for (const prior of name === 'Fast' ? before : before.slice(2)) {
         prior();
         let code = 'accepted';
@@ -195,7 +195,7 @@ test('binary-invalid.json: both decoders refuse every value with its code, whate
       }
     }
     if (c.kind === 'geometry') {
-      for (const [name, fn] of [['Fast.fromBytes', Fast.fromBytes], ['Ref.fromBytes', Ref.fromBytes], ['Fast.canonicalBytes', Fast.canonicalBytes], ['Ref.canonicalBytes', Ref.canonicalBytes]]) {
+      for (const [name, fn] of [['Fast.fromValue', Fast.fromValue], ['Ref.fromValue', Ref.fromValue], ['Fast.canonicalValue', Fast.canonicalValue], ['Ref.canonicalValue', Ref.canonicalValue]]) {
         let code = 'accepted';
         try { fn(value, c.options); } catch (e) { code = e.code; }
         ok(code === c.code, `${name} ${c.binary}: ${code}, expected ${c.code}`);
@@ -208,15 +208,15 @@ test('binary-invalid.json: both decoders refuse every value with its code, whate
   ok(codes.size === 12 && !codes.has('BAD_CHARACTER'), `the codes of a value: ${[...codes]}`);
 });
 
-// A string that's refused has no value: toBytes refuses it with the code
+// A string that's refused has no value: toValue refuses it with the code
 // decode gives it.
-test('invalid.json: toBytes refuses every string with its code', () => {
+test('invalid.json: toValue refuses every string with its code', () => {
   for (const c of load('invalid.json').cases) {
     if (c.kind !== 'geometry') continue;
     for (const [name, M] of [['Fast', Fast], ['Ref', Ref]]) {
       let code = 'accepted';
-      try { M.toBytes(c.string, c.options); } catch (e) { code = e.code; }
-      ok(code === c.code, `${name}.toBytes ${JSON.stringify(c.string)}: ${code}, expected ${c.code}`);
+      try { M.toValue(c.string, c.options); } catch (e) { code = e.code; }
+      ok(code === c.code, `${name}.toValue ${JSON.stringify(c.string)}: ${code}, expected ${c.code}`);
     }
   }
 });
