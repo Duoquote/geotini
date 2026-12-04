@@ -173,6 +173,7 @@ END $$;
 DO $$
 DECLARE
   c record; j jsonb; o jsonb; ck boolean; ml bigint; mpos bigint; got text; total integer := 0;
+  tp integer; tz integer; tm integer; tc text; targets integer := 0;
 BEGIN
   FOR c IN SELECT n, rtrim(line, ',')::jsonb AS j FROM geotini_test.binary_decode_lines WHERE line LIKE '{"kind"%' ORDER BY n LOOP
     j := c.j; total := total + 1;
@@ -184,8 +185,26 @@ BEGIN
       INSERT INTO geotini_test.failures VALUES ('binary-decode to_bytes', c.n, (j ->> 'string') || ': ' || got || ' <> ' || (j ->> 'binary'));
     END IF;
     PERFORM geotini_test.check_value('binary-decode', c.n, j, ck, ml, mpos);
+    -- A target, to: the canonical string and value at its settings.
+    IF j ? 'to' THEN
+      tp := (j -> 'to' ->> 'precision')::integer;
+      tz := coalesce((j -> 'to' ->> 'zPrecision')::integer, -1); tm := coalesce((j -> 'to' ->> 'mPrecision')::integer, -1);
+      tc := CASE j -> 'to' ->> 'checksum' WHEN 'true' THEN 'full' WHEN 'short' THEN 'short' ELSE 'none' END;
+      BEGIN got := geotini.geotini_canonical(j ->> 'string', tp, tz, tm, tc);
+      EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+      IF got IS DISTINCT FROM j ->> 'canonicalTo' THEN
+        INSERT INTO geotini_test.failures VALUES ('binary-decode canonical to', c.n, (j ->> 'string') || ': ' || got || ' <> ' || (j ->> 'canonicalTo'));
+      END IF;
+      BEGIN got := encode(geotini.geotini_canonical_bytes(decode(j ->> 'binary', 'hex'), tp, tz, tm, tc, ck, ml, mpos), 'hex');
+      EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+      IF got IS DISTINCT FROM j ->> 'canonicalBinaryTo' THEN
+        INSERT INTO geotini_test.failures VALUES ('binary-decode canonical_bytes to', c.n, (j ->> 'binary') || ': ' || got || ' <> ' || (j ->> 'canonicalBinaryTo'));
+      END IF;
+      targets := targets + 1;
+    END IF;
   END LOOP;
-  RAISE NOTICE 'binary-decode: % cases', total;
+  IF targets < 6 THEN INSERT INTO geotini_test.failures VALUES ('binary-decode canonical to', 0, 'only ' || targets || ' cases with a target'); END IF;
+  RAISE NOTICE 'binary-decode: % cases, % with a target', total, targets;
 END $$;
 
 DO $$
