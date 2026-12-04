@@ -156,6 +156,18 @@ fn decode_options(checksum: bool, max_length: i64, max_positions: i64) -> Decode
         .with_max_positions(positions)
 }
 
+/// What to reserve for the WKB of an input of `len` characters or bytes,
+/// `per` bytes of WKB for each: nothing for one over `max_length`, which
+/// the decoder refuses before it reads anything, so that a refused input
+/// costs no more than its own size.
+fn reserve(len: usize, o: &DecodeOptions, per: usize) -> usize {
+    if o.max_length.is_some_and(|m| len > m) {
+        0
+    } else {
+        len.saturating_mul(per).saturating_add(16)
+    }
+}
+
 fn encode_geometry(g: &Geometry, o: &Options) -> String {
     codec::encode(g, o).unwrap_or_else(|e| encode_error(e))
 }
@@ -424,7 +436,7 @@ fn geotini_decode_wkb(
     let o = decode_options(checksum, max_length, max_positions);
     // The same bytes the PL/pgSQL implementation writes.
     let w = WriteOptions::ewkb((srid > 0).then_some(srid)).with_byte_order(ByteOrder::Big);
-    let mut out = Vec::with_capacity(s.len() * 6 + 16);
+    let mut out = Vec::with_capacity(reserve(s.len(), &o, 6));
     codec::Decoder::with_options(o)
         .decode_wkb_into(s, &w, &mut out)
         .unwrap_or_else(|e| decode_error(e));
@@ -623,7 +635,7 @@ fn geotini_decode_wkb_bytes(
 ) -> Vec<u8> {
     let o = decode_options(checksum, max_length, max_positions);
     let w = WriteOptions::ewkb((srid > 0).then_some(srid)).with_byte_order(ByteOrder::Big);
-    let mut out = Vec::with_capacity(value.len() * 8 + 16);
+    let mut out = Vec::with_capacity(reserve(value.len(), &o, 8));
     codec::Decoder::with_options(o)
         .decode_wkb_bytes_into(value, &w, &mut out)
         .unwrap_or_else(|e| decode_error(e));
