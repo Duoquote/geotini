@@ -12,10 +12,17 @@ JavaScript's (vectors/encode-informative.json is the parity check); they
 must decode to the canonical string's geometry, and their canonical
 string must be it.
 
+The binary form (SPEC.md section 23) the same way: each geometry's value from
+the canonical encoder, and the value of each string from the others, with
+damaged copies of it, through decode_bytes, decode_line_bytes,
+canonical_bytes and from_bytes, and every string through to_bytes. Random
+bytes too.
+
 Skipped without node on the PATH, or outside the source tree unless
 GEOTINI_JS names src/js/src.
 """
 
+import binascii
 import json
 import os
 import random
@@ -77,15 +84,44 @@ def js(requests):
 
 
 def outcome(fn, *args, **kw):
-    """What JavaScript would report: {'ok': value}, {'code': code} or {'err': name}."""
+    """What JavaScript would report: {'ok': value}, {'code': code} or {'err': name}.
+    Bytes are in hexadecimal, as the bridge gives them."""
     try:
-        return {'ok': fn(*args, **kw)}
+        v = fn(*args, **kw)
+        return {'ok': hexed(v) if isinstance(v, bytes) else v}
     except GeotiniError as e:
         return {'code': e.code}
     except ValueError:
         return {'err': 'RangeError'}
     except TypeError:
         return {'err': 'TypeError'}
+
+
+def hexed(b):
+    return binascii.hexlify(b).decode('ascii')
+
+
+def damaged_bytes(r, b):
+    """Cut, changed, shortened and lengthened copies of a value."""
+    out = []
+    for i in range(6):
+        if not b:
+            break
+        pos = r.randrange(len(b))
+        op = i % 6
+        if op == 0:
+            out.append(b[:pos] + bytes([r.randrange(256)]) + b[pos + 1:])
+        elif op == 1:
+            out.append(b[:pos] + b[pos + 1:])
+        elif op == 2:
+            out.append(b + bytes([r.choice((0, 0, r.randrange(256)))]))
+        elif op == 3:
+            out.append(b[:pos] + bytes([b[pos] ^ (1 << r.randrange(8))]) + b[pos + 1:])
+        elif op == 4:
+            out.append(b[:pos])
+        else:
+            out.append(b[:pos] + bytes([r.randrange(256)]) + b[pos:])
+    return out
 
 
 def js_encode_options(kw):
@@ -157,7 +193,7 @@ class AgainstJavaScript(unittest.TestCase):
         got = js(requests)
         self.assertEqual(len(got), len(requests))
         for req, a, b in zip(requests, got, mine):
-            label = '%s %s %r' % (req['codec'], req['f'], req.get('s', req.get('g')))
+            label = '%s %s %r' % (req['codec'], req['f'], req.get('s', req.get('b', req.get('g'))))
             self.assertEqual(sorted(a), sorted(b), '%s %s: js %r, python %r' % (label, req.get('options'), a, b))
             if 'ok' in a:
                 d = diff(b['ok'], a['ok'])
@@ -177,6 +213,22 @@ class AgainstJavaScript(unittest.TestCase):
             self.assertEqual(o, size)
         return o
 
+    def encode_bytes(self, fn, text_fn, name, g, kw, size, requests, mine):
+        """The canonical encoder's value, against JavaScript's, and every
+        encoder's value is the value of its string."""
+        b = outcome(fn, g, favor='size', **kw)
+        for codec in ('fast', 'ref'):
+            requests.append({'f': name, 'codec': codec, 'g': g, 'options': js_encode_options(dict(kw, favor='size'))})
+            mine.append(b)
+        self.assertEqual(sorted(b), sorted(size), (g, kw))
+        for favor in ('size', None, 'speed'):
+            o = outcome(fn, g, favor=favor, **kw)
+            if 'ok' in o:
+                text = self.M.from_bytes(binascii.unhexlify(o['ok'].encode('ascii')))
+                self.assertEqual(text, text_fn(g, favor=favor, **kw), (g, favor, kw))
+            else:
+                self.assertEqual(o, size, (g, favor, kw))
+
     def strings(self, r, s, requests, mine, line):
         """s and its damaged copies through every decoder, and canonical."""
         for t in [s] + damaged(r, s):
@@ -194,6 +246,27 @@ class AgainstJavaScript(unittest.TestCase):
             for codec in ('fast', 'ref'):
                 requests.append({'f': 'canonical', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
                 mine.append(b)
+            kw = rand_decode_options(r, t)
+            b = outcome(self.M.to_bytes, t, **kw)
+            for codec in ('fast', 'ref'):
+                requests.append({'f': 'toBytes', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
+                mine.append(b)
+            if 'ok' in b and not kw:
+                self.values(r, binascii.unhexlify(b['ok'].encode('ascii')), requests, mine, t == s)
+
+    def values(self, r, v, requests, mine, damage=True):
+        """A value and its damaged copies through every decoder of values,
+        canonical_bytes and from_bytes."""
+        for t in [v] + (damaged_bytes(r, v) if damage else []):
+            for f, fn in (('decodeBytes', self.M.decode_bytes), ('decodeLineBytes', self.M.decode_line_bytes),
+                          ('fromBytes', self.M.from_bytes), ('canonicalBytes', self.M.canonical_bytes)):
+                kw = rand_decode_options(r, t)
+                if f == 'canonicalBytes' and r.random() < 0.5:
+                    kw['to'] = rand_target(r)
+                b = outcome(fn, t, **kw)
+                for codec in ('fast', 'ref'):
+                    requests.append({'f': f, 'codec': codec, 'b': hexed(t), 'options': js_decode_options(kw)})
+                    mine.append(b)
 
     def test_random_geometries(self):
         r = random.Random(0x15)
@@ -207,6 +280,7 @@ class AgainstJavaScript(unittest.TestCase):
                 requests.append({'f': 'encode', 'codec': codec, 'g': g,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
+            self.encode_bytes(self.M.encode_bytes, self.M.encode, 'encodeBytes', g, kw, size, requests, mine)
             for favor in (None, 'speed'):
                 o = self.other_encoder(self.M.encode, g, favor, kw, size)
                 if 'ok' in o and o['ok'] != size['ok'] and favor is None:
@@ -229,12 +303,27 @@ class AgainstJavaScript(unittest.TestCase):
                 requests.append({'f': 'encodeLine', 'codec': codec, 'g': pts,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
+            self.encode_bytes(self.M.encode_line_bytes, self.M.encode_line, 'encodeLineBytes', pts, kw, size, requests, mine)
             if 'ok' in size:
                 self.strings(r, size['ok'], requests, mine, True)
             for favor in (None, 'speed'):
                 o = self.other_encoder(self.M.encode_line, pts, favor, kw, size)
                 if 'ok' in o and o['ok'] != size['ok'] and favor is None:
                     self.strings(r, o['ok'], requests, mine, True)
+        self.compare(requests, mine)
+
+    def test_random_bytes(self):
+        # Values that are mostly refused, and some that decode: random bytes,
+        # and random bytes behind a header with a check.
+        r = random.Random(0x18)
+        requests = []
+        mine = []
+        for _ in range(3000 * SCALE):
+            n = r.randrange(0, 40)
+            v = bytes(r.randrange(256) for _ in range(n))
+            if n > 3 and r.random() < 0.1:
+                v = bytes([0xe0 | r.randrange(16), r.randrange(256), r.randrange(256)]) + v[3:]
+            self.values(r, v, requests, mine, False)
         self.compare(requests, mine)
 
     def test_random_strings(self):
