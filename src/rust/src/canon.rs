@@ -10,11 +10,10 @@
 //! It validates the input too, and reports what's wrong with it.
 
 use crate::decode::{cos2_int, Ortho, Slope};
-use crate::encode::{class_of, put_param, Enc, Opts};
+use crate::encode::{class_of, put_param, Enc, Opts, Sink};
 use crate::geometry::GeometryType;
 use crate::source::{Seq, Source};
 use crate::tables::*;
-use crate::text::push_check;
 use crate::Error;
 
 const MODE_LEN: [u32; 6] = [2, 2, 2, 3, 4, 4];
@@ -764,12 +763,12 @@ fn slope_mul(x: i32, s: i32) -> i32 {
 
 /// The canonical string of `g`, or with `line` of those `[lat, lng]` points
 /// as a LineString (and `g` isn't read), appended to `out`.
-pub(crate) fn encode<'a, S: Source<'a>>(
+pub(crate) fn encode<'a, S: Source<'a>, O: Sink>(
     e: &mut Enc,
     g: S,
     line: Option<Seq<'a>>,
     o: &Opts,
-    out: &mut String,
+    out: &mut O,
 ) -> Result<(), Error> {
     {
         let b = &mut e.canon;
@@ -862,8 +861,8 @@ pub(crate) fn encode<'a, S: Source<'a>>(
         return Err(Error::CountTooLarge);
     }
     let start = out.len();
-    c.e.w.write_text(out);
-    push_check(out, start, o.check);
+    out.put_bits(&mut c.e.w);
+    out.put_check(start, o.check);
     // Let a huge input's buffers go.
     let b = &mut c.e.canon;
     if b.ca.capacity() > 1 << 20 {

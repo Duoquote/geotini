@@ -99,6 +99,60 @@ pub(crate) fn push_check(out: &mut String, start: usize, check: u32) {
     }
 }
 
+/// The check of a binary value (SPEC.md section 23.2) over `out[start..]`,
+/// appended: for `check` 1 the 16 high bits of the CRC-32C in 2 bytes, for
+/// 2 all 32 bits in 4, most significant byte first. Nothing for 0.
+pub(crate) fn push_check_bytes(out: &mut Vec<u8>, start: usize, check: u32) {
+    if check == 0 {
+        return;
+    }
+    let c = crc32c(&out[start..]).to_be_bytes();
+    out.extend_from_slice(&c[..if check == 1 { 2 } else { 4 }]);
+}
+
+/// The first `nbits` bits of `bits` as base64url, appended to `out`: 6 to
+/// a character, the last one filled with zero bits. `bits` holds at least
+/// `nbits.div_ceil(8)` bytes.
+pub(crate) fn push_bits_as_text(bits: &[u8], nbits: usize, out: &mut String) {
+    let nbytes = nbits.div_ceil(8);
+    let chars = nbits.div_ceil(6);
+    let mut text = Vec::with_capacity(nbytes.div_ceil(3) * 4);
+    let mut groups = bits[..nbytes].chunks_exact(3);
+    for b in &mut groups {
+        let v = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        text.extend_from_slice(&quad(v));
+    }
+    let rest = groups.remainder();
+    if !rest.is_empty() {
+        let mut v = 0u32;
+        for (i, &b) in rest.iter().enumerate() {
+            v |= (b as u32) << (16 - 8 * i);
+        }
+        text.extend_from_slice(&quad(v));
+    }
+    text.truncate(chars);
+    // The bits after the payload in the last character are 0.
+    if nbits % 6 != 0 {
+        if let Some(last) = text.last_mut() {
+            let keep = nbits % 6;
+            let v = DECODE[*last as usize] & (0x3f << (6 - keep)) as u8;
+            *last = ALPHABET[v as usize];
+        }
+    }
+    // The alphabet is ASCII, so this never fails.
+    out.push_str(core::str::from_utf8(&text).unwrap_or_default());
+}
+
+#[inline]
+fn quad(v: u32) -> [u8; 4] {
+    [
+        ALPHABET[(v >> 18) as usize],
+        ALPHABET[(v >> 12 & 63) as usize],
+        ALPHABET[(v >> 6 & 63) as usize],
+        ALPHABET[(v & 63) as usize],
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
