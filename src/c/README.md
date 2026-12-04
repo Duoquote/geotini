@@ -205,7 +205,7 @@ void geotini_free_ragged(geotini_ragged *ragged);
 `geotini_decode_options` is what a decoder takes from its caller:
 
 - `require_checksum`: 1 refuses a string without a check, of either kind, with `GEOTINI_CHECKSUM`. A program that writes its strings with a check should read them this way, because the bits that say a check follows aren't covered by it.
-- `max_length`: the most characters a string may have, judged before anything else. Default `GEOTINI_DEFAULT_MAX_LENGTH`, 2^24.
+- `max_length`: the most bytes a string may have, judged before anything else, before the bytes are checked for UTF-8. It counts bytes because SPEC.md section 14 does: a valid string is ASCII, one byte a character, and `é` counts 2. Default `GEOTINI_DEFAULT_MAX_LENGTH`, 2^24.
 - `max_positions`: the most a string may hold, counted as SPEC.md section 14 says. Every geometry, polygon and path counts one, and every position one more, so a LineString of n positions counts n + 2. Default `GEOTINI_DEFAULT_MAX_POSITIONS`, 2^20.
 
 `GEOTINI_NO_LIMIT` lifts a limit. A string over a limit is `GEOTINI_LIMIT_EXCEEDED`, which says nothing about the string: with other limits it may decode. The defaults bound what one call builds, since a string can hold 24 positions a character, and a string that holds too much is refused at the count that says so, before anything is built for it. Fill the struct with `geotini_decode_options_init()`, or pass NULL for the defaults.

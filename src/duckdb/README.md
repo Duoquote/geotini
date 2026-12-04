@@ -94,7 +94,7 @@ Every encoder takes these after its input:
 | `checksum` | `'none'` | `'full'` adds a CRC-32C in 6 more characters, `'short'` 12 bits of it in 2, so a damaged copy gets refused (SPEC.md section 12). `'false'` and `'true'` are the same as `'none'` and `'full'`. |
 | `favor` | `'default'` | `'size'` writes the canonical string. The default is a faster encoder whose strings are about 1% longer, and `'speed'` faster still. |
 
-The decoders take `checksum` (`false` by default: `true` refuses a string without a check), `max_length` (16,777,216 characters) and `max_positions` (1,048,576), the limits of SPEC.md section 14; -1 is no limit. A string over a limit is refused with `LIMIT_EXCEEDED` before the work. A NULL argument gives NULL, except `to_precision` of `geotini_canonical` (below).
+The decoders take `checksum` (`false` by default: `true` refuses a string without a check), `max_length` (16,777,216) and `max_positions` (1,048,576), the limits of SPEC.md section 14; -1 is no limit. `max_length` counts a string's UTF-8 bytes: a valid string is ASCII, one byte a character, and `é` counts 2. A string over a limit is refused with `LIMIT_EXCEEDED` before the work. A NULL argument gives NULL, except `to_precision` of `geotini_canonical` (below).
 
 ## GEOMETRY
 
