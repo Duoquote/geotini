@@ -1093,7 +1093,7 @@ Only `B` tells them apart, and only reading the geometry gives `B`. So a convers
 
 A limit on length counts the form that's read: characters when a string is converted, bytes when a value is. Nothing limits what comes out. A value of 20 bytes converted at `maxLength` 20 gives a string of up to 28 characters, and a decoder of strings with the same limit refuses that string.
 
-In JavaScript these are `toBytes(str, options)` and `fromBytes(bytes, options)`.
+In JavaScript these are `toValue(str, options)` and `fromValue(value, options)`, and in the implementations with snake_case names `to_value` and `from_value`.
 
 ### 23.7 A value isn't marked
 
