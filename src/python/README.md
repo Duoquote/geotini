@@ -105,6 +105,19 @@ Things to know:
 - Converting costs a decode. Nothing marks where the padding starts in either form, so `to_bytes` and `from_bytes` read the whole geometry to know how long the other form is. They refuse whatever `decode` or `decode_bytes` refuses, with the same code. If you need both forms of the same geometries often, keep both.
 - A value isn't marked. Nothing in it says geotini, and bytes that were never a value can decode as one. WKB never does, since it starts with a byte `00` or `01`. Keep values and strings in fields of their own type, and for values from elsewhere write them with `checksum` and read them with `checksum=True`.
 
+Decoding a value skips base64, and in pure Python that only shows on Points. Medians of 3 runs on a Linux machine, CPython 3.12, nanoseconds per point:
+
+| ns per point, pure | `decode` | `decode_bytes` | ratio |
+|---|--:|--:|--:|
+| Point, precision 5 | 1,854 | 1,386 | 0.75 |
+| LineString, 10 points | 1,295 | 1,266 | 0.98 |
+| LineString, 1,000 points | 623 | 616 | 0.99 |
+| building, a Polygon of 5 points | 2,527 | 2,412 | 0.95 |
+| MultiPolygon of 100 buildings | 2,145 | 2,128 | 0.99 |
+| GeometryCollection, mixed | 1,170 | 1,160 | 0.99 |
+
+A second run on the same machine, while it was busy with other work, gave 0.73 for Points and 0.96 to 1.06 for the rest. Base64 is done in C here (`binascii`), so it's a small part of the time. `encode_bytes` took 0.93 to 1.03 of `encode`'s time and `canonical_bytes` the same as `canonical`. `to_bytes` and `from_bytes` took 1.1 to 1.2 times as long as `decode` for short lines and polygons, about the same for long ones, and 2.1 to 2.4 times for Points, where `decode` has a shortcut. Strings decode as fast as before: in paired runs in fresh processes, every case came out within the noise of the old code against itself, 10-point lines at 1.001 and Points at 0.984.
+
 The compiled modules don't have the binary form yet. These seven functions come from pure Python for now, even where `geotini.implementation` is `'native'`, and they'll switch to the compiled module once it has all seven.
 
 ## Precision
