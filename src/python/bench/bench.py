@@ -219,8 +219,10 @@ def main():
     # The batch functions take a whole column at once; times are per
     # geometry, next to calling encode and decode once per geometry.
     print()
-    print('| ns per geometry | encode_ragged | decode_ragged | native encode | native decode | pure encode | pure decode |')
-    print('|---|--:|--:|--:|--:|--:|--:|')
+    values = hasattr(_native, 'decode_ragged_value')
+    print('| ns per geometry | encode_ragged | decode_ragged | native encode | native decode | pure encode | pure decode |%s'
+          % (' encode_ragged_value | decode_ragged_value |' if values else ''))
+    print('|---|--:|--:|--:|--:|--:|--:|%s' % ('--:|--:|' if values else ''))
     columns = dict((k, v) for k, v in geoms.items() if 'Collection' not in k and 'Z' not in k)
     columns['LineString, 10 pts'] = [{'type': 'LineString', 'coordinates': [[b, a] for a, b in x]}
                                      for x in lines['line 10 pts']]
@@ -234,6 +236,10 @@ def main():
                per_point(lambda _: _native.decode_ragged(strings, kind, 2), [None], n, q),
                per_point(_native.encode, items, n, q), per_point(_native.decode, strings, n, q),
                per_point(_pure.encode, items, n, q), per_point(_pure.decode, strings, n, q)]
+        if values:
+            vs = [geotini.encode_value(g) for g in items]
+            row += [per_point(lambda _: _native.encode_ragged_value(kind, coords, offsets), [None], n, q),
+                    per_point(lambda _: _native.decode_ragged_value(vs, kind, 2), [None], n, q)]
         print('| %s | %s |' % (name, fmt(row)))
 
 
