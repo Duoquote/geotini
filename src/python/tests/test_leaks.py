@@ -116,6 +116,7 @@ TARGET = Target({'precision': 4, 'checksum': 'short'})
 TARGET_BAD = Target({'precision': 4, 'tolerance': 1})
 # A Z value no target with z_precision 15 can hold.
 BIG = _pure.encode({'type': 'Point', 'coordinates': [1, 2, 1e9]}, z_precision=0)
+BIG_VALUE = _pure.to_value(BIG)
 
 
 def one_round(strings, line_string):
@@ -190,6 +191,69 @@ def one_round(strings, line_string):
         _native.encode_ragged('LineString', coords, [array.array('q', [0, 9])])
     except ValueError:
         pass
+    if HAS_VALUES:
+        value_round(strings, out)
+
+
+HAS_VALUES = _native is not None and hasattr(_native, 'to_value')
+VALUES_BAD = [b'', b'\x00\x00', b'\xe0\x00', b'\xff' * 9, bytes(range(40))]
+
+
+def value_round(strings, ragged):
+    """The binary form: every function, with successes, refusals and bad input."""
+    for g in GEOMS:
+        v = _native.encode_value(g, precision=6, checksum=True)
+        _native.decode_value(v)
+        _native.decode_value(bytearray(v), checksum=True, max_positions=10 ** 6)
+        _native.from_value(memoryview(v))
+        _native.canonical_value(v)
+        _native.canonical_value(v, to=TARGET)
+        _native.to_value(_native.from_value(v))
+    for g in BAD:
+        try:
+            _native.encode_value(g)
+        except (TypeError, ValueError):
+            pass
+    lv = _native.encode_line_value(LINE)
+    _native.decode_line_value(lv)
+    _native.encode_line_value(LINE, checksum='short', favor='size')
+    for v in VALUES_BAD + [lv[:-1], lv + b'\x00']:
+        for fn in (_native.decode_value, _native.decode_line_value, _native.from_value, _native.canonical_value):
+            try:
+                fn(v)
+            except geotini.GeotiniError:
+                pass
+    for s in strings:
+        try:
+            _native.to_value(s)
+        except geotini.GeotiniError:
+            pass
+    for x in ('IQ', None, array.array('B', [0]), memoryview(lv)[::2]):
+        for fn in (_native.decode_value, _native.from_value, _native.canonical_value):
+            try:
+                fn(x)
+            except TypeError:
+                pass
+    for kw in ({'checksum': 'yes'}, {'max_length': -1}, {'to': 16}, {'to': TARGET_BAD}, {'max_length': 3},
+               {'to': {'precision': 15, 'z_precision': 15}}):
+        try:
+            _native.canonical_value(BIG_VALUE if 'to' in kw else lv, **kw)
+        except ValueError:
+            pass
+    try:
+        _native.to_value(b'IQ')
+    except TypeError:
+        pass
+    if hasattr(_native, 'encode_ragged_value'):
+        values = _native.encode_ragged_value('LineString', array.array('d', [0, 0, 1, 1, 2, 2, 3, 3]),
+                                             [array.array('q', [0, 2, 4])])
+        _native.decode_ragged_value(values)
+        _native.decode_ragged_value([bytearray(values[0]), memoryview(values[1])], 'LineString', 2)
+        for bad in (values + [b'\x00\x00'], values + ['IQ'], values + [b'']):
+            try:
+                _native.decode_ragged_value(bad)
+            except (TypeError, ValueError):
+                pass
 
 
 @unittest.skipIf(_native is None, 'geotini._native is not built')
@@ -251,9 +315,11 @@ class Leaks(unittest.TestCase):
                  'GeometryCollection', 'Feature', 'type', 'coordinates', 'geometries', 'geometry',
                  '__geo_interface__', 'get', 'index', 'tobytes', 'precision', 'z_precision', 'm_precision',
                  'checksum', 'favor', 's', 'points', 'geometry_type', 'coords', 'offsets', 'dim', 'strings', 'to',
-                 'max_length', 'max_positions', 'short', 'size', 'speed', 'tolerance', 'bogus']
+                 'max_length', 'max_positions', 'short', 'size', 'speed', 'tolerance', 'bogus', 'b', 'values',
+                 'c_contiguous']
         shared = [None, True, False, Ellipsis, NotImplemented, geotini.GeotiniError, numbers.Real, Mapping, Target,
-                  collections.OrderedDict, float, int, list, tuple, dict, str, bytes, TypeError, ValueError,
+                  collections.OrderedDict, float, int, list, tuple, dict, str, bytes, bytearray, memoryview,
+                  TypeError, ValueError,
                   OverflowError, IndexError, KeyError, AttributeError, SystemError, MemoryError] + \
             [sys.intern(n) for n in names] + list(range(-1, 20))
 
