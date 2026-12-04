@@ -7,7 +7,14 @@
 --   and, for a LineString, geotini_encode_line, all with favor 'size'.
 -- dec: with the case's decoder options, geotini_decode gives the same
 --   doubles bit for bit, or the same code; so do geotini_decode_line and
---   geotini_canonical, without a target and with the case's target.
+--   geotini_canonical, without a target and with the case's target, and
+--   geotini_to_bytes gives the same value or code.
+-- enc, binary values: the same value from geotini_encode_bytes,
+--   geotini_encode_wkb_bytes and geotini_encode_line_bytes.
+-- decb: a binary value with decoder options, through
+--   geotini_decode_bytes, geotini_try_decode_bytes,
+--   geotini_decode_line_bytes, geotini_from_bytes and
+--   geotini_canonical_bytes, without a target and with one.
 
 \set ON_ERROR_STOP 1
 SET client_min_messages = warning;
@@ -29,7 +36,7 @@ END $$;
 DO $$
 DECLARE
   c record; j jsonb; o jsonb; args text; want text; got text; gotj jsonb; gotl float8[]; t jsonb; targs text;
-  encoded integer := 0; decoded integer := 0;
+  encoded integer := 0; decoded integer := 0; values integer := 0; gotb boolean;
 BEGIN
   FOR c IN SELECT n, line::jsonb AS j FROM geotini_test.jsdiff_lines WHERE line LIKE '{%' ORDER BY n LOOP
     j := c.j;
@@ -47,6 +54,58 @@ BEGIN
             FROM jsonb_array_elements(j -> 'input' -> 'coordinates') WITH ORDINALITY u(p, o))), args));
         IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff encode_line', c.n, got || ' <> ' || want); END IF;
       END IF;
+      -- The canonical value, from the same inputs.
+      want := j ->> 'binary';
+      got := geotini_test.code_of_text(format('SELECT encode(geotini.geotini_encode_bytes(%L::jsonb, %s), ''hex'')', j -> 'input', args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff encode_bytes', c.n, got || ' <> ' || want); END IF;
+      got := geotini_test.code_of_text(format('SELECT encode(geotini.geotini_encode_wkb_bytes(%L::bytea, %s), ''hex'')', geotini_test.wkb(j -> 'input'), args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff encode_wkb_bytes', c.n, got || ' <> ' || want); END IF;
+      IF j -> 'input' ->> 'type' = 'LineString' THEN
+        got := geotini_test.code_of_text(format('SELECT encode(geotini.geotini_encode_line_bytes(%L::float8[], %s), ''hex'')',
+          geotini_test.rows((SELECT coalesce(jsonb_agg(jsonb_build_array(u.p -> 1, u.p -> 0) || (u.p - 0 - 0) ORDER BY u.o), '[]')
+            FROM jsonb_array_elements(j -> 'input' -> 'coordinates') WITH ORDINALITY u(p, o))), args));
+        IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff encode_line_bytes', c.n, got || ' <> ' || want); END IF;
+      END IF;
+    ELSIF j ->> 'k' = 'decb' THEN
+      -- A binary value: the same checks through the _bytes functions, and
+      -- geotini_from_bytes.
+      o := coalesce(j -> 'options', '{}'); values := values + 1;
+      args := format('%L::bytea, %s, %s::bigint, %s::bigint', '\x' || (j ->> 'value'), CASE WHEN o ? 'checksum' THEN 'true' ELSE 'false' END,
+        coalesce(o ->> 'maxLength', '16777216'), coalesce(o ->> 'maxPositions', '1048576'));
+      got := geotini_test.code_of_text(format('SELECT geotini.geotini_decode_bytes(%s)::text', args));
+      IF j ->> 'code' IS NOT NULL THEN
+        IF got IS DISTINCT FROM j ->> 'code' THEN
+          INSERT INTO geotini_test.failures VALUES ('jsdiff decode_bytes', c.n, (j ->> 'value') || ': ' || left(got, 200) || ' <> ' || (j ->> 'code'));
+        END IF;
+      ELSIF got IS NULL OR got NOT LIKE '{%' OR NOT geotini_test.same(got::jsonb, j -> 'geometry') THEN
+        INSERT INTO geotini_test.failures VALUES ('jsdiff decode_bytes', c.n, (j ->> 'value') || ': ' || left(got, 200) || ' <> ' || left(j ->> 'geometry', 200));
+      END IF;
+      EXECUTE format('SELECT geotini.geotini_try_decode_bytes(%s) IS NULL', args) INTO gotb;
+      IF gotb IS DISTINCT FROM (j ->> 'code' IS NOT NULL) THEN
+        INSERT INTO geotini_test.failures VALUES ('jsdiff try_decode_bytes', c.n, j ->> 'value');
+      END IF;
+      got := geotini_test.code_of_text(format('SELECT geotini.geotini_decode_line_bytes(%s)::text', args));
+      IF j ->> 'lineCode' IS NOT NULL THEN
+        IF got IS DISTINCT FROM j ->> 'lineCode' THEN
+          INSERT INTO geotini_test.failures VALUES ('jsdiff decode_line_bytes', c.n, (j ->> 'value') || ': ' || left(got, 200) || ' <> ' || (j ->> 'lineCode'));
+        END IF;
+      ELSIF got IS NULL OR got NOT LIKE '{%' OR NOT geotini_test.same_rows(got::float8[], geotini_test.rows(j -> 'line')) THEN
+        INSERT INTO geotini_test.failures VALUES ('jsdiff decode_line_bytes', c.n, (j ->> 'value') || ': ' || left(got, 200) || ' <> ' || left(j ->> 'line', 200));
+      END IF;
+      got := geotini_test.code_of_text(format('SELECT geotini.geotini_from_bytes(%s)', args));
+      want := coalesce(j ->> 'string', j ->> 'stringCode');
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff from_bytes', c.n, (j ->> 'value') || ': ' || got || ' <> ' || want); END IF;
+      got := geotini_test.code_of_text(format('SELECT encode(geotini.geotini_canonical_bytes(%s), ''hex'')', args));
+      want := coalesce(j ->> 'canonical', j ->> 'canonicalCode');
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff canonical_bytes', c.n, (j ->> 'value') || ': ' || got || ' <> ' || want); END IF;
+      t := j -> 'to';
+      targs := format('%L::bytea, %s, %s, %s, %L, %s, %s::bigint, %s::bigint', '\x' || (j ->> 'value'), t ->> 'precision',
+        coalesce(t ->> 'zPrecision', '-1'), coalesce(t ->> 'mPrecision', '-1'), coalesce(t ->> 'checksum', 'false'),
+        CASE WHEN o ? 'checksum' THEN 'true' ELSE 'false' END, coalesce(o ->> 'maxLength', '16777216'), coalesce(o ->> 'maxPositions', '1048576'));
+      got := geotini_test.code_of_text(format('SELECT encode(geotini.geotini_canonical_bytes(%s), ''hex'')', targs));
+      want := coalesce(j ->> 'canonicalTo', j ->> 'canonicalToCode');
+      IF want IS NULL AND got LIKE '22023 %' THEN got := NULL; END IF;
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff canonical_bytes to', c.n, (j ->> 'value') || ' ' || t::text || ': ' || got || ' <> ' || coalesce(want, 'an encoder error')); END IF;
     ELSE
       o := coalesce(j -> 'options', '{}'); decoded := decoded + 1;
       args := format('%s, %s::bigint, %s::bigint', CASE WHEN o ? 'checksum' THEN 'true' ELSE 'false' END,
@@ -90,9 +149,13 @@ BEGIN
       -- RangeError in JavaScript, which has no code.
       IF want IS NULL AND got LIKE '22023 %' THEN got := NULL; END IF;
       IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff canonical to', c.n, (j ->> 'string') || ' ' || t::text || ': ' || got || ' <> ' || coalesce(want, 'an encoder error')); END IF;
+      -- to_bytes
+      got := geotini_test.code_of_text(format('SELECT encode(geotini.geotini_to_bytes(%L, %s), ''hex'')', j ->> 'string', args));
+      want := coalesce(j ->> 'toBytes', j ->> 'toBytesCode');
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('jsdiff to_bytes', c.n, (j ->> 'string') || ': ' || got || ' <> ' || want); END IF;
     END IF;
   END LOOP;
-  RAISE WARNING 'jsdiff: % geometries encoded, % strings decoded', encoded, decoded;
+  RAISE WARNING 'jsdiff: % geometries encoded, % strings and % values decoded', encoded, decoded, values;
 END $$;
 
 \pset footer off

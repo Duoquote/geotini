@@ -11,6 +11,8 @@ CREATE SCHEMA geotini_test;
 CREATE TABLE geotini_test.encode_lines (n serial PRIMARY KEY, line text);
 CREATE TABLE geotini_test.decode_lines (n serial PRIMARY KEY, line text);
 CREATE TABLE geotini_test.invalid_lines (n serial PRIMARY KEY, line text);
+CREATE TABLE geotini_test.binary_decode_lines (n serial PRIMARY KEY, line text);
+CREATE TABLE geotini_test.binary_invalid_lines (n serial PRIMARY KEY, line text);
 
 -- The geotini code of an error: its DETAIL, or the SQLSTATE and message
 -- when it isn't one of ours.
