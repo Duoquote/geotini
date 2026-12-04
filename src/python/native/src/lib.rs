@@ -11,6 +11,9 @@
 //! and 'speed' encoders aren't normative: their strings must decode to what
 //! the pure module's decode to, not be the same strings.
 //!
+//! `value.rs` has the binary form of SPEC.md section 23, the seven
+//! functions `__init__.py` takes from here when all seven are here.
+//!
 //! The batch functions in `batch.rs` work on flat buffers and have no
 //! pure-Python twin; they're for the array adapters.
 
@@ -30,6 +33,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyType};
 mod batch;
 mod input;
 mod output;
+mod value;
 mod wkb;
 
 static GEOTINI_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
@@ -225,7 +229,7 @@ pub(crate) fn decode_options(
 /// 0 to 15 (and no check), or a mapping with only the keys of encode()'s
 /// options, whose favor may only be None or 'size'; missing keys take
 /// encode()'s defaults. Anything else is a ValueError.
-fn target(to: &Bound<'_, PyAny>) -> PyResult<Options> {
+pub(crate) fn target(to: &Bound<'_, PyAny>) -> PyResult<Options> {
     let py = to.py();
     if input::is_mapping(to)? {
         const KEYS: [&str; 5] = [
@@ -539,7 +543,7 @@ fn canonical<'py>(
 /// target's precisions, in the order the pure encoder checks them: depth
 /// first, and in each position latitude, longitude, Z, then M. Only for
 /// the message of canonical()'s ValueError.
-fn too_large(g: &Geometry, o: &Options) -> Option<f64> {
+pub(crate) fn too_large(g: &Geometry, o: &Options) -> Option<f64> {
     const POW: [f64; 16] = [
         1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
     ];
@@ -583,8 +587,17 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(encode_line, m)?)?;
     m.add_function(wrap_pyfunction!(decode_line, m)?)?;
     m.add_function(wrap_pyfunction!(canonical, m)?)?;
+    m.add_function(wrap_pyfunction!(value::encode_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::encode_line_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::decode_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::decode_line_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::canonical_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::to_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value::from_value, m)?)?;
     m.add_function(wrap_pyfunction!(batch::encode_ragged, m)?)?;
     m.add_function(wrap_pyfunction!(batch::decode_ragged, m)?)?;
+    m.add_function(wrap_pyfunction!(batch::encode_ragged_value, m)?)?;
+    m.add_function(wrap_pyfunction!(batch::decode_ragged_value, m)?)?;
     m.add_function(wrap_pyfunction!(wkb::encode_wkb, m)?)?;
     m.add_function(wrap_pyfunction!(wkb::encode_wkb_many, m)?)?;
     m.add_function(wrap_pyfunction!(wkb::decode_wkb, m)?)?;

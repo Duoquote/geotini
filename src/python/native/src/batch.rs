@@ -10,11 +10,14 @@
 //! `memoryview.tobytes()`, because the stable ABI before Python 3.11 has no
 //! direct buffer access; the copy is a memcpy, small next to the encoder.
 
-use geotini::{BatchError, DecodeOptions, Dim, Error, GeometryType, RaggedArray, RaggedRef};
+use geotini::{
+    BatchError, DecodeOptions, Decoder, Dim, Error, GeometryType, Info, RaggedArray, RaggedRef,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyList, PyMemoryView, PyString, PyTuple};
 
+use crate::value::{value_error, value_of};
 use crate::{decode_options, geotini_error, options, text_of, with_decoder, with_encoder};
 
 fn parse_type(name: &str) -> PyResult<GeometryType> {
@@ -145,8 +148,10 @@ fn integers(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Vec<i64>> {
 /// GeotiniError for the codes of SPEC.md section 14, a ValueError for the
 /// rest (bad offsets, a dimension that doesn't match, a coordinate that
 /// can't be encoded).
-fn batch_error(py: Python<'_>, e: BatchError) -> PyErr {
-    let err = if e.error.is_decode_error() {
+fn batch_error(py: Python<'_>, e: BatchError, value: bool) -> PyErr {
+    let err = if e.error.is_decode_error() && value {
+        value_error(py, e.error.code())
+    } else if e.error.is_decode_error() {
         geotini_error(py, e.error.code())
     } else {
         PyValueError::new_err(format!("item {}: {}", e.index, e.error))
@@ -193,33 +198,9 @@ pub(crate) fn encode_ragged<'py>(
         checksum.as_ref(),
         favor.as_ref(),
     )?;
-    let ty = parse_type(geometry_type)?;
-    let (values, shape) = floats(coords, "coords")?;
-    let d = match (shape.len(), dim) {
-        (2, None) => shape[1],
-        (2, Some(d)) if d == shape[1] => d,
-        (2, Some(d)) => {
-            return Err(PyValueError::new_err(format!(
-                "coords has {} values per position, dim says {d}",
-                shape[1]
-            )))
-        }
-        (1, d) => d.unwrap_or(2),
-        _ => {
-            return Err(PyValueError::new_err(
-                "coords must be one- or two-dimensional",
-            ))
-        }
-    };
-    let d = dim_of(d)?;
-    let mut levels = Vec::new();
-    if let Some(offsets) = offsets.filter(|o| !o.is_none()) {
-        for (i, o) in offsets.try_iter()?.enumerate() {
-            levels.push(integers(&o?, &format!("offsets[{i}]"))?);
-        }
-    }
-    let slices: Vec<&[i64]> = levels.iter().map(Vec::as_slice).collect();
-    let array = RaggedRef::new(ty, d, &values, &slices)
+    let input = Ragged::read(geometry_type, coords, offsets, dim)?;
+    let slices = input.slices();
+    let array = RaggedRef::new(input.ty, input.dim, &input.values, &slices)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let (text, ends) = py
         .detach(|| {
@@ -229,7 +210,7 @@ pub(crate) fn encode_ragged<'py>(
                     .map(|_| (text, ends))
             })
         })
-        .map_err(|e| batch_error(py, e))?;
+        .map_err(|e| batch_error(py, e, false))?;
     let mut start = 0;
     PyList::new(
         py,
@@ -239,6 +220,111 @@ pub(crate) fn encode_ragged<'py>(
             s
         }),
     )
+}
+
+#[pyfunction]
+#[pyo3(signature = (geometry_type, coords, offsets=None, *, dim=None, precision=None, z_precision=None, m_precision=None, checksum=None, favor=None))]
+/// encode_ragged_value(geometry_type, coords, offsets=(), *, dim=None,
+///                     precision=5, z_precision=None, m_precision=None,
+///                     checksum=False, favor=None)
+///
+/// encode_ragged(), as binary values (SPEC.md section 23): a list of bytes,
+/// the value of each string encode_ragged() writes.
+pub(crate) fn encode_ragged_value<'py>(
+    py: Python<'py>,
+    geometry_type: &str,
+    coords: &Bound<'py, PyAny>,
+    offsets: Option<&Bound<'py, PyAny>>,
+    dim: Option<usize>,
+    precision: Option<Bound<'py, PyAny>>,
+    z_precision: Option<Bound<'py, PyAny>>,
+    m_precision: Option<Bound<'py, PyAny>>,
+    checksum: Option<Bound<'py, PyAny>>,
+    favor: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyList>> {
+    let o = options(
+        precision.as_ref(),
+        z_precision.as_ref(),
+        m_precision.as_ref(),
+        checksum.as_ref(),
+        favor.as_ref(),
+    )?;
+    let input = Ragged::read(geometry_type, coords, offsets, dim)?;
+    let slices = input.slices();
+    let array = RaggedRef::new(input.ty, input.dim, &input.values, &slices)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let (data, ends) = py
+        .detach(|| {
+            with_encoder(|e| {
+                let (mut data, mut ends) = (Vec::new(), Vec::new());
+                e.encode_ragged_value_into(&array, &o, &mut data, &mut ends)
+                    .map(|_| (data, ends))
+            })
+        })
+        .map_err(|e| batch_error(py, e, true))?;
+    let mut start = 0;
+    PyList::new(
+        py,
+        ends.iter().map(|&end| {
+            let b = PyBytes::new(py, &data[start..end]);
+            start = end;
+            b
+        }),
+    )
+}
+
+/// The arguments of the batch encoders, read and checked in this order:
+/// the type, the coordinates, the dimension, then the offsets.
+struct Ragged {
+    ty: GeometryType,
+    dim: Dim,
+    values: Vec<f64>,
+    levels: Vec<Vec<i64>>,
+}
+
+impl Ragged {
+    fn read(
+        geometry_type: &str,
+        coords: &Bound<'_, PyAny>,
+        offsets: Option<&Bound<'_, PyAny>>,
+        dim: Option<usize>,
+    ) -> PyResult<Self> {
+        let ty = parse_type(geometry_type)?;
+        let (values, shape) = floats(coords, "coords")?;
+        let d = match (shape.len(), dim) {
+            (2, None) => shape[1],
+            (2, Some(d)) if d == shape[1] => d,
+            (2, Some(d)) => {
+                return Err(PyValueError::new_err(format!(
+                    "coords has {} values per position, dim says {d}",
+                    shape[1]
+                )))
+            }
+            (1, d) => d.unwrap_or(2),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "coords must be one- or two-dimensional",
+                ))
+            }
+        };
+        let dim = dim_of(d)?;
+        let mut levels = Vec::new();
+        if let Some(offsets) = offsets.filter(|o| !o.is_none()) {
+            for (i, o) in offsets.try_iter()?.enumerate() {
+                levels.push(integers(&o?, &format!("offsets[{i}]"))?);
+            }
+        }
+        Ok(Ragged {
+            ty,
+            dim,
+            values,
+            levels,
+        })
+    }
+
+    fn slices(&self) -> Vec<&[i64]> {
+        self.levels.iter().map(Vec::as_slice).collect()
+    }
 }
 
 fn multi(t: GeometryType) -> GeometryType {
@@ -256,12 +342,36 @@ enum DecodeFail {
     Collection(usize),
 }
 
+/// A string or a binary value, as the batch decoders read it.
+trait Item: Sync {
+    fn peek(&self, dec: &mut Decoder) -> Result<Info, Error>;
+    fn push(&self, dec: &mut Decoder, out: &mut RaggedArray) -> Result<(), Error>;
+}
+
+impl Item for &str {
+    fn peek(&self, dec: &mut Decoder) -> Result<Info, Error> {
+        dec.peek(self)
+    }
+    fn push(&self, dec: &mut Decoder, out: &mut RaggedArray) -> Result<(), Error> {
+        dec.decode_ragged_push(self, out)
+    }
+}
+
+impl Item for &[u8] {
+    fn peek(&self, dec: &mut Decoder) -> Result<Info, Error> {
+        dec.peek_value(self)
+    }
+    fn push(&self, dec: &mut Decoder, out: &mut RaggedArray) -> Result<(), Error> {
+        dec.decode_ragged_value_push(self, out)
+    }
+}
+
 /// The array type for these strings: their own type when they all have
 /// one, the Multi type when they mix X and MultiX. And the largest
 /// dimension among them: an empty geometry has a 2D header whatever its
 /// column, so a smaller one is only checked when it's decoded.
-fn infer(
-    strings: &[&str],
+fn infer<S: Item>(
+    strings: &[S],
     want_type: Option<GeometryType>,
     want_dim: Option<Dim>,
     o: &DecodeOptions,
@@ -273,7 +383,7 @@ fn infer(
     let fail = |index, error| DecodeFail::Batch(BatchError { index, error });
     with_decoder(o, |dec| {
         for (i, s) in strings.iter().enumerate() {
-            let info = dec.peek(s).map_err(|e| fail(i, e))?;
+            let info = s.peek(dec).map_err(|e| fail(i, e))?;
             if want_type.is_none() {
                 let t = info.geometry_type;
                 if t == GeometryType::GeometryCollection {
@@ -294,8 +404,8 @@ fn infer(
     })
 }
 
-fn decode_all(
-    strings: &[&str],
+fn decode_all<S: Item>(
+    strings: &[S],
     ty: Option<GeometryType>,
     dim: Option<Dim>,
     o: &DecodeOptions,
@@ -307,7 +417,7 @@ fn decode_all(
         // An empty geometry's header says 2D whatever its column, and
         // decode_ragged_push takes it into an array of any dimension.
         for (index, s) in strings.iter().enumerate() {
-            dec.decode_ragged_push(s, &mut out)
+            s.push(dec, &mut out)
                 .map_err(|error| DecodeFail::Batch(BatchError { index, error }))?;
         }
         Ok(out)
@@ -381,18 +491,57 @@ pub(crate) fn decode_ragged<'py>(
         held.push(text_of(&s?)?);
     }
     let texts: Vec<&str> = held.iter().map(|t| t.as_str()).collect();
-    let out = py
-        .detach(|| decode_all(&texts, ty, d, &o))
-        .map_err(|e| match e {
-            DecodeFail::Batch(e) => batch_error(py, e),
-            DecodeFail::Collection(index) => {
-                let err = PyValueError::new_err(format!(
-                    "item {index}: a GeometryCollection has no ragged layout"
-                ));
-                let _ = err.value(py).setattr("index", index);
-                err
-            }
-        })?;
+    let out = py.detach(|| decode_all(&texts, ty, d, &o));
+    decoded(py, out, false)
+}
+
+#[pyfunction]
+#[pyo3(signature = (values, geometry_type=None, dim=None, *, checksum=None, max_length=None, max_positions=None))]
+/// decode_ragged_value(values, geometry_type=None, dim=None, *,
+///                     checksum=False, max_length=None, max_positions=None)
+///     -> (geometry_type, dim, coords, offsets)
+///
+/// decode_ragged() for binary values (SPEC.md section 23): values is any
+/// iterable of bytes, bytearray or memoryview, read as decode_value() reads
+/// one, and max_length counts each one's bytes. Returns what
+/// decode_ragged() returns for their strings.
+pub(crate) fn decode_ragged_value<'py>(
+    py: Python<'py>,
+    values: &Bound<'py, PyAny>,
+    geometry_type: Option<&str>,
+    dim: Option<usize>,
+    checksum: Option<&Bound<'py, PyAny>>,
+    max_length: Option<&Bound<'py, PyAny>>,
+    max_positions: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Decoded<'py>> {
+    let ty = geometry_type.map(parse_type).transpose()?;
+    let d = dim.map(dim_of).transpose()?;
+    let o = decode_options(checksum, max_length, max_positions)?;
+    let mut held = Vec::new();
+    for b in values.try_iter()? {
+        held.push(value_of(&b?)?);
+    }
+    let bytes: Vec<&[u8]> = held.iter().map(|b| b.as_bytes()).collect();
+    let out = py.detach(|| decode_all(&bytes, ty, d, &o));
+    decoded(py, out, true)
+}
+
+/// A batch decode's array as Python objects, or its error.
+fn decoded<'py>(
+    py: Python<'py>,
+    out: Result<RaggedArray, DecodeFail>,
+    value: bool,
+) -> PyResult<Decoded<'py>> {
+    let out = out.map_err(|e| match e {
+        DecodeFail::Batch(e) => batch_error(py, e, value),
+        DecodeFail::Collection(index) => {
+            let err = PyValueError::new_err(format!(
+                "item {index}: a GeometryCollection has no ragged layout"
+            ));
+            let _ = err.value(py).setattr("index", index);
+            err
+        }
+    })?;
     let coords = view(py, &out.coords, f64::to_ne_bytes, "d")?;
     let mut offs = Vec::with_capacity(out.offsets.len());
     for o in &out.offsets {
