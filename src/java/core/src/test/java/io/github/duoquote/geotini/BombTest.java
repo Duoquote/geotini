@@ -132,6 +132,63 @@ class BombTest {
     }
   }
 
+  /** The same as a binary value: 32 positions per byte at most (SPEC.md section 23.4). */
+  @Test
+  void atMost32PointsPerByte() {
+    double[][] pts = new double[200_001][];
+    for (int i = 0; i < pts.length; i++) pts[i] = new double[] {52.5, 13.4};
+    pts[pts.length - 1] = new double[] {52.5, 13.40001};
+    for (Favor f : Favor.values()) {
+      byte[] v = Geotini.encodeLineBytes(pts, Options.builder().favor(f).build());
+      double[][] back = Geotini.decodeLineBytes(v, LIFTED);
+      assertEquals(pts.length, back.length);
+      assertTrue(back.length <= 32L * v.length, back.length + " points from " + v.length + " bytes");
+    }
+  }
+
+  /** Forged counts in binary values: the bounds rule counts the bits of the value. */
+  @Test
+  void forgedCountsInValues() {
+    for (int type : new int[] {1, 2, 4, 5, 6}) {
+      final int t = type;
+      BitWriter w = new BitWriter();
+      w.putHeader(t, 5, 0, 0, false, 0, false);
+      if (t != 6) w.putMode(0);
+      if (t == 1 || t == 2) w.put(1, 0);
+      w.putCount(t == 6 || t == 1 ? Tables.MAX_COUNT : 1_000_000);
+      w.put(32, 0);
+      byte[] v = w.bytes(Checksum.NONE);
+      long start = System.nanoTime();
+      for (DecodeOptions o : new DecodeOptions[] {DecodeOptions.DEFAULT, LIFTED}) {
+        GeotiniException e = assertThrows(GeotiniException.class, () -> Geotini.decodeBytes(v, o));
+        assertEquals(Code.TRUNCATED, e.code(), "type " + t);
+        e = assertThrows(GeotiniException.class, () -> Geotini.fromBytes(v, o));
+        assertEquals(Code.TRUNCATED, e.code(), "type " + t);
+      }
+      assertTrue(System.nanoTime() - start < 500_000_000L, "took too long");
+    }
+  }
+
+  @Test
+  void longGarbageBytesIsQuick() {
+    Gen g = new Gen(6);
+    byte[] b = new byte[2_000_001];
+    for (int i = 1; i < b.length; i++) b[i] = (byte) g.below(256);
+    b[0] = 0x20; // a LineString at precision 5
+    long t = System.nanoTime();
+    for (int i = 0; i < 20; i++) {
+      b[i] = 0x20;
+      for (DecodeOptions o : new DecodeOptions[] {DecodeOptions.DEFAULT, LIFTED}) {
+        try {
+          Geotini.decodeBytes(b, i, b.length - i, o);
+        } catch (GeotiniException e) {
+          // expected for nearly every value
+        }
+      }
+    }
+    assertTrue(System.nanoTime() - t < 5_000_000_000L, "40 values of 2 MB took too long");
+  }
+
   @Test
   void longGarbageIsQuick() {
     StringBuilder b = new StringBuilder();

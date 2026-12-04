@@ -18,6 +18,11 @@ import java.util.Arrays;
  * 14 gives for the string and the {@link DecodeOptions}, whatever was decoded
  * before. Nothing else is ever thrown for any string, and the output is at
  * most 24 points per character.
+ *
+ * <p>The methods named {@code *Bytes} read binary values (SPEC.md section 23)
+ * the same way, with the codes of section 23.4: at most 32 points per byte,
+ * and never {@code BAD_CHARACTER}. The decoder doesn't keep the caller's
+ * array or buffer after a call, and doesn't move a buffer's position.
  */
 public final class Decoder {
   /**
