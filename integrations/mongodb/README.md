@@ -29,6 +29,8 @@ for doc in parcels.find(geo_intersects(viewport)):
     draw(from_document(doc))
 ```
 
+With `binary: true` (`binary=True` in Python), `geom` holds the geometry's binary value (SPEC.md section 23) instead of its string: a `Uint8Array` or `bytes`, which the drivers store as BSON Binary. `fromDocument` reads either, because BSON says which one a field holds, so a collection can move from strings to values one document at a time.
+
 Neither imports a MongoDB driver. They build plain objects and dicts, so any driver works. The JavaScript functions are in [src/js](../../src/js#mongodb) and the Python ones in [src/python](../../src/python#mongodb), with the full API.
 
 ## The index field
@@ -88,9 +90,12 @@ I stored 11,967 real geometries, from the research sets the format wasn't tuned 
 |---|--:|--:|--:|--:|--:|
 | GeoJSON | 11,079,986 | 1.000 | 5,885,952 | 1.000 | 790,528 |
 | geotini, no index field | 1,533,445 | 0.138 | 1,662,976 | 0.283 | |
-| geotini and bbox | 3,507,773 | 0.317 | 2,289,664 | 0.389 | 753,664 |
+| geotini and bbox | 3,507,773 | 0.317 | 2,297,856 | 0.390 | 753,664 |
 | geotini and centroid | 2,407,036 | 0.217 | 1,925,120 | 0.327 | 331,776 |
 | geotini and geometry | 12,589,363 | 1.136 | 7,495,680 | 1.273 | 790,528 |
+| value, no index field | 1,200,256 | 0.108 | 1,343,488 | 0.228 | |
+| value and bbox | 3,174,584 | 0.287 | 1,966,080 | 0.334 | 753,664 |
+| value and centroid | 2,073,847 | 0.187 | 1,589,248 | 0.270 | 331,776 |
 
 It depends a lot on the size of the geometries. A box polygon is 5 positions in BSON, about 200 bytes, whatever the geometry, so the box pays off for large geometries and costs more than it saves for small ones:
 
@@ -108,8 +113,24 @@ It depends a lot on the size of the geometries. A box polygon is 5 positions in 
 
 So for points, keep plain GeoJSON in MongoDB, or store the string without an index field. A short street costs more with a box than as GeoJSON, and about half with a centroid. Buildings, polygons and long lines are where the string saves the most. WiredTiger's compression closes some of the gap, since GeoJSON's repeated keys and brackets compress well.
 
+The value rows are `binary: true`: the same documents with the geometry field as BSON Binary. Over every set, the field alone took 0.78 of the string's BSON and 0.81 of its space on disk, and with a centroid the documents took 0.86 and 0.83. By set, without an index field:
+
+| Set | value vs string, BSON | Stored |
+|---|--:|--:|
+| OSM buildings, 5 cities | 0.826 | 0.865 |
+| OSM streets, 5 cities | 0.860 | 0.914 |
+| OSM points of interest | 0.915 | 0.889 |
+| Algonquin lakes and woods | 0.751 | 0.769 |
+| Wellington transit routes | 0.751 | 0.778 |
+| Natural Earth countries | 0.752 | 0.772 |
+| Natural Earth lakes | 0.767 | 0.828 |
+| Natural Earth coastlines | 0.768 | 0.795 |
+| Natural Earth places | 0.918 | 0.909 |
+
+A BSON field has a fixed cost of its own, the name, a type byte and a length, and BSON Binary one more byte for its subtype, so short geometries save less than the three quarters the bits do. Long ones come close to it. Every row of the first table is from one run, on MongoDB 9.0.8 with pymongo 4.20.
+
 `bench.py` made these tables. It needs the research repository for the data (see [the integrations README](../README.md#running-it)).
 
 ## Tests
 
-`test.mjs` runs the JavaScript helpers through the official Node driver against a real MongoDB: every vector on the globe in with each kind of index and back out exactly, the box holding its geometry as MongoDB reads it, queries across the antimeridian and round the South Pole, a strict-winding polygon larger than a hemisphere, `near` ordering, the unique index, and Z and M. `src/python/tests/test_mongodb.py` does the same through pymongo, and `test_parity.py` checks that the Python index geometries equal the JavaScript ones to 1e-9 degrees on every vector (they're the same code, step for step). CI runs MongoDB 7.0 with the Node driver 6.0 and pymongo 4.0, and the newest of each.
+`test.mjs` runs the JavaScript helpers through the official Node driver against a real MongoDB: every vector on the globe in with each kind of index and back out exactly, the box holding its geometry as MongoDB reads it, queries across the antimeridian and round the South Pole, a strict-winding polygon larger than a hemisphere, `near` ordering, the unique index, Z and M, and every vector as a value in BSON Binary, read back as a Binary and as a Buffer with `promoteBuffers`, with a unique index on the value. `src/python/tests/test_mongodb.py` does the same through pymongo, and `test_parity.py` checks that the Python index geometries equal the JavaScript ones to 1e-9 degrees on every vector (they're the same code, step for step). CI runs MongoDB 7.0 with the Node driver 6.0 and pymongo 4.0, and the newest of each.

@@ -2,10 +2,10 @@
 
 How to keep geotini strings in databases and warehouses that don't know the format: MongoDB, Redis, BigQuery and Snowflake.
 
-- [MongoDB](mongodb): documents with the string and a small GeoJSON field for the 2dsphere index. The helpers are in the JavaScript package (`@duoquote/geotini/mongodb`) and the Python one (`geotini.mongodb`).
-- [Redis](redis): strings in keys or hashes, a point per geometry in a GEO set for GEOSEARCH, and a cache keyed by the canonical string. `@duoquote/geotini/redis` and `geotini.redis`.
-- [BigQuery](bigquery): JavaScript UDFs with the codec in them, and GEOGRAPHY in and out through GeoJSON.
-- [Snowflake](snowflake): the same as JavaScript UDFs, or as Python UDFs over the pure Python package in a stage.
+- [MongoDB](mongodb): documents with the string, or its binary value as BSON Binary, and a small GeoJSON field for the 2dsphere index. The helpers are in the JavaScript package (`@duoquote/geotini/mongodb`) and the Python one (`geotini.mongodb`).
+- [Redis](redis): strings or binary values in keys or hashes, a point per geometry in a GEO set for GEOSEARCH, and a cache keyed by the canonical string. `@duoquote/geotini/redis` and `geotini.redis`.
+- [BigQuery](bigquery): JavaScript UDFs with the codec in them, and GEOGRAPHY in and out through GeoJSON. Each has a twin for BYTES columns of binary values.
+- [Snowflake](snowflake): the same as JavaScript UDFs, or as Python UDFs over the pure Python package in a stage, with twins for BINARY columns.
 
 For desktop GIS:
 

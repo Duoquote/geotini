@@ -101,6 +101,14 @@ const FUNCTIONS = [
   ['geotini_encode', [['geojson', 'STRING'], ['decimals', 'FLOAT64']], 'STRING', 'geotini.encode(geojson, decimals)', 'The canonical geotini string for GeoJSON text, at decimals (5 when NULL).'],
   ['geotini_canonical', [['s', 'STRING'], ['decimals', 'FLOAT64']], 'STRING', 'geotini.canonical(s, decimals)', 'The canonical string for a geotini string, at decimals (5 when NULL), without a check.'],
   ['geotini_error', [['s', 'STRING']], 'STRING', 'geotini.error(s)', 'The error code a string is refused with, or NULL when it decodes.'],
+  // The binary form (SPEC.md section 23): BYTES in BigQuery, BINARY in Snowflake.
+  ['geotini_decode_value', [['b', 'BYTES']], 'STRING', 'geotini.decodeValue(b)', 'The GeoJSON text of a geotini binary value, Z and M included.'],
+  ['geotini_geography_json_value', [['b', 'BYTES']], 'STRING', 'geotini.geographyValue(b)', 'geotini_geography_json for a binary value.'],
+  ['geotini_encode_value', [['geojson', 'STRING'], ['decimals', 'FLOAT64']], 'BYTES', 'geotini.encodeValue(geojson, decimals)', 'The canonical geotini binary value for GeoJSON text, at decimals (5 when NULL).'],
+  ['geotini_canonical_value', [['b', 'BYTES'], ['decimals', 'FLOAT64']], 'BYTES', 'geotini.canonicalValue(b, decimals)', 'The canonical binary value for a binary value, at decimals (5 when NULL), without a check.'],
+  ['geotini_to_value', [['s', 'STRING']], 'BYTES', 'geotini.toValue(s)', 'The binary value of a geotini string.'],
+  ['geotini_from_value', [['b', 'BYTES']], 'STRING', 'geotini.fromValue(b)', 'The geotini string of a binary value.'],
+  ['geotini_error_value', [['b', 'BYTES']], 'STRING', 'geotini.errorValue(b)', 'The error code a binary value is refused with, or NULL when it decodes.'],
 ];
 
 function bigquery(o, body, library) {
@@ -108,7 +116,8 @@ function bigquery(o, body, library) {
   const create = o.temp ? 'CREATE TEMP FUNCTION' : 'CREATE OR REPLACE FUNCTION';
   let sql = header(o, library ? `BigQuery, the functions over ${o.library}` : 'BigQuery, the functions with the reference codec inline');
   for (const [f, params, ret, call, doc] of FUNCTIONS) {
-    const code = `${body}return ${call};`;
+    // BigQuery takes BYTES back from JavaScript as base64 text.
+    const code = `${body}return ${ret === 'BYTES' ? `geotini.base64(${call})` : call};`;
     if (code.includes('"""')) throw new Error('the code holds """, which ends a raw string');
     sql += `-- ${doc}\n${create} ${name(f)}(${params.map(([p, t]) => `${p} ${t}`).join(', ')})\nRETURNS ${ret}\nDETERMINISTIC\nLANGUAGE js\n`;
     if (library) sql += `OPTIONS (library = [${JSON.stringify(o.library)}])\n`;
@@ -123,13 +132,23 @@ AS (ST_GEOGFROMGEOJSON(${name('geotini_geography_json')}(s)));
 ${create} ${name('geotini_from_geography')}(g GEOGRAPHY, decimals FLOAT64)
 RETURNS STRING
 AS (${name('geotini_encode')}(ST_ASGEOJSON(g), decimals));
+
+-- A GEOGRAPHY from a geotini binary value.
+${create} ${name('geotini_to_geography_value')}(b BYTES)
+RETURNS GEOGRAPHY
+AS (ST_GEOGFROMGEOJSON(${name('geotini_geography_json_value')}(b)));
+
+-- The canonical geotini binary value for a GEOGRAPHY, at decimals (5 when NULL).
+${create} ${name('geotini_from_geography_value')}(g GEOGRAPHY, decimals FLOAT64)
+RETURNS BYTES
+AS (${name('geotini_encode_value')}(ST_ASGEOJSON(g), decimals));
 `;
   return sql;
 }
 
 function snowflake(o, body) {
   const name = (f) => (o.schema ? `${o.schema}.${f}` : f);
-  const types = { STRING: 'VARCHAR', FLOAT64: 'FLOAT' };
+  const types = { STRING: 'VARCHAR', FLOAT64: 'FLOAT', BYTES: 'BINARY' };
   let sql = header(o, 'Snowflake, JavaScript UDFs with the fast codec in each');
   for (const [f, params, ret, call, doc] of FUNCTIONS) {
     // Snowflake hands a JavaScript UDF its arguments in upper case.
@@ -137,7 +156,7 @@ function snowflake(o, body) {
     for (const [p] of params) c = c.replace(new RegExp(`\\b${p}\\b`), p.toUpperCase());
     const code = `${body}return ${c};`;
     if (code.includes('$$')) throw new Error('the code holds $$, which ends the body');
-    const args = params.map(([p, t]) => `${p} ${f === 'geotini_encode' && p === 'geojson' ? 'VARIANT' : types[t]}`);
+    const args = params.map(([p, t]) => `${p} ${p === 'geojson' ? 'VARIANT' : types[t]}`);
     sql += `-- ${doc}\nCREATE OR REPLACE FUNCTION ${name(f)}(${args.join(', ')})\nRETURNS ${types[ret]}\nLANGUAGE JAVASCRIPT\nRETURNS NULL ON NULL INPUT\nIMMUTABLE\nAS $$\n${code}\n$$;\n\n`;
   }
   sql += `-- A GEOGRAPHY from a geotini string. Z and M are dropped: GEOGRAPHY is 2D.
@@ -149,6 +168,16 @@ AS $$ TO_GEOGRAPHY(${name('geotini_geography_json')}(s)) $$;
 CREATE OR REPLACE FUNCTION ${name('geotini_from_geography')}(g GEOGRAPHY, decimals FLOAT)
 RETURNS VARCHAR
 AS $$ ${name('geotini_encode')}(ST_ASGEOJSON(g), decimals) $$;
+
+-- A GEOGRAPHY from a geotini binary value.
+CREATE OR REPLACE FUNCTION ${name('geotini_to_geography_value')}(b BINARY)
+RETURNS GEOGRAPHY
+AS $$ TO_GEOGRAPHY(${name('geotini_geography_json_value')}(b)) $$;
+
+-- The canonical geotini binary value for a GEOGRAPHY, at decimals.
+CREATE OR REPLACE FUNCTION ${name('geotini_from_geography_value')}(g GEOGRAPHY, decimals FLOAT)
+RETURNS BINARY
+AS $$ ${name('geotini_encode_value')}(ST_ASGEOJSON(g), decimals) $$;
 `;
   return sql;
 }
@@ -161,6 +190,15 @@ const PY_FUNCTIONS = [
   ['geotini_from_geography', 'g GEOGRAPHY, decimals NUMBER', 'VARCHAR', 'def run(g, decimals):\n    return geotini.encode(g, precision=decimals, favor="size")'],
   ['geotini_canonical', 's VARCHAR, decimals NUMBER', 'VARCHAR', 'def run(s, decimals):\n    return geotini.canonical(s, to={"precision": decimals}, **READ)'],
   ['geotini_error', 's VARCHAR', 'VARCHAR', 'def run(s):\n    try:\n        geotini.decode(s, **READ)\n    except geotini.GeotiniError as e:\n        return e.code\n    return None'],
+  // The binary form: Snowflake hands a Python UDF BINARY as bytes and takes bytes back.
+  ['geotini_decode_value', 'b BINARY', 'VARCHAR', 'def run(b):\n    return json.dumps(geotini.decode_value(b, **READ), separators=(",", ":"))'],
+  ['geotini_to_geography_value', 'b BINARY', 'GEOGRAPHY', 'def run(b):\n    return sphere_geometry(geotini.decode_value(b, **READ))'],
+  ['geotini_encode_value', 'geojson VARIANT, decimals NUMBER', 'BINARY', 'def run(geojson, decimals):\n    g = json.loads(geojson) if isinstance(geojson, str) else geojson\n    return geotini.encode_value(g, precision=decimals, favor="size")'],
+  ['geotini_from_geography_value', 'g GEOGRAPHY, decimals NUMBER', 'BINARY', 'def run(g, decimals):\n    return geotini.encode_value(g, precision=decimals, favor="size")'],
+  ['geotini_canonical_value', 'b BINARY, decimals NUMBER', 'BINARY', 'def run(b, decimals):\n    return geotini.canonical_value(b, to={"precision": decimals}, **READ)'],
+  ['geotini_to_value', 's VARCHAR', 'BINARY', 'def run(s):\n    return geotini.to_value(s, **READ)'],
+  ['geotini_from_value', 'b BINARY', 'VARCHAR', 'def run(b):\n    return geotini.from_value(b, **READ)'],
+  ['geotini_error_value', 'b BINARY', 'VARCHAR', 'def run(b):\n    try:\n        geotini.decode_value(b, **READ)\n    except geotini.GeotiniError as e:\n        return e.code\n    return None'],
 ];
 
 function snowflakePython(o) {

@@ -8,7 +8,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { encode, decode, canonical } from '../../src/js/src/geotini.js';
+import { encode, decode, canonical, encodeValue } from '../../src/js/src/geotini.js';
 import { createStore, cacheKey, cached, geoPoint } from '../../src/js/src/redis.js';
 
 const url = process.env.GEOTINI_REDIS_URL ?? 'redis://127.0.0.1:6379';
@@ -92,6 +92,24 @@ for (const [name, client] of clients) {
     // a set that fails leaves nothing behind: the MULTI is one write
     await assert.rejects(store.set('x', { type: 'Point', coordinates: [0, 89] }, { point: [0, 89] }), RangeError);
     assert.equal(await store.get('x'), null);
+  });
+
+  test(`${name}: a binary store keeps values as bytes and reads them with buffer replies`, async () => {
+    for (const [i, c] of cases.entries()) {
+      const keys = createStore(client, { prefix: ns + 'bk:', geoKey: false, binary: true, ...settings(c) });
+      const hash = createStore(client, { hash: ns + 'bh', geoKey: false, binary: true, ...settings(c) });
+      const v = encodeValue(c.geometry, { ...settings(c), favor: 'size' });
+      assert.deepEqual([...await keys.set(i, c.geometry)], [...v]);
+      await hash.set(i, c.string);
+      assert.deepStrictEqual(await keys.get(i), c.geometry, c.string);
+      assert.deepStrictEqual(await hash.get(i), c.geometry, c.string);
+      assert.equal(await keys.getString(i), encode(c.geometry, { ...settings(c), favor: 'size' }));
+    }
+    const keys = createStore(client, { prefix: ns + 'bk:', geoKey: false, binary: true });
+    const many = await keys.getMany([0, 'nothing', 1]);
+    assert.deepStrictEqual(many, [cases[0].geometry, null, cases[1].geometry]);
+    assert.equal(Number(await send(client, ['STRLEN', ns + 'bk:0'])), encodeValue(cases[0].geometry, { ...settings(cases[0]), favor: 'size' }).length);
+    console.log(`${cases.length} values in keys and a hash`);
   });
 
   test(`${name}: the cache is keyed by the canonical string, and expires`, async () => {

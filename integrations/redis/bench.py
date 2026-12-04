@@ -4,8 +4,9 @@ real data, measured with MEMORY USAGE.
     node integrations/scripts/research-data.mjs <polytini-research> research.json
     python integrations/redis/bench.py research.json redis://127.0.0.1:6379
 
-For every set it writes each geometry as minified GeoJSON and as its
-canonical geotini string, in three layouts, and sums MEMORY USAGE (with
+For every set it writes each geometry as minified GeoJSON, as its
+canonical geotini string and as that string's binary value (SPEC.md
+section 23, bytes stored as they are), in three layouts, and sums MEMORY USAGE (with
 SAMPLES 0, so every element is counted) over the keys:
 - keys: one string key per geometry, 'g:<set>:<i>';
 - hash: one hash per set, a field per geometry;
@@ -66,21 +67,27 @@ def main(path, url):
         sets = json.load(fh)['sets']
     r = redis.Redis.from_url(url)
     print('Redis %s, redis-py %s' % (r.info('server')['redis_version'], redis.__version__))
-    print('| set | geometries | layout | GeoJSON | geotini | ratio | buckets as listpacks (GeoJSON, geotini) |')
-    print('|---|--:|---|--:|--:|--:|--:|')
+    print('| set | geometries | layout | GeoJSON | geotini | ratio | value | ratio | vs string | buckets as listpacks '
+          '(GeoJSON, geotini, value) |')
+    print('|---|--:|---|--:|--:|--:|--:|--:|--:|--:|')
     totals = {}
     geo_total = 0
     for s in sets:
         gj = [json.dumps(g, separators=(',', ':')) for g in s['geometries']]
         gt = [geotini.encode(g, precision=s['precision'], favor='size') for g in s['geometries']]
-        a, b = measure(r, s['name'], gj), measure(r, s['name'], gt)
+        gv = [geotini.encode_value(g, precision=s['precision'], favor='size') for g in s['geometries']]
+        a, b, c = measure(r, s['name'], gj), measure(r, s['name'], gt), measure(r, s['name'], gv)
+        nb = -(-len(gj) // BUCKET)
         for layout in ('keys', 'hash', 'buckets'):
-            t = totals.setdefault(layout, [0, 0])
+            t = totals.setdefault(layout, [0, 0, 0])
             t[0] += a[layout]
             t[1] += b[layout]
-            lp = ' %d/%d, %d/%d' % (a['listpack'], -(-len(gj) // BUCKET), b['listpack'], -(-len(gt) // BUCKET)) if layout == 'buckets' else ''
-            print('| %s | %d | %s | %s | %s | %.3f |%s |' % (s['name'], len(gj), layout, '{:,}'.format(a[layout]),
-                                                           '{:,}'.format(b[layout]), b[layout] / float(a[layout]), lp))
+            t[2] += c[layout]
+            lp = ' %d/%d, %d/%d, %d/%d' % (a['listpack'], nb, b['listpack'], nb, c['listpack'], nb) if layout == 'buckets' else ''
+            print('| %s | %d | %s | %s | %s | %.3f | %s | %.3f | %.3f |%s |' % (
+                s['name'], len(gj), layout, '{:,}'.format(a[layout]), '{:,}'.format(b[layout]),
+                b[layout] / float(a[layout]), '{:,}'.format(c[layout]), c[layout] / float(a[layout]),
+                c[layout] / float(b[layout]), lp))
         for i, g in enumerate(s['geometries']):
             p = gr.geo_point(g)
             if p is not None:
@@ -88,11 +95,12 @@ def main(path, url):
         geo_total += r.memory_usage('geo:' + s['name'], samples=0)
         r.delete('geo:' + s['name'])
     print()
-    print('| layout | GeoJSON | geotini | ratio |')
-    print('|---|--:|--:|--:|')
+    print('| layout | GeoJSON | geotini | ratio | value | ratio | vs string |')
+    print('|---|--:|--:|--:|--:|--:|--:|')
     for layout in ('keys', 'hash', 'buckets'):
-        a, b = totals[layout]
-        print('| %s | %s | %s | %.3f |' % (layout, '{:,}'.format(a), '{:,}'.format(b), b / float(a)))
+        a, b, c = totals[layout]
+        print('| %s | %s | %s | %.3f | %s | %.3f | %.3f |' % (layout, '{:,}'.format(a), '{:,}'.format(b), b / float(a),
+                                                          '{:,}'.format(c), c / float(a), c / float(b)))
     print()
     print('GEO sets of the centroids, every set: %s bytes' % '{:,}'.format(geo_total))
 
