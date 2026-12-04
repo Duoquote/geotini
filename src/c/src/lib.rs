@@ -413,7 +413,7 @@ fn wkb_status(e: WkbError) -> geotini_status {
 /// geotini_error_message().
 const CODES: [(geotini_status, &CStr, &CStr); 26] = [
     (GEOTINI_OK, c"OK", c"success"),
-    (GEOTINI_TRUNCATED, c"TRUNCATED", c"the string ends too early"),
+    (GEOTINI_TRUNCATED, c"TRUNCATED", c"the string or value ends too early"),
     (
         GEOTINI_BAD_CHARACTER,
         c"BAD_CHARACTER",
@@ -748,7 +748,7 @@ pub extern "C" fn geotini_error_name(code: i32) -> *const c_char {
 }
 
 /// A short English description of a geotini_status code, such as "the
-/// string ends too early". "unknown error code" for a value that isn't a
+/// string or value ends too early". "unknown error code" for a value that isn't a
 /// code. A static string: don't free it.
 #[no_mangle]
 pub extern "C" fn geotini_error_message(code: i32) -> *const c_char {

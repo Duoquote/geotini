@@ -240,7 +240,7 @@ Two things differ from PostgreSQL. `geotini_decode_wkb` has no SRID argument and
 An error's message is `geotini: ` and the code, then what it means:
 
 ```
-geotini: TRUNCATED: the string ends too early
+geotini: TRUNCATED: the string or value ends too early
 ```
 
 The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add their own, as in PostgreSQL: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE` (NaN or infinite), `COORDINATE_TOO_LARGE` (past 2^50 after rounding), `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. Four are this extension's: `INVALID_GPKG`, `INVALID_SPATIALITE`, `NOT_A_BLOB` for TEXT or a number where a binary value goes, and `NOT_TEXT` for a BLOB where a geotini string goes. An option that isn't one of its values is `INVALID_PRECISION` or `INVALID_OPTION`, before the input is looked at. A geotini string that isn't UTF-8 counts its bytes against `max_length` and is then `BAD_CHARACTER`, like any other wrong character.

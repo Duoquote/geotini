@@ -425,7 +425,7 @@ int32_t geotini_format_version(void);
 const char *geotini_error_name(int32_t code);
 
 // A short English description of a geotini_status code, such as "the
-// string ends too early". "unknown error code" for a value that isn't a
+// string or value ends too early". "unknown error code" for a value that isn't a
 // code. A static string: don't free it.
 const char *geotini_error_message(int32_t code);
 

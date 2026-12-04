@@ -187,7 +187,7 @@ The GeoJSON encoder takes a geometry object: `Point`, `MultiPoint`, `LineString`
 A refused string or a bad input stops the query with an Invalid Input Error whose message is `geotini: `, the code and what it means:
 
 ```
-Invalid Input Error: geotini: TRUNCATED: the string ends too early
+Invalid Input Error: geotini: TRUNCATED: the string or value ends too early
 ```
 
 The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add the same ones as PostgreSQL: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE`, `COORDINATE_TOO_LARGE`, `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. `NOT_A_BLOB` is this extension's, for a string where a binary value goes. To keep going past bad strings, use `geotini_try_decode` or filter with `geotini_error`.
