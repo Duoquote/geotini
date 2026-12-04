@@ -13,8 +13,9 @@
  *   call and keeps no pointer to them afterwards. Outputs are allocated by
  *   the library and belong to the caller until freed with the matching
  *   function: geotini_free_string() for a char * result,
- *   geotini_free_line(), geotini_free_strings() and geotini_free_ragged()
- *   for the structs. Each output is written only on success; on failure it
+ *   geotini_free_bytes() for a uint8_t * one (with its length),
+ *   geotini_free_line(), geotini_free_strings(), geotini_free_values() and
+ *   geotini_free_ragged() for the structs. Each output is written only on success; on failure it
  *   is NULL or zeroed, and freeing it is a no-op. Don't change a result
  *   struct's fields before freeing it, and don't free library memory with
  *   free(). The static strings from geotini_version() and the error
@@ -25,7 +26,8 @@
  *   except the ones documented as optional (out_len, error_index). Every
  *   pointer must be aligned for its type (GEOTINI_INVALID_ARGUMENT
  *   otherwise). A string length can be GEOTINI_NUL_TERMINATED, and then the
- *   string ends at its first NUL byte.
+ *   string ends at its first NUL byte. A binary value's length can't: a
+ *   value can hold any byte, NUL included.
  *
  * - Threads. Every function is thread-safe and reentrant. The library has no
  *   global state to set up or tear down; each thread keeps its own scratch
@@ -389,6 +391,24 @@ typedef struct geotini_ragged {
     size_t n_offsets;
 } geotini_ragged;
 
+// Many binary values in one buffer, from the batch encoders of values.
+// Owned by the library: free it with geotini_free_values().
+//
+// Value i is the bytes data[start, ends[i]), where start is 0 for the first
+// value and ends[i - 1] for the others. A value can hold any byte, so only
+// ends says where one stops.
+typedef struct geotini_values {
+    // Every value, one after the other. NULL when data_len is 0.
+    uint8_t *data;
+    // The length of data in bytes.
+    size_t data_len;
+    // The end of each value, as a byte offset into data. NULL when count
+    // is 0.
+    size_t *ends;
+    // The number of values.
+    size_t count;
+} geotini_values;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -710,6 +730,195 @@ geotini_status geotini_decode_ragged_with(const char *const *strings,
 // Frees an array from geotini_decode_ragged() and zeroes *ragged. Does
 // nothing for NULL or a zeroed struct.
 void geotini_free_ragged(struct geotini_ragged *ragged);
+
+// Encodes a GeoJSON geometry object as a binary value (SPEC.md section
+// 23): the bits geotini_encode_geojson() writes as a string, 8 to a byte,
+// then the value's own check when options asks for one (4 bytes for
+// GEOTINI_CHECKSUM_FULL, 2 for GEOTINI_CHECKSUM_SHORT).
+//
+// json is json_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED.
+// options may be NULL for the defaults.
+//
+// On success, *out is the value and *out_len its length; free it with
+// geotini_free_bytes(*out, *out_len). On failure *out is NULL and *out_len
+// 0.
+geotini_status geotini_encode_geojson_bytes(const char *json,
+                                            size_t json_len,
+                                            const struct geotini_options *options,
+                                            uint8_t **out,
+                                            size_t *out_len);
+
+// Decodes a binary value to a GeoJSON geometry object, as
+// geotini_decode_geojson_with() decodes a string: UTF-8 JSON text in
+// GeoJSON order, each number the shortest text that reads back as the
+// decoded double.
+//
+// value is value_len bytes, read with the decoder options (NULL for the
+// defaults); max_length counts bytes. On success, *out is the JSON,
+// NUL-terminated, and *out_len its length (out_len may be NULL). Free *out
+// with geotini_free_string(). On failure *out is NULL and the result is
+// the value's refusal code.
+geotini_status geotini_decode_geojson_bytes(const uint8_t *value,
+                                            size_t value_len,
+                                            const struct geotini_decode_options *options,
+                                            char **out,
+                                            size_t *out_len);
+
+// The canonical value for what a binary value decodes to: what the
+// canonical encoder (GEOTINI_FAVOR_SIZE) writes for it, as
+// geotini_canonical() gives for a string. With to NULL it's at the value's
+// own precisions and kind of check, so a value is canonical when this
+// gives it back; with to, at to's settings, judged before the value is
+// read.
+//
+// value is value_len bytes, read with the decoder options (NULL for the
+// defaults). On success, *out is the canonical value and *out_len its
+// length; free it with geotini_free_bytes(). On failure *out is NULL and
+// *out_len 0.
+geotini_status geotini_canonical_bytes(const uint8_t *value,
+                                       size_t value_len,
+                                       const struct geotini_decode_options *options,
+                                       const struct geotini_options *to,
+                                       uint8_t **out,
+                                       size_t *out_len);
+
+// Encodes one line, as geotini_encode_line() does, as a binary value: the
+// same value as geotini_encode_geojson_bytes() of the LineString with the
+// same positions. Free *out with geotini_free_bytes(*out, *out_len).
+geotini_status geotini_encode_line_bytes(const double *coords,
+                                         size_t coords_len,
+                                         int32_t dim,
+                                         const struct geotini_options *options,
+                                         uint8_t **out,
+                                         size_t *out_len);
+
+// Decodes a binary value that holds a LineString, as
+// geotini_decode_line_with() decodes a string. value is value_len bytes,
+// read with the decoder options (NULL for the defaults). On success *out
+// holds the line; free it with geotini_free_line(). On failure *out is
+// zeroed.
+geotini_status geotini_decode_line_bytes(const uint8_t *value,
+                                         size_t value_len,
+                                         const struct geotini_decode_options *options,
+                                         struct geotini_line *out);
+
+// Encodes WKB straight to a binary value, as geotini_encode_wkb() does to
+// a string, with the same flags. Free *out with geotini_free_bytes(*out,
+// *out_len).
+geotini_status geotini_encode_wkb_bytes(const uint8_t *wkb,
+                                        size_t wkb_len,
+                                        const struct geotini_options *options,
+                                        int32_t flags,
+                                        uint8_t **out,
+                                        size_t *out_len);
+
+// Decodes a binary value straight to WKB, as geotini_decode_wkb() decodes
+// a string, with the same flags and srid. value is value_len bytes, read
+// with the decoder options (NULL for the defaults). Free *out with
+// geotini_free_bytes(*out, *out_len) (or geotini_free_wkb()).
+geotini_status geotini_decode_wkb_bytes(const uint8_t *value,
+                                        size_t value_len,
+                                        const struct geotini_decode_options *options,
+                                        int32_t flags,
+                                        int32_t srid,
+                                        uint8_t **out,
+                                        size_t *out_len);
+
+// Reads a binary value's header, as geotini_peek_with() reads a string's:
+// its type, dimension, precisions and check, with the check verified.
+// value is value_len bytes, read with the decoder options (NULL for the
+// defaults). On failure *out is zeroed.
+geotini_status geotini_peek_bytes(const uint8_t *value,
+                                  size_t value_len,
+                                  const struct geotini_decode_options *options,
+                                  struct geotini_info *out);
+
+// The binary value of a string (SPEC.md section 23.6): its bits 8 to a
+// byte, and the value's own check if the string has one. A conversion is
+// a decode: the string is read with the decoder options (NULL for the
+// defaults; max_length counts its characters), and one that's refused is
+// refused here with the same code.
+//
+// s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED. On
+// success, *out is the value and *out_len its length; free it with
+// geotini_free_bytes(). On failure *out is NULL and *out_len 0.
+geotini_status geotini_to_bytes(const char *s,
+                                size_t s_len,
+                                const struct geotini_decode_options *options,
+                                uint8_t **out,
+                                size_t *out_len);
+
+// The string of a binary value (SPEC.md section 23.6): its bits 6 to a
+// character, and the string's own check if the value has one. The value
+// is read with the decoder options (NULL for the defaults; max_length
+// counts its bytes), and one that's refused is refused here with the same
+// code.
+//
+// value is value_len bytes. On success, *out is the string,
+// NUL-terminated, and *out_len its length (out_len may be NULL). Free *out
+// with geotini_free_string(). On failure *out is NULL.
+geotini_status geotini_from_bytes(const uint8_t *value,
+                                  size_t value_len,
+                                  const struct geotini_decode_options *options,
+                                  char **out,
+                                  size_t *out_len);
+
+// Frees bytes from a function of the binary form (or WKB from
+// geotini_decode_wkb()), with the length it gave. Does nothing for NULL.
+void geotini_free_bytes(uint8_t *bytes,
+                        size_t len);
+
+// Encodes many geometries of one type from flat buffers as binary values,
+// as geotini_encode_ragged() does as strings, with the same arguments. On
+// success *out holds the values; free it with geotini_free_values(). On
+// failure *out is zeroed, and *error_index (if error_index isn't NULL) is
+// the geometry that failed, or GEOTINI_NO_INDEX.
+geotini_status geotini_encode_ragged_bytes(int32_t geometry_type,
+                                           int32_t dim,
+                                           const double *coords,
+                                           size_t coords_len,
+                                           const int64_t *const *offsets,
+                                           const size_t *offsets_lens,
+                                           size_t n_offsets,
+                                           const struct geotini_options *options,
+                                           struct geotini_values *out,
+                                           size_t *error_index);
+
+// Encodes many lines as binary values, as geotini_encode_lines() does as
+// strings, with the same arguments. On success *out holds the values; free
+// it with geotini_free_values().
+geotini_status geotini_encode_lines_bytes(const double *coords,
+                                          size_t coords_len,
+                                          int32_t dim,
+                                          const int64_t *offsets,
+                                          size_t offsets_len,
+                                          const struct geotini_options *options,
+                                          struct geotini_values *out,
+                                          size_t *error_index);
+
+// Frees the values from a batch encoder and zeroes *values. Does nothing
+// for NULL or a zeroed struct.
+void geotini_free_values(struct geotini_values *values);
+
+// Decodes many binary values into one array of flat buffers, as
+// geotini_decode_ragged_with() decodes strings, with the same rules for
+// geometry_type, dim and options.
+//
+// - values: count pointers to the values, and lens their lengths. Both
+//   may be NULL when count is 0; lens can't be NULL otherwise, since a
+//   value has no terminator.
+//
+// On success *out holds the array; free it with geotini_free_ragged(). On
+// failure *out is zeroed, and *error_index (if error_index isn't NULL) is
+// the value that failed, or GEOTINI_NO_INDEX.
+geotini_status geotini_decode_ragged_bytes(const uint8_t *const *values,
+                                           const size_t *lens,
+                                           size_t count,
+                                           int32_t geometry_type,
+                                           int32_t dim,
+                                           const struct geotini_decode_options *options,
+                                           struct geotini_ragged *out,
+                                           size_t *error_index);
 
 #ifdef __cplusplus
 }  // extern "C"

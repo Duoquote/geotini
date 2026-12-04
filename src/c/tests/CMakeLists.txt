@@ -20,7 +20,7 @@ target_include_directories(geotini_test_util PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}
 
 find_package(Threads REQUIRED)
 
-set(_tests vectors api fuzz threads)
+set(_tests vectors bytes api fuzz threads)
 foreach(_t IN LISTS _tests)
   foreach(_kind shared static)
     set(_exe "test_${_t}_${_kind}")
