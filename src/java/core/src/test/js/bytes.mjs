@@ -6,12 +6,12 @@
 // Values are in hexadecimal. cases.json is an array of:
 //
 // - {op: 'encode', kind, input, options}: out gets {fast, ref}, the value
-//   encodeBytes or encodeLineBytes writes, or {error} where encoding threw.
+//   encodeValue or encodeLineValue writes, or {error} where encoding threw.
 // - {op: 'decode', kind, binary, options?, to?}: out gets {ref, fast}, what
-//   decodeBytes or decodeLineBytes gives, {fromRef, fromFast}, what fromBytes
-//   gives, and {canonRef, canonFast}, what canonicalBytes gives with to as its
+//   decodeValue or decodeLineValue gives, {fromRef, fromFast}, what fromValue
+//   gives, and {canonRef, canonFast}, what canonicalValue gives with to as its
 //   target. A refusal is {code}, and an encoder's own error {code: 'ENCODER'}.
-// - {op: 'toBytes', string, options?}: out gets {ref, fast}, the value or {code}.
+// - {op: 'toValue', string, options?}: out gets {ref, fast}, the value or {code}.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -32,22 +32,22 @@ const attempt = (f) => {
 };
 const encodeWith = (M, c) => {
   try {
-    return hex(c.kind === 'line' ? M.encodeLineBytes(c.input, c.options) : M.encodeBytes(c.input, c.options));
+    return hex(c.kind === 'line' ? M.encodeLineValue(c.input, c.options) : M.encodeValue(c.input, c.options));
   } catch (e) {
     return { error: String(e && e.message) };
   }
 };
 const run = (c) => {
   if (c.op === 'encode') return { fast: encodeWith(Fast, c), ref: c.options.favor === 'size' ? encodeWith(Ref, c) : null };
-  if (c.op === 'toBytes') return { ref: attempt(() => Ref.toBytes(c.string, c.options)), fast: attempt(() => Fast.toBytes(c.string, c.options)) };
+  if (c.op === 'toValue') return { ref: attempt(() => Ref.toValue(c.string, c.options)), fast: attempt(() => Fast.toValue(c.string, c.options)) };
   const v = unhex(c.binary);
-  const decode = (M) => attempt(() => (c.kind === 'line' ? M.decodeLineBytes(v, c.options) : M.decodeBytes(v, c.options)));
-  const canon = (M) => attempt(() => M.canonicalBytes(v, c.to ? { ...c.options, to: c.to } : c.options));
+  const decode = (M) => attempt(() => (c.kind === 'line' ? M.decodeLineValue(v, c.options) : M.decodeValue(v, c.options)));
+  const canon = (M) => attempt(() => M.canonicalValue(v, c.to ? { ...c.options, to: c.to } : c.options));
   return {
     ref: decode(Ref),
     fast: decode(Fast),
-    fromRef: attempt(() => Ref.fromBytes(v, c.options)),
-    fromFast: attempt(() => Fast.fromBytes(v, c.options)),
+    fromRef: attempt(() => Ref.fromValue(v, c.options)),
+    fromFast: attempt(() => Fast.fromValue(v, c.options)),
     canonRef: canon(Ref),
     canonFast: canon(Fast),
   };

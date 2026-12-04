@@ -19,7 +19,7 @@ import java.util.Arrays;
  * before. Nothing else is ever thrown for any string, and the output is at
  * most 24 points per character.
  *
- * <p>The methods named {@code *Bytes} read binary values (SPEC.md section 23)
+ * <p>The methods named {@code *Value} read binary values (SPEC.md section 23)
  * the same way, with the codes of section 23.4: at most 32 points per byte,
  * and never {@code BAD_CHARACTER}. The decoder doesn't keep the caller's
  * array or buffer after a call, and doesn't move a buffer's position.
@@ -1508,12 +1508,12 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the value breaks
    * @throws NullPointerException if b is null
    */
-  public Geometry decodeBytes(byte[] b) {
-    return decodeBytes(b, 0, b.length, DecodeOptions.DEFAULT);
+  public Geometry decodeValue(byte[] b) {
+    return decodeValue(b, 0, b.length, DecodeOptions.DEFAULT);
   }
 
   /**
-   * {@link #decodeBytes(byte[])} with options. {@link DecodeOptions#maxLength()}
+   * {@link #decodeValue(byte[])} with options. {@link DecodeOptions#maxLength()}
    * counts bytes.
    *
    * @param b the value
@@ -1522,12 +1522,12 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the value breaks
    * @throws NullPointerException if b is null
    */
-  public Geometry decodeBytes(byte[] b, DecodeOptions options) {
-    return decodeBytes(b, 0, b.length, options);
+  public Geometry decodeValue(byte[] b, DecodeOptions options) {
+    return decodeValue(b, 0, b.length, options);
   }
 
   /**
-   * {@link #decodeBytes(byte[], DecodeOptions)} for the len bytes of b from off.
+   * {@link #decodeValue(byte[], DecodeOptions)} for the len bytes of b from off.
    *
    * @param b the array that holds the value
    * @param off where the value starts
@@ -1537,13 +1537,13 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the value breaks
    * @throws IndexOutOfBoundsException if off and len aren't within b
    */
-  public Geometry decodeBytes(byte[] b, int off, int len, DecodeOptions options) {
+  public Geometry decodeValue(byte[] b, int off, int len, DecodeOptions options) {
     checkRange(b, off, len);
     return geometry(null, b, off, len, options);
   }
 
   /**
-   * {@link #decodeBytes(byte[], DecodeOptions)} for the bytes from the
+   * {@link #decodeValue(byte[], DecodeOptions)} for the bytes from the
    * buffer's position to its limit. The buffer's position, limit and mark
    * are left as they were.
    *
@@ -1552,7 +1552,7 @@ public final class Decoder {
    * @return the geometry
    * @throws GeotiniException with the code of the first rule the value breaks
    */
-  public Geometry decodeBytes(ByteBuffer buf, DecodeOptions options) {
+  public Geometry decodeValue(ByteBuffer buf, DecodeOptions options) {
     byte[] b = array(buf, options);
     return geometry(null, b, start(buf, b), buf.remaining(), options);
   }
@@ -1566,24 +1566,24 @@ public final class Decoder {
    * @return one array per point
    * @throws GeotiniException with the code of the first rule the value breaks
    */
-  public double[][] decodeLineBytes(byte[] b) {
-    return decodeLineBytes(b, 0, b.length, DecodeOptions.DEFAULT);
+  public double[][] decodeLineValue(byte[] b) {
+    return decodeLineValue(b, 0, b.length, DecodeOptions.DEFAULT);
   }
 
   /**
-   * {@link #decodeLineBytes(byte[])} with options.
+   * {@link #decodeLineValue(byte[])} with options.
    *
    * @param b the value
    * @param options the options, or null for the defaults
    * @return one array per point
    * @throws GeotiniException with the code of the first rule the value breaks
    */
-  public double[][] decodeLineBytes(byte[] b, DecodeOptions options) {
-    return decodeLineBytes(b, 0, b.length, options);
+  public double[][] decodeLineValue(byte[] b, DecodeOptions options) {
+    return decodeLineValue(b, 0, b.length, options);
   }
 
   /**
-   * {@link #decodeLineBytes(byte[], DecodeOptions)} for the len bytes of b from off.
+   * {@link #decodeLineValue(byte[], DecodeOptions)} for the len bytes of b from off.
    *
    * @param b the array that holds the value
    * @param off where the value starts
@@ -1593,13 +1593,13 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the value breaks
    * @throws IndexOutOfBoundsException if off and len aren't within b
    */
-  public double[][] decodeLineBytes(byte[] b, int off, int len, DecodeOptions options) {
+  public double[][] decodeLineValue(byte[] b, int off, int len, DecodeOptions options) {
     checkRange(b, off, len);
     return points(line(null, b, off, len, options));
   }
 
   /**
-   * {@link #decodeLineBytes(byte[], DecodeOptions)} for the bytes from the
+   * {@link #decodeLineValue(byte[], DecodeOptions)} for the bytes from the
    * buffer's position to its limit, which are left as they were.
    *
    * @param buf the value
@@ -1607,25 +1607,25 @@ public final class Decoder {
    * @return one array per point
    * @throws GeotiniException with the code of the first rule the value breaks
    */
-  public double[][] decodeLineBytes(ByteBuffer buf, DecodeOptions options) {
+  public double[][] decodeLineValue(ByteBuffer buf, DecodeOptions options) {
     byte[] b = array(buf, options);
     return points(line(null, b, start(buf, b), buf.remaining(), options));
   }
 
   /**
-   * {@link #decodeLineBytes(byte[], DecodeOptions)} into one flat array.
+   * {@link #decodeLineValue(byte[], DecodeOptions)} into one flat array.
    *
    * @param b the value
    * @param options the options, or null for the defaults
    * @return the values, latitude first, and their dimension
    * @throws GeotiniException with the code of the first rule the value breaks
    */
-  public FlatLine decodeLineFlatBytes(byte[] b, DecodeOptions options) {
-    return decodeLineFlatBytes(b, 0, b.length, options);
+  public FlatLine decodeLineFlatValue(byte[] b, DecodeOptions options) {
+    return decodeLineFlatValue(b, 0, b.length, options);
   }
 
   /**
-   * {@link #decodeLineFlatBytes(byte[], DecodeOptions)} for the len bytes of b from off.
+   * {@link #decodeLineFlatValue(byte[], DecodeOptions)} for the len bytes of b from off.
    *
    * @param b the array that holds the value
    * @param off where the value starts
@@ -1635,14 +1635,14 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the value breaks
    * @throws IndexOutOfBoundsException if off and len aren't within b
    */
-  public FlatLine decodeLineFlatBytes(byte[] b, int off, int len, DecodeOptions options) {
+  public FlatLine decodeLineFlatValue(byte[] b, int off, int len, DecodeOptions options) {
     checkRange(b, off, len);
     double[] flat = line(null, b, off, len, options);
     return new FlatLine(flat, stride);
   }
 
   /**
-   * {@link #decodeLineFlatBytes(byte[], DecodeOptions)} for the bytes from
+   * {@link #decodeLineFlatValue(byte[], DecodeOptions)} for the bytes from
    * the buffer's position to its limit, which are left as they were.
    *
    * @param buf the value
@@ -1650,7 +1650,7 @@ public final class Decoder {
    * @return the values, latitude first, and their dimension
    * @throws GeotiniException with the code of the first rule the value breaks
    */
-  public FlatLine decodeLineFlatBytes(ByteBuffer buf, DecodeOptions options) {
+  public FlatLine decodeLineFlatValue(ByteBuffer buf, DecodeOptions options) {
     byte[] b = array(buf, options);
     double[] flat = line(null, b, start(buf, b), buf.remaining(), options);
     return new FlatLine(flat, stride);
@@ -1667,7 +1667,7 @@ public final class Decoder {
    * @return the value
    * @throws GeotiniException with the code of the first rule the string breaks
    */
-  public byte[] toBytes(String s, DecodeOptions options) {
+  public byte[] toValue(String s, DecodeOptions options) {
     decode(s, options);
     int n = (pos + 7) >>> 3;
     int tail = check == 2 ? 4 : check == 1 ? 2 : 0;
@@ -1683,7 +1683,7 @@ public final class Decoder {
   /**
    * The string for a binary value (SPEC.md section 23.6): the value is
    * decoded with the options, so it's refused with the code
-   * {@link #decodeBytes(byte[], DecodeOptions)} gives, and its payload is
+   * {@link #decodeValue(byte[], DecodeOptions)} gives, and its payload is
    * written 6 bits to a character with the string's own check.
    *
    * @param b the array that holds the value
@@ -1694,13 +1694,13 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the value breaks
    * @throws IndexOutOfBoundsException if off and len aren't within b
    */
-  public String fromBytes(byte[] b, int off, int len, DecodeOptions options) {
-    decodeBytes(b, off, len, options);
+  public String fromValue(byte[] b, int off, int len, DecodeOptions options) {
+    decodeValue(b, off, len, options);
     return payloadText();
   }
 
   /**
-   * {@link #fromBytes(byte[], int, int, DecodeOptions)} for the bytes from
+   * {@link #fromValue(byte[], int, int, DecodeOptions)} for the bytes from
    * the buffer's position to its limit, which are left as they were.
    *
    * @param buf the value
@@ -1708,8 +1708,8 @@ public final class Decoder {
    * @return the string
    * @throws GeotiniException with the code of the first rule the value breaks
    */
-  public String fromBytes(ByteBuffer buf, DecodeOptions options) {
-    decodeBytes(buf, options);
+  public String fromValue(ByteBuffer buf, DecodeOptions options) {
+    decodeValue(buf, options);
     return payloadText();
   }
 

@@ -19,11 +19,11 @@ import java.nio.ByteBuffer;
  * <p>Axis order: {@link #encode} and {@link #decode} use GeoJSON order,
  * longitude first. The line methods use polyline order, latitude first.
  *
- * <p>The methods named {@code *Bytes} do the same with binary values (SPEC.md
+ * <p>The methods named {@code *Value} do the same with binary values (SPEC.md
  * section 23): the bits of a string, 8 to a byte instead of 6 to a
  * character, for a column or a field that stores bytes as they are. A value
  * is about three quarters the length of its string. Each string has exactly
- * one value, {@link #toBytes(String)} and {@link #fromBytes(byte[])} convert
+ * one value, {@link #toValue(String)} and {@link #fromValue(byte[])} convert
  * between them, and a value doesn't say it's a value: whatever stores it
  * has to know. No method keeps the caller's array or buffer, and none moves
  * a buffer's position.
@@ -383,8 +383,8 @@ public final class Geotini {
    * @return the value
    * @throws GeotiniException for input the format can't hold
    */
-  public static byte[] encodeBytes(Geometry geometry) {
-    return encodeBytes(geometry, Options.DEFAULT);
+  public static byte[] encodeValue(Geometry geometry) {
+    return encodeValue(geometry, Options.DEFAULT);
   }
 
   /**
@@ -400,10 +400,10 @@ public final class Geotini {
    * @throws GeotiniException for input the format can't hold, as
    *     {@link #encode(Geometry, Options)}
    */
-  public static byte[] encodeBytes(Geometry geometry, Options options) {
+  public static byte[] encodeValue(Geometry geometry, Options options) {
     Encoder e = encoder();
     try {
-      return e.encodeBytes(geometry, options);
+      return e.encodeValue(geometry, options);
     } finally {
       e.trim();
     }
@@ -417,8 +417,8 @@ public final class Geotini {
    * @return the value
    * @throws GeotiniException for input the format can't hold
    */
-  public static byte[] encodeLineBytes(double[][] latLng) {
-    return encodeLineBytes(latLng, Options.DEFAULT);
+  public static byte[] encodeLineValue(double[][] latLng) {
+    return encodeLineValue(latLng, Options.DEFAULT);
   }
 
   /**
@@ -430,17 +430,17 @@ public final class Geotini {
    * @return the value
    * @throws GeotiniException for input the format can't hold
    */
-  public static byte[] encodeLineBytes(double[][] latLng, Options options) {
+  public static byte[] encodeLineValue(double[][] latLng, Options options) {
     Encoder e = encoder();
     try {
-      return e.encodeLineBytes(latLng, options);
+      return e.encodeLineValue(latLng, options);
     } finally {
       e.trim();
     }
   }
 
   /**
-   * {@link #encodeLineBytes(double[][], Options)} from one flat array:
+   * {@link #encodeLineValue(double[][], Options)} from one flat array:
    * latitude, longitude (then Z, then M) point after point.
    *
    * @param values the values
@@ -449,10 +449,10 @@ public final class Geotini {
    * @return the value
    * @throws GeotiniException for input the format can't hold
    */
-  public static byte[] encodeLineFlatBytes(double[] values, int dimension, Options options) {
+  public static byte[] encodeLineFlatValue(double[] values, int dimension, Options options) {
     Encoder e = encoder();
     try {
-      return e.encodeLineFlatBytes(values, dimension, options);
+      return e.encodeLineFlatValue(values, dimension, options);
     } finally {
       e.trim();
     }
@@ -467,8 +467,8 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 23.4 gives for a
    *     value that breaks a rule of the format, or {@code LIMIT_EXCEEDED}
    */
-  public static Geometry decodeBytes(byte[] value) {
-    return decodeBytes(value, 0, value.length, DecodeOptions.DEFAULT);
+  public static Geometry decodeValue(byte[] value) {
+    return decodeValue(value, 0, value.length, DecodeOptions.DEFAULT);
   }
 
   /**
@@ -481,8 +481,8 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 23.4 gives for
    *     the value and the options
    */
-  public static Geometry decodeBytes(byte[] value, DecodeOptions options) {
-    return decodeBytes(value, 0, value.length, options);
+  public static Geometry decodeValue(byte[] value, DecodeOptions options) {
+    return decodeValue(value, 0, value.length, options);
   }
 
   /**
@@ -496,10 +496,10 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    * @throws IndexOutOfBoundsException if off and len aren't within buf
    */
-  public static Geometry decodeBytes(byte[] buf, int off, int len, DecodeOptions options) {
+  public static Geometry decodeValue(byte[] buf, int off, int len, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.decodeBytes(buf, off, len, options);
+      return d.decodeValue(buf, off, len, options);
     } finally {
       d.trim();
     }
@@ -514,10 +514,10 @@ public final class Geotini {
    * @return the geometry
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static Geometry decodeBytes(ByteBuffer buf, DecodeOptions options) {
+  public static Geometry decodeValue(ByteBuffer buf, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.decodeBytes(buf, options);
+      return d.decodeValue(buf, options);
     } finally {
       d.trim();
     }
@@ -532,24 +532,24 @@ public final class Geotini {
    * @return one array per point
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static double[][] decodeLineBytes(byte[] value) {
-    return decodeLineBytes(value, 0, value.length, DecodeOptions.DEFAULT);
+  public static double[][] decodeLineValue(byte[] value) {
+    return decodeLineValue(value, 0, value.length, DecodeOptions.DEFAULT);
   }
 
   /**
-   * {@link #decodeLineBytes(byte[])} with options.
+   * {@link #decodeLineValue(byte[])} with options.
    *
    * @param value the value
    * @param options the options, or null for the defaults
    * @return one array per point
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static double[][] decodeLineBytes(byte[] value, DecodeOptions options) {
-    return decodeLineBytes(value, 0, value.length, options);
+  public static double[][] decodeLineValue(byte[] value, DecodeOptions options) {
+    return decodeLineValue(value, 0, value.length, options);
   }
 
   /**
-   * {@link #decodeLineBytes(byte[], DecodeOptions)} for len bytes of an array from off.
+   * {@link #decodeLineValue(byte[], DecodeOptions)} for len bytes of an array from off.
    *
    * @param buf the array
    * @param off where the value starts
@@ -559,17 +559,17 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    * @throws IndexOutOfBoundsException if off and len aren't within buf
    */
-  public static double[][] decodeLineBytes(byte[] buf, int off, int len, DecodeOptions options) {
+  public static double[][] decodeLineValue(byte[] buf, int off, int len, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.decodeLineBytes(buf, off, len, options);
+      return d.decodeLineValue(buf, off, len, options);
     } finally {
       d.trim();
     }
   }
 
   /**
-   * {@link #decodeLineBytes(byte[], DecodeOptions)} for the bytes from a
+   * {@link #decodeLineValue(byte[], DecodeOptions)} for the bytes from a
    * buffer's position to its limit, which don't change.
    *
    * @param buf the buffer
@@ -577,29 +577,29 @@ public final class Geotini {
    * @return one array per point
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static double[][] decodeLineBytes(ByteBuffer buf, DecodeOptions options) {
+  public static double[][] decodeLineValue(ByteBuffer buf, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.decodeLineBytes(buf, options);
+      return d.decodeLineValue(buf, options);
     } finally {
       d.trim();
     }
   }
 
   /**
-   * {@link #decodeLineBytes(byte[], DecodeOptions)} into one flat array.
+   * {@link #decodeLineValue(byte[], DecodeOptions)} into one flat array.
    *
    * @param value the value
    * @param options the options, or null for the defaults
    * @return the values and their dimension
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static FlatLine decodeLineFlatBytes(byte[] value, DecodeOptions options) {
-    return decodeLineFlatBytes(value, 0, value.length, options);
+  public static FlatLine decodeLineFlatValue(byte[] value, DecodeOptions options) {
+    return decodeLineFlatValue(value, 0, value.length, options);
   }
 
   /**
-   * {@link #decodeLineFlatBytes(byte[], DecodeOptions)} for len bytes of an array from off.
+   * {@link #decodeLineFlatValue(byte[], DecodeOptions)} for len bytes of an array from off.
    *
    * @param buf the array
    * @param off where the value starts
@@ -609,17 +609,17 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    * @throws IndexOutOfBoundsException if off and len aren't within buf
    */
-  public static FlatLine decodeLineFlatBytes(byte[] buf, int off, int len, DecodeOptions options) {
+  public static FlatLine decodeLineFlatValue(byte[] buf, int off, int len, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.decodeLineFlatBytes(buf, off, len, options);
+      return d.decodeLineFlatValue(buf, off, len, options);
     } finally {
       d.trim();
     }
   }
 
   /**
-   * {@link #decodeLineFlatBytes(byte[], DecodeOptions)} for the bytes from a
+   * {@link #decodeLineFlatValue(byte[], DecodeOptions)} for the bytes from a
    * buffer's position to its limit, which don't change.
    *
    * @param buf the buffer
@@ -627,10 +627,10 @@ public final class Geotini {
    * @return the values and their dimension
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static FlatLine decodeLineFlatBytes(ByteBuffer buf, DecodeOptions options) {
+  public static FlatLine decodeLineFlatValue(ByteBuffer buf, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.decodeLineFlatBytes(buf, options);
+      return d.decodeLineFlatValue(buf, options);
     } finally {
       d.trim();
     }
@@ -646,20 +646,20 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 23.4 gives for a
    *     value that doesn't decode
    */
-  public static byte[] canonicalBytes(byte[] value) {
-    return canonicalBytes(value, 0, value.length, null, DecodeOptions.DEFAULT);
+  public static byte[] canonicalValue(byte[] value) {
+    return canonicalValue(value, 0, value.length, null, DecodeOptions.DEFAULT);
   }
 
   /**
-   * {@link #canonicalBytes(byte[])}, reading the value with options.
+   * {@link #canonicalValue(byte[])}, reading the value with options.
    *
    * @param value the value
    * @param options the decoder's options, or null for the defaults
    * @return the canonical value
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static byte[] canonicalBytes(byte[] value, DecodeOptions options) {
-    return canonicalBytes(value, 0, value.length, null, options);
+  public static byte[] canonicalValue(byte[] value, DecodeOptions options) {
+    return canonicalValue(value, 0, value.length, null, options);
   }
 
   /**
@@ -672,12 +672,12 @@ public final class Geotini {
    * @throws IllegalArgumentException if to asks for {@link Favor#SPEED}
    * @throws GeotiniException as {@link #canonical(String, Options)} does
    */
-  public static byte[] canonicalBytes(byte[] value, Options to) {
-    return canonicalBytes(value, 0, value.length, to, DecodeOptions.DEFAULT);
+  public static byte[] canonicalValue(byte[] value, Options to) {
+    return canonicalValue(value, 0, value.length, to, DecodeOptions.DEFAULT);
   }
 
   /**
-   * {@link #canonicalBytes(byte[], Options)}, reading the value with options.
+   * {@link #canonicalValue(byte[], Options)}, reading the value with options.
    *
    * @param value the value
    * @param to the settings to write at, or null for the value's own
@@ -686,12 +686,12 @@ public final class Geotini {
    * @throws IllegalArgumentException if to asks for {@link Favor#SPEED}
    * @throws GeotiniException as {@link #canonical(String, Options)} does
    */
-  public static byte[] canonicalBytes(byte[] value, Options to, DecodeOptions options) {
-    return canonicalBytes(value, 0, value.length, to, options);
+  public static byte[] canonicalValue(byte[] value, Options to, DecodeOptions options) {
+    return canonicalValue(value, 0, value.length, to, options);
   }
 
   /**
-   * {@link #canonicalBytes(byte[], Options, DecodeOptions)} for len bytes of
+   * {@link #canonicalValue(byte[], Options, DecodeOptions)} for len bytes of
    * an array from off.
    *
    * @param buf the array
@@ -704,22 +704,22 @@ public final class Geotini {
    * @throws GeotiniException as {@link #canonical(String, Options)} does
    * @throws IndexOutOfBoundsException if off and len aren't within buf
    */
-  public static byte[] canonicalBytes(byte[] buf, int off, int len, Options to, DecodeOptions options) {
+  public static byte[] canonicalValue(byte[] buf, int off, int len, Options to, DecodeOptions options) {
     if (to != null && to.favor() == Favor.SPEED) throw new IllegalArgumentException("canonical writes with Favor.SIZE, not SPEED");
     Decoder d = decoder();
     Geometry g;
     Options at;
     try {
-      g = d.decodeBytes(buf, off, len, options);
+      g = d.decodeValue(buf, off, len, options);
       at = to != null ? to : d.settings();
     } finally {
       d.trim();
     }
-    return canonicalBytes(g, at);
+    return canonicalValue(g, at);
   }
 
   /**
-   * {@link #canonicalBytes(byte[], Options, DecodeOptions)} for the bytes
+   * {@link #canonicalValue(byte[], Options, DecodeOptions)} for the bytes
    * from a buffer's position to its limit, which don't change.
    *
    * @param buf the buffer
@@ -729,24 +729,24 @@ public final class Geotini {
    * @throws IllegalArgumentException if to asks for {@link Favor#SPEED}
    * @throws GeotiniException as {@link #canonical(String, Options)} does
    */
-  public static byte[] canonicalBytes(ByteBuffer buf, Options to, DecodeOptions options) {
+  public static byte[] canonicalValue(ByteBuffer buf, Options to, DecodeOptions options) {
     if (to != null && to.favor() == Favor.SPEED) throw new IllegalArgumentException("canonical writes with Favor.SIZE, not SPEED");
     Decoder d = decoder();
     Geometry g;
     Options at;
     try {
-      g = d.decodeBytes(buf, options);
+      g = d.decodeValue(buf, options);
       at = to != null ? to : d.settings();
     } finally {
       d.trim();
     }
-    return canonicalBytes(g, at);
+    return canonicalValue(g, at);
   }
 
-  private static byte[] canonicalBytes(Geometry g, Options at) {
+  private static byte[] canonicalValue(Geometry g, Options at) {
     Encoder e = encoder();
     try {
-      return e.canonicalBytes(g, at);
+      return e.canonicalValue(g, at);
     } finally {
       e.trim();
     }
@@ -761,12 +761,12 @@ public final class Geotini {
    * @return the value
    * @throws GeotiniException with the code SPEC.md section 14 gives
    */
-  public static byte[] toBytes(String s) {
-    return toBytes(s, DecodeOptions.DEFAULT);
+  public static byte[] toValue(String s) {
+    return toValue(s, DecodeOptions.DEFAULT);
   }
 
   /**
-   * {@link #toBytes(String)}, decoding the string with options.
+   * {@link #toValue(String)}, decoding the string with options.
    * {@link DecodeOptions#maxLength()} counts the string's UTF-8 bytes.
    *
    * @param s the string
@@ -775,10 +775,10 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 14 gives for the
    *     string and the options
    */
-  public static byte[] toBytes(String s, DecodeOptions options) {
+  public static byte[] toValue(String s, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.toBytes(s, options);
+      return d.toValue(s, options);
     } finally {
       d.trim();
     }
@@ -786,19 +786,19 @@ public final class Geotini {
 
   /**
    * The string of a binary value (SPEC.md section 23.6). The value is
-   * decoded, and a value {@link #decodeBytes(byte[])} refuses is refused
-   * with the same code. {@link #toBytes(String)} gives the value back.
+   * decoded, and a value {@link #decodeValue(byte[])} refuses is refused
+   * with the same code. {@link #toValue(String)} gives the value back.
    *
    * @param value the value
    * @return the string
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static String fromBytes(byte[] value) {
-    return fromBytes(value, 0, value.length, DecodeOptions.DEFAULT);
+  public static String fromValue(byte[] value) {
+    return fromValue(value, 0, value.length, DecodeOptions.DEFAULT);
   }
 
   /**
-   * {@link #fromBytes(byte[])}, decoding the value with options.
+   * {@link #fromValue(byte[])}, decoding the value with options.
    * {@link DecodeOptions#maxLength()} counts the value's bytes.
    *
    * @param value the value
@@ -806,12 +806,12 @@ public final class Geotini {
    * @return the string
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static String fromBytes(byte[] value, DecodeOptions options) {
-    return fromBytes(value, 0, value.length, options);
+  public static String fromValue(byte[] value, DecodeOptions options) {
+    return fromValue(value, 0, value.length, options);
   }
 
   /**
-   * {@link #fromBytes(byte[], DecodeOptions)} for len bytes of an array from off.
+   * {@link #fromValue(byte[], DecodeOptions)} for len bytes of an array from off.
    *
    * @param buf the array
    * @param off where the value starts
@@ -821,17 +821,17 @@ public final class Geotini {
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    * @throws IndexOutOfBoundsException if off and len aren't within buf
    */
-  public static String fromBytes(byte[] buf, int off, int len, DecodeOptions options) {
+  public static String fromValue(byte[] buf, int off, int len, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.fromBytes(buf, off, len, options);
+      return d.fromValue(buf, off, len, options);
     } finally {
       d.trim();
     }
   }
 
   /**
-   * {@link #fromBytes(byte[], DecodeOptions)} for the bytes from a buffer's
+   * {@link #fromValue(byte[], DecodeOptions)} for the bytes from a buffer's
    * position to its limit, which don't change.
    *
    * @param buf the buffer
@@ -839,10 +839,10 @@ public final class Geotini {
    * @return the string
    * @throws GeotiniException with the code SPEC.md section 23.4 gives
    */
-  public static String fromBytes(ByteBuffer buf, DecodeOptions options) {
+  public static String fromValue(ByteBuffer buf, DecodeOptions options) {
     Decoder d = decoder();
     try {
-      return d.fromBytes(buf, options);
+      return d.fromValue(buf, options);
     } finally {
       d.trim();
     }

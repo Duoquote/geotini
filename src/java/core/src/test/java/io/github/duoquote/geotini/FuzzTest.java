@@ -113,8 +113,8 @@ class FuzzTest {
 
   private static String outcome(Decoder d, byte[] v, boolean line, DecodeOptions o) {
     try {
-      if (line) return "line " + java.util.Arrays.deepToString(d.decodeLineBytes(v, o));
-      return d.decodeBytes(v, o).toString();
+      if (line) return "line " + java.util.Arrays.deepToString(d.decodeLineValue(v, o));
+      return d.decodeValue(v, o).toString();
     } catch (GeotiniException e) {
       if (!e.code().isSpecCode() || e.code() == GeotiniException.Code.BAD_CHARACTER) fail(TestUtil.hex(v) + ": " + e.code());
       return e.code().name();
@@ -141,7 +141,7 @@ class FuzzTest {
     for (int i = 0; i < 300; i++) {
       Options o = g.options();
       try {
-        seeds.add(Geotini.encodeBytes(g.geometry(o.precision(), g.dim(), 0), o));
+        seeds.add(Geotini.encodeValue(g.geometry(o.precision(), g.dim(), 0), o));
       } catch (GeotiniException e) {
         // out of range for the precision
       }
@@ -192,18 +192,18 @@ class FuzzTest {
       if (ok) accepted++;
       if ((i & 15) == 0) assertEquals(a, outcome(new Decoder(), v, line, o), TestUtil.hex(v));
       if (ok && !line) {
-        String s = Geotini.fromBytes(v, o);
-        assertEquals(TestUtil.hex(v), TestUtil.hex(Geotini.toBytes(s, lifted)), s);
-        TestUtil.sameGeometry(reused.decodeBytes(v, o), Geotini.decode(s, lifted), s);
+        String s = Geotini.fromValue(v, o);
+        assertEquals(TestUtil.hex(v), TestUtil.hex(Geotini.toValue(s, lifted)), s);
+        TestUtil.sameGeometry(reused.decodeValue(v, o), Geotini.decode(s, lifted), s);
         if ((i & 3) == 0) {
-          byte[] c = Geotini.canonicalBytes(v, o);
-          assertEquals(TestUtil.hex(c), TestUtil.hex(Geotini.toBytes(Geotini.canonical(s, lifted))), s);
+          byte[] c = Geotini.canonicalValue(v, o);
+          assertEquals(TestUtil.hex(c), TestUtil.hex(Geotini.toValue(Geotini.canonical(s, lifted))), s);
         }
       } else if (!ok) {
         if (!line) {
           try {
-            Geotini.fromBytes(v, o);
-            fail("fromBytes took " + TestUtil.hex(v));
+            Geotini.fromValue(v, o);
+            fail("fromValue took " + TestUtil.hex(v));
           } catch (GeotiniException e) {
             assertEquals(a, e.code().name(), TestUtil.hex(v));
           }

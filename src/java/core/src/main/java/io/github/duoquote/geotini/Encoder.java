@@ -127,7 +127,7 @@ public final class Encoder {
    * @return the value
    * @throws GeotiniException for input the format can't hold
    */
-  public byte[] encodeBytes(Geometry g, Options options) {
+  public byte[] encodeValue(Geometry g, Options options) {
     if (options == null) options = Options.DEFAULT;
     write(g, options);
     return w.bytes(options.checksum());
@@ -172,7 +172,7 @@ public final class Encoder {
   }
 
   /** {@link #canonical(Geometry, Options)} as a binary value. */
-  byte[] canonicalBytes(Geometry g, Options o) {
+  byte[] canonicalValue(Geometry g, Options o) {
     writeCanonical(g, o);
     return w.bytes(o.checksum());
   }
@@ -205,7 +205,7 @@ public final class Encoder {
    * @return the value
    * @throws GeotiniException for input the format can't hold
    */
-  public byte[] encodeLineBytes(double[][] points, Options options) {
+  public byte[] encodeLineValue(double[][] points, Options options) {
     if (options == null) options = Options.DEFAULT;
     writeLine(points, options);
     return w.bytes(options.checksum());
@@ -268,7 +268,7 @@ public final class Encoder {
    * @return the value
    * @throws GeotiniException for input the format can't hold
    */
-  public byte[] encodeLineFlatBytes(double[] values, int dimension, Options options) {
+  public byte[] encodeLineFlatValue(double[] values, int dimension, Options options) {
     if (options == null) options = Options.DEFAULT;
     writeLineFlat(values, dimension, options);
     return w.bytes(options.checksum());

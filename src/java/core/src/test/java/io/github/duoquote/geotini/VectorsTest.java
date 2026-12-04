@@ -197,7 +197,7 @@ class VectorsTest {
    * string and back.
    */
   @Test
-  void encodeBytes() {
+  void encodeValue() {
     List<Map<String, Object>> cases = TestUtil.cases("encode.json");
     Encoder enc = new Encoder();
     List<String> failures = new ArrayList<>();
@@ -210,19 +210,19 @@ class VectorsTest {
         byte[] got;
         if ("line".equals(c.get("kind"))) {
           double[][] pts = TestUtil.line(c.get("input"));
-          got = enc.encodeLineBytes(pts, o);
-          assertEquals(want, TestUtil.hex(Geotini.encodeLineBytes(pts, o)), "static encodeLineBytes");
+          got = enc.encodeLineValue(pts, o);
+          assertEquals(want, TestUtil.hex(Geotini.encodeLineValue(pts, o)), "static encodeLineValue");
           double[] flat = flat(pts);
-          if (flat != null) assertEquals(want, TestUtil.hex(Geotini.encodeLineFlatBytes(flat, pts[0].length, o)), "encodeLineFlatBytes");
+          if (flat != null) assertEquals(want, TestUtil.hex(Geotini.encodeLineFlatValue(flat, pts[0].length, o)), "encodeLineFlatValue");
         } else {
           Geometry g = GeoJson.geometry(c.get("input"), 0);
-          got = enc.encodeBytes(g, o);
-          assertEquals(want, TestUtil.hex(Geotini.encodeBytes(g, o)), "static encodeBytes");
+          got = enc.encodeValue(g, o);
+          assertEquals(want, TestUtil.hex(Geotini.encodeValue(g, o)), "static encodeValue");
         }
-        assertEquals(want, TestUtil.hex(got), "encodeBytes");
-        assertEquals(want, TestUtil.hex(Geotini.toBytes(s)), "toBytes");
-        assertEquals(s, Geotini.fromBytes(got), "fromBytes");
-        assertEquals(want, TestUtil.hex(Geotini.canonicalBytes(got)), "canonicalBytes");
+        assertEquals(want, TestUtil.hex(got), "encodeValue");
+        assertEquals(want, TestUtil.hex(Geotini.toValue(s)), "toValue");
+        assertEquals(s, Geotini.fromValue(got), "fromValue");
+        assertEquals(want, TestUtil.hex(Geotini.canonicalValue(got)), "canonicalValue");
       } catch (AssertionError | RuntimeException e) {
         failures.add(e + "\n  " + describe(c));
       }
@@ -256,14 +256,14 @@ class VectorsTest {
       if ("line".equals(c.get("kind"))) {
         double[][] pts = TestUtil.line(c.get("input"));
         s = Geotini.encodeLine(pts, o);
-        v = Geotini.encodeLineBytes(pts, o);
+        v = Geotini.encodeLineValue(pts, o);
       } else {
         Geometry g = GeoJson.geometry(c.get("input"), 0);
         s = Geotini.encode(g, o);
-        v = Geotini.encodeBytes(g, o);
+        v = Geotini.encodeValue(g, o);
       }
-      assertEquals(TestUtil.hex(Geotini.toBytes(s)), TestUtil.hex(v), describe(c));
-      assertEquals(s, Geotini.fromBytes(v), describe(c));
+      assertEquals(TestUtil.hex(Geotini.toValue(s)), TestUtil.hex(v), describe(c));
+      assertEquals(s, Geotini.fromValue(v), describe(c));
     }
   }
 
@@ -274,14 +274,14 @@ class VectorsTest {
    * value alone, so its string is converted without them.
    */
   @Test
-  void decodeBytes() {
+  void decodeValue() {
     Decoder dec = new Decoder();
     int n = 0, other = 0, optioned = 0;
     List<String> failures = new ArrayList<>();
     for (String file : new String[] {"decode.json", "binary-decode.json"}) {
       for (Map<String, Object> c : TestUtil.cases(file)) {
         try {
-          decodeBytesOne(dec, c, file.equals("decode.json"));
+          decodeValueOne(dec, c, file.equals("decode.json"));
         } catch (AssertionError | RuntimeException e) {
           failures.add(file + ": " + e + "\n  " + describe(c));
         }
@@ -296,7 +296,7 @@ class VectorsTest {
     System.out.println("[vectors] decode.json and binary-decode.json: " + n + " values decoded, converted both ways and made canonical");
   }
 
-  private static void decodeBytesOne(Decoder dec, Map<String, Object> c, boolean own) {
+  private static void decodeValueOne(Decoder dec, Map<String, Object> c, boolean own) {
     String hex = (String) c.get("binary");
     byte[] v = TestUtil.unhex(hex);
     String s = (String) c.get("string");
@@ -312,35 +312,35 @@ class VectorsTest {
     ByteBuffer heap = ByteBuffer.wrap(big, 3, v.length).slice();
     if ("line".equals(c.get("kind"))) {
       double[][] want = TestUtil.line(c.get("line"));
-      TestUtil.sameLine(want, dec.decodeLineBytes(v, o), hex);
-      TestUtil.sameLine(want, Geotini.decodeLineBytes(big, 3, v.length, o), hex + " at an offset");
-      TestUtil.sameLine(want, Geotini.decodeLineBytes(direct, o), hex + " direct");
-      TestUtil.sameLine(want, Geotini.decodeLineFlatBytes(heap, o).toArray(), hex + " flat");
+      TestUtil.sameLine(want, dec.decodeLineValue(v, o), hex);
+      TestUtil.sameLine(want, Geotini.decodeLineValue(big, 3, v.length, o), hex + " at an offset");
+      TestUtil.sameLine(want, Geotini.decodeLineValue(direct, o), hex + " direct");
+      TestUtil.sameLine(want, Geotini.decodeLineFlatValue(heap, o).toArray(), hex + " flat");
     } else {
       Geometry want = GeoJson.geometry(c.get("geometry"), 0);
-      TestUtil.sameGeometry(want, dec.decodeBytes(v, o), hex);
-      TestUtil.sameGeometry(want, Geotini.decodeBytes(big, 3, v.length, o), hex + " at an offset");
-      TestUtil.sameGeometry(want, Geotini.decodeBytes(direct, o), hex + " direct");
-      TestUtil.sameGeometry(want, Geotini.decodeBytes(heap, o), hex + " heap");
+      TestUtil.sameGeometry(want, dec.decodeValue(v, o), hex);
+      TestUtil.sameGeometry(want, Geotini.decodeValue(big, 3, v.length, o), hex + " at an offset");
+      TestUtil.sameGeometry(want, Geotini.decodeValue(direct, o), hex + " direct");
+      TestUtil.sameGeometry(want, Geotini.decodeValue(heap, o), hex + " heap");
     }
     assertEquals(1, direct.position(), "the buffer's position moved");
-    assertEquals(s, Geotini.fromBytes(v, o), "fromBytes");
-    assertEquals(s, Geotini.fromBytes(direct, o), "fromBytes direct");
-    assertEquals(hex, TestUtil.hex(Geotini.toBytes(s, own ? o : null)), "toBytes");
+    assertEquals(s, Geotini.fromValue(v, o), "fromValue");
+    assertEquals(s, Geotini.fromValue(direct, o), "fromValue direct");
+    assertEquals(hex, TestUtil.hex(Geotini.toValue(s, own ? o : null)), "toValue");
     Object canon = c.get("canonical");
     String wantCanon = Boolean.TRUE.equals(canon) ? hex : (String) c.get("canonicalBinary");
-    assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalBytes(v, o)), "canonicalBytes");
-    assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalBytes(big, 3, v.length, null, o)), "canonicalBytes at an offset");
-    if (!Boolean.TRUE.equals(canon)) assertEquals(wantCanon, TestUtil.hex(Geotini.toBytes((String) canon)), "canonicalBinary is the value of canonical");
+    assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalValue(v, o)), "canonicalValue");
+    assertEquals(wantCanon, TestUtil.hex(Geotini.canonicalValue(big, 3, v.length, null, o)), "canonicalValue at an offset");
+    if (!Boolean.TRUE.equals(canon)) assertEquals(wantCanon, TestUtil.hex(Geotini.toValue((String) canon)), "canonicalBinary is the value of canonical");
     // At a target, nothing but the geometry comes from the value or the string.
     if (c.get("to") != null) {
       TARGETS[0]++;
       Options to = TestUtil.options(cast(c.get("to")));
       String wantTo = (String) c.get("canonicalBinaryTo");
       assertEquals(c.get("canonicalTo"), Geotini.canonical(s, to), "canonical at the target");
-      assertEquals(wantTo, TestUtil.hex(Geotini.canonicalBytes(v, to, o)), "canonicalBytes at the target");
-      assertEquals(wantTo, TestUtil.hex(Geotini.canonicalBytes(direct, to, o)), "canonicalBytes direct at the target");
-      assertEquals(wantTo, TestUtil.hex(Geotini.toBytes((String) c.get("canonicalTo"))), "canonicalBinaryTo is the value of canonicalTo");
+      assertEquals(wantTo, TestUtil.hex(Geotini.canonicalValue(v, to, o)), "canonicalValue at the target");
+      assertEquals(wantTo, TestUtil.hex(Geotini.canonicalValue(direct, to, o)), "canonicalValue direct at the target");
+      assertEquals(wantTo, TestUtil.hex(Geotini.toValue((String) c.get("canonicalTo"))), "canonicalBinaryTo is the value of canonicalTo");
     }
   }
 
@@ -350,14 +350,14 @@ class VectorsTest {
   /**
    * binary-invalid.json: every value is refused with its code by the
    * decoder its kind names, whatever was decoded before, and a geometry by
-   * fromBytes and canonicalBytes too.
+   * fromValue and canonicalValue too.
    */
   @Test
   void invalidBytes() {
     List<Map<String, Object>> cases = TestUtil.cases("binary-invalid.json");
     assertTrue(cases.size() > 3000, "cases: " + cases.size());
     Decoder dec = new Decoder();
-    byte[] long_ = Geotini.encodeBytes(GeoJson.parse(longLine(3000)));
+    byte[] long_ = Geotini.encodeValue(GeoJson.parse(longLine(3000)));
     List<String> failures = new ArrayList<>();
     Set<String> codes = new HashSet<>();
     int optioned = 0;
@@ -369,23 +369,23 @@ class VectorsTest {
       boolean line = "line".equals(c.get("kind"));
       List<String> got = new ArrayList<>();
       for (int prior = 0; prior < 3; prior++) {
-        if (prior == 1) dec.decodeBytes(long_);
-        if (prior == 2) dec.decodeBytes(new byte[1]);
+        if (prior == 1) dec.decodeValue(long_);
+        if (prior == 2) dec.decodeValue(new byte[1]);
         got.add(code(() -> {
-          if (line) dec.decodeLineBytes(v, o);
-          else dec.decodeBytes(v, o);
+          if (line) dec.decodeLineValue(v, o);
+          else dec.decodeValue(v, o);
         }));
       }
       ByteBuffer direct = ByteBuffer.allocateDirect(v.length);
       direct.put(v).flip();
       got.add(code(() -> {
-        if (line) Geotini.decodeLineBytes(direct, o);
-        else Geotini.decodeBytes(direct, o);
+        if (line) Geotini.decodeLineValue(direct, o);
+        else Geotini.decodeValue(direct, o);
       }));
       if (!line) {
-        got.add(code(() -> Geotini.fromBytes(v, o)));
-        got.add(code(() -> Geotini.canonicalBytes(v, o)));
-        got.add(code(() -> Geotini.fromBytes(direct, o)));
+        got.add(code(() -> Geotini.fromValue(v, o)));
+        got.add(code(() -> Geotini.canonicalValue(v, o)));
+        got.add(code(() -> Geotini.fromValue(direct, o)));
       }
       for (String g : got) {
         if (!want.equals(g)) {
@@ -403,9 +403,9 @@ class VectorsTest {
     assertTrue(!codes.contains("BAD_CHARACTER"));
   }
 
-  /** invalid.json: a string that's refused has no value, and toBytes refuses it with the same code. */
+  /** invalid.json: a string that's refused has no value, and toValue refuses it with the same code. */
   @Test
-  void invalidToBytes() {
+  void invalidToValue() {
     List<String> failures = new ArrayList<>();
     int n = 0;
     for (Map<String, Object> c : TestUtil.cases("invalid.json")) {
@@ -413,13 +413,13 @@ class VectorsTest {
       String s = (String) c.get("string");
       String want = (String) c.get("code");
       DecodeOptions o = TestUtil.decodeOptions(cast(c.get("options")));
-      String got = code(() -> Geotini.toBytes(s, o));
+      String got = code(() -> Geotini.toValue(s, o));
       if (!want.equals(got)) failures.add(s + ": want " + want + ", got " + got + " (" + c.get("why") + ")");
       n++;
     }
     assertTrue(failures.isEmpty(), failed(failures, n));
     assertTrue(n > 1500, "cases: " + n);
-    System.out.println("[vectors] invalid.json: " + n + " strings refused by toBytes with their codes");
+    System.out.println("[vectors] invalid.json: " + n + " strings refused by toValue with their codes");
   }
 
   static String longLine(int n) {

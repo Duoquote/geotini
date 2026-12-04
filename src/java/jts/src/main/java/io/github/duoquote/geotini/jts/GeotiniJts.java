@@ -126,8 +126,8 @@ public final class GeotiniJts {
    * @return the value
    * @throws io.github.duoquote.geotini.GeotiniException for input the format can't hold
    */
-  public static byte[] encodeBytes(org.locationtech.jts.geom.Geometry g, Options options) {
-    return Geotini.encodeBytes(fromJts(g), options);
+  public static byte[] encodeValue(org.locationtech.jts.geom.Geometry g, Options options) {
+    return Geotini.encodeValue(fromJts(g), options);
   }
 
   /**
@@ -137,8 +137,8 @@ public final class GeotiniJts {
    * @return the value
    * @throws io.github.duoquote.geotini.GeotiniException for input the format can't hold
    */
-  public static byte[] encodeBytes(org.locationtech.jts.geom.Geometry g) {
-    return Geotini.encodeBytes(fromJts(g));
+  public static byte[] encodeValue(org.locationtech.jts.geom.Geometry g) {
+    return Geotini.encodeValue(fromJts(g));
   }
 
   /**
@@ -149,8 +149,8 @@ public final class GeotiniJts {
    * @throws io.github.duoquote.geotini.GeotiniException with the code of the
    *     first rule the value breaks
    */
-  public static org.locationtech.jts.geom.Geometry decodeBytes(byte[] value) {
-    return toJts(Geotini.decodeBytes(value), DEFAULT);
+  public static org.locationtech.jts.geom.Geometry decodeValue(byte[] value) {
+    return toJts(Geotini.decodeValue(value), DEFAULT);
   }
 
   /**
@@ -162,8 +162,8 @@ public final class GeotiniJts {
    * @throws io.github.duoquote.geotini.GeotiniException with the code of the
    *     first rule the value breaks
    */
-  public static org.locationtech.jts.geom.Geometry decodeBytes(byte[] value, GeometryFactory factory) {
-    return toJts(Geotini.decodeBytes(value), factory);
+  public static org.locationtech.jts.geom.Geometry decodeValue(byte[] value, GeometryFactory factory) {
+    return toJts(Geotini.decodeValue(value), factory);
   }
 
   /**
@@ -177,8 +177,8 @@ public final class GeotiniJts {
    * @throws io.github.duoquote.geotini.GeotiniException with the code of the
    *     first rule the value breaks, or {@code LIMIT_EXCEEDED}
    */
-  public static org.locationtech.jts.geom.Geometry decodeBytes(byte[] value, DecodeOptions options, GeometryFactory factory) {
-    return toJts(Geotini.decodeBytes(value, options), factory);
+  public static org.locationtech.jts.geom.Geometry decodeValue(byte[] value, DecodeOptions options, GeometryFactory factory) {
+    return toJts(Geotini.decodeValue(value, options), factory);
   }
 
   // ------------------------------------------------------------------ to JTS

@@ -57,9 +57,9 @@ class GeotiniJtsTest {
       assertTrue(g.equalsExact(back), w + " came back as " + back);
       assertEquals(g.getGeometryType(), back.getGeometryType());
       // The binary value: the same bits as the string, the same geometry back.
-      byte[] v = GeotiniJts.encodeBytes(g);
-      assertEquals(s, Geotini.fromBytes(v));
-      org.locationtech.jts.geom.Geometry fromValue = GeotiniJts.decodeBytes(v, f);
+      byte[] v = GeotiniJts.encodeValue(g);
+      assertEquals(s, Geotini.fromValue(v));
+      org.locationtech.jts.geom.Geometry fromValue = GeotiniJts.decodeValue(v, f);
       assertTrue(g.equalsExact(fromValue), w + " came back from its value as " + fromValue);
     }
   }
@@ -68,15 +68,15 @@ class GeotiniJtsTest {
   void bytesWithOptions() throws Exception {
     org.locationtech.jts.geom.Geometry g = wkt("LINESTRING Z (1 2 3, 4 5 6)");
     Options o = Options.builder().precision(6).checksum(Checksum.FULL).build();
-    byte[] v = GeotiniJts.encodeBytes(g, o);
-    assertEquals(GeotiniJts.encode(g, o), Geotini.fromBytes(v));
+    byte[] v = GeotiniJts.encodeValue(g, o);
+    assertEquals(GeotiniJts.encode(g, o), Geotini.fromValue(v));
     DecodeOptions need = DecodeOptions.builder().requireChecksum(true).maxLength(v.length).build();
-    assertTrue(g.equalsExact(GeotiniJts.decodeBytes(v, need, f)));
-    assertTrue(g.equalsExact(GeotiniJts.decodeBytes(v)));
+    assertTrue(g.equalsExact(GeotiniJts.decodeValue(v, need, f)));
+    assertTrue(g.equalsExact(GeotiniJts.decodeValue(v)));
     DecodeOptions shorter = DecodeOptions.builder().maxLength(v.length - 1).build();
-    assertEquals(GeotiniException.Code.LIMIT_EXCEEDED, assertThrows(GeotiniException.class, () -> GeotiniJts.decodeBytes(v, shorter, f)).code());
+    assertEquals(GeotiniException.Code.LIMIT_EXCEEDED, assertThrows(GeotiniException.class, () -> GeotiniJts.decodeValue(v, shorter, f)).code());
     v[v.length - 1] ^= 1;
-    assertEquals(GeotiniException.Code.CHECKSUM, assertThrows(GeotiniException.class, () -> GeotiniJts.decodeBytes(v)).code());
+    assertEquals(GeotiniException.Code.CHECKSUM, assertThrows(GeotiniException.class, () -> GeotiniJts.decodeValue(v)).code());
   }
 
   @Test
