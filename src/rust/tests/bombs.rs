@@ -489,9 +489,15 @@ fn members_past_the_end_are_not_built() {
             "decode_wkb_into",
             Box::new(|d| d.decode_wkb_into(&string, &wo, &mut Vec::new())),
         ),
-        ("from_bytes_into", Box::new(|d| d.from_bytes_into(&value, &mut String::new()))),
+        (
+            "from_bytes_into",
+            Box::new(|d| d.from_bytes_into(&value, &mut String::new())),
+        ),
         ("to_bytes_into", Box::new(|d| d.to_bytes_into(&string, &mut Vec::new()))),
-        ("canonical_bytes", Box::new(|d| d.canonical_bytes(&value, None).map(|_| ()))),
+        (
+            "canonical_bytes",
+            Box::new(|d| d.canonical_bytes(&value, None).map(|_| ())),
+        ),
         ("canonical", Box::new(|d| d.canonical(&string, None).map(|_| ()))),
     ];
     for o in [DecodeOptions::new(), DecodeOptions::unlimited()] {
@@ -524,10 +530,19 @@ fn over_max_length_reserves_nothing() {
         ("to_bytes", Box::new(|| to_bytes(&string, &o).map(|_| ()))),
         ("from_bytes", Box::new(|| from_bytes(&value, &o).map(|_| ()))),
         ("decode_wkb", Box::new(|| decode_wkb(&string, &o).map(|_| ()))),
-        ("decode_wkb_bytes", Box::new(|| decode_wkb_bytes(&value, &o).map(|_| ()))),
+        (
+            "decode_wkb_bytes",
+            Box::new(|| decode_wkb_bytes(&value, &o).map(|_| ())),
+        ),
         ("decode_with", Box::new(|| decode_with(&string, &o).map(|_| ()))),
-        ("decode_bytes_with", Box::new(|| decode_bytes_with(&value, &o).map(|_| ()))),
-        ("canonical_with", Box::new(|| canonical_with(&string, &o, None).map(|_| ()))),
+        (
+            "decode_bytes_with",
+            Box::new(|| decode_bytes_with(&value, &o).map(|_| ())),
+        ),
+        (
+            "canonical_with",
+            Box::new(|| canonical_with(&string, &o, None).map(|_| ())),
+        ),
         (
             "canonical_bytes_with",
             Box::new(|| canonical_bytes_with(&value, &o, None).map(|_| ())),
@@ -538,4 +553,54 @@ fn over_max_length_reserves_nothing() {
         assert_eq!(r, Err(Error::LimitExceeded), "{name}");
         assert!(bytes < 1024, "{name}: {bytes} bytes");
     }
+}
+
+/// A value refused by its header or its check isn't copied first: the
+/// decoder copied every value whole before it looked at the first byte. And
+/// the thread's decoder, which the free functions use, doesn't keep what a
+/// large input made it allocate: it kept the copy of a 16 MB value and the
+/// values of the longest path it had written as WKB, for the life of the
+/// thread.
+#[test]
+fn values_are_judged_before_they_are_copied_and_nothing_large_is_kept() {
+    let live = || LIVE.with(|l| l.get());
+    let o = DecodeOptions::new();
+    let mut reserved = vec![0u8; 1 << 24];
+    reserved[0] = 0xf0;
+    // The extended header of a Point with the full check, and a check that fails.
+    let mut checked = vec![0u8; 1 << 24];
+    checked[..3].copy_from_slice(&[0xe0, 0x01, 0x00]);
+    // A valid line of a million points, 2.9 MB.
+    let pts: Vec<[f64; 2]> = (0..1_000_000)
+        .map(|i| [52.0 + (i % 977) as f64 * 1e-5, 13.0 + (i / 977) as f64 * 1e-5])
+        .collect();
+    let line = encode_line_bytes(&pts, &Options::default()).unwrap();
+    drop(pts);
+    let refused: [(&str, &[u8], Error); 2] = [
+        ("a reserved first byte", &reserved, Error::UnsupportedVersion),
+        ("a check that fails", &checked, Error::Checksum),
+    ];
+    for (name, v, code) in refused {
+        let base = live();
+        let (r, bytes) = peak_bytes(|| decode_bytes_with(v, &o).map(|_| ()));
+        assert_eq!(r, Err(code), "{name}");
+        assert!(bytes < 64 << 10, "{name}: {bytes} bytes");
+        let (r, bytes) = peak_bytes(|| from_bytes(v, &o).map(|_| ()));
+        assert_eq!(r, Err(code), "{name}, from_bytes");
+        assert!(bytes < 64 << 10, "{name}, from_bytes: {bytes} bytes");
+        assert!(live() - base < 64 << 10, "{name}: {} bytes kept", live() - base);
+    }
+    // Only the header is read: nothing like the value's size is copied.
+    let (r, bytes) = peak_bytes(|| Decoder::new().peek_bytes(&line).map(|_| ()));
+    assert_eq!(r, Ok(()));
+    assert!(bytes < 64 << 10, "peek_bytes: {bytes} bytes");
+    // A large value decoded and converted: what's kept between calls is at
+    // most 4 MiB for each of the decoder's three buffers. It was 16.8 MB
+    // here: the values of the line's path, 16 MB, and the copy of the value.
+    let base = live();
+    assert_eq!(decode_line_bytes(&line).map(|l| l.len()), Ok(1_000_000));
+    assert!(from_bytes(&line, &o).is_ok());
+    assert!(decode_wkb_bytes(&line, &o).is_ok());
+    let kept = live() - base;
+    assert!(kept <= 12 << 20, "{kept} bytes kept");
 }
