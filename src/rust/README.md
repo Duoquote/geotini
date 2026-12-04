@@ -165,25 +165,25 @@ It's always there, with no feature to turn on: it's plain Rust with no dependenc
 
 A string spends a character on every 6 bits. Where bytes can be stored as they are, like a `bytea` or `BLOB` column, a Redis value or a field of a binary message, the same bits fit 8 to a byte: that's the binary form of SPEC.md section 23. A value takes about three quarters of the room of its string. Under gzip or brotli there's nothing to gain, so over HTTP the strings are as small.
 
-Every function that writes or reads a string has a twin ending in `_bytes`:
+Every function that writes or reads a string has a twin ending in `_value`:
 
 ```rust
-use geotini::{decode_bytes, encode_bytes, from_bytes, to_bytes, DecodeOptions, Geometry, Options, Position};
+use geotini::{decode_value, encode_value, from_value, to_value, DecodeOptions, Geometry, Options, Position};
 
 let point = Geometry::Point(Some(Position::xy(13.40495, 52.52001)));
-let value = encode_bytes(&point, &Options::default()).unwrap();
+let value = encode_value(&point, &Options::default()).unwrap();
 assert_eq!(value, [0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c]); // 7 bytes for "DZqSC6hPP"
-assert_eq!(decode_bytes(&value).unwrap(), point);
+assert_eq!(decode_value(&value).unwrap(), point);
 
 // Each conversion decodes its input, since only the geometry says where the bits end.
 let o = DecodeOptions::new();
-assert_eq!(from_bytes(&value, &o).unwrap(), "DZqSC6hPP");
-assert_eq!(to_bytes("DZqSC6hPP", &o).unwrap(), value);
+assert_eq!(from_value(&value, &o).unwrap(), "DZqSC6hPP");
+assert_eq!(to_value("DZqSC6hPP", &o).unwrap(), value);
 ```
 
-The free functions are `encode_bytes`, `encode_bytes_into`, `encode_line_bytes`, `encode_wkb_bytes`, `encode_ragged_bytes`, `decode_bytes`, `decode_bytes_with`, `decode_line_bytes`, `decode_line_bytes_with`, `decode_wkb_bytes`, `decode_ragged_bytes`, `canonical_bytes`, `canonical_bytes_with`, `to_bytes` and `from_bytes`. `Encoder` has `encode_bytes_into`, `encode_line_bytes_into`, `encode_wkb_bytes_into`, `encode_ragged_bytes_into` and `encode_lines_bytes_into`, which append to a `Vec<u8>`, and `Decoder` has `decode_bytes`, `decode_line_bytes_into`, `decode_wkb_bytes_into`, `peek_bytes`, `canonical_bytes`, `decode_ragged_bytes_push`, `to_bytes_into` and `from_bytes_into`.
+The free functions are `encode_value`, `encode_value_into`, `encode_line_value`, `encode_wkb_value`, `encode_ragged_value`, `decode_value`, `decode_value_with`, `decode_line_value`, `decode_line_value_with`, `decode_wkb_value`, `decode_ragged_value`, `canonical_value`, `canonical_value_with`, `to_value` and `from_value`. `Encoder` has `encode_value_into`, `encode_line_value_into`, `encode_wkb_value_into`, `encode_ragged_value_into` and `encode_lines_value_into`, which append to a `Vec<u8>`, and `Decoder` has `decode_value`, `decode_line_value_into`, `decode_wkb_value_into`, `peek_value`, `canonical_value`, `decode_ragged_value_push`, `to_value_into` and `from_value_into`.
 
-A value is refused with the `Error` a string gets, by the same rules, with two differences: `max_length` counts bytes, and no value is `BadCharacter`, since any byte can occur. Its check is its own: the CRC-32C of its bytes, all 32 bits in 4 bytes for `Checksum::Full`, the top 16 in 2 for `Checksum::Short`. Every encoder writes the bits it writes for the string, so `encode_bytes` gives `to_bytes(encode(..))` at every setting.
+A value is refused with the `Error` a string gets, by the same rules, with two differences: `max_length` counts bytes, and no value is `BadCharacter`, since any byte can occur. Its check is its own: the CRC-32C of its bytes, all 32 bits in 4 bytes for `Checksum::Full`, the top 16 in 2 for `Checksum::Short`. Every encoder writes the bits it writes for the string, so `encode_value` gives `to_value(encode(..))` at every setting.
 
 Two values are equal exactly when their strings are, so a canonical value is as good a key as a canonical string. They don't sort the same way, though: base64url's alphabet isn't in ASCII order, so a column of values and a column of their strings come out in different orders.
 
@@ -211,7 +211,7 @@ On the same strings, decoding takes 0.98 to 1.01 of the time it took before the 
 
 Binary values decode a bit faster than their strings, since there's no base64url to turn into bits first. Points are the exception: building the `Geometry` is nearly all of their time, and a value took 3% longer. These are medians of 8 paired runs in fresh processes, in nanoseconds per point:
 
-| Data | decode | decode_bytes | Ratio | Bytes per character |
+| Data | decode | decode_value | Ratio | Bytes per character |
 |---|--:|--:|--:|--:|
 | Points, 20,000 | 70.2 | 72.4 | 1.03 | |
 | buildings (Polygon, 5 points) | 38.8 | 37.7 | 0.98 | 0.76 |
@@ -221,7 +221,7 @@ Binary values decode a bit faster than their strings, since there's no base64url
 | tracks with Z (1000 points) | 21.9 | 20.0 | 0.91 | 0.75 |
 | lines, 2000 x 10 points (`decode_line_into`) | 14.0 | 13.0 | 0.93 | |
 
-`to_bytes` of a Point's string takes 98 ns, since it decodes the string. Adding the binary form changed nothing measurable for strings: in 10 paired runs against the version before it, decoding strings took 0.99 to 1.03 of the time, where that version run against itself moved 0.97 to 1.01. `cargo run --release --example speed` prints the table above too.
+`to_value` of a Point's string takes 98 ns, since it decodes the string. Adding the binary form changed nothing measurable for strings: in 10 paired runs against the version before it, decoding strings took 0.99 to 1.03 of the time, where that version run against itself moved 0.97 to 1.01. `cargo run --release --example speed` prints the table above too.
 
 For single lines, against the [`polyline`](https://crates.io/crates/polyline) crate at precision 5:
 
@@ -240,7 +240,7 @@ Besides unit and property tests (proptest), the suite runs every case in [`vecto
 
 `tests/js_identity.rs` goes further when Node.js is around (`cargo test --release --test js_identity -- --ignored`). It encodes random geometries and lines with this crate and both JavaScript codecs and compares the canonical strings. Then it decodes valid and damaged strings, with random decoder options, and compares the numbers, the error codes and the canonical strings, at the string's own settings and at a random target, with the JavaScript reference decoder. CI runs it on 100,000 cases. `tests/bombs.rs` counts what the worst strings of SPEC.md section 15 make the decoder reserve, `tests/wkb_bombs.rs` does the same for hostile WKB, and `fuzz/` has cargo-fuzz targets for the decoder, the encoder, the flat-buffer API and WKB.
 
-The binary form has the same kinds of tests. `tests/binary.rs` runs every `binary` field of the vectors and both `binary-*.json` files: each encoder writes its case's value byte for byte, each value decodes to its case's numbers under its options, turns into its string and back, and gives its canonical value, at its own settings and, for six cases of `binary-decode.json`, at a target, the 5,980 values of `binary-invalid.json` get their codes from every function that reads a value, and every refused string is refused by `to_bytes` with its code. `js_identity` has two more tests through `tests/js/bytes.mjs`: the canonical encoder writes JavaScript's values, and on valid and damaged values and strings, with random decoder options and targets, `decode_bytes`, `from_bytes`, `canonical_bytes` and `to_bytes` give what both JavaScript codecs give. 20,000 cases gave 37,932 values (27,706 of them refused) and 5,790 strings with no difference. The `bytes` fuzz target and `tests/fuzz_loop.rs` take any bytes as a value; 22.5 million inputs over 23 minutes on 4 cores found nothing.
+The binary form has the same kinds of tests. `tests/binary.rs` runs every `binary` field of the vectors and both `binary-*.json` files: each encoder writes its case's value byte for byte, each value decodes to its case's numbers under its options, turns into its string and back, and gives its canonical value, at its own settings and, for six cases of `binary-decode.json`, at a target, the 5,980 values of `binary-invalid.json` get their codes from every function that reads a value, and every refused string is refused by `to_value` with its code. `js_identity` has two more tests through `tests/js/bytes.mjs`: the canonical encoder writes JavaScript's values, and on valid and damaged values and strings, with random decoder options and targets, `decode_value`, `from_value`, `canonical_value` and `to_value` give what both JavaScript codecs give. 20,000 cases gave 37,932 values (27,706 of them refused) and 5,790 strings with no difference. The `value` fuzz target and `tests/fuzz_loop.rs` take any bytes as a value; 22.5 million inputs over 23 minutes on 4 cores found nothing.
 
 ## License
 

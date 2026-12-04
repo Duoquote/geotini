@@ -1,5 +1,5 @@
 // Seeds fuzz/corpus/decode with every string in ../../vectors,
-// fuzz/corpus/bytes with every binary value there, and fuzz/corpus/wkb
+// fuzz/corpus/value with every binary value there, and fuzz/corpus/wkb
 // with every geometry of decode.json as WKB: little-endian ISO, and
 // big-endian EWKB with an SRID.
 //   node fuzz/seed.mjs
@@ -23,7 +23,7 @@ for (const name of ['encode.json', 'decode.json', 'invalid.json']) {
   }
 }
 
-const bytesDir = new URL('./corpus/bytes/', import.meta.url);
+const bytesDir = new URL('./corpus/value/', import.meta.url);
 let b = 0;
 for (const name of ['encode.json', 'decode.json', 'invalid.json', 'binary-decode.json', 'binary-invalid.json']) {
   for (const c of vectors(name)) {

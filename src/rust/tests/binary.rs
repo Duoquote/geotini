@@ -1,6 +1,6 @@
 //! The binary form (SPEC.md section 23) against ../../vectors: the `binary`
 //! field of every encode and decode case, binary-decode.json and
-//! binary-invalid.json, and invalid.json through to_bytes.
+//! binary-invalid.json, and invalid.json through to_value.
 
 mod common;
 
@@ -48,9 +48,9 @@ fn encode_case(enc: &mut Encoder, c: &Value) -> Result<Vec<u8>, Error> {
     let mut b = Vec::new();
     if c["kind"] == "line" {
         let (flat, dim) = line_input(c);
-        enc.encode_line_bytes_into(&flat, dim, &o, &mut b)?;
+        enc.encode_line_value_into(&flat, dim, &o, &mut b)?;
     } else {
-        enc.encode_bytes_into(&geometry(&c["input"]), &o, &mut b)?;
+        enc.encode_value_into(&geometry(&c["input"]), &o, &mut b)?;
     }
     Ok(b)
 }
@@ -85,26 +85,26 @@ fn encode_file(name: &str, normative: bool) {
                     flat.extend_from_slice(&p[2..]);
                 }
                 let mut l = Vec::new();
-                enc.encode_line_bytes_into(&flat, Dim::from_size(dim).unwrap(), &o, &mut l)
+                enc.encode_line_value_into(&flat, Dim::from_size(dim).unwrap(), &o, &mut l)
                     .map_err(|e| e.code().to_string())?;
                 if l != b {
-                    return Err(format!("encode_line_bytes wrote {}", hex(&l)));
+                    return Err(format!("encode_line_value wrote {}", hex(&l)));
                 }
             }
             let mut t = Vec::new();
-            dec.to_bytes_into(s, &mut t).map_err(|e| e.code().to_string())?;
+            dec.to_value_into(s, &mut t).map_err(|e| e.code().to_string())?;
             if t != b {
-                return Err(format!("to_bytes gave {}", hex(&t)));
+                return Err(format!("to_value gave {}", hex(&t)));
             }
             let mut f = String::new();
-            dec.from_bytes_into(&b, &mut f).map_err(|e| e.code().to_string())?;
+            dec.from_value_into(&b, &mut f).map_err(|e| e.code().to_string())?;
             if f != s {
-                return Err(format!("from_bytes gave {f}"));
+                return Err(format!("from_value gave {f}"));
             }
             if normative {
-                let canon = dec.canonical_bytes(&b, None).map_err(|e| e.code().to_string())?;
+                let canon = dec.canonical_value(&b, None).map_err(|e| e.code().to_string())?;
                 if canon != b {
-                    return Err(format!("canonical_bytes gave {}", hex(&canon)));
+                    return Err(format!("canonical_value gave {}", hex(&canon)));
                 }
             }
             Ok(())
@@ -147,7 +147,7 @@ fn decode_file(name: &str) -> (usize, usize) {
         plain.set_options(if own_options { o } else { DecodeOptions::new() });
         let mut r = if c["kind"] == "line" {
             let mut flat = Vec::new();
-            match dec.decode_line_bytes_into(&b, &mut flat) {
+            match dec.decode_line_value_into(&b, &mut flat) {
                 Ok((n, dim)) => {
                     let want = c["line"].as_array().unwrap();
                     let d = dim.size();
@@ -163,7 +163,7 @@ fn decode_file(name: &str) -> (usize, usize) {
                 Err(e) => Err(format!("refused with {}", e.code())),
             }
         } else {
-            match dec.decode_bytes(&b) {
+            match dec.decode_value(&b) {
                 Ok(g) => same_geometry(&g, &c["geometry"], ""),
                 Err(e) => Err(format!("refused with {}", e.code())),
             }
@@ -173,17 +173,17 @@ fn decode_file(name: &str) -> (usize, usize) {
         }
         let r = r.and_then(|_| {
             let mut f = String::new();
-            dec.from_bytes_into(&b, &mut f)
-                .map_err(|e| format!("from_bytes {}", e.code()))?;
+            dec.from_value_into(&b, &mut f)
+                .map_err(|e| format!("from_value {}", e.code()))?;
             if f != s {
-                return Err(format!("from_bytes gave {f}"));
+                return Err(format!("from_value gave {f}"));
             }
             let mut t = Vec::new();
             plain
-                .to_bytes_into(s, &mut t)
-                .map_err(|e| format!("to_bytes {}", e.code()))?;
+                .to_value_into(s, &mut t)
+                .map_err(|e| format!("to_value {}", e.code()))?;
             if t != b {
-                return Err(format!("to_bytes gave {}", hex(&t)));
+                return Err(format!("to_value gave {}", hex(&t)));
             }
             let want = match &c["canonical"] {
                 Value::Bool(true) => b.clone(),
@@ -192,7 +192,7 @@ fn decode_file(name: &str) -> (usize, usize) {
                     let cb = unhex(c["canonicalBinary"].as_str().unwrap());
                     let mut t = Vec::new();
                     Decoder::new()
-                        .to_bytes_into(cs, &mut t)
+                        .to_value_into(cs, &mut t)
                         .map_err(|e| e.code().to_string())?;
                     if t != cb {
                         return Err(format!("canonicalBinary isn't the value of {cs}"));
@@ -202,10 +202,10 @@ fn decode_file(name: &str) -> (usize, usize) {
                 v => panic!("canonical {v}"),
             };
             let got = dec
-                .canonical_bytes(&b, None)
-                .map_err(|e| format!("canonical_bytes {}", e.code()))?;
+                .canonical_value(&b, None)
+                .map_err(|e| format!("canonical_value {}", e.code()))?;
             if got != want {
-                return Err(format!("canonical_bytes gave {}, want {}", hex(&got), hex(&want)));
+                return Err(format!("canonical_value gave {}, want {}", hex(&got), hex(&want)));
             }
             // A target: the canonical string and value at its settings
             // (SPEC.md section 16.5). Nothing but the geometry is taken from
@@ -219,20 +219,20 @@ fn decode_file(name: &str) -> (usize, usize) {
                     return Err(format!("canonical at a target gave {cs}"));
                 }
                 let cb = dec
-                    .canonical_bytes(&b, Some(&t))
-                    .map_err(|e| format!("canonical_bytes at a target {}", e.code()))?;
+                    .canonical_value(&b, Some(&t))
+                    .map_err(|e| format!("canonical_value at a target {}", e.code()))?;
                 if hex(&cb) != c["canonicalBinaryTo"].as_str().unwrap() {
-                    return Err(format!("canonical_bytes at a target gave {}", hex(&cb)));
+                    return Err(format!("canonical_value at a target gave {}", hex(&cb)));
                 }
                 targets += 1;
             }
-            let h = dec.peek_bytes(&b).map_err(|e| format!("peek_bytes {}", e.code()))?;
+            let h = dec.peek_value(&b).map_err(|e| format!("peek_value {}", e.code()))?;
             let p = |k: &str| c.get(k).and_then(Value::as_u64).map(|x| x as u8);
             if Some(h.precision) != p("precision")
                 || h.z_precision != p("zPrecision")
                 || h.m_precision != p("mPrecision")
             {
-                return Err(format!("peek_bytes gave {h:?}"));
+                return Err(format!("peek_value gave {h:?}"));
             }
             Ok(())
         });
@@ -260,7 +260,7 @@ fn binary_decode_json() {
 }
 
 /// Every value refused with its code, whatever the decoder decoded before,
-/// and by from_bytes, canonical_bytes and peek_bytes where they read that
+/// and by from_value, canonical_value and peek_value where they read that
 /// far.
 #[test]
 fn binary_invalid_json() {
@@ -269,7 +269,7 @@ fn binary_invalid_json() {
     let mut dec = Decoder::new();
     let long: Vec<u8> = {
         let pts: Vec<[f64; 2]> = (0..3000).map(|i| [i as f64 * 0.002, i as f64 * 0.001]).collect();
-        geotini::encode_line_bytes(&pts, &Default::default()).unwrap()
+        geotini::encode_line_value(&pts, &Default::default()).unwrap()
     };
     let mut failures = Vec::new();
     let mut codes = std::collections::BTreeSet::new();
@@ -280,15 +280,15 @@ fn binary_invalid_json() {
         for prior in 0..3 {
             dec.set_options(DecodeOptions::new());
             match prior {
-                0 => drop(dec.decode_bytes(&long)),
-                1 => drop(dec.decode_bytes(&[0])),
+                0 => drop(dec.decode_value(&long)),
+                1 => drop(dec.decode_value(&[0])),
                 _ => {}
             }
             dec.set_options(decode_options(c));
             let got = if c["kind"] == "line" {
-                dec.decode_line_bytes_into(&b, &mut Vec::new()).map(|_| ()).err()
+                dec.decode_line_value_into(&b, &mut Vec::new()).map(|_| ()).err()
             } else {
-                dec.decode_bytes(&b).map(|_| ()).err()
+                dec.decode_value(&b).map(|_| ()).err()
             };
             let got = got.map_or("accepted", |e| e.code());
             if got != want {
@@ -302,17 +302,17 @@ fn binary_invalid_json() {
         }
         if c["kind"] == "geometry" {
             let from = dec
-                .from_bytes_into(&b, &mut String::new())
+                .from_value_into(&b, &mut String::new())
                 .err()
                 .map_or("accepted", |e| e.code());
-            let canon = dec.canonical_bytes(&b, None).err().map_or("accepted", |e| e.code());
+            let canon = dec.canonical_value(&b, None).err().map_or("accepted", |e| e.code());
             let wkb = dec
-                .decode_wkb_bytes_into(&b, &geotini::wkb::WriteOptions::iso(), &mut Vec::new())
+                .decode_wkb_value_into(&b, &geotini::wkb::WriteOptions::iso(), &mut Vec::new())
                 .err()
                 .map_or("accepted", |e| e.code());
             if from != want || canon != want || wkb != want {
                 failures.push(format!(
-                    "case {i} {}: from_bytes {from}, canonical_bytes {canon}, decode_wkb_bytes {wkb}, expected {want}",
+                    "case {i} {}: from_value {from}, canonical_value {canon}, decode_wkb_value {wkb}, expected {want}",
                     c["binary"]
                 ));
             }
@@ -323,10 +323,10 @@ fn binary_invalid_json() {
     assert!(!codes.contains("BAD_CHARACTER"));
 }
 
-/// A string that's refused has no value: to_bytes refuses it with the code
+/// A string that's refused has no value: to_value refuses it with the code
 /// decode gives it.
 #[test]
-fn invalid_json_to_bytes() {
+fn invalid_json_to_value() {
     let cases = vectors("invalid.json");
     let mut dec = Decoder::new();
     let mut failures = Vec::new();
@@ -338,14 +338,14 @@ fn invalid_json_to_bytes() {
         let want = c["code"].as_str().unwrap();
         dec.set_options(decode_options(c));
         let got = dec
-            .to_bytes_into(s, &mut Vec::new())
+            .to_value_into(s, &mut Vec::new())
             .err()
             .map_or("accepted", |e| e.code());
         if got != want {
             failures.push(format!("case {i} {s:?}: {got}, expected {want}"));
         }
     }
-    check(failures, cases.len(), "invalid (to_bytes)");
+    check(failures, cases.len(), "invalid (to_value)");
 }
 
 /// The examples of SPEC.md section 23.9.
@@ -362,8 +362,8 @@ fn spec_examples() {
         ("pA", "a400"),
     ] {
         let v = v.replace(' ', "");
-        assert_eq!(hex(&geotini::to_bytes(s, &o).unwrap()), v, "{s}");
-        assert_eq!(geotini::from_bytes(&unhex(&v), &o).unwrap(), s);
+        assert_eq!(hex(&geotini::to_value(s, &o).unwrap()), v, "{s}");
+        assert_eq!(geotini::from_value(&unhex(&v), &o).unwrap(), s);
     }
     for (v, code) in [
         ("", Error::Truncated),
@@ -379,8 +379,8 @@ fn spec_examples() {
         ("445a71534336685050", Error::Truncated),
     ] {
         let v = v.replace(' ', "");
-        assert_eq!(geotini::decode_bytes(&unhex(&v)).err(), Some(code), "{v}");
+        assert_eq!(geotini::decode_value(&unhex(&v)).err(), Some(code), "{v}");
     }
     let need = DecodeOptions::new().with_required_checksum(true);
-    assert_eq!(geotini::decode_bytes_with(&[0], &need).err(), Some(Error::Checksum));
+    assert_eq!(geotini::decode_value_with(&[0], &need).err(), Some(Error::Checksum));
 }

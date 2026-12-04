@@ -44,8 +44,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "bytes"
-path = "fuzz_targets/bytes.rs"
+name = "value"
+path = "fuzz_targets/value.rs"
 test = false
 doc = false
 bench = false

@@ -479,24 +479,24 @@ fn members_past_the_end_are_not_built() {
     let wo = wkb::WriteOptions::iso();
     type Run<'a> = Box<dyn Fn(&mut Decoder) -> Result<(), Error> + 'a>;
     let runs: Vec<(&str, Run<'_>)> = vec![
-        ("decode_bytes", Box::new(|d| d.decode_bytes(&value).map(|_| ()))),
+        ("decode_value", Box::new(|d| d.decode_value(&value).map(|_| ()))),
         ("decode", Box::new(|d| d.decode(&string).map(|_| ()))),
         (
-            "decode_wkb_bytes_into",
-            Box::new(|d| d.decode_wkb_bytes_into(&value, &wo, &mut Vec::new())),
+            "decode_wkb_value_into",
+            Box::new(|d| d.decode_wkb_value_into(&value, &wo, &mut Vec::new())),
         ),
         (
             "decode_wkb_into",
             Box::new(|d| d.decode_wkb_into(&string, &wo, &mut Vec::new())),
         ),
         (
-            "from_bytes_into",
-            Box::new(|d| d.from_bytes_into(&value, &mut String::new())),
+            "from_value_into",
+            Box::new(|d| d.from_value_into(&value, &mut String::new())),
         ),
-        ("to_bytes_into", Box::new(|d| d.to_bytes_into(&string, &mut Vec::new()))),
+        ("to_value_into", Box::new(|d| d.to_value_into(&string, &mut Vec::new()))),
         (
-            "canonical_bytes",
-            Box::new(|d| d.canonical_bytes(&value, None).map(|_| ())),
+            "canonical_value",
+            Box::new(|d| d.canonical_value(&value, None).map(|_| ())),
         ),
         ("canonical", Box::new(|d| d.canonical(&string, None).map(|_| ()))),
     ];
@@ -516,7 +516,7 @@ fn members_past_the_end_are_not_built() {
 }
 
 /// An input over max_length is refused before anything is reserved for it,
-/// by every free function. to_bytes and from_bytes reserved the size of
+/// by every free function. to_value and from_value reserved the size of
 /// their input and a third more, and decode_wkb six and eight times it,
 /// before the decoder judged the length: 64 MB to refuse 50 MB at
 /// max_length 10.
@@ -527,25 +527,25 @@ fn over_max_length_reserves_nothing() {
     let o = DecodeOptions::new().with_max_length(Some(10));
     type Run<'a> = Box<dyn Fn() -> Result<(), Error> + 'a>;
     let runs: Vec<(&str, Run<'_>)> = vec![
-        ("to_bytes", Box::new(|| to_bytes(&string, &o).map(|_| ()))),
-        ("from_bytes", Box::new(|| from_bytes(&value, &o).map(|_| ()))),
+        ("to_value", Box::new(|| to_value(&string, &o).map(|_| ()))),
+        ("from_value", Box::new(|| from_value(&value, &o).map(|_| ()))),
         ("decode_wkb", Box::new(|| decode_wkb(&string, &o).map(|_| ()))),
         (
-            "decode_wkb_bytes",
-            Box::new(|| decode_wkb_bytes(&value, &o).map(|_| ())),
+            "decode_wkb_value",
+            Box::new(|| decode_wkb_value(&value, &o).map(|_| ())),
         ),
         ("decode_with", Box::new(|| decode_with(&string, &o).map(|_| ()))),
         (
-            "decode_bytes_with",
-            Box::new(|| decode_bytes_with(&value, &o).map(|_| ())),
+            "decode_value_with",
+            Box::new(|| decode_value_with(&value, &o).map(|_| ())),
         ),
         (
             "canonical_with",
             Box::new(|| canonical_with(&string, &o, None).map(|_| ())),
         ),
         (
-            "canonical_bytes_with",
-            Box::new(|| canonical_bytes_with(&value, &o, None).map(|_| ())),
+            "canonical_value_with",
+            Box::new(|| canonical_value_with(&value, &o, None).map(|_| ())),
         ),
     ];
     for (name, f) in runs {
@@ -574,7 +574,7 @@ fn values_are_judged_before_they_are_copied_and_nothing_large_is_kept() {
     let pts: Vec<[f64; 2]> = (0..1_000_000)
         .map(|i| [52.0 + (i % 977) as f64 * 1e-5, 13.0 + (i / 977) as f64 * 1e-5])
         .collect();
-    let line = encode_line_bytes(&pts, &Options::default()).unwrap();
+    let line = encode_line_value(&pts, &Options::default()).unwrap();
     drop(pts);
     let refused: [(&str, &[u8], Error); 2] = [
         ("a reserved first byte", &reserved, Error::UnsupportedVersion),
@@ -582,25 +582,25 @@ fn values_are_judged_before_they_are_copied_and_nothing_large_is_kept() {
     ];
     for (name, v, code) in refused {
         let base = live();
-        let (r, bytes) = peak_bytes(|| decode_bytes_with(v, &o).map(|_| ()));
+        let (r, bytes) = peak_bytes(|| decode_value_with(v, &o).map(|_| ()));
         assert_eq!(r, Err(code), "{name}");
         assert!(bytes < 64 << 10, "{name}: {bytes} bytes");
-        let (r, bytes) = peak_bytes(|| from_bytes(v, &o).map(|_| ()));
-        assert_eq!(r, Err(code), "{name}, from_bytes");
-        assert!(bytes < 64 << 10, "{name}, from_bytes: {bytes} bytes");
+        let (r, bytes) = peak_bytes(|| from_value(v, &o).map(|_| ()));
+        assert_eq!(r, Err(code), "{name}, from_value");
+        assert!(bytes < 64 << 10, "{name}, from_value: {bytes} bytes");
         assert!(live() - base < 64 << 10, "{name}: {} bytes kept", live() - base);
     }
     // Only the header is read: nothing like the value's size is copied.
-    let (r, bytes) = peak_bytes(|| Decoder::new().peek_bytes(&line).map(|_| ()));
+    let (r, bytes) = peak_bytes(|| Decoder::new().peek_value(&line).map(|_| ()));
     assert_eq!(r, Ok(()));
-    assert!(bytes < 64 << 10, "peek_bytes: {bytes} bytes");
+    assert!(bytes < 64 << 10, "peek_value: {bytes} bytes");
     // A large value decoded and converted: what's kept between calls is at
     // most 4 MiB for each of the decoder's three buffers. It was 16.8 MB
     // here: the values of the line's path, 16 MB, and the copy of the value.
     let base = live();
-    assert_eq!(decode_line_bytes(&line).map(|l| l.len()), Ok(1_000_000));
-    assert!(from_bytes(&line, &o).is_ok());
-    assert!(decode_wkb_bytes(&line, &o).is_ok());
+    assert_eq!(decode_line_value(&line).map(|l| l.len()), Ok(1_000_000));
+    assert!(from_value(&line, &o).is_ok());
+    assert!(decode_wkb_value(&line, &o).is_ok());
     let kept = live() - base;
     assert!(kept <= 12 << 20, "{kept} bytes kept");
 }

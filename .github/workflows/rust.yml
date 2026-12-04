@@ -105,7 +105,7 @@ jobs:
       - name: decode
         run: cargo +nightly fuzz run decode -- -max_total_time=120 -max_len=4096
       - name: bytes
-        run: cargo +nightly fuzz run bytes -- -max_total_time=120 -max_len=4096
+        run: cargo +nightly fuzz run value -- -max_total_time=120 -max_len=4096
       - name: encode
         run: cargo +nightly fuzz run encode -- -max_total_time=120
       - name: ragged

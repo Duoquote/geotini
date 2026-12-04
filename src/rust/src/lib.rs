@@ -329,7 +329,7 @@ impl Encoder {
     /// it to `out`: the bits [`Encoder::encode_into`] writes as a string, 8
     /// to a byte, then the value's own check when `options` asks for one.
     /// On error, `out` is left as it was.
-    pub fn encode_bytes_into(
+    pub fn encode_value_into(
         &mut self,
         geometry: &Geometry,
         options: &Options,
@@ -345,9 +345,9 @@ impl Encoder {
     }
 
     /// Encodes a geometry as a binary value.
-    pub fn encode_bytes(&mut self, geometry: &Geometry, options: &Options) -> Result<Vec<u8>, Error> {
+    pub fn encode_value(&mut self, geometry: &Geometry, options: &Options) -> Result<Vec<u8>, Error> {
         let mut b = Vec::new();
-        self.encode_bytes_into(geometry, options, &mut b)?;
+        self.encode_value_into(geometry, options, &mut b)?;
         Ok(b)
     }
 
@@ -365,9 +365,9 @@ impl Encoder {
     }
 
     /// Like [`Encoder::encode_line_into`], as a binary value appended to
-    /// `out`. It's the same value as [`Encoder::encode_bytes_into`] of the
+    /// `out`. It's the same value as [`Encoder::encode_value_into`] of the
     /// LineString with those positions.
-    pub fn encode_line_bytes_into(
+    pub fn encode_line_value_into(
         &mut self,
         coords: &[f64],
         dim: Dim,
@@ -422,7 +422,7 @@ impl Encoder {
 
     /// Like [`Encoder::encode_wkb_into`], as a binary value appended to
     /// `out`.
-    pub fn encode_wkb_bytes_into(
+    pub fn encode_wkb_value_into(
         &mut self,
         wkb: &[u8],
         read: &wkb::ReadOptions,
@@ -471,7 +471,7 @@ impl Encoder {
 
     /// Like [`Encoder::encode_ragged_into`], as binary values: appended to
     /// `data` one after the other, with the end of each in `ends`.
-    pub fn encode_ragged_bytes_into(
+    pub fn encode_ragged_value_into(
         &mut self,
         array: &RaggedRef<'_>,
         options: &Options,
@@ -519,7 +519,7 @@ impl Encoder {
     }
 
     /// Like [`Encoder::encode_lines_into`], as binary values.
-    pub fn encode_lines_bytes_into(
+    pub fn encode_lines_value_into(
         &mut self,
         coords: &[f64],
         dim: Dim,
@@ -662,12 +662,12 @@ impl Decoder {
     /// is refused with the codes a string is, by the same rules, except
     /// that `max_length` counts bytes and no value is
     /// [`Error::BadCharacter`].
-    pub fn decode_bytes(&mut self, b: &[u8]) -> Result<Geometry, Error> {
+    pub fn decode_value(&mut self, b: &[u8]) -> Result<Geometry, Error> {
         self.then_let_go(b.len(), |d| decode::decode_geometry::<true>(b, &mut d.buf, &d.options))
     }
 
     /// [`Decoder::decode_line_into`] for a binary value.
-    pub fn decode_line_bytes_into(&mut self, b: &[u8], out: &mut Vec<f64>) -> Result<(usize, Dim), Error> {
+    pub fn decode_line_value_into(&mut self, b: &[u8], out: &mut Vec<f64>) -> Result<(usize, Dim), Error> {
         self.then_let_go(b.len(), |d| {
             let start = out.len();
             let r = decode::decode_line::<true>(b, &mut d.buf, out, &d.options);
@@ -679,7 +679,7 @@ impl Decoder {
     }
 
     /// [`Decoder::decode_wkb_into`] for a binary value.
-    pub fn decode_wkb_bytes_into(
+    pub fn decode_wkb_value_into(
         &mut self,
         b: &[u8],
         options: &wkb::WriteOptions,
@@ -698,7 +698,7 @@ impl Decoder {
 
     /// [`Decoder::peek`] for a binary value: what its header says, with its
     /// check verified.
-    pub fn peek_bytes(&mut self, b: &[u8]) -> Result<Info, Error> {
+    pub fn peek_value(&mut self, b: &[u8]) -> Result<Info, Error> {
         decode::peek_header::<true>(b, &mut self.buf, &self.options)
     }
 
@@ -708,7 +708,7 @@ impl Decoder {
     /// decoder's options (`max_length` counts its characters), and one that's
     /// refused is refused here with the same code. On error, `out` is left as
     /// it was.
-    pub fn to_bytes_into(&mut self, s: &str, out: &mut Vec<u8>) -> Result<(), Error> {
+    pub fn to_value_into(&mut self, s: &str, out: &mut Vec<u8>) -> Result<(), Error> {
         self.then_let_go(s.len(), |d| d.write_value(s, out))
     }
 
@@ -734,7 +734,7 @@ impl Decoder {
     /// decoder's options (`max_length` counts its bytes), and one that's
     /// refused is refused here with the same code. On error, `out` is left as
     /// it was.
-    pub fn from_bytes_into(&mut self, b: &[u8], out: &mut String) -> Result<(), Error> {
+    pub fn from_value_into(&mut self, b: &[u8], out: &mut String) -> Result<(), Error> {
         self.then_let_go(b.len(), |d| d.write_string(b, out))
     }
 
@@ -811,9 +811,9 @@ impl Decoder {
     /// section 23.5): [`Decoder::canonical`] for values. Without `to` it's
     /// at the value's own precisions and with its own kind of check, so `b`
     /// is canonical when this gives `b` back.
-    pub fn canonical_bytes(&mut self, b: &[u8], to: Option<&Options>) -> Result<Vec<u8>, Error> {
+    pub fn canonical_value(&mut self, b: &[u8], to: Option<&Options>) -> Result<Vec<u8>, Error> {
         let (g, o) = self.canonical_of::<true>(b, to)?;
-        with_encoder(|e| e.encode_bytes(&g, &o))
+        with_encoder(|e| e.encode_value(&g, &o))
     }
 
     /// What `s` decodes to and the options of the canonical encoder for it.
@@ -855,7 +855,7 @@ impl Decoder {
     }
 
     /// Like [`Decoder::decode_ragged_push`], for a binary value.
-    pub fn decode_ragged_bytes_push(&mut self, b: &[u8], out: &mut RaggedArray) -> Result<(), Error> {
+    pub fn decode_ragged_value_push(&mut self, b: &[u8], out: &mut RaggedArray) -> Result<(), Error> {
         self.ragged_push_or_undo::<true>(b, out)
     }
 
@@ -1125,58 +1125,58 @@ pub fn canonical_with(s: &str, options: &DecodeOptions, to: Option<&Options>) ->
 /// [`Checksum::Full`], 2 for [`Checksum::Short`]).
 ///
 /// ```
-/// use geotini::{decode_bytes, encode_bytes, from_bytes, DecodeOptions, Geometry, Options, Position};
+/// use geotini::{decode_value, encode_value, from_value, DecodeOptions, Geometry, Options, Position};
 ///
 /// let point = Geometry::Point(Some(Position::xy(13.40495, 52.52001)));
-/// let b = encode_bytes(&point, &Options::default()).unwrap();
+/// let b = encode_value(&point, &Options::default()).unwrap();
 /// assert_eq!(b, [0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c]);
-/// assert_eq!(decode_bytes(&b).unwrap(), point);
-/// assert_eq!(from_bytes(&b, &DecodeOptions::new()).unwrap(), "DZqSC6hPP");
+/// assert_eq!(decode_value(&b).unwrap(), point);
+/// assert_eq!(from_value(&b, &DecodeOptions::new()).unwrap(), "DZqSC6hPP");
 /// ```
-pub fn encode_bytes(geometry: &Geometry, options: &Options) -> Result<Vec<u8>, Error> {
-    with_encoder(|e| e.encode_bytes(geometry, options))
+pub fn encode_value(geometry: &Geometry, options: &Options) -> Result<Vec<u8>, Error> {
+    with_encoder(|e| e.encode_value(geometry, options))
 }
 
-/// Like [`encode_bytes`], appending to `out`.
-pub fn encode_bytes_into(geometry: &Geometry, options: &Options, out: &mut Vec<u8>) -> Result<(), Error> {
-    with_encoder(|e| e.encode_bytes_into(geometry, options, out))
+/// Like [`encode_value`], appending to `out`.
+pub fn encode_value_into(geometry: &Geometry, options: &Options, out: &mut Vec<u8>) -> Result<(), Error> {
+    with_encoder(|e| e.encode_value_into(geometry, options, out))
 }
 
 /// Encodes `[lat, lng]` points as a LineString, as a binary value.
-pub fn encode_line_bytes(points: &[[f64; 2]], options: &Options) -> Result<Vec<u8>, Error> {
+pub fn encode_line_value(points: &[[f64; 2]], options: &Options) -> Result<Vec<u8>, Error> {
     let mut b = Vec::new();
-    with_encoder(|e| e.encode_line_bytes_into(points.as_flattened(), Dim::Xy, options, &mut b))?;
+    with_encoder(|e| e.encode_line_value_into(points.as_flattened(), Dim::Xy, options, &mut b))?;
     Ok(b)
 }
 
 /// Encodes WKB or EWKB as a binary value: [`encode_wkb`] for values.
-pub fn encode_wkb_bytes(wkb: &[u8], options: &Options) -> Result<Vec<u8>, wkb::WkbError> {
+pub fn encode_wkb_value(wkb: &[u8], options: &Options) -> Result<Vec<u8>, wkb::WkbError> {
     let mut b = Vec::new();
-    with_encoder(|e| e.encode_wkb_bytes_into(wkb, &wkb::ReadOptions::new(), options, &mut b))?;
+    with_encoder(|e| e.encode_wkb_value_into(wkb, &wkb::ReadOptions::new(), options, &mut b))?;
     Ok(b)
 }
 
 /// Decodes a binary value with the default [`DecodeOptions`]. See
-/// [`Decoder::decode_bytes`].
-pub fn decode_bytes(b: &[u8]) -> Result<Geometry, Error> {
-    decode_bytes_with(b, &DecodeOptions::new())
+/// [`Decoder::decode_value`].
+pub fn decode_value(b: &[u8]) -> Result<Geometry, Error> {
+    decode_value_with(b, &DecodeOptions::new())
 }
 
 /// Decodes a binary value with these options. `max_length` counts bytes.
-pub fn decode_bytes_with(b: &[u8], options: &DecodeOptions) -> Result<Geometry, Error> {
-    with_decoder(options, |d| d.decode_bytes(b))
+pub fn decode_value_with(b: &[u8], options: &DecodeOptions) -> Result<Geometry, Error> {
+    with_decoder(options, |d| d.decode_value(b))
 }
 
 /// Decodes a binary value that holds a LineString to `[lat, lng]` points,
 /// like [`decode_line`].
-pub fn decode_line_bytes(b: &[u8]) -> Result<Vec<[f64; 2]>, Error> {
-    decode_line_bytes_with(b, &DecodeOptions::new())
+pub fn decode_line_value(b: &[u8]) -> Result<Vec<[f64; 2]>, Error> {
+    decode_line_value_with(b, &DecodeOptions::new())
 }
 
-/// Like [`decode_line_bytes`], with these options.
-pub fn decode_line_bytes_with(b: &[u8], options: &DecodeOptions) -> Result<Vec<[f64; 2]>, Error> {
+/// Like [`decode_line_value`], with these options.
+pub fn decode_line_value_with(b: &[u8], options: &DecodeOptions) -> Result<Vec<[f64; 2]>, Error> {
     let mut flat = Vec::new();
-    let (_, dim) = with_decoder(options, |d| d.decode_line_bytes_into(b, &mut flat))?;
+    let (_, dim) = with_decoder(options, |d| d.decode_line_value_into(b, &mut flat))?;
     if dim != Dim::Xy {
         return Err(Error::DimensionMismatch);
     }
@@ -1185,66 +1185,66 @@ pub fn decode_line_bytes_with(b: &[u8], options: &DecodeOptions) -> Result<Vec<[
 
 /// Decodes a binary value to little-endian ISO WKB: [`decode_wkb`] for
 /// values.
-pub fn decode_wkb_bytes(b: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, Error> {
+pub fn decode_wkb_value(b: &[u8], options: &DecodeOptions) -> Result<Vec<u8>, Error> {
     within_length(b.len(), options)?;
     let mut out = Vec::with_capacity(b.len() * 8 + 16);
     with_decoder(options, |d| {
-        d.decode_wkb_bytes_into(b, &wkb::WriteOptions::iso(), &mut out)
+        d.decode_wkb_value_into(b, &wkb::WriteOptions::iso(), &mut out)
     })?;
     Ok(out)
 }
 
 /// The canonical value for what a binary value decodes to, at its own
 /// precisions and with its own kind of check. See
-/// [`Decoder::canonical_bytes`].
-pub fn canonical_bytes(b: &[u8]) -> Result<Vec<u8>, Error> {
-    canonical_bytes_with(b, &DecodeOptions::new(), None)
+/// [`Decoder::canonical_value`].
+pub fn canonical_value(b: &[u8]) -> Result<Vec<u8>, Error> {
+    canonical_value_with(b, &DecodeOptions::new(), None)
 }
 
 /// The canonical value for what `b` decodes to with `options`, at the
 /// settings of `to` or, without it, at the value's own.
-pub fn canonical_bytes_with(b: &[u8], options: &DecodeOptions, to: Option<&Options>) -> Result<Vec<u8>, Error> {
-    with_decoder(options, |d| d.canonical_bytes(b, to))
+pub fn canonical_value_with(b: &[u8], options: &DecodeOptions, to: Option<&Options>) -> Result<Vec<u8>, Error> {
+    with_decoder(options, |d| d.canonical_value(b, to))
 }
 
 /// The binary value of a string (SPEC.md section 23.6). The string is
 /// decoded first, with `options`, and one that's refused is refused here
-/// with the same code. See [`Decoder::to_bytes_into`].
+/// with the same code. See [`Decoder::to_value_into`].
 ///
 /// ```
-/// use geotini::{from_bytes, to_bytes, DecodeOptions};
+/// use geotini::{from_value, to_value, DecodeOptions};
 ///
 /// let o = DecodeOptions::new();
-/// let b = to_bytes("4MFgMjBBSydNAh6svhg", &o).unwrap();
+/// let b = to_value("4MFgMjBBSydNAh6svhg", &o).unwrap();
 /// assert_eq!(b.len(), 14); // 10 bytes and the full check in 4
-/// assert_eq!(from_bytes(&b, &o).unwrap(), "4MFgMjBBSydNAh6svhg");
+/// assert_eq!(from_value(&b, &o).unwrap(), "4MFgMjBBSydNAh6svhg");
 /// ```
-pub fn to_bytes(s: &str, options: &DecodeOptions) -> Result<Vec<u8>, Error> {
+pub fn to_value(s: &str, options: &DecodeOptions) -> Result<Vec<u8>, Error> {
     let mut b = Vec::new();
-    with_decoder(options, |d| d.to_bytes_into(s, &mut b))?;
+    with_decoder(options, |d| d.to_value_into(s, &mut b))?;
     Ok(b)
 }
 
 /// The string of a binary value (SPEC.md section 23.6). The value is
 /// decoded first, with `options`, and one that's refused is refused here
-/// with the same code. See [`Decoder::from_bytes_into`].
-pub fn from_bytes(b: &[u8], options: &DecodeOptions) -> Result<String, Error> {
+/// with the same code. See [`Decoder::from_value_into`].
+pub fn from_value(b: &[u8], options: &DecodeOptions) -> Result<String, Error> {
     let mut s = String::new();
-    with_decoder(options, |d| d.from_bytes_into(b, &mut s))?;
+    with_decoder(options, |d| d.from_value_into(b, &mut s))?;
     Ok(s)
 }
 
 /// Encodes every geometry of a ragged array as binary values. Returns the
 /// values one after the other and the end of each, as byte offsets.
-pub fn encode_ragged_bytes(array: &RaggedRef<'_>, options: &Options) -> Result<(Vec<u8>, Vec<usize>), BatchError> {
+pub fn encode_ragged_value(array: &RaggedRef<'_>, options: &Options) -> Result<(Vec<u8>, Vec<usize>), BatchError> {
     let (mut data, mut ends) = (Vec::new(), Vec::new());
-    with_encoder(|e| e.encode_ragged_bytes_into(array, options, &mut data, &mut ends))?;
+    with_encoder(|e| e.encode_ragged_value_into(array, options, &mut data, &mut ends))?;
     Ok((data, ends))
 }
 
 /// Decodes many binary values into one ragged array, like
 /// [`decode_ragged_with`].
-pub fn decode_ragged_bytes<B: AsRef<[u8]>>(
+pub fn decode_ragged_value<B: AsRef<[u8]>>(
     values: &[B],
     geometry_type: GeometryType,
     dim: Dim,
@@ -1253,7 +1253,7 @@ pub fn decode_ragged_bytes<B: AsRef<[u8]>>(
     let mut out = RaggedArray::new(geometry_type, dim).map_err(|error| BatchError { index: 0, error })?;
     with_decoder(options, |d| {
         for (index, b) in values.iter().enumerate() {
-            d.decode_ragged_bytes_push(b.as_ref(), &mut out)
+            d.decode_ragged_value_push(b.as_ref(), &mut out)
                 .map_err(|error| BatchError { index, error })?;
         }
         Ok(out)
