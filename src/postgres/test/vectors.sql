@@ -14,6 +14,14 @@
 --   geotini_try_decode.
 -- A decode or invalid case's options (a required check, maxLength,
 -- maxPositions) go to every decoder; without them, the defaults.
+--
+-- Binary values (SPEC.md section 23), the same way through the _bytes
+-- functions: every case's binary field from each encoder byte for byte;
+-- decode.json's values from geotini_to_bytes, decoded by each decoder,
+-- converted back with geotini_from_bytes and given their canonical
+-- values; the same for binary-decode.json; the code of every value in
+-- binary-invalid.json from each function that reads a value; and the code
+-- of every string in invalid.json from geotini_to_bytes.
 
 \set ON_ERROR_STOP 1
 SET client_min_messages = warning;
@@ -21,11 +29,11 @@ TRUNCATE geotini_test.failures;
 
 DO $$
 DECLARE
-  c record; j jsonb; o jsonb; p integer; zp integer; mp integer; cs text; fv text; want text; got text;
+  c record; j jsonb; o jsonb; p integer; zp integer; mp integer; cs text; fv text; want text; got text; wantb text;
   total integer := 0;
 BEGIN
   FOR c IN SELECT n, rtrim(line, ',')::jsonb AS j FROM geotini_test.encode_lines WHERE line LIKE '{"kind"%' ORDER BY n LOOP
-    j := c.j; o := j -> 'options'; want := j ->> 'string'; total := total + 1;
+    j := c.j; o := j -> 'options'; want := j ->> 'string'; wantb := j ->> 'binary'; total := total + 1;
     p := (o ->> 'precision')::integer;
     zp := coalesce((o ->> 'zPrecision')::integer, -1); mp := coalesce((o ->> 'mPrecision')::integer, -1);
     cs := coalesce(o ->> 'checksum', 'false'); fv := coalesce(o ->> 'favor', 'default');
@@ -39,10 +47,23 @@ BEGIN
       BEGIN got := geotini.geotini_encode_wkb(geotini_test.wkb(j -> 'input'), p, zp, mp, cs, fv);
       EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
       IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('encode wkb', c.n, got || ' <> ' || want); END IF;
+      -- The binary value, from the same three inputs.
+      BEGIN got := encode(geotini.geotini_encode_bytes(j -> 'input', p, zp, mp, cs, fv), 'hex');
+      EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+      IF got IS DISTINCT FROM wantb THEN INSERT INTO geotini_test.failures VALUES ('encode_bytes jsonb', c.n, got || ' <> ' || wantb); END IF;
+      BEGIN got := encode(geotini.geotini_encode_bytes((j -> 'input')::text, p, zp, mp, cs, fv), 'hex');
+      EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+      IF got IS DISTINCT FROM wantb THEN INSERT INTO geotini_test.failures VALUES ('encode_bytes text', c.n, got || ' <> ' || wantb); END IF;
+      BEGIN got := encode(geotini.geotini_encode_wkb_bytes(geotini_test.wkb(j -> 'input'), p, zp, mp, cs, fv), 'hex');
+      EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+      IF got IS DISTINCT FROM wantb THEN INSERT INTO geotini_test.failures VALUES ('encode_wkb_bytes', c.n, got || ' <> ' || wantb); END IF;
     ELSE
       BEGIN got := geotini.geotini_encode_line(geotini_test.rows(j -> 'input'), p, zp, mp, cs, fv);
       EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
       IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('encode line', c.n, got || ' <> ' || want); END IF;
+      BEGIN got := encode(geotini.geotini_encode_line_bytes(geotini_test.rows(j -> 'input'), p, zp, mp, cs, fv), 'hex');
+      EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+      IF got IS DISTINCT FROM wantb THEN INSERT INTO geotini_test.failures VALUES ('encode_line_bytes', c.n, got || ' <> ' || wantb); END IF;
     END IF;
   END LOOP;
   RAISE NOTICE 'encode: % cases', total;
@@ -85,6 +106,88 @@ BEGIN
   RAISE NOTICE 'decode: % cases', total;
 END $$;
 
+-- The binary value of a decode case (SPEC.md section 23), with the
+-- decoder options given: it decodes to the case's numbers, turns into the
+-- case's string, and gives its canonical value. src says which file.
+CREATE OR REPLACE FUNCTION geotini_test.check_value(src text, n integer, j jsonb, ck boolean, ml bigint, mpos bigint)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  hx text := j ->> 'binary'; b bytea := decode(j ->> 'binary', 'hex'); s text := j ->> 'string';
+  got text; want text; gotj jsonb; gotl float8[]; gotw bytea;
+BEGIN
+  BEGIN got := geotini.geotini_from_bytes(b, ck, ml, mpos);
+  EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+  IF got IS DISTINCT FROM s THEN INSERT INTO geotini_test.failures VALUES (src || ' from_bytes', n, hx || ': ' || got || ' <> ' || s); END IF;
+  want := CASE WHEN j -> 'canonical' = 'true' THEN hx ELSE j ->> 'canonicalBinary' END;
+  BEGIN got := encode(geotini.geotini_canonical_bytes(b, ck, ml, mpos), 'hex');
+  EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+  IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES (src || ' canonical_bytes', n, hx || ': ' || got || ' <> ' || want); END IF;
+  IF j ->> 'kind' = 'geometry' THEN
+    BEGIN gotj := geotini.geotini_decode_bytes(b, ck, ml, mpos);
+    EXCEPTION WHEN OTHERS THEN gotj := to_jsonb('ERROR ' || SQLERRM); END;
+    IF NOT geotini_test.same(gotj, j -> 'geometry') THEN
+      INSERT INTO geotini_test.failures VALUES (src || ' decode_bytes', n, hx || ': ' || left(gotj::text, 300));
+    END IF;
+    IF geotini.geotini_try_decode_bytes(b, ck, ml, mpos) IS NULL THEN
+      INSERT INTO geotini_test.failures VALUES (src || ' try_decode_bytes', n, hx);
+    END IF;
+    IF geotini_test.has_positions(j -> 'geometry') THEN
+      BEGIN gotw := geotini.geotini_decode_wkb_bytes(b, 0, ck, ml, mpos);
+      EXCEPTION WHEN OTHERS THEN gotw := convert_to('ERROR ' || SQLERRM, 'UTF8'); END;
+      IF gotw IS DISTINCT FROM geotini_test.wkb(j -> 'geometry') THEN
+        INSERT INTO geotini_test.failures VALUES (src || ' decode_wkb_bytes', n, hx || ': ' || left(encode(gotw, 'hex'), 300));
+      END IF;
+    END IF;
+  ELSE
+    BEGIN gotl := geotini.geotini_decode_line_bytes(b, ck, ml, mpos);
+    EXCEPTION WHEN OTHERS THEN gotl := NULL; END;
+    IF gotl IS NULL OR NOT geotini_test.same_rows(gotl, geotini_test.rows(j -> 'line')) THEN
+      INSERT INTO geotini_test.failures VALUES (src || ' decode_line_bytes', n, hx || ': ' || left(gotl::text, 300));
+    END IF;
+  END IF;
+END $$;
+
+-- The binary field of every case of decode.json, with the case's options:
+-- the value is what geotini_to_bytes gives for the string, and it decodes,
+-- converts back and gives its canonical value.
+DO $$
+DECLARE
+  c record; j jsonb; o jsonb; ck boolean; ml bigint; mpos bigint; got text; total integer := 0;
+BEGIN
+  FOR c IN SELECT n, rtrim(line, ',')::jsonb AS j FROM geotini_test.decode_lines WHERE line LIKE '{"kind"%' ORDER BY n LOOP
+    j := c.j; total := total + 1;
+    o := coalesce(j -> 'options', '{}'); ck := coalesce(o ->> 'checksum', 'false') <> 'false';
+    ml := coalesce((o ->> 'maxLength')::bigint, 16777216); mpos := coalesce((o ->> 'maxPositions')::bigint, 1048576);
+    BEGIN got := encode(geotini.geotini_to_bytes(j ->> 'string', ck, ml, mpos), 'hex');
+    EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+    IF got IS DISTINCT FROM j ->> 'binary' THEN
+      INSERT INTO geotini_test.failures VALUES ('decode to_bytes', c.n, (j ->> 'string') || ': ' || got || ' <> ' || (j ->> 'binary'));
+    END IF;
+    PERFORM geotini_test.check_value('decode', c.n, j, ck, ml, mpos);
+  END LOOP;
+  RAISE NOTICE 'decode, binary values: % cases', total;
+END $$;
+
+-- binary-decode.json: values that decode under options that are for the
+-- value alone. The string turns into the value without them.
+DO $$
+DECLARE
+  c record; j jsonb; o jsonb; ck boolean; ml bigint; mpos bigint; got text; total integer := 0;
+BEGIN
+  FOR c IN SELECT n, rtrim(line, ',')::jsonb AS j FROM geotini_test.binary_decode_lines WHERE line LIKE '{"kind"%' ORDER BY n LOOP
+    j := c.j; total := total + 1;
+    o := coalesce(j -> 'options', '{}'); ck := coalesce(o ->> 'checksum', 'false') <> 'false';
+    ml := coalesce((o ->> 'maxLength')::bigint, 16777216); mpos := coalesce((o ->> 'maxPositions')::bigint, 1048576);
+    BEGIN got := encode(geotini.geotini_to_bytes(j ->> 'string'), 'hex');
+    EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
+    IF got IS DISTINCT FROM j ->> 'binary' THEN
+      INSERT INTO geotini_test.failures VALUES ('binary-decode to_bytes', c.n, (j ->> 'string') || ': ' || got || ' <> ' || (j ->> 'binary'));
+    END IF;
+    PERFORM geotini_test.check_value('binary-decode', c.n, j, ck, ml, mpos);
+  END LOOP;
+  RAISE NOTICE 'binary-decode: % cases', total;
+END $$;
+
 DO $$
 DECLARE
   c record; j jsonb; s text; want text; got text; total integer := 0; o jsonb; args text;
@@ -103,12 +206,45 @@ BEGIN
       IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('invalid canonical', c.n, s || ': ' || got || ' <> ' || want); END IF;
       EXECUTE format('SELECT geotini.geotini_try_decode(%L, %s) IS NOT NULL', s, args) INTO STRICT got;
       IF got::boolean THEN INSERT INTO geotini_test.failures VALUES ('invalid try_decode', c.n, s); END IF;
+      -- A string that's refused has no binary value.
+      got := geotini_test.code_of(format('SELECT geotini.geotini_to_bytes(%L, %s)', s, args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('invalid to_bytes', c.n, s || ': ' || got || ' <> ' || want); END IF;
     ELSE
       got := geotini_test.code_of(format('SELECT geotini.geotini_decode_line(%L, %s)', s, args));
       IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('invalid decode_line', c.n, s || ': ' || got || ' <> ' || want); END IF;
     END IF;
   END LOOP;
   RAISE NOTICE 'invalid: % cases', total;
+END $$;
+
+-- binary-invalid.json: every value refused with its code by every function
+-- that reads a value, and NULL from geotini_try_decode_bytes.
+DO $$
+DECLARE
+  c record; j jsonb; v text; want text; got text; total integer := 0; o jsonb; args text;
+BEGIN
+  FOR c IN SELECT n, rtrim(line, ',')::jsonb AS j FROM geotini_test.binary_invalid_lines WHERE line LIKE '{"kind"%' ORDER BY n LOOP
+    j := c.j; v := '\x' || (j ->> 'binary'); want := j ->> 'code'; total := total + 1;
+    o := coalesce(j -> 'options', '{}');
+    args := format('%s, %s::bigint, %s::bigint', CASE WHEN coalesce(o ->> 'checksum', 'false') <> 'false' THEN 'true' ELSE 'false' END,
+      coalesce(o ->> 'maxLength', '16777216'), coalesce(o ->> 'maxPositions', '1048576'));
+    IF j ->> 'kind' = 'geometry' THEN
+      got := geotini_test.code_of(format('SELECT geotini.geotini_decode_bytes(%L::bytea, %s)', v, args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('binary-invalid decode_bytes', c.n, v || ': ' || got || ' <> ' || want); END IF;
+      got := geotini_test.code_of(format('SELECT geotini.geotini_decode_wkb_bytes(%L::bytea, 0, %s)', v, args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('binary-invalid decode_wkb_bytes', c.n, v || ': ' || got || ' <> ' || want); END IF;
+      got := geotini_test.code_of(format('SELECT geotini.geotini_canonical_bytes(%L::bytea, %s)', v, args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('binary-invalid canonical_bytes', c.n, v || ': ' || got || ' <> ' || want); END IF;
+      got := geotini_test.code_of(format('SELECT geotini.geotini_from_bytes(%L::bytea, %s)', v, args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('binary-invalid from_bytes', c.n, v || ': ' || got || ' <> ' || want); END IF;
+      EXECUTE format('SELECT geotini.geotini_try_decode_bytes(%L::bytea, %s) IS NOT NULL', v, args) INTO STRICT got;
+      IF got::boolean THEN INSERT INTO geotini_test.failures VALUES ('binary-invalid try_decode_bytes', c.n, v); END IF;
+    ELSE
+      got := geotini_test.code_of(format('SELECT geotini.geotini_decode_line_bytes(%L::bytea, %s)', v, args));
+      IF got IS DISTINCT FROM want THEN INSERT INTO geotini_test.failures VALUES ('binary-invalid decode_line_bytes', c.n, v || ': ' || got || ' <> ' || want); END IF;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'binary-invalid: % cases', total;
 END $$;
 
 \pset footer off

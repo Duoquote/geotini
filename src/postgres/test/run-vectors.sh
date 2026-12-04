@@ -11,9 +11,9 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 vectors=${VECTORS:-$here/../../../vectors}
 psql -X -q -v ON_ERROR_STOP=1 -f "$here/setup.sql"
-for f in encode decode invalid; do
+for f in encode decode invalid binary-decode binary-invalid; do
   psql -X -q -v ON_ERROR_STOP=1 \
-    -c "COPY geotini_test.${f}_lines (line) FROM STDIN WITH (FORMAT csv, QUOTE E'\\x01', DELIMITER E'\\x02')" \
+    -c "COPY geotini_test.$(echo "$f" | tr - _)_lines (line) FROM STDIN WITH (FORMAT csv, QUOTE E'\\x01', DELIMITER E'\\x02')" \
     < "$vectors/$f.json"
 done
 psql -X -v ON_ERROR_STOP=1 -f "$here/vectors.sql"

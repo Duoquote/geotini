@@ -13,6 +13,9 @@
 --    backend's peak memory (VmHWM, Linux only) may grow by at most 64 MB
 --    for a 1 MB string, in 2, 3 and 4 dimensions. Reserving the count
 --    would take 384 to 768 MB.
+-- 5. The same for binary values (SPEC.md section 23), with max_length in
+--    bytes, the conversions both ways, and quoted literals: each goes to
+--    the function of its name, and text and bytea never meet.
 
 \set ON_ERROR_STOP 1
 SET client_min_messages = warning;
@@ -104,6 +107,127 @@ BEGIN
   RAISE WARNING 'limits: options, limits and canonical pass';
 END $$;
 
+-- The SQLSTATE of a statement, or 'no error'.
+CREATE OR REPLACE FUNCTION geotini_test.sqlstate_of(q text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE st text;
+BEGIN
+  EXECUTE q;
+  RETURN 'no error';
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS st = RETURNED_SQLSTATE;
+  RETURN st;
+END $$;
+
+-- Binary values (SPEC.md section 23): the same options, checked the same
+-- way, with max_length counting bytes.
+DO $$
+DECLARE q text;
+BEGIN
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_bytes('{"type":"Point","coordinates":[]}'::jsonb, 16)$q$, '22023 INVALID_PRECISION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_bytes('nonsense'::text, 16)$q$, '22023 INVALID_PRECISION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_bytes('{"type":"Point","coordinates":[]}'::jsonb, 5, favor => 'fast')$q$, '22023 INVALID_OPTION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_bytes('{"type":"Point","coordinates":[]}'::jsonb, 5, m_precision => 16)$q$, '22023 INVALID_PRECISION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_line_bytes('{}'::float8[], checksum => 'bad')$q$, '22023 INVALID_OPTION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_wkb_bytes('\x00'::bytea, checksum => 'bad')$q$, '22023 INVALID_OPTION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_wkb_bytes('\x00'::bytea)$q$, '22023 INVALID_WKB');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_encode_bytes('[1,2]'::jsonb)$q$, '22023 INVALID_GEOJSON');
+  -- Each kind of check is the value's own: 4 bytes for 'full', 2 for
+  -- 'short', and the value of the string written with the same setting.
+  FOREACH q IN ARRAY ARRAY['none', 'false', 'short', 'full', 'true'] LOOP
+    PERFORM geotini_test.expect(format($q$SELECT encode(geotini.geotini_encode_bytes('{"type":"Point","coordinates":[]}'::jsonb, checksum => %L), 'hex')$q$, q),
+      encode(geotini.geotini_to_bytes(geotini.geotini_encode('{"type":"Point","coordinates":[]}'::jsonb, checksum => q)), 'hex'));
+  END LOOP;
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_bytes('{"type":"Point","coordinates":[]}'::jsonb), 'hex')$q$, '00');
+  PERFORM geotini_test.expect($q$SELECT length(geotini.geotini_encode_bytes('{"type":"Point","coordinates":[]}'::jsonb, checksum => 'short'))::text$q$, '5');
+  PERFORM geotini_test.expect($q$SELECT length(geotini.geotini_encode_bytes('{"type":"Point","coordinates":[]}'::jsonb, checksum => 'full'))::text$q$, '7');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_bytes('{"type":"Polygon","coordinates":[[[0,0],[0.001,0],[0.001,0.001],[0,0.001],[0,0]],[[0.0002,0.0002],[0.0004,0.0002],[0.0004,0.0004],[0.0002,0.0002]]]}'::jsonb, favor => 'size'), 'hex')$q$,
+    '4cac632ea06acfc00162010245cf3e50b40850');
+
+  -- Decoder options before the value, the empty one included.
+  FOREACH q IN ARRAY ARRAY['geotini_decode_bytes(%L, max_length => -2)', 'geotini_decode_bytes(%L, max_positions => -2)',
+      'geotini_try_decode_bytes(%L, max_length => -2)', 'geotini_decode_line_bytes(%L, max_positions => -3)',
+      'geotini_decode_wkb_bytes(%L, 0, max_length => -2)', 'geotini_canonical_bytes(%L, max_positions => -2)',
+      'geotini_canonical_bytes(%L, 5, max_length => -2)', 'geotini_canonical_bytes(%L, 16, max_length => -2)',
+      'geotini_from_bytes(%L, max_length => -2)'] LOOP
+    PERFORM geotini_test.expect('SELECT geotini.' || format(q, '\x'::bytea), '22023 INVALID_OPTION');
+  END LOOP;
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_to_bytes('', max_positions => -2)$q$, '22023 INVALID_OPTION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_canonical_bytes('\x'::bytea, 16)$q$, '22023 INVALID_PRECISION');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_canonical_bytes('\x'::bytea, 5, to_checksum => 'bad')$q$, '22023 INVALID_OPTION');
+  -- max_length counts bytes, first of all; the empty value is TRUNCATED.
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c'::bytea, max_length => 6)::text$q$, '22P02 LIMIT_EXCEEDED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c'::bytea, max_length => 7)::text$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\xffff'::bytea, max_length => 1)::text$q$, '22P02 LIMIT_EXCEEDED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x'::bytea, max_length => 0)::text$q$, '22P02 TRUNCATED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x2100'::bytea, max_length => -1, max_positions => -1)::text$q$, '{"type": "LineString", "coordinates": []}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x21'::bytea)::text$q$, '22P02 TRUNCATED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x2100'::bytea, max_positions => 2)::text$q$, '{"type": "LineString", "coordinates": []}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x2100'::bytea, max_positions => 1)::text$q$, '22P02 LIMIT_EXCEEDED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_try_decode_bytes('\x2100'::bytea, max_positions => 1)::text$q$, 'NULL');
+  -- The conversions: max_length counts what's read, and nothing limits
+  -- what comes out.
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_from_bytes('\x0d9a920ba84f3c'::bytea, max_length => 7)$q$, 'DZqSC6hPP');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_from_bytes('\x0d9a920ba84f3c'::bytea, max_length => 6)$q$, '22P02 LIMIT_EXCEEDED');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_to_bytes('DZqSC6hPP', max_length => 9), 'hex')$q$, '0d9a920ba84f3c');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_to_bytes('DZqSC6hPP', max_length => 8)::text$q$, '22P02 LIMIT_EXCEEDED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_to_bytes('DZqSC6hP')::text$q$, '22P02 TRUNCATED');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_to_bytes('DZqSC6hP*')::text$q$, '22P02 BAD_CHARACTER');
+  -- The check is computed again for the other form.
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_to_bytes('4MFgMjBBSydNAh6svhg', true), 'hex')$q$, 'e0c1603230414b274d00803f65f9');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_to_bytes('4MDgMjBBSydNArK', true), 'hex')$q$, 'e0c0e03230414b274d004000');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_from_bytes('\xe0c1603230414b274d00803f65f9'::bytea, true)$q$, '4MFgMjBBSydNAh6svhg');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_from_bytes('\xe0c1603230414b274d00803f65f8'::bytea)$q$, '22P02 CHECKSUM');
+  -- A required check.
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c'::bytea, true)::text$q$, '22P02 CHECKSUM');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\xe0c0e03230414b274d004000'::bytea, true)::text$q$, '{"type": "Point", "coordinates": [13.404954, 52.520008]}');
+  -- canonical values, at the value's own settings or a target's.
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_canonical_bytes(geotini.geotini_to_bytes('TKxjLqBqz8AWAhCAYVzz5RyEHA')), 'hex')$q$, '4cac632ea06acfc00162010245cf3e50b40850');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_canonical_bytes('\xe0c0e03230414b274d004000'::bytea), 'hex')$q$, 'e0c0e03230414b274d004000');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_canonical_bytes('\xe0c0e03230414b274d004000'::bytea, 6), 'hex')$q$, '1c0646082964e9a0');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_canonical_bytes('\xe0c0e03230414b274d004000'::bytea, 6, to_checksum => 'full'), 'hex')$q$, 'e0c1603230414b274d00803f65f9');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_canonical_bytes('\x1c0646082964e9a0'::bytea, 5), 'hex')$q$, '0d9a920ba84f3c');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_canonical_bytes(geotini.geotini_to_bytes('D2QXD4XuAA'), 15)::text$q$, '22023 COORDINATE_TOO_LARGE');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_canonical_bytes('\x0d9a920ba84f3c'::bytea, 5, max_positions => 1)::text$q$, '22P02 LIMIT_EXCEEDED');
+
+  -- A quoted literal is of no type until a function takes it, and there's
+  -- one function of each name for each form: each literal goes to the
+  -- one with its name, never ambiguously. bytea reads '\x..' as hex.
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c')::text$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_try_decode_bytes('\x0d9a920ba84f3c')::text$q$, '{"type": "Point", "coordinates": [13.40495, 52.52001]}');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_line_bytes('\x2100')::text$q$, '{}');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_decode_wkb_bytes('\x0d9a920ba84f3c'), 'hex')$q$,
+    encode(geotini.geotini_decode_wkb('DZqSC6hPP'), 'hex'));
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_canonical_bytes('\x0d9a920ba84f3c'), 'hex')$q$, '0d9a920ba84f3c');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_canonical_bytes('\x0d9a920ba84f3c', 6), 'hex')$q$,
+    encode(geotini.geotini_to_bytes(geotini.geotini_canonical('DZqSC6hPP', 6)), 'hex'));
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_from_bytes('\x0d9a920ba84f3c')$q$, 'DZqSC6hPP');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_to_bytes('DZqSC6hPP'), 'hex')$q$, '0d9a920ba84f3c');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_bytes('{"type":"Point","coordinates":[13.40495,52.52001]}'), 'hex')$q$, '0d9a920ba84f3c');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_line_bytes('{{38.5,-120.2},{40.7,-120.95},{43.252,-126.453}}'), 'hex')$q$,
+    '2573bdb601e36600093adb0249ef8a260140a380');
+  PERFORM geotini_test.expect($q$SELECT encode(geotini.geotini_encode_wkb_bytes(geotini.geotini_decode_wkb('DZqSC6hPP')), 'hex')$q$, '0d9a920ba84f3c');
+  -- The functions without _bytes take such a literal as text, and a
+  -- backslash isn't base64url. A literal without \x is bytea in its escape
+  -- format, so a string's characters given to a _bytes function are read
+  -- as bytes. The nine of CYlrU1wjl, a Point, make a valid Polygon there
+  -- (SPEC.md section 23.7).
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode('\x0d9a920ba84f3c')::text$q$, '22P02 BAD_CHARACTER');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode('CYlrU1wjl') ->> 'type'$q$, 'Point');
+  PERFORM geotini_test.expect($q$SELECT geotini.geotini_decode_bytes('CYlrU1wjl') ->> 'type'$q$, 'Polygon');
+  PERFORM geotini_test.expect($q$SELECT (geotini.geotini_decode_bytes('CYlrU1wjl') = geotini.geotini_decode_bytes(convert_to('CYlrU1wjl', 'UTF8')))::text$q$, 'true');
+  -- A value typed as text, or a string typed as bytea, finds no function:
+  -- PostgreSQL has no implicit cast between the two.
+  FOREACH q IN ARRAY ARRAY['geotini_decode_bytes(%L::text)', 'geotini_try_decode_bytes(%L::text)', 'geotini_decode_line_bytes(%L::text)',
+      'geotini_decode_wkb_bytes(%L::text)', 'geotini_canonical_bytes(%L::text)', 'geotini_canonical_bytes(%L::text, 6)',
+      'geotini_from_bytes(%L::text)', 'geotini_to_bytes(%L::bytea)', 'geotini_decode(%L::bytea)', 'geotini_try_decode(%L::bytea)',
+      'geotini_decode_line(%L::bytea)', 'geotini_decode_wkb(%L::bytea)', 'geotini_canonical(%L::bytea)', 'geotini_canonical(%L::bytea, 6)'] LOOP
+    IF geotini_test.sqlstate_of('SELECT geotini.' || format(q, 'DZqSC6hPP')) <> '42883' THEN
+      RAISE EXCEPTION '% found a function', format(q, 'DZqSC6hPP');
+    END IF;
+  END LOOP;
+  RAISE WARNING 'limits: binary values: options, limits, conversions, canonical values and literals pass';
+END $$;
+
 -- A string of the bits given, as base64url, then zero characters up to len.
 CREATE OR REPLACE FUNCTION geotini_test.bomb(head varbit, len integer) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE a constant text := 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'; s text := ''; i integer := 1;
@@ -134,6 +258,25 @@ BEGIN
   RETURN geotini_test.bomb(head || c, len);
 END $$;
 
+-- The same bomb as a binary value of len bytes: the bounds rule counts
+-- bits, so the count is 4 * 8 bits a byte instead of 4 * 6 a character.
+CREATE OR REPLACE FUNCTION geotini_test.line_bomb_bytes(nx integer, len integer) RETURNS bytea LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE head varbit; m bigint; cbits integer := 46; h text := ''; i integer := 1;
+BEGIN
+  head := CASE nx WHEN 0 THEN B'0010'
+    WHEN 1 THEN B'1110' || B'001' || B'0101' || B'001000' || B'01010'
+    ELSE B'1110' || B'001' || B'0101' || B'001100' || B'01010' || B'01010' END || B'00' || B'0';
+  m := 4 * (8 * len - length(head) - cbits) + 1;
+  IF m + 8 >= 33554432 OR m + 8 < 16777216 THEN RAISE EXCEPTION 'pick len so the count takes 46 bits'; END IF;
+  head := head || substring((m + 8)::bit(64) from 65 - cbits);
+  head := head || substring(B'0000000' from 1 for (8 - length(head) % 8) % 8);
+  WHILE i <= length(head) LOOP
+    h := h || lpad(to_hex(substring(head from i for 8)::bit(8)::integer), 2, '0');
+    i := i + 8;
+  END LOOP;
+  RETURN decode(h || repeat('00', len - length(h) / 2), 'hex');
+END $$;
+
 CREATE OR REPLACE FUNCTION geotini_test.peak_kb() RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
 BEGIN
   RETURN (regexp_match(pg_read_file('/proc/self/status', 0, 8192), 'VmHWM:\s+(\d+) kB'))[1]::bigint;
@@ -149,6 +292,12 @@ BEGIN
     FOREACH q IN ARRAY ARRAY['geotini_decode(%L)::text', 'geotini_decode_line(%L)::text', 'geotini_decode_wkb(%L)::text'] LOOP
       PERFORM geotini_test.expect('SELECT geotini.' || format(q, s), '22P02 LIMIT_EXCEEDED');
     END LOOP;
+    PERFORM geotini_test.expect(format('SELECT geotini.geotini_decode_bytes(%L::bytea, max_positions => -1)::text', geotini_test.line_bomb_bytes(nx, 1000000)),
+      '22P02 NON_CANONICAL');
+    FOREACH q IN ARRAY ARRAY['geotini_decode_bytes(%L::bytea)::text', 'geotini_decode_line_bytes(%L::bytea)::text',
+        'geotini_decode_wkb_bytes(%L::bytea)::text', 'geotini_from_bytes(%L::bytea)'] LOOP
+      PERFORM geotini_test.expect('SELECT geotini.' || format(q, geotini_test.line_bomb_bytes(nx, 1000000)), '22P02 LIMIT_EXCEEDED');
+    END LOOP;
   END LOOP;
   RAISE WARNING 'limits: bombs refused at their count with the default limit';
 END $$;
@@ -161,6 +310,16 @@ DECLARE s text := geotini_test.line_bomb(nx, 1000000); before bigint; grew bigin
 BEGIN
   before := geotini_test.peak_kb();
   PERFORM geotini_test.expect(format('SELECT geotini.%s(%L, max_positions => -1)::text', fn, s), '22P02 NON_CANONICAL');
+  grew := (geotini_test.peak_kb() - before) / 1024;
+  IF grew > 64 THEN RAISE EXCEPTION '% of a 1 MB bomb with % extra values reserved % MB', fn, nx, grew; END IF;
+  RETURN format('%s, %s extra values: %s MB', fn, nx, coalesce(grew::text, 'not measured (no /proc)'));
+END $$;
+
+CREATE OR REPLACE FUNCTION geotini_test.bomb_peak_bytes(nx integer, fn text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE b bytea := geotini_test.line_bomb_bytes(nx, 1000000); before bigint; grew bigint;
+BEGIN
+  before := geotini_test.peak_kb();
+  PERFORM geotini_test.expect(format('SELECT geotini.%s(%L::bytea, max_positions => -1)::text', fn, b), '22P02 NON_CANONICAL');
   grew := (geotini_test.peak_kb() - before) / 1024;
   IF grew > 64 THEN RAISE EXCEPTION '% of a 1 MB bomb with % extra values reserved % MB', fn, nx, grew; END IF;
   RETURN format('%s, %s extra values: %s MB', fn, nx, coalesce(grew::text, 'not measured (no /proc)'));
@@ -180,5 +339,11 @@ SELECT geotini_test.bomb_peak(2, 'geotini_decode_line');
 \connect
 SET client_min_messages = warning;
 SELECT geotini_test.bomb_peak(2, 'geotini_decode');
+\connect
+SET client_min_messages = warning;
+SELECT geotini_test.bomb_peak_bytes(2, 'geotini_decode_line_bytes');
+\connect
+SET client_min_messages = warning;
+SELECT geotini_test.bomb_peak_bytes(2, 'geotini_decode_bytes');
 \pset tuples_only off
 SELECT 'limits and bombs pass' AS result;

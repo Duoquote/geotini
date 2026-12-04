@@ -10,7 +10,12 @@
 -- string. Then for the string and damaged copies of it, with random
 -- decoder options: the same decoded value, or the same error code, from
 -- geotini_decode, geotini_try_decode, geotini_decode_line,
--- geotini_decode_wkb and geotini_canonical.
+-- geotini_decode_wkb, geotini_canonical and geotini_to_bytes.
+--
+-- Binary values (SPEC.md section 23) the same way: the canonical value from
+-- each _bytes encoder, the value of each other encoder's string from the
+-- _bytes encoder with the same favor, and the value of the canonical string
+-- and damaged copies of it through every function that reads a value.
 --
 -- psql variables: seed (default 0.5), geometries (default 1500), damage
 -- (damaged strings per geometry, default 8).
@@ -125,6 +130,29 @@ BEGIN
   END;
 END $$;
 
+-- A binary value with one random kind of damage: a byte replaced, dropped
+-- or added, a bit flipped, neighbours swapped, a cut, bytes appended, or
+-- random bytes.
+CREATE FUNCTION geotini_test.damage_bytes(b bytea) RETURNS bytea LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+  n integer := length(b); i integer := floor(random() * greatest(length(b), 1))::integer;
+  c bytea := decode(lpad(to_hex(floor(random() * 256)::integer), 2, '0'), 'hex'); k integer := floor(random() * 9)::integer;
+BEGIN
+  RETURN CASE
+    WHEN k = 0 AND n > 0 THEN overlay(b placing c from i + 1 for 1)
+    WHEN k = 1 THEN overlay(b placing '' from i + 1 for 1)
+    WHEN k = 2 THEN substring(b from 1 for floor(random() * n)::integer)
+    WHEN k = 3 THEN overlay(b placing c from i + 1 for 0)
+    WHEN k = 4 THEN b || c
+    WHEN k = 5 THEN b || '\x0000'::bytea
+    WHEN k = 6 AND n > 0 THEN set_byte(b, i, get_byte(b, i) # (1 << floor(random() * 8)::integer))
+    WHEN k = 7 AND i + 1 < n THEN set_byte(set_byte(b, i, get_byte(b, i + 1)), i + 1, get_byte(b, i))
+    WHEN k = 8 THEN (SELECT coalesce(string_agg(decode(lpad(to_hex(floor(random() * 256)::integer), 2, '0'), 'hex'), ''::bytea), ''::bytea)
+      FROM generate_series(1, floor(random() * 24)::integer))
+    ELSE b
+  END;
+END $$;
+
 -- Both implementations on one call: the result as text, or the error code.
 CREATE FUNCTION geotini_test.both(q text, OUT native text, OUT plpgsql text) LANGUAGE plpgsql AS $$
 BEGIN
@@ -151,6 +179,7 @@ DECLARE
   i integer; t integer; d integer; p integer; zp integer; mp integer; cs text; fv text; far boolean;
   g jsonb; rows float8[]; s text; r record; k integer; dmg text; strings integer := 0; damaged integer := 0;
   lines integer := 0; errors integer := 0; q text; args text; dargs text; other text;
+  v text; dmgb bytea; damagedb integer := 0;
 BEGIN
   FOR i IN 1 .. current_setting('geotini_test.geometries')::integer LOOP
     t := floor(random() * 7)::integer;
@@ -198,8 +227,49 @@ BEGIN
         IF geotini_test.result_of(format('SELECT %I.geotini_canonical(%L)', q, other)) IS DISTINCT FROM s THEN
           RAISE EXCEPTION '% favor % wrote % for % (%), whose canonical string isn''t %', q, fv, other, g, args, s;
         END IF;
+        -- Its value has the bits of its string.
+        IF geotini_test.result_of(format('SELECT encode(%I.geotini_encode_bytes(%L::jsonb, %s, %s, %s, %L, %L), ''hex'')', q, g, p, zp, mp, cs, fv))
+           IS DISTINCT FROM geotini_test.result_of(format('SELECT encode(%I.geotini_to_bytes(%L), ''hex'')', q, other)) THEN
+          RAISE EXCEPTION '% favor % wrote a value for % (%) that isn''t the value of %', q, fv, g, args, other;
+        END IF;
       END LOOP;
     END IF;
+
+    -- The canonical value (SPEC.md section 23), from each input: the
+    -- value of the canonical string.
+    v := geotini_test.result_of(format('SELECT encode(geotini.geotini_to_bytes(%L), ''hex'')', s));
+    FOREACH q IN ARRAY ARRAY['SELECT encode(%%I.geotini_encode_bytes(%L::jsonb, %s), ''hex'')', 'SELECT encode(%%I.geotini_encode_wkb_bytes(%L::bytea, %s), ''hex'')',
+        'SELECT encode(%%I.geotini_to_bytes(%L), ''hex'')'] LOOP
+      r := geotini_test.both(format(q, CASE WHEN q LIKE '%wkb%' THEN geotini_test.wkb(g)::text WHEN q LIKE '%to_bytes%' THEN s ELSE g::text END, args));
+      IF r.native IS DISTINCT FROM v OR r.plpgsql IS DISTINCT FROM v THEN
+        RAISE EXCEPTION 'values differ for % (%): % native % plpgsql %', g, args, q, r.native, r.plpgsql;
+      END IF;
+    END LOOP;
+    IF t = 1 THEN
+      r := geotini_test.both(format('SELECT encode(%%I.geotini_encode_line_bytes(%L::float8[], %s), ''hex'')', rows, args));
+      IF r.native IS DISTINCT FROM v OR r.plpgsql IS DISTINCT FROM v THEN
+        RAISE EXCEPTION 'encode_line_bytes differs for % (%): % native % plpgsql %', rows, args, v, r.native, r.plpgsql;
+      END IF;
+    END IF;
+
+    -- The value, then damaged copies of it, through every function that
+    -- reads a value, with random decoder options as below.
+    FOR k IN 0 .. current_setting('geotini_test.damage')::integer LOOP
+      dmgb := CASE WHEN k = 0 THEN decode(v, 'hex') ELSE geotini_test.damage_bytes(decode(v, 'hex')) END;
+      IF k > 0 THEN damagedb := damagedb + 1; END IF;
+      dargs := CASE WHEN random() < 0.6 THEN 'false, 16777216, 1048576'
+        ELSE format('%s, %s, %s', random() < 0.3, CASE WHEN random() < 0.3 THEN greatest(0, length(dmgb) - 2 + floor(random() * 4)::integer) ELSE -1 END,
+          floor(random() * CASE WHEN random() < 0.5 THEN 8 ELSE 400 END)::integer) END;
+      FOREACH q IN ARRAY ARRAY['SELECT %%I.geotini_decode_bytes(%L::bytea, %s)::text', 'SELECT %%I.geotini_try_decode_bytes(%L::bytea, %s)::text',
+          'SELECT %%I.geotini_decode_line_bytes(%L::bytea, %s)::text', 'SELECT encode(%%I.geotini_decode_wkb_bytes(%L::bytea, 4326, %s), ''hex'')',
+          'SELECT encode(%%I.geotini_canonical_bytes(%L::bytea, %s), ''hex'')', 'SELECT %%I.geotini_from_bytes(%L::bytea, %s)',
+          'SELECT encode(%%I.geotini_canonical_bytes(%L::bytea, 6, -1, -1, ''short'', %s), ''hex'')'] LOOP
+        r := geotini_test.both(format(q, dmgb, dargs));
+        IF r.native IS DISTINCT FROM r.plpgsql THEN
+          RAISE EXCEPTION 'decoders differ on value % (from %): % native % plpgsql %', encode(dmgb, 'hex'), v, q, left(r.native, 500), left(r.plpgsql, 500);
+        END IF;
+      END LOOP;
+    END LOOP;
 
     -- The string, then damaged copies of it, through every decoder, with
     -- the defaults or a required check and limits near what it holds.
@@ -211,7 +281,7 @@ BEGIN
           floor(random() * CASE WHEN random() < 0.5 THEN 8 ELSE 400 END)::integer) END;
       FOREACH q IN ARRAY ARRAY['SELECT %%I.geotini_decode(%L, %s)::text', 'SELECT %%I.geotini_try_decode(%L, %s)::text',
           'SELECT %%I.geotini_decode_line(%L, %s)::text', 'SELECT encode(%%I.geotini_decode_wkb(%L, 4326, %s), ''hex'')',
-          'SELECT %%I.geotini_canonical(%L, %s)'] LOOP
+          'SELECT %%I.geotini_canonical(%L, %s)', 'SELECT encode(%%I.geotini_to_bytes(%L, %s), ''hex'')'] LOOP
         r := geotini_test.both(format(q, dmg, dargs));
         IF r.native IS DISTINCT FROM r.plpgsql THEN
           RAISE EXCEPTION 'decoders differ on % (from %): % native % plpgsql %', dmg, s, q, left(r.native, 500), left(r.plpgsql, 500);
@@ -222,8 +292,8 @@ BEGIN
   -- Refusals are compared too, but most inputs must encode, or the test
   -- itself is broken.
   IF errors * 10 > strings THEN RAISE EXCEPTION 'too many refusals: % of %', errors, errors + strings; END IF;
-  RAISE WARNING 'differential: % geometries encoded the same (% lines also through encode_line, % refused alike), % damaged strings decoded the same',
-    strings, lines, errors, damaged;
+  RAISE WARNING 'differential: % geometries encoded the same (% lines also through encode_line, % refused alike), % damaged strings and % damaged values decoded the same',
+    strings, lines, errors, damaged, damagedb;
 END $$;
 
 SELECT 'native and plpgsql agree' AS result;

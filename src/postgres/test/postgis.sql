@@ -11,6 +11,9 @@
 --    Z and M included, is exactly the original rounded half away from zero
 --    at its precision (geotini_test.q), compared bit for bit.
 -- 4. What geotini can't hold is refused with its code.
+-- Each also goes through geotini_encode_bytes and
+-- geotini_decode_geometry_bytes: the value is geotini_to_bytes of the
+-- string, at every setting, and decodes to the same geometry.
 
 \set ON_ERROR_STOP 1
 SET client_min_messages = warning;
@@ -40,6 +43,14 @@ BEGIN
     IF NOT ST_Equals(d, g) OR ST_AsEWKB(d) <> ST_AsEWKB(g) THEN
       RAISE EXCEPTION 'round trip changed % into %', w, ST_AsEWKT(d);
     END IF;
+    -- The same through a binary value, which is the string's.
+    IF geotini.geotini_encode_bytes(g, 5) IS DISTINCT FROM geotini.geotini_to_bytes(s) THEN
+      RAISE EXCEPTION 'geotini_encode_bytes of % isn''t the value of %', w, s;
+    END IF;
+    d := geotini.geotini_decode_geometry_bytes(geotini.geotini_encode_bytes(g, 5), ST_SRID(g));
+    IF ST_AsEWKB(d) <> ST_AsEWKB(g) THEN
+      RAISE EXCEPTION 'round trip through a value changed % into %', w, ST_AsEWKT(d);
+    END IF;
     n := n + 1;
   END LOOP;
   -- The default SRID is 4326, and 0 gives none.
@@ -49,6 +60,12 @@ BEGIN
   g := ST_GeomFromEWKT('SRID=4326;LINESTRING ZM (13.404954 52.520008 34.5 1700000000.25,13.404955 52.520009 35.25 1700000001.5)');
   d := geotini.geotini_decode_geometry(geotini.geotini_encode(g, 6, 2, 2), 4326);
   IF ST_AsEWKB(d) <> ST_AsEWKB(g) THEN RAISE EXCEPTION 'Z and M precisions: %', ST_AsEWKT(d); END IF;
+  -- Quoted literals with the geometry overloads there too: GeoJSON text
+  -- goes to the text overload, as for geotini_encode, and hex to bytea.
+  IF encode(geotini.geotini_encode_bytes('{"type":"Point","coordinates":[13.40495,52.52001]}'), 'hex') <> '0d9a920ba84f3c'
+     OR ST_AsEWKB(geotini.geotini_decode_geometry_bytes('\x0d9a920ba84f3c')) <> ST_AsEWKB(geotini.geotini_decode_geometry('DZqSC6hPP')) THEN
+    RAISE EXCEPTION 'literals';
+  END IF;
   RAISE WARNING 'postgis exact: % geometries', n + 1;
 END $$;
 
@@ -114,6 +131,7 @@ END $$;
 DO $$
 DECLARE
   t integer; dims text; p integer; zp integer; mp integer; i integer; w text; g geometry; d geometry; n integer := 0;
+  cs text; fv text; s text; b bytea;
 BEGIN
   PERFORM setseed(0.25);
   FOR i IN 1 .. 60 LOOP
@@ -123,8 +141,16 @@ BEGIN
         zp := (ARRAY[-1, 2, 0])[1 + (i % 3)]; mp := (ARRAY[-1, 3, 1])[1 + (i % 3)];
         w := geotini_test.rnd_geom(t, dims, 0);
         g := ST_GeomFromText(w, 4326);
-        d := geotini.geotini_decode_geometry(geotini.geotini_encode(g, p, zp, mp, (ARRAY['none', 'short', 'full'])[1 + (i % 3)],
-          (ARRAY['default', 'size', 'speed'])[1 + (i % 4 % 3)]), 4326);
+        cs := (ARRAY['none', 'short', 'full'])[1 + (i % 3)]; fv := (ARRAY['default', 'size', 'speed'])[1 + (i % 4 % 3)];
+        s := geotini.geotini_encode(g, p, zp, mp, cs, fv);
+        d := geotini.geotini_decode_geometry(s, 4326);
+        -- Every encoder writes the string's bits for a value, and the
+        -- value decodes to the same geometry.
+        b := geotini.geotini_encode_bytes(g, p, zp, mp, cs, fv);
+        IF b IS DISTINCT FROM geotini.geotini_to_bytes(s)
+           OR ST_AsEWKB(geotini.geotini_decode_geometry_bytes(b, 4326, cs <> 'none')) <> ST_AsEWKB(d) THEN
+          RAISE EXCEPTION 'value differs: % at p%: %', w, p, encode(b, 'hex');
+        END IF;
         IF ST_GeometryType(d) <> ST_GeometryType(g) OR ST_NDims(d) <> ST_NDims(g) OR ST_NPoints(d) <> ST_NPoints(g)
            OR ST_NumGeometries(d) <> ST_NumGeometries(g) OR ST_SRID(d) <> 4326 THEN
           RAISE EXCEPTION 'shape changed: % at p%: %', w, p, ST_AsEWKT(d);
@@ -152,6 +178,8 @@ BEGIN
     'TIN(((0 0 0,0 0 1,0 1 0,0 0 0)))', 'POLYHEDRALSURFACE(((0 0 0,0 1 0,1 1 0,0 0 0)))', 'MULTIPOINT(EMPTY,(1 2))'] LOOP
     got := geotini_test.code_of(format('SELECT geotini.geotini_encode(%L::geometry)', w));
     IF got <> 'UNSUPPORTED_GEOMETRY' THEN RAISE EXCEPTION '% gave %', w, got; END IF;
+    got := geotini_test.code_of(format('SELECT geotini.geotini_encode_bytes(%L::geometry)', w));
+    IF got <> 'UNSUPPORTED_GEOMETRY' THEN RAISE EXCEPTION 'encode_bytes of % gave %', w, got; END IF;
   END LOOP;
   RAISE WARNING 'postgis refused: 6 geometries';
 END $$;
