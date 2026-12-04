@@ -1,6 +1,6 @@
 -- geotini for PostGIS: geometry overloads over geotini_encode_wkb and
--- geotini_decode_wkb. Optional; needs geotini (either implementation) and
--- PostGIS installed first.
+-- geotini_decode_wkb, and their _bytes twins for binary values. Optional;
+-- needs geotini (either implementation) and PostGIS installed first.
 --
 --   psql -f geotini_postgis.sql
 --
@@ -22,6 +22,9 @@ BEGIN
   END IF;
   IF to_regprocedure('geotini.geotini_encode_wkb(bytea,integer,integer,integer,text,text)') IS NULL THEN
     RAISE EXCEPTION 'geotini_postgis needs geotini: install geotini.sql or CREATE EXTENSION geotini first';
+  END IF;
+  IF to_regprocedure('geotini.geotini_encode_wkb_bytes(bytea,integer,integer,integer,text,text)') IS NULL THEN
+    RAISE EXCEPTION 'geotini_postgis needs a geotini with binary values: install the newer geotini.sql first';
   END IF;
 
   -- The geometry's coordinates are encoded as they are, in its own SRID;
@@ -50,6 +53,30 @@ BEGIN
   EXECUTE $f$
     COMMENT ON FUNCTION geotini.geotini_decode_geometry(text, integer, boolean, bigint, bigint) IS
       'Decodes a string to a PostGIS geometry with the given SRID (default 4326).'
+  $f$;
+
+  -- The same for binary values (SPEC.md section 23), over
+  -- geotini_encode_wkb_bytes and geotini_decode_wkb_bytes.
+  EXECUTE format($f$
+    CREATE OR REPLACE FUNCTION geotini.geotini_encode_bytes(geom %1$I.geometry, "precision" integer DEFAULT 5,
+      z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none',
+      favor text DEFAULT 'default')
+    RETURNS bytea LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS 'SELECT geotini.geotini_encode_wkb_bytes(%1$I.st_asewkb($1), $2, $3, $4, $5, $6)'
+  $f$, s);
+  EXECUTE format($f$
+    COMMENT ON FUNCTION geotini.geotini_encode_bytes(%1$I.geometry, integer, integer, integer, text, text) IS
+      'Encodes a PostGIS geometry as a binary value, Z and M included. The SRID is dropped.'
+  $f$, s);
+  EXECUTE format($f$
+    CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry_bytes(value bytea, srid integer DEFAULT 4326,
+      checksum boolean DEFAULT false, max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576)
+    RETURNS %1$I.geometry LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb_bytes($1, $2, $3, $4, $5))'
+  $f$, s);
+  EXECUTE $f$
+    COMMENT ON FUNCTION geotini.geotini_decode_geometry_bytes(bytea, integer, boolean, bigint, bigint) IS
+      'Decodes a binary value to a PostGIS geometry with the given SRID (default 4326).'
   $f$;
 END
 $install$;

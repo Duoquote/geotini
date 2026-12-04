@@ -17,7 +17,10 @@
 -- favor setting writes the canonical string: the same bytes as the
 -- JavaScript package's favor 'size'. The decoder follows
 -- src/js/src/reference.js. Every conformance vector in vectors/ passes;
--- src/postgres/README.md says how that's checked.
+-- src/postgres/README.md says how that's checked. The binary form of
+-- SPEC.md section 23 goes through the same encoder and decoder: only the
+-- unit, the check and the padding differ, and the functions for it end in
+-- _bytes.
 --
 -- How this file is written, for speed:
 -- * Small helpers like geotini._i32 are SQL functions with a single
@@ -66,6 +69,8 @@ BEGIN
             AND p.proargtypes[4] = 'boolean'::regtype)
         OR (p.proname IN ('geotini_decode', 'geotini_try_decode', 'geotini_decode_line') AND p.pronargs = 1)
         OR (p.proname IN ('geotini_decode_wkb', 'geotini_decode_geometry') AND p.pronargs = 2)
+        -- before binary values
+        OR (p.proname IN ('_canon', '_canon_q') AND p.pronargs = 10)
         OR p.proname IN ('_qc', '_pcost', '_choose', '_quick', '_paired', '_paired1', '_slope', '_slopehope',
           '_orthohope', '_ortho', '_orthoblock', '_slopefirst', '_pick', '_blocks', '_fast', '_short', '_stream',
           '_sres', '_splan', '_slow', '_block', '_bestk', '_errname', '_options', '_decode', '_encode', '_addsum', '_param'))
@@ -264,19 +269,23 @@ END $$;
 CREATE OR REPLACE FUNCTION geotini._crctab(i integer) RETURNS bigint
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT ('[0:255]={0,4067132163,3778769143,324072436,3348797215,904991772,648144872,3570033899,2329499855,2024987596,1809983544,2575936315,1296289744,3207089363,2893594407,1578318884,274646895,3795141740,4049975192,51262619,3619967088,632279923,922689671,3298075524,2592579488,1760304291,2075979607,2312596564,1562183871,2943781820,3156637768,1313733451,549293790,3537243613,3246849577,871202090,3878099393,357341890,102525238,4101499445,2858735121,1477399826,1264559846,3107202533,1845379342,2677391885,2361733625,2125378298,820201905,3263744690,3520608582,598981189,4151959214,85089709,373468761,3827903834,3124367742,1213305469,1526817161,2842354314,2107672161,2412447074,2627466902,1861252501,1098587580,3004210879,2688576843,1378610760,2262928035,1955203488,1742404180,2511436119,3416409459,969524848,714683780,3639785095,205050476,4266873199,3976438427,526918040,1361435347,2739821008,2954799652,1114974503,2529119692,1691668175,2005155131,2247081528,3690758684,697762079,986182379,3366744552,476452099,3993867776,4250756596,255256311,1640403810,2477592673,2164122517,1922457750,2791048317,1412925310,1197962378,3037525897,3944729517,427051182,170179418,4165941337,746937522,3740196785,3451792453,1070968646,1905808397,2213795598,2426610938,1657317369,3053634322,1147748369,1463399397,2773627110,4215344322,153784257,444234805,3893493558,1021025245,3467647198,3722505002,797665321,2197175160,1889384571,1674398607,2443626636,1164749927,3070701412,2757221520,1446797203,137323447,4198817972,3910406976,461344835,3484808360,1037989803,781091935,3705997148,2460548119,1623424788,1939049696,2180517859,1429367560,2807687179,3020495871,1180866812,410100952,3927582683,4182430767,186734380,3756733383,763408580,1053836080,3434856499,2722870694,1344288421,1131464017,2971354706,1708204729,2545590714,2229949006,1988219213,680717673,3673779818,3383336350,1002577565,4010310262,493091189,238226049,4233660802,2987750089,1082061258,1395524158,2705686845,1972364758,2279892693,2494862625,1725896226,952904198,3399985413,3656866545,731699698,4283874585,222117402,510512622,3959836397,3280807620,837199303,582374963,3504198960,68661723,4135334616,3844915500,390545967,1230274059,3141532936,2825850620,1510247935,2395924756,2091215383,1878366691,2644384480,3553878443,565732008,854102364,3229815391,340358836,3861050807,4117890627,119113024,1493875044,2875275879,3090270611,1247431312,2660249211,1828433272,2141937292,2378227087,3811616794,291187481,34330861,4032846830,615137029,3603020806,3314634738,939183345,1776939221,2609017814,2295496738,2058945313,2926798794,1545135305,1330124605,3173225534,4084100981,17165430,307568514,3762199681,888469610,3332340585,3587147933,665062302,2042050490,2346497209,2559330125,1793573966,3190661285,1279665062,1595330642,2910671697}'::bigint[])[i] $$;
 
--- CRC-32C (Castagnoli) of the ASCII bytes of s.
-CREATE OR REPLACE FUNCTION geotini._crc32c(s text) RETURNS bigint
+-- CRC-32C (Castagnoli) of the first n bytes of b.
+CREATE OR REPLACE FUNCTION geotini._crcb(b bytea, n integer) RETURNS bigint
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  b bytea := convert_to(s, 'SQL_ASCII');
   crc bigint := 4294967295;
   i integer;
 BEGIN
-  FOR i IN 0 .. length(b) - 1 LOOP
+  FOR i IN 0 .. n - 1 LOOP
     crc := geotini._crctab(((crc # get_byte(b, i)) & 255)::integer) # (crc >> 8);
   END LOOP;
   RETURN crc # 4294967295;
 END $$;
+
+-- CRC-32C of the ASCII bytes of s.
+CREATE OR REPLACE FUNCTION geotini._crc32c(s text) RETURNS bigint
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT geotini._crcb(convert_to(s, 'SQL_ASCII'), length(s)) $$;
 
 -- s with its check appended (SPEC.md section 12): kind 2 is the full
 -- check, 6 characters of the CRC's 32 bits and 4 zero bits; kind 1 the
@@ -285,6 +294,37 @@ CREATE OR REPLACE FUNCTION geotini._addsum(s text, kind integer) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT s || CASE WHEN kind = 2 THEN geotini._b64(geotini._bits(geotini._crc32c(s), 32) || B'0000')
   ELSE geotini._b64(geotini._bits(geotini._crc32c(s) >> 20, 12)) END $$;
+
+-- ---------------------------------------------------------------- binary values (SPEC.md section 23)
+
+-- A binary value is built as hex text, two digits a byte, and turned into
+-- bytea once, with decode(.., 'hex'), by the function that returns it.
+
+-- Bits as hex: 8 bits a byte, the last one padded with zero bits.
+CREATE OR REPLACE FUNCTION geotini._hex(b varbit) RETURNS text
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+  n integer := length(b);
+  parts text[] := '{}';
+  i integer := 1;
+BEGIN
+  IF n % 48 <> 0 THEN
+    b := b || repeat('0', 48 - n % 48)::varbit;
+  END IF;
+  WHILE i <= n LOOP
+    parts := parts || lpad(to_hex(substring(b from i for 48)::bit(48)::bigint), 12, '0');
+    i := i + 48;
+  END LOOP;
+  RETURN left(array_to_string(parts, ''), (n + 7) / 8 * 2);
+END $$;
+
+-- A value's hex h with its check appended (SPEC.md section 23.2), the
+-- CRC-32C of its bytes: kind 2 all 32 bits in 4 bytes, kind 1 the 16 most
+-- significant in 2, most significant byte first.
+CREATE OR REPLACE FUNCTION geotini._addsumb(h text, kind integer) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+SELECT h || CASE WHEN kind = 2 THEN lpad(to_hex(c), 8, '0') ELSE lpad(to_hex(c >> 16), 4, '0') END
+FROM (SELECT geotini._crcb(decode(h, 'hex'), length(h) / 2) AS c) s $$;
 
 -- ---------------------------------------------------------------- encoder: fields
 
@@ -782,8 +822,10 @@ END $$;
 -- rings, n...; MultiPoint 3, n; MultiLineString 4, lines, n...;
 -- MultiPolygon 5, polygons, (rings, n...)...; GeometryCollection 6,
 -- members, then the members. chk is the check: 0 none, 1 short, 2 full.
+-- With bin the result is a binary value (SPEC.md section 23) as hex: the
+-- same bits, 8 to a byte, and the value's own check.
 CREATE OR REPLACE FUNCTION geotini._canon_q(g integer[], qa bigint[], qb bigint[], qz bigint[], qm bigint[], dims integer,
-  p integer, zp integer, mp integer, chk integer)
+  p integer, zp integer, mp integer, chk integer, bin boolean)
 RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
   fi bigint := geotini._pow(p);
@@ -921,7 +963,8 @@ BEGIN
               END LOOP;
               IF length(buf) > 6000 THEN
                 n := (length(buf) / 24) * 24;
-                txt := txt || geotini._b64(substring(buf for n)); buf := substring(buf from n + 1);
+                txt := txt || CASE WHEN bin THEN geotini._hex(substring(buf for n)) ELSE geotini._b64(substring(buf for n)) END;
+                buf := substring(buf from n + 1);
               END IF;
               i := i + 16;
             END LOOP;
@@ -933,7 +976,8 @@ BEGIN
         idx := idx + 1;
         IF length(buf) > 6000 THEN
           n := (length(buf) / 24) * 24;
-          txt := txt || geotini._b64(substring(buf for n)); buf := substring(buf from n + 1);
+          txt := txt || CASE WHEN bin THEN geotini._hex(substring(buf for n)) ELSE geotini._b64(substring(buf for n)) END;
+          buf := substring(buf from n + 1);
         END IF;
       END LOOP;
       first := last;
@@ -941,8 +985,13 @@ BEGIN
     END IF;
     WHILE sl > 0 AND stack[sl] = 0 LOOP sl := sl - 1; END LOOP;
   END LOOP;
-  res := array_to_string(txt, '') || geotini._b64(buf);
-  IF chk > 0 THEN res := geotini._addsum(res, chk); END IF;
+  IF bin THEN
+    res := array_to_string(txt, '') || geotini._hex(buf);
+    IF chk > 0 THEN res := geotini._addsumb(res, chk); END IF;
+  ELSE
+    res := array_to_string(txt, '') || geotini._b64(buf);
+    IF chk > 0 THEN res := geotini._addsum(res, chk); END IF;
+  END IF;
   RETURN res;
 END $$;
 
@@ -969,11 +1018,12 @@ END $$;
 
 -- The canonical encoder from doubles: quantizes every position (SPEC.md
 -- section 17), then geotini._canon_q. The program g and the positions are
--- as there, with xs the longitudes and ys the latitudes. Quantizing is
--- one query per array; only when a value doesn't quantize are the
--- positions gone through one by one, in order, for the code to raise.
+-- as there, with xs the longitudes and ys the latitudes, and so is bin.
+-- Quantizing is one query per array; only when a value doesn't quantize
+-- are the positions gone through one by one, in order, for the code to
+-- raise.
 CREATE OR REPLACE FUNCTION geotini._canon(g integer[], xs float8[], ys float8[], zs float8[], ms float8[], dims integer,
-  p integer, zp integer, mp integer, chk integer)
+  p integer, zp integer, mp integer, chk integer, bin boolean)
 RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
   f float8 := geotini._powf(p); fz float8 := geotini._powf(zp); fm float8 := geotini._powf(mp);
@@ -1000,7 +1050,7 @@ BEGIN
       END LOOP;
     END IF;
   END IF;
-  RETURN geotini._canon_q(g, qa, qb, qz, qm, dims, p, zp, mp, chk);
+  RETURN geotini._canon_q(g, qa, qb, qz, qm, dims, p, zp, mp, chk, bin);
 END $$;
 
 -- ---------------------------------------------------------------- decoder: reading bits
@@ -1187,6 +1237,26 @@ BEGIN
   RETURN w;
 END $$;
 
+-- A binary value as 48-bit words, 6 bytes each, the same way. Every byte
+-- can occur, so there's nothing to refuse.
+CREATE OR REPLACE FUNCTION geotini._bwords(b bytea) RETURNS bigint[]
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+  len integer := length(b);
+  nw integer; i integer; o integer; w bigint[];
+BEGIN
+  -- Zero bytes up to a multiple of 6, and 6 more for the zero word.
+  b := b || decode(repeat('00', (6 - len % 6) % 6 + 6), 'hex');
+  nw := length(b) / 6;
+  w := array_fill(0::bigint, ARRAY[nw]);
+  FOR i IN 1 .. nw - 1 LOOP
+    o := (i - 1) * 6;
+    w[i] := (get_byte(b, o)::bigint << 40) | (get_byte(b, o + 1)::bigint << 32) | (get_byte(b, o + 2)::bigint << 24)
+      | (get_byte(b, o + 3)::bigint << 16) | (get_byte(b, o + 4)::bigint << 8) | get_byte(b, o + 5)::bigint;
+  END LOOP;
+  RETURN w;
+END $$;
+
 -- ---------------------------------------------------------------- decoder: output
 
 -- A decoded coordinate as JSON text: the shortest decimal that reads back
@@ -1240,12 +1310,24 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT lpad(to_hex(n), 8, '0') $$;
 -- values of a position (0 when the string has none); in ints the integers
 -- of each position, latitude, longitude, Z and M. Each column of the
 -- result costs every call, so there are no more than these: 13 of them
--- made decoding a Point 0.6 microseconds slower.
-CREATE OR REPLACE FUNCTION geotini._decode(s text, kind integer, srid integer, needcheck boolean, maxlen bigint, maxpos bigint,
-  OUT txt text, OUT line float8[], OUT code text, OUT prog integer[], OUT ints bigint[])
+-- made decoding a Point 0.6 microseconds slower. kind 4 converts between
+-- the forms (SPEC.md section 23.6): txt is the binary value of s, as hex,
+-- or the string of bv.
+--
+-- With s NULL, bv is a binary value (SPEC.md section 23) and is decoded
+-- instead. Only the start and the end differ: the unit is a byte and
+-- maxlen counts bytes, every byte can occur, the check is the value's
+-- own, and fewer than 8 bits of padding may follow the geometry. This
+-- implementation takes no value of more than 3 * 2^26 bytes, as many bits
+-- as 2^28 characters, like the JavaScript package.
+CREATE OR REPLACE FUNCTION geotini._decode(s text, bv bytea, kind integer, srid integer, needcheck boolean, maxlen bigint,
+  maxpos bigint, OUT txt text, OUT line float8[], OUT code text, OUT prog integer[], OUT ints bigint[])
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  len bigint := length(s);
+  bin boolean := s IS NULL;
+  len bigint := coalesce(length(s), length(bv));
+  unit integer := CASE WHEN s IS NULL THEN 8 ELSE 6 END;
+  maxunits bigint := CASE WHEN s IS NULL THEN 201326592 ELSE 268435456 END;
   w bigint[]; nbits bigint; pos bigint := 0; r bigint[]; v bigint;
   typ integer; prec integer; zp integer := 0; mp integer := 0; chk integer := 0; wide boolean := false; open boolean := false; hz boolean := false; hm boolean := false;
   zpred integer := 0; mpred integer := 0; nx integer := 0;
@@ -1275,20 +1357,25 @@ DECLARE
   ll integer; aa bigint; bb bigint; nn bigint; tt bigint; off bigint; mx bigint; fi bigint; ke integer; rv bigint; dv bigint; pt text;
   grp integer; pidx integer; ngroups integer;
 BEGIN
-  IF maxlen < 0 OR maxpos < 0 OR maxlen > 268435456 THEN
+  IF maxlen < 0 OR maxpos < 0 OR maxlen > maxunits THEN
     IF maxlen < -1 OR maxpos < -1 THEN PERFORM geotini._raise('INVALID_OPTION', false); END IF;
-    IF maxlen = -1 OR maxlen > 268435456 THEN maxlen := 268435456; END IF;
+    IF maxlen = -1 OR maxlen > maxunits THEN maxlen := maxunits; END IF;
     IF maxpos = -1 THEN maxpos := 9223372036854775807; END IF;
   END IF;
   -- maxLength first of all, before the characters are looked at.
   IF len > maxlen THEN code := 'LIMIT_EXCEEDED'; RETURN; END IF;
   IF len = 0 THEN code := 'TRUNCATED'; RETURN; END IF;
-  w := geotini._words(s);
-  IF w IS NULL THEN code := 'BAD_CHARACTER'; RETURN; END IF;
-  nbits := len * 6;
-  -- Nothing holds more than 24 a character (4 a bit), so a string this
-  -- short can't pass max_positions and isn't counted, as in JavaScript.
-  cnton := len * 24 > maxpos;
+  IF bin THEN
+    w := geotini._bwords(bv);
+  ELSE
+    w := geotini._words(s);
+    IF w IS NULL THEN code := 'BAD_CHARACTER'; RETURN; END IF;
+  END IF;
+  nbits := len * unit;
+  -- Nothing holds more than 4 a bit (24 a character, 32 a byte), so a
+  -- string this short can't pass max_positions and isn't counted, as in
+  -- JavaScript.
+  cnton := nbits * 4 > maxpos;
 
   -- The header (SPEC.md section 3). A string has at least 6 bits here.
   b0 := geotini._rd(w, 0, 4);
@@ -1313,7 +1400,17 @@ BEGIN
     needwide := prec > 7;
     IF chk = 3 THEN code := 'UNSUPPORTED_VERSION'; RETURN; END IF;
     IF needcheck AND chk = 0 THEN code := 'CHECKSUM'; RETURN; END IF;
-    IF chk > 0 THEN
+    IF chk > 0 AND bin THEN
+      -- A value's check: the CRC of its bytes, 32 bits in 4 or the top 16
+      -- in 2 (SPEC.md section 23.2).
+      tail := CASE WHEN chk = 2 THEN 4 ELSE 2 END;
+      IF len < 3 + tail THEN code := 'TRUNCATED'; RETURN; END IF;
+      v := geotini._crcb(bv, (len - tail)::integer);
+      IF (chk = 2 AND geotini._rdl(w, (len - 4) * 8, 32) <> v) OR (chk = 1 AND geotini._rd(w, (len - 2) * 8, 16) <> v >> 16) THEN
+        code := 'CHECKSUM'; RETURN;
+      END IF;
+      nbits := (len - tail) * 8;
+    ELSIF chk > 0 THEN
       tail := CASE WHEN chk = 2 THEN 6 ELSE 2 END;
       IF len < 3 + tail THEN code := 'TRUNCATED'; RETURN; END IF;
       v := geotini._crc32c(left(s, (len - tail)::integer));
@@ -1368,7 +1465,7 @@ BEGIN
       IF n * 4 > nbits - pos THEN code := 'TRUNCATED'; RETURN; END IF;
       IF kind = 0 THEN o := o || '{"type":"GeometryCollection","geometries":['::text;
       ELSIF kind = 2 THEN o := o || (geotini._wkbhead(7, nx, CASE WHEN sl = 0 THEN srid ELSE 0 END) || geotini._wkbcount(n));
-      ELSE prog[ng + 1] := 6; prog[ng + 2] := n; ng := ng + 2; END IF;
+      ELSIF kind = 3 THEN prog[ng + 1] := 6; prog[ng + 2] := n; ng := ng + 2; END IF;
       IF n > 0 THEN
         sl := sl + 1; gstack[sl] := n;
         IF pos + 3 > nbits THEN code := 'TRUNCATED'; RETURN; END IF;
@@ -1579,7 +1676,7 @@ BEGIN
           ELSIF kind = 2 THEN
             o := o || (CASE WHEN t = 3 THEN geotini._wkbhead(1, nx, 0) ELSE '' END || geotini._xnum(lng, f) || geotini._xnum(lat, f)
               || CASE WHEN nx > 0 THEN geotini._xnum(ex0, fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(ex1, fm) ELSE '' END);
-          ELSE
+          ELSIF kind = 3 THEN
             ints[np + 1] := lat; ints[np + 2] := lng; ints[np + 3] := ex0; ints[np + 4] := ex1; np := np + 4;
           END IF;
           CONTINUE WHEN t = 0;
@@ -1808,7 +1905,7 @@ BEGIN
               ELSIF kind = 2 THEN
                 o := o || (CASE WHEN t = 3 THEN geotini._wkbhead(1, nx, 0) ELSE '' END || geotini._xnum(blb[j], f) || geotini._xnum(bla[j], f)
                   || CASE WHEN nx > 0 THEN geotini._xnum(be0[j], fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(be1[j], fm) ELSE '' END);
-              ELSE
+              ELSIF kind = 3 THEN
                 ints[np + 1] := bla[j]; ints[np + 2] := blb[j];
                 ints[np + 3] := CASE WHEN nx > 0 THEN be0[j] ELSE 0 END; ints[np + 4] := CASE WHEN nx > 1 THEN be1[j] ELSE 0 END;
                 np := np + 4;
@@ -1835,7 +1932,7 @@ BEGIN
             ELSIF kind = 2 THEN
               o := o || (geotini._xnum(p0b, f) || geotini._xnum(p0a, f)
                 || CASE WHEN nx > 0 THEN geotini._xnum(p0e0, fz) ELSE '' END || CASE WHEN nx > 1 THEN geotini._xnum(p0e1, fm) ELSE '' END);
-            ELSE
+            ELSIF kind = 3 THEN
               ints[np + 1] := p0a; ints[np + 2] := p0b; ints[np + 3] := p0e0; ints[np + 4] := p0e1; np := np + 4;
             END IF;
           END IF;
@@ -1869,11 +1966,32 @@ BEGIN
   IF (wide AND NOT needwide) OR (open AND NOT openring) OR (hz AND NOT started) OR (steps = 0 AND (zpred = 1 OR mpred = 1)) THEN
     code := 'NON_CANONICAL'; RETURN;
   END IF;
-  IF nbits - pos > 5 THEN code := 'TRAILING_DATA'; RETURN; END IF;
+  IF nbits - pos >= unit THEN code := 'TRAILING_DATA'; RETURN; END IF;
   IF nbits > pos AND geotini._rd(w, pos, (nbits - pos)::integer) <> 0 THEN code := 'TRAILING_DATA'; RETURN; END IF;
   IF kind = 1 THEN line := coalesce(ln, '{}');
-  ELSIF kind <> 3 THEN txt := array_to_string(o, '');
-  ELSE prog := prog || ARRAY[prec, zp, mp, chk, CASE WHEN started THEN 2 + nx ELSE 0 END]; END IF;
+  ELSIF kind = 3 THEN prog := prog || ARRAY[prec, zp, mp, chk, CASE WHEN started THEN 2 + nx ELSE 0 END];
+  ELSIF kind <> 4 THEN txt := array_to_string(o, '');
+  ELSE
+    -- The other form (SPEC.md section 23.6): the first pos bits, the
+    -- payload, then the other form's own check. The words up to the one
+    -- the payload ends in, with what follows it in that word, padding or
+    -- a check, cleared; each word is 6 bytes or 8 characters.
+    n := ((pos + 47) / 48)::integer;
+    IF pos % 48 <> 0 THEN w[n] := w[n] & ~((1::bigint << (48 - pos % 48)::integer) - 1); END IF;
+    IF bin THEN
+      SELECT string_agg(substr(u.al, ((u.wv >> 42) & 63)::integer + 1, 1) || substr(u.al, ((u.wv >> 36) & 63)::integer + 1, 1)
+          || substr(u.al, ((u.wv >> 30) & 63)::integer + 1, 1) || substr(u.al, ((u.wv >> 24) & 63)::integer + 1, 1)
+          || substr(u.al, ((u.wv >> 18) & 63)::integer + 1, 1) || substr(u.al, ((u.wv >> 12) & 63)::integer + 1, 1)
+          || substr(u.al, ((u.wv >> 6) & 63)::integer + 1, 1) || substr(u.al, (u.wv & 63)::integer + 1, 1), '' ORDER BY u.wi)
+        INTO txt FROM (SELECT g.wi, w[g.wi] AS wv, geotini._alpha() AS al FROM generate_series(1, n) g(wi)) u;
+      txt := left(txt, ((pos + 5) / 6)::integer);
+      IF chk > 0 THEN txt := geotini._addsum(txt, chk); END IF;
+    ELSE
+      SELECT string_agg(lpad(to_hex(w[g.wi]), 12, '0'), '' ORDER BY g.wi) INTO txt FROM generate_series(1, n) g(wi);
+      txt := left(txt, ((pos + 7) / 8 * 2)::integer);
+      IF chk > 0 THEN txt := geotini._addsumb(txt, chk); END IF;
+    END IF;
+  END IF;
 END $$;
 
 -- ---------------------------------------------------------------- input: GeoJSON
@@ -2275,7 +2393,7 @@ DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
 BEGIN
   r := geotini._from_json($1);
   RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
-    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, false);
 END $$;
 COMMENT ON FUNCTION geotini.geotini_encode(jsonb, integer, integer, integer, text, text) IS
   'Encodes a GeoJSON geometry. z_precision and m_precision of -1 mean the main precision; checksum is none, short or full.';
@@ -2292,7 +2410,7 @@ BEGIN
   END IF;
   r := geotini._from_json($1::jsonb);
   RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
-    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, false);
 END $$;
 COMMENT ON FUNCTION geotini.geotini_encode(text, integer, integer, integer, text, text) IS
   'Encodes GeoJSON given as text.';
@@ -2304,7 +2422,7 @@ DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
 BEGIN
   r := geotini._from_wkb($1);
   RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
-    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, false);
 END $$;
 COMMENT ON FUNCTION geotini.geotini_encode_wkb(bytea, integer, integer, integer, text, text) IS
   'Encodes WKB or EWKB, in either byte order. The SRID is dropped.';
@@ -2316,7 +2434,7 @@ DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
 BEGIN
   r := geotini._from_rows($1);
   RETURN geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
-    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c);
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, false);
 END $$;
 COMMENT ON FUNCTION geotini.geotini_encode_line(float8[], integer, integer, integer, text, text) IS
   'Encodes [lat, lng(, z(, m))] rows, in polyline order, as a LineString.';
@@ -2324,7 +2442,7 @@ COMMENT ON FUNCTION geotini.geotini_encode_line(float8[], integer, integer, inte
 CREATE OR REPLACE FUNCTION geotini.geotini_decode(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 0, 0, checksum, max_length, max_positions);
+DECLARE r record := geotini._decode(s, NULL, 0, 0, checksum, max_length, max_positions);
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.txt::jsonb;
@@ -2335,7 +2453,7 @@ COMMENT ON FUNCTION geotini.geotini_decode(text, boolean, bigint, bigint) IS
 CREATE OR REPLACE FUNCTION geotini.geotini_try_decode(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 0, 0, checksum, max_length, max_positions);
+DECLARE r record := geotini._decode(s, NULL, 0, 0, checksum, max_length, max_positions);
 BEGIN
   RETURN r.txt::jsonb;
 END $$;
@@ -2345,7 +2463,7 @@ COMMENT ON FUNCTION geotini.geotini_try_decode(text, boolean, bigint, bigint) IS
 CREATE OR REPLACE FUNCTION geotini.geotini_decode_line(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 1, 0, checksum, max_length, max_positions);
+DECLARE r record := geotini._decode(s, NULL, 1, 0, checksum, max_length, max_positions);
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.line;
@@ -2356,7 +2474,7 @@ COMMENT ON FUNCTION geotini.geotini_decode_line(text, boolean, bigint, bigint) I
 CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb(s text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 2, srid, checksum, max_length, max_positions);
+DECLARE r record := geotini._decode(s, NULL, 2, srid, checksum, max_length, max_positions);
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN decode(r.txt, 'hex');
@@ -2369,7 +2487,7 @@ COMMENT ON FUNCTION geotini.geotini_decode_wkb(text, integer, boolean, bigint, b
 CREATE OR REPLACE FUNCTION geotini.geotini_canonical(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-DECLARE r record := geotini._decode(s, 3, 0, checksum, max_length, max_positions);
+DECLARE r record := geotini._decode(s, NULL, 3, 0, checksum, max_length, max_positions);
   n integer; qa bigint[]; qb bigint[]; qz bigint[]; qm bigint[];
 BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
@@ -2377,7 +2495,7 @@ BEGIN
   SELECT coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 1), '{}'), coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 2), '{}'),
          coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 3), '{}'), coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 0), '{}')
     INTO qa, qb, qz, qm FROM unnest(r.ints) WITH ORDINALITY u(v, o);
-  RETURN geotini._canon_q(r.prog[1:n - 5], qa, qb, qz, qm, r.prog[n], r.prog[n - 4], r.prog[n - 3], r.prog[n - 2], r.prog[n - 1]);
+  RETURN geotini._canon_q(r.prog[1:n - 5], qa, qb, qz, qm, r.prog[n], r.prog[n - 4], r.prog[n - 3], r.prog[n - 2], r.prog[n - 1], false);
 END $$;
 COMMENT ON FUNCTION geotini.geotini_canonical(text, boolean, bigint, bigint) IS
   'The canonical string for what s decodes to, at its own precisions and kind of check. s is canonical when this returns s.';
@@ -2395,7 +2513,7 @@ DECLARE
   c integer := geotini._options(to_precision, to_z_precision, to_m_precision, 'size', to_checksum);
   r record; n integer; f float8; fz float8; fm float8; xs float8[]; ys float8[]; zs float8[]; ms float8[];
 BEGIN
-  r := geotini._decode(s, 3, 0, checksum, ml, mpos);
+  r := geotini._decode(s, NULL, 3, 0, checksum, ml, mpos);
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   -- The doubles the string decodes to, then encoded at the target.
   n := array_length(r.prog, 1);
@@ -2407,9 +2525,178 @@ BEGIN
     INTO xs, ys, zs, ms FROM unnest(r.ints) WITH ORDINALITY u(v, o);
   RETURN geotini._canon(r.prog[1:n - 5], xs, ys, zs, ms, r.prog[n], to_precision,
     CASE WHEN to_z_precision < 0 THEN to_precision ELSE to_z_precision END,
-    CASE WHEN to_m_precision < 0 THEN to_precision ELSE to_m_precision END, c);
+    CASE WHEN to_m_precision < 0 THEN to_precision ELSE to_m_precision END, c, false);
 END $$;
 COMMENT ON FUNCTION geotini.geotini_canonical(text, integer, integer, integer, text, boolean, bigint, bigint) IS
   'The canonical string for what s decodes to, at the precisions and check given: one string per geometry at those settings.';
+
+-- ---------------------------------------------------------------- the SQL API for binary values (SPEC.md section 23)
+
+-- Each function above has a twin ending in _bytes that writes or reads a
+-- binary value as bytea, with the same options. A value has the bits of
+-- its string, 8 to a byte; max_length counts its bytes, and its check is a
+-- CRC-32C of its bytes, 4 of them for 'full' and 2 for 'short'.
+
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_bytes(geojson jsonb, "precision" integer DEFAULT 5,
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
+RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
+BEGIN
+  r := geotini._from_json($1);
+  RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_encode_bytes(jsonb, integer, integer, integer, text, text) IS
+  'Encodes a GeoJSON geometry as a binary value.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_bytes(geojson text, "precision" integer DEFAULT 5,
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
+RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
+BEGIN
+  IF current_setting('server_version_num')::integer >= 160000 THEN
+    IF NOT pg_input_is_valid($1, 'jsonb') THEN PERFORM geotini._raise('INVALID_GEOJSON', false); END IF;
+  END IF;
+  r := geotini._from_json($1::jsonb);
+  RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_encode_bytes(text, integer, integer, integer, text, text) IS
+  'Encodes GeoJSON given as text as a binary value.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_wkb_bytes(wkb bytea, "precision" integer DEFAULT 5,
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
+RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
+BEGIN
+  r := geotini._from_wkb($1);
+  RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_encode_wkb_bytes(bytea, integer, integer, integer, text, text) IS
+  'Encodes WKB or EWKB, in either byte order, as a binary value. The SRID is dropped.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_line_bytes(points float8[], "precision" integer DEFAULT 5,
+  z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
+RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
+BEGIN
+  r := geotini._from_rows($1);
+  RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
+    CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_encode_line_bytes(float8[], integer, integer, integer, text, text) IS
+  'Encodes [lat, lng(, z(, m))] rows, in polyline order, as the binary value of a LineString.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_bytes(value bytea, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(NULL, $1, 0, 0, $2, $3, $4);
+BEGIN
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  RETURN r.txt::jsonb;
+END $$;
+COMMENT ON FUNCTION geotini.geotini_decode_bytes(bytea, boolean, bigint, bigint) IS
+  'Decodes a binary value to a GeoJSON geometry. max_length counts bytes.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_bytes(value bytea, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(NULL, $1, 0, 0, $2, $3, $4);
+BEGIN
+  RETURN r.txt::jsonb;
+END $$;
+COMMENT ON FUNCTION geotini.geotini_try_decode_bytes(bytea, boolean, bigint, bigint) IS
+  'Like geotini_decode_bytes, but NULL for a value it refuses.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_bytes(value bytea, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(NULL, $1, 1, 0, $2, $3, $4);
+BEGIN
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  RETURN r.line;
+END $$;
+COMMENT ON FUNCTION geotini.geotini_decode_line_bytes(bytea, boolean, bigint, bigint) IS
+  'Decodes the binary value of a LineString to [lat, lng(, z(, m))] rows.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_bytes(value bytea, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(NULL, $1, 2, $2, $3, $4, $5);
+BEGIN
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  RETURN decode(r.txt, 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_decode_wkb_bytes(bytea, integer, boolean, bigint, bigint) IS
+  'Decodes a binary value to big-endian EWKB, with the SRID when it''s above 0.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value bytea, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(NULL, $1, 3, 0, $2, $3, $4);
+  n integer; qa bigint[]; qb bigint[]; qz bigint[]; qm bigint[];
+BEGIN
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  n := array_length(r.prog, 1);
+  SELECT coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 1), '{}'), coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 2), '{}'),
+         coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 3), '{}'), coalesce(array_agg(v ORDER BY o) FILTER (WHERE o % 4 = 0), '{}')
+    INTO qa, qb, qz, qm FROM unnest(r.ints) WITH ORDINALITY u(v, o);
+  RETURN decode(geotini._canon_q(r.prog[1:n - 5], qa, qb, qz, qm, r.prog[n], r.prog[n - 4], r.prog[n - 3], r.prog[n - 2],
+    r.prog[n - 1], true), 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_canonical_bytes(bytea, boolean, bigint, bigint) IS
+  'The canonical value for what a binary value decodes to, at its own precisions and kind of check.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value bytea, to_precision integer, to_z_precision integer DEFAULT -1,
+  to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE
+  ml bigint := geotini._limit(max_length, 201326592); mpos bigint := geotini._limit(max_positions, 9223372036854775807);
+  c integer := geotini._options(to_precision, to_z_precision, to_m_precision, 'size', to_checksum);
+  r record; n integer; f float8; fz float8; fm float8; xs float8[]; ys float8[]; zs float8[]; ms float8[];
+BEGIN
+  r := geotini._decode(NULL, $1, 3, 0, checksum, ml, mpos);
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  n := array_length(r.prog, 1);
+  f := geotini._powf(r.prog[n - 4]); fz := geotini._powf(r.prog[n - 3]); fm := geotini._powf(r.prog[n - 2]);
+  SELECT coalesce(array_agg(v::float8 / f ORDER BY o) FILTER (WHERE o % 4 = 2), '{}'),
+         coalesce(array_agg(v::float8 / f ORDER BY o) FILTER (WHERE o % 4 = 1), '{}'),
+         coalesce(array_agg(v::float8 / fz ORDER BY o) FILTER (WHERE o % 4 = 3), '{}'),
+         coalesce(array_agg(v::float8 / fm ORDER BY o) FILTER (WHERE o % 4 = 0), '{}')
+    INTO xs, ys, zs, ms FROM unnest(r.ints) WITH ORDINALITY u(v, o);
+  RETURN decode(geotini._canon(r.prog[1:n - 5], xs, ys, zs, ms, r.prog[n], to_precision,
+    CASE WHEN to_z_precision < 0 THEN to_precision ELSE to_z_precision END,
+    CASE WHEN to_m_precision < 0 THEN to_precision ELSE to_m_precision END, c, true), 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_canonical_bytes(bytea, integer, integer, integer, text, boolean, bigint, bigint) IS
+  'The canonical value for what a binary value decodes to, at the precisions and check given.';
+
+-- The two conversions (SPEC.md section 23.6). Each decodes what it's given,
+-- refuses it with the decoder's code, and computes the other form's check
+-- again. max_length counts what's read: characters for geotini_to_bytes,
+-- bytes for geotini_from_bytes.
+CREATE OR REPLACE FUNCTION geotini.geotini_to_bytes(s text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(s, NULL, 4, 0, checksum, max_length, max_positions);
+BEGIN
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  RETURN decode(r.txt, 'hex');
+END $$;
+COMMENT ON FUNCTION geotini.geotini_to_bytes(text, boolean, bigint, bigint) IS
+  'The binary value of a string: its bits 8 to a byte, with a value''s check if it has one.';
+
+CREATE OR REPLACE FUNCTION geotini.geotini_from_bytes(value bytea, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE r record := geotini._decode(NULL, $1, 4, 0, $2, $3, $4);
+BEGIN
+  IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
+  RETURN r.txt;
+END $$;
+COMMENT ON FUNCTION geotini.geotini_from_bytes(bytea, boolean, bigint, bigint) IS
+  'The string of a binary value: its bits 6 to a character, with a string''s check if it has one.';
 
 COMMIT;
