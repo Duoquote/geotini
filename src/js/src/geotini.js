@@ -37,6 +37,10 @@ const MAX_LEN = 2 ** 28;
 // hold more than DEF_POS (nothing holds more than 4 to a bit), so it's
 // decoded without being counted.
 const DEF_LEN = 2 ** 24, DEF_POS = 2 ** 20, DEF_FREE = 43690;
+// This call's caps and what's left of maxPositions (more where they're used
+// below). Declared here because CUT, when the module loads, reaches
+// badChar, which reads CAPL.
+let CAPL = DEF_LEN, CAPP = DEF_POS, LEFT = 0;
 // How much a count sizes up front. The bounds rule lets a refused string pass
 // a count at every level at once: 32 nested collections of 1.5 million
 // members fit in a megabyte, and Array(n) for each took 380 MB on Node before
@@ -67,6 +71,22 @@ export { GeotiniError };
 const T = 'TRUNCATED', R = 'OUT_OF_RANGE', NC = 'NON_CANONICAL', CT = 'COUNT_TOO_LARGE', BH = 'BAD_HEADER', TD = 'TRAILING_DATA', CS = 'CHECKSUM';
 const err = (c, p, e) => new GeotiniError(p === undefined ? c : p > (e === undefined ? SEND : e) ? T : c);
 const verErr = () => err('UNSUPPORTED_VERSION');
+// maxLength counts the UTF-8 bytes of a string (SPEC.md section 14), and
+// str.length counts UTF-16 units, which are never more. They differ only
+// for a string with a character outside ASCII, which is refused anyway, so
+// its bytes are counted here, where it's refused, and a string over the
+// limit in bytes is LIMIT_EXCEEDED as in every other implementation. A lone
+// surrogate counts the 3 bytes of the U+FFFD that stands for it in UTF-8.
+function badChar(str) {
+  let n = str.length;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 128) continue;
+    n += c < 2048 ? 1 : 2;
+    if (c >= 0xd800 && c < 0xdc00 && (str.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i++;
+  }
+  return n > CAPL ? over(0) : err('BAD_CHARACTER');
+}
 
 // ---------------------------------------------------------------- lookup tables
 
@@ -137,7 +157,7 @@ function shortBytes(str, len, dv) {
     hi |= c | c1 | c2 | c3; v = E0[c & 255] | E1[c1 & 255] | E2[c2 & 255] | E3[c3 & 255]; bad |= v; dv.setInt32(w, v << 8);
   }
   for (v = 0, c1 = 18; i < len; i++, c1 -= 6) { c = str.charCodeAt(i); hi |= c; c2 = E3[c & 255]; bad |= c2; v |= c2 << c1; }
-  if (bad < 0 || hi > 127) throw err('BAD_CHARACTER');
+  if (bad < 0 || hi > 127) throw badChar(str);
   dv.setInt32(w, v << 8); dv.setInt32(w + 4, 0); dv.setInt32(w + 8, 0);
   return dv;
 }
@@ -146,21 +166,21 @@ function toBytes(str, len) {
   const b = dv === DV ? BUF : new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), whole = len & ~3;
   let w = (whole >> 2) * 3, i = whole, bad = 0, v = 0;
   if (len >= NATIVE_FROM) {
-    if (len !== str.length) str = str.slice(0, len);
+    const all = len === str.length ? str : str.slice(0, len);
     if (NATIVE === 1) {
-      const s = len - whole === 1 ? str.slice(0, whole) : str;
+      const s = len - whole === 1 ? all.slice(0, whole) : all;
       const nb = dv === DV ? b : BufferCtor.from(b.buffer, b.byteOffset, b.byteLength);
-      if (nb.base64urlWrite(s, 0) !== (s.length * 3) >> 2 || str.includes('+') || str.includes('/')) throw err('BAD_CHARACTER');
+      if (nb.base64urlWrite(s, 0) !== (s.length * 3) >> 2 || all.includes('+') || all.includes('/')) throw badChar(str);
     } else {
-      let r; try { r = b.setFromBase64(str, TC39); } catch { throw err('BAD_CHARACTER'); }
-      if (r.read !== whole || r.written !== w) throw err('BAD_CHARACTER');
+      let r; try { r = b.setFromBase64(all, TC39); } catch { throw badChar(str); }
+      if (r.read !== whole || r.written !== w) throw badChar(str);
     }
   } else if (len >= COPY_FROM && len === str.length && len <= RAW.length) {
-    const r = RAW; if (r.utf8Write(str, 0) !== len) throw err('BAD_CHARACTER');
+    const r = RAW; if (r.utf8Write(str, 0) !== len) throw badChar(str);
     for (i = 0, w = 0; i < whole; i += 4, w += 3) { v = E0[r[i]] | E1[r[i + 1]] | E2[r[i + 2]] | E3[r[i + 3]]; bad |= v; dv.setInt32(w, v << 8); }
-    if (bad < 0) throw err('BAD_CHARACTER');
+    if (bad < 0) throw badChar(str);
   } else return shortBytes(str, len, dv);
-  for (v = 0, bad = 18; i < len; i++, bad -= 6) { const c = str.charCodeAt(i), x = c < 128 ? E3[c] : -1; if (x < 0) throw err('BAD_CHARACTER'); v |= x << bad; }
+  for (v = 0, bad = 18; i < len; i++, bad -= 6) { const c = str.charCodeAt(i), x = c < 128 ? E3[c] : -1; if (x < 0) throw badChar(str); v |= x << bad; }
   dv.setInt32(w, v << 8); dv.setInt32(w + 4, 0); dv.setInt32(w + 8, 0);
   return dv;
 }
@@ -215,7 +235,6 @@ let STEPS = 0, BIG = 0, OPENED = 0, OPTS = 0, LOW = 0;
 // With the counting written into the three hot functions, behind branches
 // that a short string never takes, short geometries still decoded 1 to 2%
 // slower on Node, and a call to a helper in those branches cost the same.
-let CAPL = DEF_LEN, CAPP = DEF_POS, LEFT = 0;
 // LIMIT_EXCEEDED isn't about the string, which may be valid, so the message
 // names the option that decides.
 const over = (positions) => new GeotiniError('LIMIT_EXCEEDED', 'The string ' + (positions ? 'holds more than maxPositions' : 'is longer than maxLength') + ' allows');

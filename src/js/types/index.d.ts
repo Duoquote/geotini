@@ -165,8 +165,10 @@ export interface DecodeOptions {
    */
   checksum?: boolean | 'short';
   /**
-   * The most characters a string may have. A longer one is refused with
-   * code `LIMIT_EXCEEDED` before anything of it is read. An integer from 0
+   * The most characters a string may have, counted as its UTF-8 bytes
+   * (SPEC.md section 14): a character outside ASCII, which no string has,
+   * counts 2 to 4. A longer one is refused with code `LIMIT_EXCEEDED`
+   * before anything of it is read. An integer from 0
    * up, or `Infinity`. Default 16,777,216 (2^24). No string of more than
    * 2^28 characters is decoded, whatever this says.
    *

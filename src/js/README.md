@@ -71,7 +71,7 @@ Decoding is strict. A string that isn't valid throws a `GeotiniError` whose `cod
 
 A string can't expand without bound, but it can expand a lot: up to 24 positions per character. A valid string of a million characters can hold 24 million positions, and decoding one took 1.8 GB of arrays on Node. So `decode`, `decodeLine` and `canonical` have two limits, and a string over either is refused with `LIMIT_EXCEEDED` before the work is done:
 
-- `maxLength` is the most characters a string may have. The default is 2^24, about 16.7 million.
+- `maxLength` is the most characters a string may have. The default is 2^24, about 16.7 million. It counts UTF-8 bytes, as every implementation does, so a character outside ASCII counts 2 to 4: `decode('é', { maxLength: 1 })` is `LIMIT_EXCEEDED`, and at 2 it's `BAD_CHARACTER`.
 - `maxPositions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, because those take memory even when they're empty. The default is 2^20, about a million. A string says how many points each line has before the points come, so one that holds too much is refused at that count.
 
 ```js

@@ -81,6 +81,37 @@ test('the default maxLength is 2^24 characters, and 2^28 holds whatever the call
   }
 });
 
+// A JavaScript string counts UTF-16 units, Python code points, and Rust,
+// C and SQL count bytes. maxLength is in UTF-8 bytes everywhere (SPEC.md
+// section 14), so a string with a character outside ASCII, which is
+// BAD_CHARACTER at any length it's allowed, is LIMIT_EXCEEDED when its
+// bytes are more than the limit: the same code in every implementation.
+test('maxLength counts the UTF-8 bytes of a string, so a character outside ASCII can put it over', () => {
+  const pt = Fast.encode({ type: 'Point', coordinates: [13.40495, 52.52001] });
+  // [string, its UTF-8 bytes]: a lone surrogate counts as the 3 bytes of U+FFFD
+  const cases = [['é', 2], ['\u{1F600}', 4], [pt + 'é', pt.length + 2], ['ő' + pt, pt.length + 2], ['\ud800', 3], ['\udc00' + pt, pt.length + 3], ['€!', 4]];
+  for (const [name, api] of APIS) {
+    const fns = ['decode', 'decodeLine', 'canonical', 'toBytes', ...(api === Ref ? ['inspect'] : [])];
+    for (const [s, bytes] of cases) {
+      for (const fn of fns) {
+        ok(codeOf(api[fn], s, { maxLength: bytes - 1 }) === LX, `${name}.${fn}(${JSON.stringify(s)}) at maxLength ${bytes - 1}: ${codeOf(api[fn], s, { maxLength: bytes - 1 })}`);
+        ok(codeOf(api[fn], s, { maxLength: bytes }) === 'BAD_CHARACTER', `${name}.${fn}(${JSON.stringify(s)}) at maxLength ${bytes}: ${codeOf(api[fn], s, { maxLength: bytes })}`);
+        ok(codeOf(api[fn], s, { maxLength: bytes, checksum: true }) === 'BAD_CHARACTER', `${name}.${fn}(${JSON.stringify(s)}) with a check required`);
+      }
+      ok(codeOf(api.decode, s) === 'BAD_CHARACTER' && codeOf(api.decodeLine, s) === 'BAD_CHARACTER', `${name}: ${JSON.stringify(s)} without options`);
+    }
+  }
+  // The default maxLength counts bytes too: 2^23 + 1 characters of 2 bytes
+  // each are fewer than 2^24 characters and more than 2^24 bytes.
+  const wide = 'é'.repeat(2 ** 23 + 1);
+  for (const [name, api] of APIS) {
+    for (const fn of ['decode', 'decodeLine', 'canonical', 'toBytes']) {
+      ok(codeOf(api[fn], wide) === LX, `${name}.${fn} of 2^24 + 2 bytes in 2^23 + 1 characters: ${codeOf(api[fn], wide)}`);
+      ok(codeOf(api[fn], wide, { maxLength: 2 ** 24 + 2 }) === 'BAD_CHARACTER', `${name}.${fn} of the same at its bytes`);
+    }
+  }
+});
+
 test('maxPositions counts every position, path, polygon and geometry: at the count a string decodes, one under it is LIMIT_EXCEEDED', () => {
   const geometries = [
     { type: 'Point', coordinates: [] },

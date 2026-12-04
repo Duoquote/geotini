@@ -531,7 +531,9 @@ Every cut of a valid string without a check is `TRUNCATED`: a count that the cut
 
 **A decoder's own limits.** A decoder may refuse a string longer than it's willing to read, and may stop when a string holds more than it's willing to build. It reports `LIMIT_EXCEEDED`, the one code that isn't a property of the string: with other limits the same string may decode. The decoders in this repository take two limits from their caller, and they must agree on them like on everything else, so the limits are defined here:
 
-- **`maxLength`**, the most characters a string may have. It's checked first of all, before the characters are looked at, so a string over it is `LIMIT_EXCEEDED` whatever it holds. The empty string is `TRUNCATED` at any limit.
+- **`maxLength`**, the most characters a string may have, counted as the bytes of the string in UTF-8. It's checked first of all, before the characters are looked at, so a string over it is `LIMIT_EXCEEDED` whatever it holds. The empty string is `TRUNCATED` at any limit.
+
+  A valid string is ASCII, one byte a character, so for it the count is its number of characters. The unit only matters for a string with a character outside ASCII, which is `BAD_CHARACTER` at any length a decoder takes: counted in UTF-8 bytes, it's `LIMIT_EXCEEDED` when those are more than the limit. `é` is 2 bytes and U+1F600 is 4, so at `maxLength` 1 the string `é` is `LIMIT_EXCEEDED`, and at 2 it's `BAD_CHARACTER`. A language whose strings count something else, UTF-16 units in JavaScript and Java or code points in Python, counts the UTF-8 bytes itself, and an unpaired surrogate counts 3, the bytes of the U+FFFD that stands for it in UTF-8. Bytes are the unit because Rust, C, Go and SQL keep a string as its UTF-8 bytes and know how many there are without reading them. The others need to count them only for a string with a character outside ASCII, which the decoder refuses anyway, so it can do that when it finds the character, and a string it reads costs nothing more. Before this was written down, the JavaScript decoders counted UTF-16 units, the Python ones and PL/pgSQL code points, and the rest bytes, so `é` at `maxLength` 1 got a different code in different languages.
 - **`maxPositions`**, the most a string may hold. A decoder keeps a count that starts at 0 and refuses with `LIMIT_EXCEEDED` as soon as the count is above the limit. The count grows:
   - by 1 where each geometry begins: the string's own geometry before the first bit of its body is read, and each member of a collection right after its 3-bit type has been read and found not to be 7. A collection counts before its depth is judged, so the 33rd nested collection is `TOO_DEEP` only if the limit allows 33;
   - by 1 where each polygon begins, before the bit that says whether a ring count follows;
@@ -949,7 +951,7 @@ A **binary value**, or just **value** in this section, is a sequence of bytes th
 | The CRC covers | the characters before the check | the bytes before the check |
 | Shortest with a check | 5 characters (short), 9 (full) | 5 bytes (short), 7 (full) |
 | Padding after the geometry | fewer than 6 zero bits | fewer than 8 zero bits |
-| `maxLength` counts | characters | bytes |
+| `maxLength` counts | characters (the UTF-8 bytes of the string, section 14) | bytes |
 | A decoder can be made to build | 24 positions a character | 32 positions a byte |
 
 ### 23.1 Bytes and bits
