@@ -36,7 +36,7 @@ func decodeWithSettings(s string, o DecodeOptions) (Geometry, Options, Code) {
 	}
 	d := getDecoder()
 	defer putDecoder(d)
-	g, c := d.decode(s, l)
+	g, c := d.decode(s, nil, false, l)
 	if c != 0 {
 		return nil, Options{}, c
 	}

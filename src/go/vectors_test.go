@@ -66,6 +66,7 @@ type encodeCase struct {
 	Input   json.RawMessage `json:"input"`
 	Options vectorOptions   `json:"options"`
 	String  string          `json:"string"`
+	Binary  *string         `json:"binary"` // the value of String, in hexadecimal (SPEC.md section 23)
 }
 
 type decodeCase struct {
@@ -79,6 +80,11 @@ type decodeCase struct {
 	Integers   json.RawMessage `json:"integers"`
 	Canonical  json.RawMessage `json:"canonical"`
 	Options    *vectorOptions  `json:"options"`
+	Why        string          `json:"why"`
+	// The binary form: the value of String, and of the canonical string
+	// when Canonical isn't true.
+	Binary          *string `json:"binary"`
+	CanonicalBinary *string `json:"canonicalBinary"`
 }
 
 // canonical is the canonical string of the case: its own when canonical is
@@ -100,9 +106,16 @@ type invalidCase struct {
 	Code    string         `json:"code"`
 	Why     string         `json:"why"`
 	Options *vectorOptions `json:"options"`
+	Binary  *string        `json:"binary"` // in binary-invalid.json, the value refused
 }
 
 func loadVectors[T any](t testing.TB, name string) []T {
+	t.Helper()
+	return loadVectorsMin[T](t, name, 1000)
+}
+
+// loadVectorsMin reads a vector file that has at least the given number of cases.
+func loadVectorsMin[T any](t testing.TB, name string, least int) []T {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "vectors", name))
 	if err != nil {
@@ -114,7 +127,7 @@ func loadVectors[T any](t testing.TB, name string) []T {
 	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatalf("parsing %s: %v", name, err)
 	}
-	if len(file.Cases) < 1000 {
+	if len(file.Cases) < least {
 		t.Fatalf("%s: only %d cases", name, len(file.Cases))
 	}
 	return file.Cases

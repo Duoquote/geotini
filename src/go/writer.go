@@ -240,6 +240,29 @@ func appendChecksum(text []byte, kind Checksum) []byte {
 	return append(text, alphabet[c>>14&63], alphabet[c>>8&63], alphabet[c>>2&63], alphabet[c<<4&63])
 }
 
+// bytes appends the bits to dst as a binary value (SPEC.md section 23.5): 8
+// to a byte, the last byte filled with zero bits.
+func (w *bitWriter) bytes(dst []byte) []byte {
+	dst = append(dst, w.buf...)
+	x := uint32(w.acc << ((32 - w.n) & 63))
+	for i := uint(0); i < w.n; i += 8 {
+		dst = append(dst, byte(x>>24))
+		x <<= 8
+	}
+	return dst
+}
+
+// appendCheckBytes adds the check of the binary value b[from:] (SPEC.md
+// section 23.2): the 16 most significant bits of its CRC-32C in 2 bytes for
+// ChecksumShort, all 32 in 4 for ChecksumFull, most significant byte first.
+func appendCheckBytes(b []byte, from int, kind Checksum) []byte {
+	c := crc32cBytes(b[from:])
+	if kind == ChecksumShort {
+		return append(b, byte(c>>24), byte(c>>16))
+	}
+	return binary.BigEndian.AppendUint32(b, c)
+}
+
 // jsToInt32 is JavaScript's ToInt32: truncate, then wrap modulo 2^32. NaN
 // and infinities give 0.
 func jsToInt32(f float64) int32 {

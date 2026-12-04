@@ -40,7 +40,9 @@ type decoder struct {
 	f        float64
 	wide     bool
 	open     bool
-	check    int // 0 none, 1 short, 2 full (SPEC.md section 12)
+	check    int  // 0 none, 1 short, 2 full (SPEC.md section 12)
+	bin      bool // reading a binary value (SPEC.md section 23), not a string
+	pad      int  // the most padding bits after the geometry: 5 in a string, 7 in a value
 	nx       int
 	xp       [2]int
 	xf       [2]float64
@@ -85,17 +87,23 @@ func putDecoder(d *decoder) {
 	decoderPool.Put(d)
 }
 
-// begin applies the caller's limits to s before anything of it is read
-// (SPEC.md section 14): its length first of all, and whether it has to be
+// begin applies the caller's limits to an input of n characters, or of n
+// bytes for a binary value, before anything of it is read (SPEC.md
+// sections 14 and 23.4): its length first of all, and whether it has to be
 // counted against maxPositions. Nothing holds more than 4 positions per
-// bit, so a string of at most maxPositions/24 characters can't pass the
-// limit, and isn't counted.
-func (d *decoder) begin(s string, l limits) Code {
-	if len(s) > l.maxLen || len(s) > maxChars {
+// bit, so a string of at most maxPositions/24 characters, or a value of at
+// most maxPositions/32 bytes, can't pass the limit, and isn't counted.
+func (d *decoder) begin(n int, bin bool, l limits) Code {
+	most, per, pad := maxChars, int64(24), 5
+	if bin {
+		most, per, pad = maxBytes, 32, 7
+	}
+	if n > l.maxLen || n > most {
 		return CodeLimitExceeded
 	}
+	d.bin, d.pad = bin, pad
 	d.needCheck = l.needCheck
-	d.counting = int64(len(s))*24 > int64(l.maxPos)
+	d.counting = int64(n)*per > int64(l.maxPos)
 	d.budget = l.maxPos
 	return 0
 }
@@ -156,6 +164,26 @@ func (d *decoder) load(s string) Code {
 	return 0
 }
 
+// loadBytes copies the binary value b into d.store, with 16 zero bytes
+// after it as there are after a string's bits. Every byte can occur, so
+// there's nothing to check (SPEC.md section 23.1), and the caller's slice
+// isn't kept.
+func (d *decoder) loadBytes(b []byte) Code {
+	n := len(b)
+	if n == 0 {
+		return CodeTruncated
+	}
+	need := n + 16
+	if cap(d.store) < need {
+		d.store = make([]byte, need+need>>2)
+	}
+	buf := d.store[:need]
+	copy(buf, b)
+	clear(buf[n:])
+	d.r = reader{buf: buf, pos: 0, end: n * 8}
+	return 0
+}
+
 // clearFrom sets every bit of the buffer from bit p on to zero.
 func (r *reader) clearFrom(p int) {
 	i := p >> 3
@@ -165,9 +193,17 @@ func (r *reader) clearFrom(p int) {
 
 // header reads the header and verifies the check (SPEC.md sections 3 and
 // 12), in the order section 3 gives, and sets up the carried state. line is
-// true for DecodeLine.
-func (d *decoder) header(s string, line bool) (int, Code) {
-	if c := d.load(s); c != 0 {
+// true for DecodeLine. It reads the string s, or the binary value val when
+// begin was told so (SPEC.md section 23): the bits are the same, and only
+// loading them and the check differ.
+func (d *decoder) header(s string, val []byte, line bool) (int, Code) {
+	var c Code
+	if d.bin {
+		c = d.loadBytes(val)
+	} else {
+		c = d.load(s)
+	}
+	if c != 0 {
 		return 0, c
 	}
 	r := &d.r
@@ -237,7 +273,12 @@ func (d *decoder) header(s string, line bool) (int, Code) {
 			return 0, CodeChecksum
 		}
 		if d.check != 0 {
-			if c := d.verify(s); c != 0 {
+			if d.bin {
+				c = d.verifyBytes(val)
+			} else {
+				c = d.verify(s)
+			}
+			if c != 0 {
 				return 0, c
 			}
 		}
@@ -309,8 +350,32 @@ func (d *decoder) verify(s string) Code {
 	return 0
 }
 
+// verifyBytes checks the check at the end of the binary value b (SPEC.md
+// section 23.2): the 16 high bits of the CRC-32C of the bytes before it in
+// 2 bytes, or all 32 in 4, most significant byte first. Then the value ends
+// where the check starts, and the check is cleared from the buffer.
+func (d *decoder) verifyBytes(b []byte) Code {
+	tail := 2 * d.check
+	if len(b) < 3+tail {
+		return CodeTruncated
+	}
+	body := len(b) - tail
+	crc := crc32cBytes(b[:body])
+	if d.check == 1 {
+		if uint32(b[body])<<8|uint32(b[body+1]) != crc>>16 {
+			return CodeChecksum
+		}
+	} else if binary.BigEndian.Uint32(b[body:]) != crc {
+		return CodeChecksum
+	}
+	d.r.end = body * 8
+	d.r.clearFrom(body * 8)
+	return 0
+}
+
 // end makes the checks of SPEC.md section 13 after the geometry: options
-// the string didn't need, then the padding.
+// the string didn't need, then the padding, fewer than 6 bits in a string
+// and fewer than 8 in a value (section 23.3).
 func (d *decoder) end() Code {
 	switch {
 	case d.wide && !d.needWide,
@@ -319,7 +384,7 @@ func (d *decoder) end() Code {
 		d.steps == 0 && (d.xpred[0] || d.xpred[1]):
 		return CodeNonCanonical
 	}
-	return d.r.finish()
+	return d.r.finish(d.pad)
 }
 
 // position reads a position (SPEC.md section 7) into the carried state.
@@ -1215,12 +1280,17 @@ func (d *decoder) body(t, depth int) (Geometry, Code) {
 	return g, 0
 }
 
-func (d *decoder) decode(s string, l limits) (Geometry, Code) {
+// decode decodes the string s, or the binary value b when bin is true.
+func (d *decoder) decode(s string, b []byte, bin bool, l limits) (Geometry, Code) {
 	d.slab, d.pslab = nil, nil
-	if c := d.begin(s, l); c != 0 {
+	n := len(s)
+	if bin {
+		n = len(b)
+	}
+	if c := d.begin(n, bin, l); c != 0 {
 		return nil, c
 	}
-	t, c := d.header(s, false)
+	t, c := d.header(s, b, false)
 	if c != 0 {
 		return nil, c
 	}
@@ -1235,13 +1305,18 @@ func (d *decoder) decode(s string, l limits) (Geometry, Code) {
 	return g, 0
 }
 
-// line decodes a LineString string into d.flat, latitude first, and returns
-// the number of points. It counts and refuses exactly as decode does.
-func (d *decoder) line(s string, l limits) (int, Code) {
-	if c := d.begin(s, l); c != 0 {
+// line decodes a LineString string, or binary value when bin is true, into
+// d.flat, latitude first, and returns the number of points. It counts and
+// refuses exactly as decode does.
+func (d *decoder) line(s string, b []byte, bin bool, l limits) (int, Code) {
+	n := len(s)
+	if bin {
+		n = len(b)
+	}
+	if c := d.begin(n, bin, l); c != 0 {
 		return 0, c
 	}
-	if _, c := d.header(s, true); c != 0 {
+	if _, c := d.header(s, b, true); c != 0 {
 		return 0, c
 	}
 	d.stride, d.latIdx, d.lngIdx = 2+d.nx, 0, 1
@@ -1285,6 +1360,10 @@ const (
 // asks: past it, bit positions and the bounds rule's products wouldn't fit
 // an int on a 32-bit platform. It's 2^26 there and 2^58 on 64-bit ones.
 const maxChars = math.MaxInt >> 5
+
+// maxBytes is the most bytes of a binary value this decoder reads: as many
+// bits as maxChars characters.
+const maxBytes = maxChars / 4 * 3
 
 // DecodeOptions are what a caller asks of a decoder (SPEC.md sections 12 and
 // 14). The zero value is the defaults: no check required, at most
@@ -1344,7 +1423,7 @@ func (o *DecodeOptions) limits() (limits, error) {
 // output is at most 24 points per character of input. It takes the default
 // limits; DecodeOptions sets others.
 func Decode(s string) (Geometry, error) {
-	return decodeGeometry(s, defaultLimits)
+	return decodeGeometry(s, nil, false, defaultLimits)
 }
 
 // Decode is the package's Decode with these options.
@@ -1353,12 +1432,12 @@ func (o DecodeOptions) Decode(s string) (Geometry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeGeometry(s, l)
+	return decodeGeometry(s, nil, false, l)
 }
 
-func decodeGeometry(s string, l limits) (Geometry, error) {
+func decodeGeometry(s string, val []byte, bin bool, l limits) (Geometry, error) {
 	d := getDecoder()
-	g, c := d.decode(s, l)
+	g, c := d.decode(s, val, bin, l)
 	putDecoder(d)
 	if c != 0 {
 		return nil, c.err()
@@ -1371,7 +1450,7 @@ func decodeGeometry(s string, l limits) (Geometry, error) {
 // M values, if the string has them, are left out; DecodeLinePositions keeps
 // them.
 func DecodeLine(s string) ([][2]float64, error) {
-	return decodeLine(s, defaultLimits)
+	return decodeLine(s, nil, false, defaultLimits)
 }
 
 // DecodeLine is the package's DecodeLine with these options.
@@ -1380,12 +1459,12 @@ func (o DecodeOptions) DecodeLine(s string) ([][2]float64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeLine(s, l)
+	return decodeLine(s, nil, false, l)
 }
 
-func decodeLine(s string, l limits) ([][2]float64, error) {
+func decodeLine(s string, val []byte, bin bool, l limits) ([][2]float64, error) {
 	d := getDecoder()
-	total, c := d.line(s, l)
+	total, c := d.line(s, val, bin, l)
 	if c != 0 {
 		putDecoder(d)
 		return nil, c.err()
@@ -1408,7 +1487,7 @@ func decodeLine(s string, l limits) ([][2]float64, error) {
 // DecodeLinePositions is DecodeLine with Z and M kept: each position is
 // latitude, longitude, then Z and M when the string has them.
 func DecodeLinePositions(s string) ([]Position, error) {
-	return decodeLinePositions(s, defaultLimits)
+	return decodeLinePositions(s, nil, false, defaultLimits)
 }
 
 // DecodeLinePositions is the package's DecodeLinePositions with these
@@ -1418,12 +1497,12 @@ func (o DecodeOptions) DecodeLinePositions(s string) ([]Position, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeLinePositions(s, l)
+	return decodeLinePositions(s, nil, false, l)
 }
 
-func decodeLinePositions(s string, l limits) ([]Position, error) {
+func decodeLinePositions(s string, val []byte, bin bool, l limits) ([]Position, error) {
 	d := getDecoder()
-	total, c := d.line(s, l)
+	total, c := d.line(s, val, bin, l)
 	if c != 0 {
 		putDecoder(d)
 		return nil, c.err()
