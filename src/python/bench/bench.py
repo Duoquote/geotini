@@ -190,6 +190,30 @@ def main():
                     per_point(lambda g: m.encode(g, favor='speed'), items, pts, q),
                     per_point(lambda g: m.encode(g, favor='size'), items, pts, q)]
         print('| %s | %s |' % (name, fmt(row)))
+    # The binary form, next to the text: the same geometries decoded from
+    # their strings and from their values, and the conversions.
+    with_bytes = [(n, m) for n, m in zip(names, impls) if hasattr(m, 'decode_bytes')]
+    print()
+    print('| ns per point | %s |' % ' | '.join('%s %s' % (n, op) for n, _ in with_bytes
+                                               for op in ('decode', 'decode_bytes', 'to_bytes', 'from_bytes',
+                                                          'encode', 'encode_bytes')))
+    print('|---|%s' % ('--:|' * 6 * len(with_bytes)))
+    binary = {'Point': [{'type': 'Point', 'coordinates': x[0][::-1]} for x in lines['line 10 pts']]}
+    binary.update(('LineString, ' + k[5:], [{'type': 'LineString', 'coordinates': [[b, a] for a, b in x]} for x in v])
+                  for k, v in lines.items())
+    binary.update(geoms)
+    for name, items in binary.items():
+        if args.only and args.only not in name:
+            continue
+        pts = sum(points_in(g) for g in items)
+        strings = [geotini.encode(g) for g in items]
+        values = [geotini.encode_bytes(g) for g in items]
+        row = []
+        for _, m in with_bytes:
+            row += [per_point(m.decode, strings, pts, q), per_point(m.decode_bytes, values, pts, q),
+                    per_point(m.to_bytes, strings, pts, q), per_point(m.from_bytes, values, pts, q),
+                    per_point(m.encode, items, pts, q), per_point(m.encode_bytes, items, pts, q)]
+        print('| %s | %s |' % (name, fmt(row)))
     if not _native:
         return
     # The batch functions take a whole column at once; times are per

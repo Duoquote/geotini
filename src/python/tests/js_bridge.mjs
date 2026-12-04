@@ -2,10 +2,13 @@
 // both of its codecs, and prints what each gave. Reads a JSON array of
 // requests from stdin and writes a JSON array of results to stdout.
 //
-// A request is { f, codec, s, g, options }: f one of decode, decodeLine,
-// canonical, encode, encodeLine; codec 'fast' (src/geotini.js) or 'ref'
-// (src/reference.js). A result is { ok: value }, { code } for a
-// GeotiniError, or { err: name } for any other error.
+// A request is { f, codec, s, b, g, options }: f one of decode, decodeLine,
+// canonical, encode, encodeLine, or of the binary form decodeBytes,
+// decodeLineBytes, canonicalBytes, fromBytes, toBytes, encodeBytes,
+// encodeLineBytes; codec 'fast' (src/geotini.js) or 'ref'
+// (src/reference.js). b is a binary value in hexadecimal, given instead of
+// the string s. A result is { ok: value }, with bytes in hexadecimal too,
+// { code } for a GeotiniError, or { err: name } for any other error.
 import { pathToFileURL } from 'node:url';
 
 const src = process.argv[2];
@@ -25,11 +28,12 @@ const limits = (o) => {
 const chunks = [];
 for await (const c of process.stdin) chunks.push(c);
 const requests = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-const results = requests.map(({ f, codec, s, g, options }) => {
+const hex = (v) => (v instanceof Uint8Array ? Buffer.from(v.buffer, v.byteOffset, v.length).toString('hex') : v);
+const results = requests.map(({ f, codec, s, b, g, options }) => {
   const lib = codec === 'ref' ? ref : fast;
   try {
-    if (f === 'encode' || f === 'encodeLine') return { ok: lib[f](g, options) };
-    return { ok: lib[f](s, limits(options)) };
+    if (f.startsWith('encode')) return { ok: hex(lib[f](g, options)) };
+    return { ok: hex(lib[f](b == null ? s : new Uint8Array(Buffer.from(b, 'hex')), limits(options))) };
   } catch (e) {
     return e && typeof e.code === 'string' ? { code: e.code } : { err: e && e.name };
   }

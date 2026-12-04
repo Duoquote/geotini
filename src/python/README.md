@@ -72,9 +72,53 @@ The options of `encode` and `encode_line`:
 The options of `decode`, `decode_line` and `canonical`:
 
 - `checksum=True` (or `'short'`, which means the same) requires a check, of either kind. A string without one is refused with `CHECKSUM`. Set it when every string you read was written with a check: the header says whether one follows, so damage to the first characters can otherwise turn a checked string into a valid one without a check.
-- `max_length` is the most characters a string may have, 16,777,216 (2^24) by default. A longer one is refused with `LIMIT_EXCEEDED` before anything else is looked at.
+- `max_length` is the most characters a string may have, 16,777,216 (2^24) by default. A longer one is refused with `LIMIT_EXCEEDED` before anything else is looked at. It counts the string's bytes in UTF-8, as every implementation does. For a valid string that's its number of characters. It only differs for a string with a character outside ASCII, which is refused anyway: `'é'` counts 2, so it's `LIMIT_EXCEEDED` at `max_length=1` and `BAD_CHARACTER` at 2. A lone surrogate counts 3.
 - `max_positions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, which take memory even when they're empty. The default is 1,048,576 (2^20). A string that holds more is refused with `LIMIT_EXCEEDED` at the count that says so, before the positions are read. A line counts its positions plus 2, through `decode_line` too.
 - Either limit is an integer from 0 up, or `float('inf')` for no limit.
+
+## Binary values
+
+A string spends a character on every 6 bits, which is what makes it safe in a URL. Where bytes can be stored as they are (a `bytea` or `BLOB` column, a Redis value, a field of MessagePack or Protocol Buffers), `encode_bytes` writes the same bits 8 to a byte:
+
+```python
+v = geotini.encode_bytes({'type': 'Point', 'coordinates': [13.40495, 52.52001]})
+# b'\r\x9a\x92\x0b\xa8O<', 7 bytes where the string has 9 characters
+geotini.decode_bytes(v)        # {'type': 'Point', 'coordinates': [13.40495, 52.52001]}
+geotini.from_bytes(v)          # 'DZqSC6hPP'
+geotini.to_bytes('DZqSC6hPP')  # the same 7 bytes
+```
+
+It isn't a second format. A value holds the bits of its string, every valid string has exactly one value, and both decode to the same numbers. SPEC.md section 23 has the rules. The functions:
+
+- `encode_bytes(geometry, ...)` and `encode_line_bytes(points, ...)` take the options of `encode` and `encode_line` and return `bytes`. Each writes the value of the string its text twin writes, at every setting and with every `favor`.
+- `decode_bytes(b, *, ...)`, `decode_line_bytes(b, *, ...)` and `canonical_bytes(b, *, to=None, ...)` work like `decode`, `decode_line` and `canonical`, with the same options, and `canonical_bytes` returns `bytes`.
+- `to_bytes(s, *, ...)` turns a string into its value, and `from_bytes(b, *, ...)` a value into its string. Both take the decoder's options for what they read.
+
+Where a value goes in, it can be `bytes`, a `bytearray` or a `memoryview`. A `memoryview` is read as its raw bytes, whatever its format or shape, and has to be C-contiguous. The input is copied before it's read (unless it's `bytes` already), so changing a `bytearray` during or after the call changes nothing, and nothing keeps a reference to it. A `str` where a value is expected raises `TypeError`, and so do `bytes` given to `to_bytes`: mixing up the two forms is an error, not a conversion.
+
+The rest works as it does for strings, with three differences. `max_length` counts bytes. There's no `BAD_CHARACTER`, because every byte can occur. And a refusal says "value" in its message: `GeotiniError('TRUNCATED')` from `decode_bytes(b'')` reads `Invalid geotini value: TRUNCATED`. The codes are the same.
+
+Things to know:
+
+- A value is about 0.75 of its string: 0.753 on building outlines, 0.754 on lines of 3 to 17 points, and 0.775 on Points, which take 7 bytes for 9 characters. That only helps where nothing compresses the data. A compressor finds the 6 bits in a character on its own, so over HTTP, in JSON and in URLs, use strings.
+- A value's check covers its bytes. `checksum=True` is the CRC-32C in 4 bytes, and `'short'` is 16 bits of it in 2. So `to_bytes` and `from_bytes` compute the check again and don't copy it. As with strings, it only protects when the reader passes `checksum=True`.
+- Converting costs a decode. Nothing marks where the padding starts in either form, so `to_bytes` and `from_bytes` read the whole geometry to know how long the other form is. They refuse whatever `decode` or `decode_bytes` refuses, with the same code. If you need both forms of the same geometries often, keep both.
+- A value isn't marked. Nothing in it says geotini, and bytes that were never a value can decode as one. WKB never does, since it starts with a byte `00` or `01`. Keep values and strings in fields of their own type, and for values from elsewhere write them with `checksum` and read them with `checksum=True`.
+
+Decoding a value skips base64, and in pure Python that only shows on Points. Medians of 3 runs on a Linux machine, CPython 3.12, nanoseconds per point:
+
+| ns per point, pure | `decode` | `decode_bytes` | ratio |
+|---|--:|--:|--:|
+| Point, precision 5 | 1,854 | 1,386 | 0.75 |
+| LineString, 10 points | 1,295 | 1,266 | 0.98 |
+| LineString, 1,000 points | 623 | 616 | 0.99 |
+| building, a Polygon of 5 points | 2,527 | 2,412 | 0.95 |
+| MultiPolygon of 100 buildings | 2,145 | 2,128 | 0.99 |
+| GeometryCollection, mixed | 1,170 | 1,160 | 0.99 |
+
+A second run on the same machine, while it was busy with other work, gave 0.73 for Points and 0.96 to 1.06 for the rest. Base64 is done in C here (`binascii`), so it's a small part of the time. `encode_bytes` took 0.93 to 1.03 of `encode`'s time and `canonical_bytes` the same as `canonical`. `to_bytes` and `from_bytes` took 1.1 to 1.2 times as long as `decode` for short lines and polygons, about the same for long ones, and 2.1 to 2.4 times for Points, where `decode` has a shortcut. Strings decode as fast as before: in paired runs in fresh processes, every case came out within the noise of the old code against itself, 10-point lines at 1.001 and Points at 0.984.
+
+The compiled modules don't have the binary form yet. These seven functions come from pure Python for now, even where `geotini.implementation` is `'native'`, and they'll switch to the compiled module once it has all seven.
 
 ## Precision
 
@@ -429,7 +473,7 @@ From `src/python`:
 python -m unittest
 ```
 
-The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, with the decoder options some of them carry and the canonical string of each valid one, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, check that forged counts are refused before anything is allocated, and count what each vector holds against `max_positions`. With `node` on the path, `tests/test_js.py` runs random geometries and damaged strings through both codecs of the JavaScript package in `src/js` and compares every string, value and error code with the pure module's. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, the compiled one against JavaScript too, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. For tests copied out of the source tree, `GEOTINI_JS` names `src/js/src`. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
+The tests read the conformance vectors in the repository's `vectors/` folder: every encode, decode and invalid case, with the decoder options some of them carry and the canonical string of each valid one, the same files the JavaScript package passes. They also round-trip every geometry type, fuzz the decoder with random and damaged strings, check that forged counts are refused before anything is allocated, and count what each vector holds against `max_positions`. With `node` on the path, `tests/test_js.py` runs random geometries and damaged strings through both codecs of the JavaScript package in `src/js` and compares every string, value and error code with the pure module's. With a compiled module built (`maturin develop` or `python build_cext.py --inplace`), they run against both implementations and compare them, the compiled one against JavaScript too, fuzz the compiled decoders, and check that thousands of calls, errors included, leave the memory in use flat. Binary values get the same in `tests/test_bytes.py`: every binary vector through both pure decoders, the conversions both ways and the canonical encoder, and in `test_js.py` values, damaged values and random bytes against JavaScript's `decodeBytes`, `canonicalBytes`, `toBytes` and `fromBytes`. For tests copied out of the source tree, `GEOTINI_JS` names `src/js/src`. CI runs them on every wheel it builds, on the Pythons it's for: from 3.3 on Linux and Windows, and from 3.8 on macOS.
 
 The adapter tests (`tests/test_shapely.py`, `test_geopandas.py`, `test_polars.py`, `test_geoarrow.py`, `test_duckdb.py`, `test_ogr.py` and `test_django.py`) run when their library is installed and skip otherwise. They round-trip the vectors' geometries through each library, both ways, wherever the library can hold them, and check every column function against a loop over the scalar ones, with and without the compiled module. `tests/test_imports.py` checks in a fresh process that `import geotini` loads none of them. CI runs each with the oldest version of its library the [table](#adapters) gives and with the newest; GDAL runs in the `osgeo/gdal` Docker images, and Django's GEOS tests with Ubuntu's GEOS and GDAL.
 
