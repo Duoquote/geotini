@@ -5,7 +5,7 @@ geotini encodes GeoJSON geometries as short, URL-safe strings and decodes them b
 - A native extension, `geotini`, written in Rust with [pgrx](https://github.com/pgcentralfoundation/pgrx) over the [Rust crate](../rust). It's the fast one. It runs on PostgreSQL 15 to 19.
 - `plpgsql/geotini.sql`, the same functions in plain PL/pgSQL. It runs on PostgreSQL 12 and newer, including managed services that don't let you install extensions: Amazon RDS and Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Supabase, Neon. You run one SQL file and that's it. I haven't tried it on each of those services, but it uses nothing beyond plain SQL and PL/pgSQL, which they all allow.
 
-Both write the canonical string of SPEC.md section 16.4 byte for byte, the same one as the JavaScript package's `favor: 'size'`, and refuse the same broken strings with the same error codes (SPEC.md section 14). Both pass every case in [`vectors/`](../../vectors). There's an optional PostGIS part for each, which adds `geotini_encode(geometry)` and `geotini_decode_geometry(text)`.
+Both write the canonical string of SPEC.md section 16.4 byte for byte, the same one as the JavaScript package's `favor: 'size'`, and refuse the same broken strings with the same error codes (SPEC.md section 14). Both pass every case in [`vectors/`](../../vectors). Both also have the binary form, the same bits 8 to a byte in a `bytea`, through functions ending in `_bytes` ([below](#binary-values)). There's an optional PostGIS part for each, which adds `geotini_encode(geometry)` and `geotini_decode_geometry(text)`, and the same for values.
 
 ```sql
 SELECT geotini.geotini_encode('{"type":"Point","coordinates":[13.40495,52.52001]}');
@@ -103,7 +103,7 @@ Every encoder takes the same options after the input:
 SELECT geotini.geotini_encode(geom, "precision" => 7, m_precision => 0, checksum => 'full') FROM tracks;
 ```
 
-The decoders take three options after the string: `checksum`, `max_length` and `max_positions`. `checksum => true` refuses a string that carries no check, with `CHECKSUM`. A check in the header can't protect itself, so if you write your strings with one, read them this way. `max_length` (default 16,777,216 characters) and `max_positions` (default 1,048,576) are the limits of SPEC.md section 14: a string longer than that, or holding more, is refused with `LIMIT_EXCEEDED` before the work. Set them to what you expect from your own data. -1 means no limit. The PL/pgSQL version takes no string of more than 2^28 characters whatever `max_length` says, like the JavaScript package.
+The decoders take three options after the string: `checksum`, `max_length` and `max_positions`. `checksum => true` refuses a string that carries no check, with `CHECKSUM`. A check in the header can't protect itself, so if you write your strings with one, read them this way. `max_length` (default 16,777,216) and `max_positions` (default 1,048,576) are the limits of SPEC.md section 14: a string longer than that, or holding more, is refused with `LIMIT_EXCEEDED` before the work. `max_length` counts the UTF-8 bytes of the string, which are its characters when it's ASCII. A string with a character outside ASCII is `BAD_CHARACTER`, unless its UTF-8 bytes are over the limit: `'é'` at `max_length => 1` is `LIMIT_EXCEEDED`. Set them to what you expect from your own data. -1 means no limit in the native extension. The PL/pgSQL version has caps of its own, like the JavaScript package: with -1, or any larger `max_length`, it still refuses a string of more than 2^28 characters (268,435,456) and a value of more than 201,326,592 bytes (3 * 2^26, the same number of bits) with `LIMIT_EXCEEDED`. The native extension, like the Rust crate it's built on, has no such cap. `max_positions => -1` is no limit in both.
 
 ```sql
 SELECT geotini.geotini_decode(s, checksum => true, max_positions => 10000) FROM inbox;
@@ -120,6 +120,41 @@ SELECT DISTINCT geotini.geotini_canonical(s, to_precision => 6) FROM uploads;
 ```
 
 The target options are `to_precision`, `to_z_precision`, `to_m_precision` and `to_checksum`, with the defaults of the encoders, and the decoder options work as above.
+
+### Binary values
+
+A `bytea` column can hold the same bits as the strings at 8 to a byte instead of 6 to a character: the binary form of SPEC.md section 23. A value takes about three quarters of the room of its string. A Point at precision 5 is 7 bytes where its string is 9 characters.
+
+Every function has a twin ending in `_bytes` that writes or reads a value as `bytea` instead of a string, with the same options in the same order:
+
+```sql
+SELECT geotini.geotini_encode_bytes('{"type":"Point","coordinates":[13.40495,52.52001]}');
+-- \x0d9a920ba84f3c
+SELECT geotini.geotini_decode_bytes('\x0d9a920ba84f3c');
+-- {"type": "Point", "coordinates": [13.40495, 52.52001]}
+
+-- From strings to values and back. Each one decodes its input first.
+UPDATE trips SET path_b = geotini.geotini_to_bytes(path);
+SELECT geotini.geotini_from_bytes(path_b) FROM trips;
+
+-- With PostGIS.
+SELECT geotini.geotini_encode_bytes(geom, 6) FROM roads;
+SELECT geotini.geotini_decode_geometry_bytes(path_b) FROM trips;
+```
+
+Nothing in a value says it's one, so a string read as bytes would now and then decode to a geometry nobody wrote: the nine characters of the Point `CYlrU1wjl`, read as bytes, are a valid Polygon (SPEC.md section 23.7). So geotini keeps `text` and `bytea` apart:
+
+- A `bytea` column, or anything cast to `bytea`, is a value. A `bytea` column given to a function without `_bytes` finds no function, since there's no implicit cast to `text`.
+- Every function that reads a value also takes `text`, for quoted literals and untyped parameters, which PostgreSQL gives to the `text` function. It reads the text the way `bytea` reads its hex form, so `geotini_decode_bytes('\x0d9a920ba84f3c')` decodes those 7 bytes. Any other text is refused with `NOT_A_BLOB` (SQLSTATE `22023`): `geotini_decode_bytes('CYlrU1wjl')` is an error, not a Polygon. A `text` column given to a `_bytes` function is read the same way.
+- A client that sends a value as an untyped parameter sends text, so send it in hex, or cast the parameter, `geotini_decode_bytes($1::bytea)`, when the driver sends raw bytes or `bytea`'s escape format. A parameter the driver types as `bytea`, or one of `PREPARE p(bytea)`, goes to the `bytea` function.
+
+Before the `text` functions, a literal without `\x` went to `bytea`, whose escape format reads a literal's characters as bytes, and `geotini_decode_bytes('CYlrU1wjl')` returned that Polygon without an error. The tests check every function with literals, prepared statements, and `bytea` and `text` columns.
+
+A value's check is its own, a CRC-32C over its bytes: `'full'` adds 4 bytes and `'short'` adds 2. `max_length` counts bytes for a value. `geotini_to_bytes` counts the characters of the string it reads, and nothing limits what a conversion writes. If values share a column with other bytes, write them with a check and read them with `checksum => true`.
+
+`geotini_canonical_bytes(value, 6)` works as a key like `geotini_canonical(s, 6)`: two values are equal exactly when their strings are. They sort differently, since base64url's alphabet isn't in ASCII order, so `ORDER BY` a column of values and `ORDER BY` its strings give different orders.
+
+The native extension goes through the Rust crate's functions for values, so it decodes them with the same code as strings. The PL/pgSQL version reads a value with `get_byte`, builds the value it writes as hex and turns it into `bytea` once at the end, and takes no value of more than 3 * 2^26 bytes, as many bits as its 2^28 characters.
 
 ### Storing geometries as geotini
 
@@ -181,9 +216,16 @@ A geotini string has no SRID. `geotini_encode(geometry)` encodes the coordinates
 | `geotini_decode_wkb(s text, srid int default 0, decoder options...)` | bytea, big-endian EWKB |
 | `geotini_canonical(s text, decoder options...)` | text, the canonical string at the string's own settings |
 | `geotini_canonical(s text, to_precision int, to_z_precision int default -1, to_m_precision int default -1, to_checksum text default 'none', decoder options...)` | text, the canonical string at the target |
+| `geotini_encode_bytes(geojson jsonb or text, options...)`, `geotini_encode_wkb_bytes`, `geotini_encode_line_bytes` | bytea, a binary value; the arguments of the functions without `_bytes` |
+| `geotini_decode_bytes(value bytea, decoder options...)`, `geotini_try_decode_bytes`, `geotini_decode_line_bytes`, `geotini_decode_wkb_bytes(value bytea, srid int default 0, ...)` | what the functions without `_bytes` return, from a value |
+| `geotini_canonical_bytes(value bytea, ...)`, `geotini_canonical_bytes(value bytea, to_precision int, ...)` | bytea, the canonical value, with the arguments of `geotini_canonical` |
+| `geotini_to_bytes(s text, decoder options...)` | bytea, the value of a string |
+| `geotini_from_bytes(value bytea, decoder options...)` | text, the string of a value |
+| each function above that reads a value, with `value text` | the same, from text in `bytea`'s hex form; other text is `NOT_A_BLOB` |
 | `geotini_version()` | text |
 | `geotini_encode(geom geometry, options...)` | text (PostGIS part) |
 | `geotini_decode_geometry(s text, srid int default 4326, decoder options...)` | geometry (PostGIS part) |
+| `geotini_encode_bytes(geom geometry, options...)`, `geotini_decode_geometry_bytes(value bytea, srid int default 4326, ...)` | the same for values (PostGIS part) |
 
 The encoder options are `"precision" int default 5, z_precision int default -1, m_precision int default -1, checksum text default 'none', favor text default 'default'`, and the decoder options `checksum boolean default false, max_length bigint default 16777216, max_positions bigint default 1048576`.
 
@@ -196,10 +238,10 @@ A string that breaks a rule of the format raises an error with SQLSTATE `22P02` 
 ```
 ERROR:  geotini: TRUNCATED
 DETAIL:  TRUNCATED
-HINT:  the string ends too early
+HINT:  the string or value ends too early
 ```
 
-The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add their own: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE` (NaN or infinite), `COORDINATE_TOO_LARGE` (past 2^50 after rounding), `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. An option that isn't one of its values, for an encoder or a decoder, is `INVALID_PRECISION` or `INVALID_OPTION` with `22023`, before the input is looked at.
+The decode codes are the ones in SPEC.md section 14, the same in every implementation, `LIMIT_EXCEEDED` included. The encoders add their own: `INVALID_PRECISION`, `INVALID_OPTION`, `INVALID_COORDINATE` (NaN or infinite), `COORDINATE_TOO_LARGE` (past 2^50 after rounding), `DIMENSION_MISMATCH`, `INVALID_GEOJSON`, `INVALID_WKB`, `INVALID_ARRAY`, `UNSUPPORTED_GEOMETRY`, `NOT_A_BLOB` (text where a value goes that isn't in `bytea`'s hex form), and `TOO_DEEP` and `COUNT_TOO_LARGE` as in the spec. An option that isn't one of its values, for an encoder or a decoder, is `INVALID_PRECISION` or `INVALID_OPTION` with `22023`, before the input is looked at.
 
 In PL/pgSQL, read the code with `GET STACKED DIAGNOSTICS d = PG_EXCEPTION_DETAIL`. To skip bad strings in a query instead, use `geotini_try_decode`, which returns NULL for them.
 
@@ -233,23 +275,37 @@ The PL/pgSQL rows were measured after the format change, on the same machine and
 
 The PL/pgSQL version is a lot slower: on lines, about 25 microseconds per position to encode and 5 to decode, so 5 ms to encode a 200-position line. It has only the canonical encoder, which costs all six modes for every geometry and picks each block's Rice parameter by its exact bits. Before the format change it had JavaScript's faster default encoder too, at 8 to 10 microseconds per position; its old `'size'` setting took 31 on lines and 49 on polygons. Each geometry also costs about 20 microseconds on top, which is why single points are the slowest. Decoding takes as long as before on lines, and about 1.5 microseconds more per geometry for the limits and the checks of SPEC.md section 13, which shows on single points (9%). It's fine for encoding what a request returns, or for a backfill that runs once, but for millions of geometries on a managed service it may be quicker to encode in the application with one of the other packages.
 
-Bytes per position stored, for the same data, with the strings `geotini_encode(g, 6)` writes (the default encoder). They came out the same as before format v1, to the digits shown:
+Bytes per position stored, for the same data, with the strings `geotini_encode(g, 6)` writes (the default encoder) and their binary values. The strings came out the same as before format v1, to the digits shown:
 
-| | geotini | GeoJSON text | PostGIS EWKB |
+| | geotini | geotini value | GeoJSON text | PostGIS EWKB |
+|---|--:|--:|--:|--:|
+| Points | 10.7 | 8.00 | 53.1 | 25.0 |
+| Lines | 2.75 | 2.06 | 23.1 | 16.1 |
+| Polygons | 3.68 | 2.76 | 23.3 | 16.2 |
+
+Binary values against their strings, from the same `bench.sh`: each pair of queries takes turns 7 times and the fastest of each counts. This is the value's time over the string's, the median of three sessions on PostgreSQL 18.7:
+
+| | Points | Lines | Polygons |
 |---|--:|--:|--:|
-| Points | 10.7 | 53.1 | 25.0 |
-| Lines | 2.75 | 23.1 | 16.1 |
-| Polygons | 3.68 | 23.3 | 16.2 |
+| Encode, native, geometry | 0.91 | 0.97 | 0.98 |
+| Decode, native, geometry | 0.97 | 0.95 | 0.63 |
+| Decode, native, jsonb | 0.99 | 0.99 | 0.95 |
+| Decode, PL/pgSQL, WKB | 0.89 | 0.89 | 0.85 |
+| Decode, PL/pgSQL, jsonb | 0.88 | 0.90 | 0.85 |
+
+The PL/pgSQL decoder gains the most, because turning base64url into bits is a real part of its work: a value skips the check of the alphabet and the base64 decoding, and reads its bytes with `get_byte`. That's 17.0, 4.06 and 4.22 microseconds per position into jsonb, against 19.3, 4.50 and 4.96 for the strings. The native extension spends most of its time building jsonb or the geometry, so values help it less. Polygons decoded to geometries took 0.63 to 0.64 of the time in all three sessions, and I haven't found out why; the jsonb rows don't show it.
+
+Adding values changed little for strings in PL/pgSQL. In three sessions of paired runs against the version before, on the same data, lines and polygons decoded in 0.98 to 1.02 of the time, and the same code against itself moved 0.98 to 1.01. Points took 1.00 to 1.03, about half a microsecond, which is what a few more variables in the decoder cost each call. `geotini_to_bytes` and `geotini_from_bytes` take about as long as decoding to jsonb, since that's what they do first: 17.6 to 18.4 microseconds for a Point, 4.0 to 4.2 per position on lines.
 
 ## Tests
 
 Everything runs in Docker; no local PostgreSQL is needed. The scripts in `test/`:
 
-- `run-vectors.sh` runs every case in `vectors/` through the SQL API of whichever form is installed in the database `psql` connects to. Encodes go through jsonb, GeoJSON text, WKB and, for lines, `float8[]` rows, and must match byte for byte. Decodes are compared bit for bit as jsonb numbers, `float8[]` values and WKB bytes, and `geotini_canonical` must give each case's canonical string. Every invalid string must raise its code from `geotini_decode`, `geotini_decode_line`, `geotini_decode_wkb` and `geotini_canonical`, and give NULL from `geotini_try_decode`. A case's decoder options go to every decoder.
-- `limits.sql` checks the options of every function, the limits, `geotini_canonical` with a target, and decompression bombs: 1 MB strings whose count passes the bounds rule of SPEC.md section 15 and are refused right after it. Decoding one may grow the backend's peak memory by at most 64 MB, in 2, 3 and 4 dimensions. The PL/pgSQL version used to reserve rows for the whole count first, and peaked at 739 MB for such a string, 1,472 MB with Z and M. Now it's 13 to 17 MB.
-- `jsdiff.sh` compares the installed form with the JavaScript package through Node: `jsdiff.mjs` writes random geometries, their canonical strings, and the strings and damaged copies of them with what both JavaScript decoders and `canonical` give for each, with random decoder options and targets. `jsdiff.sql` checks every one.
-- `postgis.sql` checks round trips through PostGIS: exact geometries of every type come back byte-identical, empties keep their type, and 1,260 random geometries in 2, 3 and 4 dimensions decode to each ordinate rounded at its precision, Z and M included.
-- `differential.sh` installs the PL/pgSQL version as a second schema next to the native extension and compares the two on random geometries and damaged strings. The canonical strings must match byte for byte. With `favor` `'default'` or `'speed'` each may write another string, as long as its canonical string is the same. Every decoder runs with random options.
+- `run-vectors.sh` runs every case in `vectors/` through the SQL API of whichever form is installed in the database `psql` connects to. Encodes go through jsonb, GeoJSON text, WKB and, for lines, `float8[]` rows, and must match byte for byte. Decodes are compared bit for bit as jsonb numbers, `float8[]` values and WKB bytes, and `geotini_canonical` must give each case's canonical string. Every invalid string must raise its code from `geotini_decode`, `geotini_decode_line`, `geotini_decode_wkb`, `geotini_canonical` and `geotini_to_bytes`, and give NULL from `geotini_try_decode`. A case's decoder options go to every decoder. The binary values go the same way through the `_bytes` functions: each case's `binary` field from every encoder, the value of each of the 4,416 decoded strings from `geotini_to_bytes`, decoded, turned back into its string and given its canonical value, the 38 cases of `binary-decode.json`, and the 5,930 values of `binary-invalid.json` with their codes from every function that reads a value.
+- `limits.sql` checks the options of every function, the limits, `geotini_canonical` with a target, and decompression bombs: 1 MB strings whose count passes the bounds rule of SPEC.md section 15 and are refused right after it. Decoding one may grow the backend's peak memory by at most 64 MB, in 2, 3 and 4 dimensions. The PL/pgSQL version used to reserve rows for the whole count first, and peaked at 739 MB for such a string, 1,472 MB with Z and M. Now it's 13 to 17 MB. It checks the same for values of 1 MB, `max_length` in bytes, the conversions, that text where a value goes is read only in `bytea`'s hex form (literals, prepared statements, columns) and a `bytea` column given to a string function finds none, that `max_length` counts UTF-8 bytes, and that mixed dimensions are `DIMENSION_MISMATCH` in every encoder.
+- `jsdiff.sh` compares the installed form with the JavaScript package through Node: `jsdiff.mjs` writes random geometries, their canonical strings and values, and the strings, their values and damaged copies of both with what both JavaScript codecs give for each, with random decoder options and targets. `jsdiff.sql` checks every one.
+- `postgis.sql` checks round trips through PostGIS: exact geometries of every type come back byte-identical, empties keep their type, and 1,260 random geometries in 2, 3 and 4 dimensions decode to each ordinate rounded at its precision, Z and M included. Each also goes through a value, which must be the string's value at every setting.
+- `differential.sh` installs the PL/pgSQL version as a second schema next to the native extension and compares the two on random geometries, damaged strings and damaged values. The canonical strings and values must match byte for byte. With `favor` `'default'` or `'speed'` each may write another string, as long as its canonical string is the same, and its value must be that string's value. Every decoder runs with random options.
 - `plpgsql-docker.sh` runs the vectors, `limits.sql`, `jsdiff.sh` when Node is installed, and the PostGIS round trips when the image has PostGIS, on `postgres:12` to `postgres:19` or the images you give it.
 - `pgrx-test.sh` builds the extension for each PostgreSQL version and runs the vectors, `limits.sql` and the PostGIS round trips.
 - `bench.sh` gives the numbers above.

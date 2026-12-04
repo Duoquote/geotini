@@ -1303,8 +1303,8 @@ function addBinInvalid(value, why, expect, options, only) {
 // A value that decodes, as a case of its own: its options are the decoder's
 // for the value, and say nothing about its string. The fields are those of
 // decode.json, and the generator checks the same things.
-function addBinValid(value, kind, why, options) {
-  const key = 'B' + kind + ' ' + (options ? JSON.stringify(options) + ' ' : '') + hex(value);
+function addBinValid(value, kind, why, options, to) {
+  const key = 'B' + kind + ' ' + (options ? JSON.stringify(options) + ' ' : '') + (to ? JSON.stringify(to) + ' ' : '') + hex(value);
   if (seen.has(key)) return;
   seen.add(key);
   const h = Ref.inspectBytes(value, options);
@@ -1326,6 +1326,14 @@ function addBinValid(value, kind, why, options) {
   else Object.assign(c, { geometry: g, integers: integersOf(g, p) });
   c.canonical = canonical === str ? true : canonical;
   if (canonical !== str) c.canonicalBinary = canon;
+  // canonical and canonicalBytes at a target: the canonical string and
+  // value for the geometry at those settings, with the decoder's options.
+  if (to) {
+    const t = Ref.canonical(str, { to }), tb = hex(Ref.toBytes(t));
+    if (Fast.canonical(str, { to }) !== t) throw new Error(`the codecs disagree on the canonical string of ${str} at ${JSON.stringify(to)}`);
+    for (const M of [Fast, Ref]) if (hex(M.canonicalBytes(value, { ...options, to })) !== tb) throw new Error(`the codecs disagree on the canonical value of ${hex(value)} at ${JSON.stringify(to)}`);
+    Object.assign(c, { to, canonicalTo: t, canonicalBinaryTo: tb });
+  }
   if (why) c.why = why;
   if (options) c.options = options;
   binaryDecodeCases.push(c);
@@ -1545,6 +1553,116 @@ for (let b = 0; b < 256; b++) addBinInvalid(Uint8Array.of(b), undefined, undefin
     addBinInvalid(Uint8Array.from(c));
   }
   for (let i = 0; i < 300; i++) addBinInvalid(Uint8Array.from({ length: 1 + Math.floor(rb() * 30) }, () => Math.floor(rb() * 256)));
+}
+
+// ---------------------------------------------------------------- found by the audits of the binary form, December 2026
+
+// Four audits of the binary form changed one rule at a time in a decoder,
+// and kept every change that no case noticed: one more point or part than
+// the bounds rule allows at each count, bitsLeft that runs on through the
+// check, a 1 in the padding before a check that holds, a read into the
+// check, and the counts against maxPositions around a check and the
+// precisions of Z and M. The values and strings are theirs. What they're
+// refused with is computed here like everything else, and must be the code
+// the audits gave.
+const BIN_AUDIT_INVALID = [
+  ['geometry', '2008b3197503567e0003e0', 'TRUNCATED', 'a LineString of 270 points with 67 bits left in a paired mode: one over the bounds rule, where 269 is the most'],
+  ['line', '2008b3197503567e0003e0', 'TRUNCATED', 'a LineString of 270 points with 67 bits left in a paired mode: one over the bounds rule, where 269 is the most'],
+  ['geometry', '2008ab197503567e0003e0', 'OUT_OF_RANGE', 'a LineString of 269 points with 67 bits left: exactly at the bounds rule, then a long-form Rice parameter of 31'],
+  ['line', '2008ab197503567e0003e0', 'OUT_OF_RANGE', 'a LineString of 269 points with 67 bits left: exactly at the bounds rule, then a long-form Rice parameter of 31'],
+  ['geometry', '2824b197503567e0003e', 'TRUNCATED', 'a slope-fold LineString of 65 points with 63 bits left: one over the bounds rule of the split modes'],
+  ['line', '2824b197503567e0003e', 'TRUNCATED', 'a slope-fold LineString of 65 points with 63 bits left: one over the bounds rule of the split modes'],
+  ['geometry', '28243197503567e0003e', 'OUT_OF_RANGE', 'a slope-fold LineString of 64 points with 63 bits left: exactly at the bounds rule, then a long-form Rice parameter of 31'],
+  ['line', '28243197503567e0003e', 'OUT_OF_RANGE', 'a slope-fold LineString of 64 points with 63 bits left: exactly at the bounds rule, then a long-form Rice parameter of 31'],
+  ['geometry', 'e2a0804058cba81ab3f0001fda93', 'OUT_OF_RANGE', 'a LineString of 249 points with the short check: 62 bits left before the check, exactly at the bounds rule; the 16 bits of the check are not left'],
+  ['line', 'e2a0804058cba81ab3f0001fda93', 'OUT_OF_RANGE', 'a LineString of 249 points with the short check: 62 bits left before the check, exactly at the bounds rule; the 16 bits of the check are not left'],
+  ['geometry', 'e2a0804098cba81ab3f0001ff492', 'TRUNCATED', 'a LineString of 250 points with the short check: 62 bits left before the check, one over the bounds rule; the 16 bits of the check are not left'],
+  ['geometry', 'e2a0804098cba81ab3f0001ff492', 'TRUNCATED', 'a LineString of 250 points with the short check: 62 bits left before the check, one over the bounds rule; the 16 bits of the check are not left, counted', { maxPositions: 64 }],
+  ['line', 'e2a0804098cba81ab3f0001ff492', 'TRUNCATED', 'a LineString of 250 points with the short check: 62 bits left before the check, one over the bounds rule; the 16 bits of the check are not left'],
+  ['geometry', 'e2a1004058cba81ab3f0001f37fd9b83', 'OUT_OF_RANGE', 'a LineString of 249 points with the full check: 62 bits left before the check, exactly at the bounds rule; the 32 bits of the check are not left'],
+  ['line', 'e2a1004058cba81ab3f0001f37fd9b83', 'OUT_OF_RANGE', 'a LineString of 249 points with the full check: 62 bits left before the check, exactly at the bounds rule; the 32 bits of the check are not left'],
+  ['geometry', 'e2a1004098cba81ab3f0001f19fcc6d5', 'TRUNCATED', 'a LineString of 250 points with the full check: 62 bits left before the check, one over the bounds rule; the 32 bits of the check are not left'],
+  ['geometry', 'e2a1004098cba81ab3f0001f19fcc6d5', 'TRUNCATED', 'a LineString of 250 points with the full check: 62 bits left before the check, one over the bounds rule; the 32 bits of the check are not left, counted', { maxPositions: 64 }],
+  ['line', 'e2a1004098cba81ab3f0001f19fcc6d5', 'TRUNCATED', 'a LineString of 250 points with the full check: 62 bits left before the check, one over the bounds rule; the 32 bits of the check are not left'],
+  ['geometry', 'a67000', 'TRUNCATED', 'a GeometryCollection of 4 members with 15 bits left: one over the bounds rule (the first member would be type 7)'],
+  ['geometry', 'a67000', 'TRUNCATED', 'a GeometryCollection of 4 members with 15 bits left: one over the bounds rule (the first member would be type 7), counted', { maxPositions: 64 }],
+  ['geometry', '908e00000000', 'TRUNCATED', 'a MultiLineString of 9 lines with 35 bits left: one over the bounds rule (the first line would be a closed empty path)'],
+  ['geometry', '908e00000000', 'TRUNCATED', 'a MultiLineString of 9 lines with 35 bits left: one over the bounds rule (the first line would be a closed empty path), counted', { maxPositions: 64 }],
+  ['geometry', 'ea000824000000', 'TRUNCATED', 'a MultiPolygon of 8 polygons with 31 bits left: one over the bounds rule (the first polygon would have a ring count of 1)'],
+  ['geometry', 'ea000824000000', 'TRUNCATED', 'a MultiPolygon of 8 polygons with 31 bits left: one over the bounds rule (the first polygon would have a ring count of 1), counted', { maxPositions: 64 }],
+  ['geometry', '408c00000000', 'TRUNCATED', 'a Polygon of 9 rings with 35 bits left: one over the bounds rule (the first ring would be closed and empty)'],
+  ['geometry', '408c00000000', 'TRUNCATED', 'a Polygon of 9 rings with 35 bits left: one over the bounds rule (the first ring would be closed and empty), counted', { maxPositions: 64 }],
+  ['geometry', 'e00081bdff', 'TRAILING_DATA', 'an empty Point with the short check, right over its bytes, and a 1 in the last bit of its padding: the padding is judged in a value with a check too'],
+  ['geometry', 'e000a06f29', 'TRAILING_DATA', 'the same with the 1 in the first bit of the padding'],
+  ['geometry', 'e001012cabb480', 'TRAILING_DATA', 'an empty Point with the full check, right over its bytes, and a 1 in its padding'],
+  ['geometry', 'e8009195f0', 'TRAILING_DATA', 'an empty MultiLineString with the short check and a 1 in its one bit of padding'],
+  ['geometry', 'e40089a9f8', 'TRUNCATED', 'a ring count of 1 as a count with no bit between it and the short check: bitsLeft is 0, not the 16 bits of the check (which would let the count pass and make this NON_CANONICAL)'],
+  ['geometry', 'e4010938ac4855', 'TRUNCATED', 'the same before the full check: bitsLeft is 0, not 32'],
+  ['geometry', 'ec00cff673', 'TRUNCATED', 'a collection of 1 member with 3 bits left before the short check, and a member of type 7: the count needs 4 bits and has 3, so it is TRUNCATED before the type is read'],
+  ['geometry', 'e2008f5ee8', 'TRUNCATED', 'a LineString of 7 points with no bit left before the short check, at maxPositions 3: the bounds rule comes before the limit and does not count the check', { maxPositions: 3 }],
+  ['geometry', 'e000dc53f2', 'TRUNCATED', 'a Point whose latitude starts in the last byte before the short check: reading on into the check is reading past the end'],
+  ['geometry', 'e0015cc2a62280', 'TRUNCATED', 'the same before the full check, whose 32 bits could hold the rest of the Point'],
+  ['geometry', 'e001409fbb2a3f', 'TRUNCATED', 'the same with another first byte of latitude'],
+  ['geometry', 'e00600', 'TRUNCATED', 'hasZ and hasM in 3 bytes, at maxPositions 0: mPrecision runs off the end before the geometry is counted', { maxPositions: 0 }],
+  ['geometry', 'e0060000', 'LIMIT_EXCEEDED', 'the same with its fields complete, at maxPositions 0: the geometry is counted before the first bit of the body', { maxPositions: 0 }],
+  ['geometry', 'e0060000', 'NON_CANONICAL', 'the same without a limit: an empty Point with hasZ'],
+  ['geometry', 'e0c0e03230414b274d40017b', 'TRAILING_DATA', 'a Point with the short check, right over its bytes, and a 1 in the first bit of its padding'],
+  ['geometry', 'e0c0e03230414b274d01b26b', 'TRAILING_DATA', 'a Point with the short check, right over its bytes, and a 1 in the last bit of its padding'],
+  ['geometry', 'e0c1603230414b274d40c1447845', 'TRAILING_DATA', 'a Point with the full check, right over its bytes, and a 1 in the first bit of its padding'],
+  ['geometry', 'e0c1603230414b274d017254e6fa', 'TRAILING_DATA', 'a Point with the full check, right over its bytes, and a 1 in the last bit of its padding'],
+  ['line', 'e2a089663be06b931040bc90', 'TRAILING_DATA', 'a line with the short check, right over its bytes, and a 1 in the first bit of its padding'],
+  ['line', 'e2a089663be06b9310010f80', 'TRAILING_DATA', 'a line with the short check, right over its bytes, and a 1 in the last bit of its padding'],
+  ['line', 'e2a109663be06b9310407caf982e', 'TRAILING_DATA', 'a line with the full check, right over its bytes, and a 1 in the first bit of its padding'],
+  ['line', 'e2a109663be06b931001cfbf0691', 'TRAILING_DATA', 'a line with the full check, right over its bytes, and a 1 in the last bit of its padding'],
+  ['geometry', 'e000804f94', 'LIMIT_EXCEEDED', 'an empty Point with the short check, at maxPositions 0: a value whose check holds still counts its geometry', { maxPositions: 0 }],
+  ['geometry', 'e00100dec03783', 'LIMIT_EXCEEDED', 'an empty Point with the full check, at maxPositions 0: a value whose check holds still counts its geometry', { maxPositions: 0 }],
+];
+const BIN_AUDIT_VALID = [
+  ['geometry', 'e000804f94', 'an empty Point with the short check, at maxPositions 1: the check counts nothing, the geometry 1', { maxPositions: 1 }],
+  ['geometry', 'e00100dec03783', 'an empty Point with the full check, at maxPositions 1: the check counts nothing, the geometry 1', { maxPositions: 1 }],
+];
+// The same rules in strings, where a string can show them.
+const TEXT_AUDIT_INVALID = [
+  ['geometry', '6ACRq6', 'TRAILING_DATA', 'an empty MultiLineString with the short check, right over its characters, and a 1 in its one bit of padding'],
+  ['geometry', '6AERwmZ7Lw', 'TRAILING_DATA', 'the same with the full check'],
+  ['geometry', '5ACJUw', 'TRUNCATED', 'a ring count of 1 as a count with no bit between it and the short check: bitsLeft is 0, not the 12 bits of the check'],
+  ['geometry', '5AEJOsNttg', 'TRUNCATED', 'the same before the full check'],
+  ['geometry', '4gCPxQ', 'TRUNCATED', 'a LineString of 7 points with no bit left before the short check, at maxPositions 3: the bounds rule comes first and does not count the check', { maxPositions: 3 }],
+  ['geometry', '4AF5DMl2Q', 'TRUNCATED', 'a Point with nothing of its position before the full check, whose 36 bits could hold it: reading on into the check is reading past the end'],
+  ['geometry', '4AY', 'TRUNCATED', 'hasZ and hasM in 3 characters, at maxPositions 0: zPrecision runs off the end before the geometry is counted', { maxPositions: 0 }],
+  ['geometry', '4AYAA', 'LIMIT_EXCEEDED', 'the same with its fields complete, at maxPositions 0', { maxPositions: 0 }],
+];
+for (const [kind, string, code, why, options] of TEXT_AUDIT_INVALID) addInvalid(string, why, code, options, kind);
+for (const [kind, binary, code, why, options] of BIN_AUDIT_INVALID) addBinInvalid(unhex(binary), why, code, options, kind);
+for (const [kind, binary, why, options] of BIN_AUDIT_VALID) addBinValid(unhex(binary), kind, why, options);
+
+// maxLength counts the UTF-8 bytes of a string (SPEC.md section 14). The
+// decoders counted UTF-16 units, code points or bytes, and only a string
+// with a character outside ASCII could tell them apart: é is 1 unit, 1
+// code point and 2 bytes, U+1F600 is 2 units, 1 code point and 4 bytes.
+{
+  const LX = 'LIMIT_EXCEEDED', BC = 'BAD_CHARACTER';
+  for (const [s, what] of [['é', 'é, 2 bytes in UTF-8'], ['\u{1F600}', 'U+1F600, 4 bytes in UTF-8, 2 units in UTF-16'], [pt + 'é', `the Point ${pt} and é: ${pt.length + 2} bytes in UTF-8`]]) {
+    const bytes = new TextEncoder().encode(s).length;
+    addInvalid(s, `${what}, at maxLength ${bytes - 1}: maxLength counts UTF-8 bytes`, LX, { maxLength: bytes - 1 });
+    addInvalid(s, `${what}, at maxLength ${bytes}: now the characters are judged`, BC, { maxLength: bytes });
+  }
+}
+
+// canonical and canonicalBytes at a target (SPEC.md section 16.5): what the
+// canonical encoder writes for the geometry at the target's settings,
+// whatever the value arrived with. These cases have `to`, the target, and
+// canonicalTo and canonicalBinaryTo, the canonical string and value there.
+{
+  const targets = [
+    [Ref.encodeBytes({ type: 'Point', coordinates: [13.404954, 52.520008] }, { precision: 6 }), 'geometry', { precision: 7, checksum: true }, 'a Point at precision 6, to precision 7 with the full check'],
+    [Ref.encodeBytes({ type: 'Point', coordinates: [13.404954, 52.520008] }, { precision: 6, checksum: 'short' }), 'geometry', { precision: 5 }, 'a Point with the short check, to precision 5 without one: the check is the target\'s'],
+    [Ref.encodeBytes({ type: 'LineString', coordinates: [[1.5, 2.25, 100.5], [1.75, 2.5, 101], [2, 2, 99.25]] }, { precision: 5, zPrecision: 2, mode: 1 }), 'geometry', { precision: 6, zPrecision: 1, checksum: 'short' }, 'a LineString with Z in mode 1, to precision 6, Z at 1 and the short check'],
+    [Ref.encodeBytes({ type: 'LineString', coordinates: [[1.5, 2.25], [1.75, 2.5], [2, 2]] }, { precision: 5, checksum: true }), 'line', { precision: 5 }, 'a line with the full check, to its own precision without a check'],
+    [Ref.encodeBytes({ type: 'Polygon', coordinates: [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0]]] }, { precision: 9 }), 'geometry', { precision: 5, zPrecision: 3, mPrecision: 3 }, 'a wide Polygon at precision 9, to precision 5: zPrecision and mPrecision of a target without Z or M change nothing'],
+  ];
+  for (const [value, kind, to, why] of targets) addBinValid(value, kind, why, undefined, to);
+  addBinValid(targets[1][0], 'geometry', 'the Point with the short check, to precision 7 with the full check, with a check required of the value', { checksum: true }, { precision: 7, checksum: true });
 }
 
 // ---------------------------------------------------------------- coverage that's checked

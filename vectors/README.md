@@ -35,7 +35,9 @@ An encoder refuses input the format can't hold (SPEC.md section 16.2). Those inp
 - The canonical encoder writes the `binary` of each case in `encode.json`, byte for byte.
 - Converting works both ways on every case of `decode.json`: the string gives the value and the value gives the string (SPEC.md section 23.6).
 - The canonical value of a value is `binary` itself where `canonical` is `true`, and `canonicalBinary` otherwise.
-- Each value in `binary-invalid.json` is refused with exactly its code, by the decoder and by the conversion to a string.
+- Each value in `binary-invalid.json` is refused with exactly its code by the decoder, under the case's `options`: by the decoder of geometries for a case of kind `geometry`, and by the decoder of lines for one of kind `line`.
+- Each case of kind `geometry` in `binary-invalid.json` is also refused with its code, under its `options`, by the conversion to a string and by the canonical function (`canonicalBytes` in JavaScript). A canonical value is written from what the value decodes to, so it refuses what the decoder refuses, a required check and the limits included. The cases of kind `line` are for a decoder of lines alone: the conversion and the canonical function take any type, and 302 of those cases are `WRONG_TYPE`, which only a line can be.
+- A case of `binary-decode.json` decodes, converts to its string and gives its canonical value under its `options`. Its string turns back into the value without them.
 
 ## Case format
 
@@ -88,9 +90,9 @@ Each file is one JSON object with a `cases` array, one case per line.
 ```
 
 - `checksum: true` requires a check, short or full (SPEC.md section 12).
-- `maxLength` and `maxPositions` are the two limits of SPEC.md section 14, which also says exactly where a decoder counts.
+- `maxLength` and `maxPositions` are the two limits of SPEC.md section 14, which also says exactly where a decoder counts. `maxLength` counts the UTF-8 bytes of a string, its characters when it's ASCII: the cases with `é` and U+1F600 are there for that.
 
-130 cases have options. A case without them is decoded the way a caller who says nothing gets it: no check required, and the default limits of 2^24 characters and 2^20 positions. Four cases are there for the default `maxPositions`. They're strings of 43,709 characters with one path whose count brings what the string holds to 2^20, which is allowed, and to 2^20 + 1, which is `LIMIT_EXCEEDED`. Every other case without options is far below both defaults: the longest has 3,776 characters, and the largest counts 772. The default `maxLength` has no case, because the string would have 16.8 million characters.
+148 cases have options. A case without them is decoded the way a caller who says nothing gets it: no check required, and the default limits of 2^24 characters and 2^20 positions. Four cases are there for the default `maxPositions`. They're strings of 43,709 characters with one path whose count brings what the string holds to 2^20, which is allowed, and to 2^20 + 1, which is `LIMIT_EXCEEDED`. Every other case without options is far below both defaults: the longest has 3,776 characters, and the largest counts 772. The default `maxLength` has no case, because the string would have 16.8 million characters.
 
 An implementation that lacks one of the options skips the cases that set it, and one without limits also skips every case whose code is `LIMIT_EXCEEDED`. The JavaScript package and `reimpl/` have all three options.
 
@@ -117,6 +119,7 @@ Where the cases come from:
 - **What only a value can get wrong:** each of the 256 values of one byte (three decode: `00`, `10` and `c0`, the empty Points at precisions 5, 6 and 7), every cut of a value of each padding from 0 to 7 bits, a 1 in each bit of that padding, a zero byte after it, each bit of both checks changed, the check in the wrong byte order, the check of the value's string in its place, and a check the value is too short to hold.
 - **Other formats:** WKB and EWKB Points, a GeoPackage Point, GeoJSON text, and the characters of a string given as bytes.
 - Cuts, changed bytes and random bytes, as `invalid.json` has cut, mutated and random strings.
+- What four audits of the binary form found no case for, in December 2026: one point or part more than the bounds rule allows at each kind of count, and exactly as many, in values with and without a check (`bitsLeft` stops at the check); a 1 in the padding of a value whose check holds; a geometry that reads into its check; and where `maxPositions` counts around a check and the precisions of Z and M. The strings among them are at the end of `invalid.json`.
 
 `binary-decode.json`, values that decode under options that are for the value alone:
 
@@ -127,6 +130,7 @@ Where the cases come from:
 
 - The fields are those of `decode.json`, with `binary` first. `options` are for decoding `binary`. They say nothing about `string`: the string of the first case is `LIMIT_EXCEEDED` at `maxLength` 7.
 - `string` is the string the value turns into, and the string turns back into the value when it's converted without the case's options.
+- Six cases have a target, `to`, in the options of an encoder (`precision`, and `zPrecision`, `mPrecision` and `checksum` when they're given). `canonicalTo` is the canonical string at the target (SPEC.md section 16.5), what `canonical(string, { to })` gives in JavaScript, and `canonicalBinaryTo` is its value, what the canonical function of values gives at the target under the case's `options`. Nothing else is taken from the value: its precisions and its check aren't the target's.
 - The second kind of case is a refused string whose bits are a valid value. The value's own string is another one, a character longer here.
 
 ## Generating and checking
@@ -162,6 +166,8 @@ Three lists of such changes have been run, written by different readers, and eac
 | Second audit, on the reference codec | 236 | 42 | 9 |
 
 We had written that our 8 changed nothing a string can show. One of them did: the product in the table branch of `divSlope`, left unwrapped. The audits found that one, and with it Z at precision 15 and M at every precision but 0, 1 and 3, which no case had, three entries of the cos² table that could be off by one, and the second Rice parameter, which a geometry in a paired mode must leave alone. Their cases are at the end of each file.
+
+Four audits of the binary form, in December 2026, ran 516 such changes through 12 harnesses: patches to both JavaScript codecs and to `reimpl/`, and switches in clean rooms of their own in Java, C# and Go. 62 passed every vector before their cases were added, and 24 pass now. Of those 24, 9 are masks and wraps of the big-integer decoder, of the kind described below, 5 change the shortcut for Points in the fast decoder in ways that give the same answers, 3 need a value of 201 MB, and 2 are changes to the conversion that the Codex audit showed can't change a result. The other 5 make the canonical function of values ignore a required check, the limits or the target. The harnesses don't call that function on refused values or with a target, but the rules above and the `to` fields now say what it must do there, and `test/vectors.test.js` fails on both changes.
 
 What passes now changes nothing a string can show, as far as three readers can tell. Most of it is a wrap around a value that's wrapped again right after, or that never leaves 32 bits. The rest is a guard of SPEC.md section 7 that never fires, or two checks swapped where no string can fail both. Two of the second audit's nine left the code as it was.
 

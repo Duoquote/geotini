@@ -230,6 +230,60 @@ fn main() {
         cell(pd)
     );
 
+    // The binary form (SPEC.md section 23): the same geometries as values.
+    println!("\n| Binary values | decode | decode_bytes | bytes per character |");
+    println!("|---|--:|--:|--:|");
+    for s in &sets {
+        let strings: Vec<String> = s.geometries.iter().map(|g| enc.encode(g, &o).unwrap()).collect();
+        let values: Vec<Vec<u8>> = s.geometries.iter().map(|g| enc.encode_bytes(g, &o).unwrap()).collect();
+        let t = time(s.points, || {
+            for st in &strings {
+                black_box(dec.decode(st).unwrap());
+            }
+        });
+        let b = time(s.points, || {
+            for v in &values {
+                black_box(dec.decode_bytes(v).unwrap());
+            }
+        });
+        let bytes: usize = values.iter().map(Vec::len).sum();
+        let chars: usize = strings.iter().map(String::len).sum();
+        println!(
+            "| {} | {} | {} | {:.3} |",
+            s.name,
+            cell(t),
+            cell(b),
+            bytes as f64 / chars as f64
+        );
+    }
+    for (n, len) in [(2000usize, 10usize), (20, 1000)] {
+        let lines = data::lines(n, len);
+        let points = n * len;
+        let strings: Vec<String> = lines.iter().map(|l| encode_line(l, &o).unwrap()).collect();
+        let values: Vec<Vec<u8>> = lines.iter().map(|l| encode_line_bytes(l, &o).unwrap()).collect();
+        let mut flat = Vec::new();
+        let t = time(points, || {
+            for s in &strings {
+                flat.clear();
+                dec.decode_line_into(s, &mut flat).unwrap();
+            }
+        });
+        let b = time(points, || {
+            for v in &values {
+                flat.clear();
+                dec.decode_line_bytes_into(v, &mut flat).unwrap();
+            }
+        });
+        let bytes: usize = values.iter().map(Vec::len).sum();
+        let chars: usize = strings.iter().map(String::len).sum();
+        println!(
+            "| lines, {n} x {len} points (decode_line_into) | {} | {} | {:.3} |",
+            cell(t),
+            cell(b),
+            bytes as f64 / chars as f64
+        );
+    }
+
     if let Some(path) = js_data {
         let json = format!("{{\"sets\":[{}],\"lines\":[{}]}}", js.join(","), js_lines.join(","));
         std::fs::write(&path, json).unwrap();

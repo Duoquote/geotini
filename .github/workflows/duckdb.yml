@@ -96,6 +96,7 @@ jobs:
             src/duckdb/CHANGELOG.md "$dist/"
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 14
           name: geotini-duckdb-${{ env.DUCKDB_VERSION }}-${{ matrix.platform }}
           path: dist/geotini-duckdb-${{ env.DUCKDB_VERSION }}-${{ matrix.platform }}
           if-no-files-found: error

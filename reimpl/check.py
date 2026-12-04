@@ -153,6 +153,7 @@ def main():
           f'{appended} with characters appended still refused with it; {optioned} of the cases set a decoder option')
     binary()
     allocation()
+    linear()
 
 
 def fail(message):
@@ -238,7 +239,7 @@ def binary():
           f'{strings} invalid strings refused by to_bytes with their code; {optioned} of the cases set a decoder option')
 
 
-def allocation(chars=100_000):
+def allocation(size=100_000):
     """Counts that pass the bounds rule at every level at once, with data
     refused right after them: 32 nested collections of 15,000 members each,
     a MultiPolygon, its rings and a path of 2.4 million points all fit in
@@ -246,17 +247,19 @@ def allocation(chars=100_000):
     would take far more than the string; tracemalloc checks this one doesn't.
     That's with the limit on positions lifted. With the default one, every
     string whose path claims more than 2^20 positions is LIMIT_EXCEEDED at
-    the count."""
+    the count. The same bits as a value of 100,000 bytes hold a third more,
+    up to 32 positions a byte (SPEC.md section 23.4), and are refused the
+    same way."""
     import tracemalloc
 
     def eg3(n):
         b = format(n + 8, 'b')
         return '0' * (len(b) - 4) + b
 
-    def forge(steps):
-        """Bits, and in place of 'n', 'm' and 's' the largest container count,
-        paired-mode point count and split-mode point count that pass."""
-        total, bits = 6 * chars, ''
+    def forge(steps, total):
+        """`total` bits, and in place of 'n', 'm' and 's' the largest container
+        count, paired-mode point count and split-mode point count that pass."""
+        bits = ''
 
         def most(s, c):
             left = total - len(bits) - len(c)
@@ -270,41 +273,94 @@ def allocation(chars=100_000):
                 bits += eg3(n)
             else:
                 bits += s.replace(' ', '')
-        bits += '1' * (total - len(bits))
-        return ''.join(ALPHABET[int(bits[i:i + 6], 2)] for i in range(0, total, 6))
+        return bits + '1' * (total - len(bits))
 
-    fail = '0' * 49 + '00000000 00011'  # p5 first position, then a long-form parameter
+    def as_string(bits):
+        return ''.join(ALPHABET[int(bits[i:i + 6], 2)] for i in range(0, len(bits), 6))
+
+    def as_value(bits):
+        return int(bits, 2).to_bytes(len(bits) // 8, 'big')
+
+    fail_bits = '0' * 49 + '00000000 00011'  # p5 first position, then a long-form parameter
     gcs = ['10100', 'n'] + ['110', 'n'] * 31
     cases = [
-        ('path', ['0010 00 0', 'm', fail], 'NON_CANONICAL'),
-        ('split path', ['0010 10 0', 's', fail], 'NON_CANONICAL'),
+        ('path', ['0010 00 0', 'm', fail_bits], 'NON_CANONICAL'),
+        ('split path', ['0010 10 0', 's', fail_bits], 'NON_CANONICAL'),
         ('wide path with Z', ['1110 001 0101 101000 0101 0 00 0', 'm', '0' * 18 + '00000000 000011'], 'NON_CANONICAL'),
-        ('MultiLineString', ['10010 00', 'n', '0', 'm', fail], 'NON_CANONICAL'),
-        ('MultiPolygon', ['0110 00', 'n', '0', 'n', 'm', fail], 'NON_CANONICAL'),
+        ('MultiLineString', ['10010 00', 'n', '0', 'm', fail_bits], 'NON_CANONICAL'),
+        ('MultiPolygon', ['0110 00', 'n', '0', 'n', 'm', fail_bits], 'NON_CANONICAL'),
         ('32 collections', gcs + ['111'], 'UNSUPPORTED_VERSION'),
-        ('32 collections, MultiPolygon', gcs + ['101 00', 'n', '0', 'n', 'm', fail], 'NON_CANONICAL'),
+        ('32 collections, MultiPolygon', gcs + ['101 00', 'n', '0', 'n', 'm', fail_bits], 'NON_CANONICAL'),
     ]
-    limited = 0
-    for name, steps, code in cases:
-        s = forge(steps)
-        for lifted in (True, False):
-            tracemalloc.start()
-            try:
-                decode(s, max_positions=None) if lifted else decode(s)
-                got = 'accepted'
-            except GeotiniError as e:
-                got = e.code
-            peak = tracemalloc.get_traced_memory()[1]
-            tracemalloc.stop()
-            limited += got == 'LIMIT_EXCEEDED'
-            if (got != code and (lifted or got != 'LIMIT_EXCEEDED')) or peak > 4 * chars + (1 << 20):
-                print(f'FAIL {name}: {got} (expected {code}), {peak} bytes at the peak', file=sys.stderr)
-                sys.exit(1)
-    if limited != 5:
-        print(f'FAIL {limited} of the strings were over the default limit on positions, expected 5', file=sys.stderr)
-        sys.exit(1)
-    print(f'PASS: {len(cases)} strings with counts at the bounds rule refused, in little memory, '
-          f'{limited} of them at the count with the default limit on positions')
+    for form, unit, make, read in (('string', 6, as_string, decode), ('value', 8, as_value, decode_bytes)):
+        limited = 0
+        for name, steps, code in cases:
+            s = make(forge(steps, unit * size))
+            for lifted in (True, False):
+                tracemalloc.start()
+                try:
+                    read(s, max_positions=None) if lifted else read(s)
+                    got = 'accepted'
+                except GeotiniError as e:
+                    got = e.code
+                peak = tracemalloc.get_traced_memory()[1]
+                tracemalloc.stop()
+                limited += got == 'LIMIT_EXCEEDED'
+                if (got != code and (lifted or got != 'LIMIT_EXCEEDED')) or peak > 4 * size + (1 << 20):
+                    fail(f'{form} {name}: {got} (expected {code}), {peak} bytes at the peak')
+        if limited != 5:
+            fail(f'{limited} of the {form}s were over the default limit on positions, expected 5')
+        print(f'PASS: {len(cases)} {form}s of {size:,} {"characters" if unit == 6 else "bytes"} with counts at the bounds rule '
+              f'refused, in little memory, {limited} of them at the count with the default limit on positions')
+
+
+def linear(small=20_000, large=200_000):
+    """Reading takes time in proportion to the length. A decoder in a language
+    with integers of any size keeps the bits it has loaded and not yet read
+    in one integer, and must drop the bits it has read: without the mask
+    that does it, both decoders here pass every vector and take quadratic
+    time, seconds for a few hundred kilobytes. So a LineString of random
+    steps, 42 bits each, is read at two lengths, as a string and as a value,
+    and the longer one must not take much more time per unit than the
+    shorter."""
+    import random
+    import time
+
+    def eg3(n):
+        b = format(n + 8, 'b')
+        return '0' * (len(b) - 4) + b
+
+    def line(bits_wanted):
+        r = random.Random(bits_wanted)
+        blocks = []
+        for i in range(bits_wanted // (16 * 42 + 1)):
+            # k = 20, in the long form after the 3 of precision 5, then in the
+            # short one; 16 pairs of class 0
+            head = '00000000' + '10100' if i == 0 else '1'
+            blocks.append(head + ''.join('11' + format(r.randrange(1 << 20), '020b') + format(r.randrange(1 << 20), '020b') for _ in range(16)))
+        m = 1 + 16 * len(blocks)
+        return '0010' + '00' + '0' + eg3(m) + '0' * 49 + ''.join(blocks), m
+
+    for form, unit, read in (('string', 6, decode_line), ('value', 8, decode_line_bytes)):
+        per = []
+        for size in (small, large):
+            bits, m = line(unit * size)
+            bits += '0' * (-len(bits) % unit)
+            src = (''.join(ALPHABET[int(bits[i:i + 6], 2)] for i in range(0, len(bits), 6)) if unit == 6
+                   else int(bits, 2).to_bytes(len(bits) // 8, 'big'))
+            best = float('inf')
+            for _ in range(3):
+                t = time.perf_counter()
+                got = read(src, max_positions=None)
+                best = min(best, time.perf_counter() - t)
+            if len(got) != m:
+                fail(f'a line of {m} points as a {form} gave {len(got)}')
+            per.append(best / len(src))
+        if per[1] > 3 * per[0]:
+            fail(f'a {form} of {large:,} units took {per[1] / per[0]:.1f} times as long per unit as one of {small:,}: '
+                 'reading is slower than linear')
+        print(f'PASS: lines as {form}s of {small:,} and {large:,} units read in linear time '
+              f'({per[1] / per[0]:.2f} times as long per unit for the longer one)')
 
 
 if __name__ == '__main__':

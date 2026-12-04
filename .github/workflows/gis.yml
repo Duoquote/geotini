@@ -58,6 +58,7 @@ jobs:
           args: --release --locked --out dist
       - uses: actions/upload-artifact@v6
         with:
+          retention-days: 14
           name: gis-wheel
           path: src/python/dist/*.whl
 
@@ -93,6 +94,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: matrix.name == 'latest release'
         with:
+          retention-days: 14
           name: geotini-qgis-plugin
           path: dist/*.zip
 
@@ -131,6 +133,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: matrix.name == 'newest'
         with:
+          retention-days: 14
           name: geotini-ogr-driver
           path: dist/geotini-ogr
 
@@ -159,5 +162,6 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: matrix.os == 'windows-latest' && matrix.python == '3.13'
         with:
+          retention-days: 14
           name: geotini-arcgis-toolbox
           path: dist/geotini-arcgis

@@ -168,8 +168,13 @@ class _BitReader:
     __slots__ = ('vals', 'char_idx', 'total_bits', 'pos', 'buf', 'avail')
 
     def __init__(self, s: str, max_length: int | None = None) -> None:
-        # Section 14: the length limit comes first of all, before the characters
+        # Section 14: the length limit comes first of all, before the characters,
+        # and it counts UTF-8 bytes. They're the characters of an ASCII string;
+        # a lone surrogate counts the 3 bytes surrogatepass gives it.
         if isinstance(s, str) and max_length is not None and len(s) > max_length:
+            raise GeotiniError('LIMIT_EXCEEDED', 'The string is longer than max_length allows')
+        if (isinstance(s, str) and max_length is not None and not s.isascii()
+                and len(s.encode('utf-8', 'surrogatepass')) > max_length):
             raise GeotiniError('LIMIT_EXCEEDED', 'The string is longer than max_length allows')
         if not isinstance(s, str) or len(s) == 0:
             raise GeotiniError('TRUNCATED', 'geotini string must be a non-empty string')
@@ -938,7 +943,8 @@ def decode(
     With checksum=True the string must carry a check, short or full; one
     that has none is refused with CHECKSUM (SPEC.md section 12).
 
-    max_length is the most characters the string may have and max_positions
+    max_length is the most UTF-8 bytes the string may have (its characters,
+    for a valid string) and max_positions
     the most it may hold (SPEC.md section 14); a string over either is
     refused with LIMIT_EXCEEDED. None means no limit.
     """

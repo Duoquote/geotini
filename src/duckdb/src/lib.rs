@@ -5,6 +5,11 @@
 //! the same error codes. Every function is a vectorized scalar function:
 //! DuckDB hands it a chunk of rows (2,048 at most) and it fills the result
 //! vector in one call. README.md describes the API.
+//!
+//! The binary form (SPEC.md section 23) has the same functions with
+//! `_bytes` at the end of their names: a value is a BLOB where a string is
+//! VARCHAR. Each function body below serves both forms; `Function`'s flag
+//! says which one its input or output is.
 
 use codec::wkb::{ReadOptions, WriteOptions};
 use codec::{Checksum, DecodeOptions, Decoder, Dim, Encoder, Favor, Options};
@@ -19,7 +24,9 @@ use duckdb_neo::{
     scalar::{ScalarCallbacks, ScalarFunctionBuilder},
     signature::{FunctionDocumentationBuilder, FunctionParameter, SignatureBuilder},
     types::{BlobValue, List},
-    vector::{DuckDBBytes, NativeElement, ReadableNativeElement, RowReader, Unknown, Vector, VectorReader},
+    vector::{
+        DuckDBBytes, NativeElement, ReadableNativeElement, RowReader, Unknown, Vector, VectorReader, VectorWriter,
+    },
     DuckDBType, Result,
 };
 use std::cell::RefCell;
@@ -41,7 +48,7 @@ pub fn entrypoint(extension: &Extension) -> Result<()> {
 /// SPEC.md section 14's; the rest are the encoder's and this extension's.
 fn describe(code: &str) -> &'static str {
     match code {
-        "TRUNCATED" => "the string ends too early",
+        "TRUNCATED" => "the string or value ends too early",
         "BAD_CHARACTER" => "a character outside base64url",
         "UNSUPPORTED_VERSION" => "a later version of the format",
         "BAD_HEADER" => "an invalid header",
@@ -66,6 +73,7 @@ fn describe(code: &str) -> &'static str {
         "UNSUPPORTED_GEOMETRY" => {
             "a geometry GeoJSON can't hold: curves, surfaces, XYM, or an empty point in a MultiPoint"
         }
+        "NOT_A_BLOB" => "a binary value must be a BLOB: VARCHAR is a geotini string, for the functions without _bytes",
         "INVALID_ARRAY" => {
             "points must be a list of [lat, lng] lists, 2 to 4 values each, the same in every point, without NULLs"
         }
@@ -263,6 +271,79 @@ impl<'a> DecoderArgs<'a> {
     }
 }
 
+// ---------------------------------------------------------------- the two forms
+
+/// A function's geotini input, a string or a binary value.
+enum Src<'a> {
+    Text(VectorReader<'a, String>),
+    Value(VectorReader<'a, BlobValue>),
+}
+
+#[derive(Clone, Copy)]
+enum In<'a> {
+    Text(&'a str),
+    Value(&'a [u8]),
+}
+
+impl<'a> Src<'a> {
+    fn new(v: &'a VectorCollection, at: usize, value: bool) -> Result<Self> {
+        Ok(if value {
+            Src::Value(v.get_vector_at::<BlobValue>(at)?.reader()?)
+        } else {
+            Src::Text(v.get_vector_at::<String>(at)?.reader()?)
+        })
+    }
+    fn get(&self, row: usize) -> Result<Option<In<'_>>> {
+        Ok(match self {
+            Src::Text(r) => r.get(row)?.map(In::Text),
+            Src::Value(r) => r.get(row)?.map(In::Value),
+        })
+    }
+}
+
+/// Where a function writes a string or a binary value.
+enum Out<'a> {
+    Text(VectorWriter<'a, String>),
+    Value(VectorWriter<'a, BlobValue>),
+}
+
+impl Out<'_> {
+    fn set_null(&mut self, row: usize) -> Result<()> {
+        match self {
+            Out::Text(w) => w.set_null(row),
+            Out::Value(w) => w.set_null(row),
+        }
+    }
+}
+
+/// The output vector, sized for `n` rows, as text or values; `t` and `b`
+/// keep the one that's made.
+fn out_writer<'x, 'o>(
+    output: Vector<'o, Unknown>,
+    n: usize,
+    value: bool,
+    t: &'x mut Option<Vector<'o, String>>,
+    b: &'x mut Option<Vector<'o, BlobValue>>,
+) -> Result<Out<'x>> {
+    if value {
+        let out = b.insert(output.cast::<BlobValue>()?);
+        out.set_size(n)?;
+        Ok(Out::Value(out.writer()?))
+    } else {
+        let out = t.insert(output.cast::<String>()?);
+        out.set_size(n)?;
+        Ok(Out::Text(out.writer()?))
+    }
+}
+
+/// Decodes a string or a value.
+fn decode_in(d: &mut Decoder, i: In<'_>) -> std::result::Result<codec::Geometry, codec::Error> {
+    match i {
+        In::Text(s) => d.decode(s),
+        In::Value(b) => d.decode_bytes(b),
+    }
+}
+
 // ---------------------------------------------------------------- the functions
 
 #[derive(Clone, Copy, Debug)]
@@ -283,9 +364,17 @@ enum Kind {
     DecodeLine,
     DecodeWkb,
     Canonical,
+    ToBytes,
+    FromBytes,
+    /// A function of values given VARCHAR: an error for any row that isn't
+    /// NULL. Registered so that a string literal, which DuckDB would cast
+    /// to BLOB, never reaches the BLOB function (SPEC.md section 23.7).
+    NotABlob,
 }
 
-struct Function(Kind);
+/// A function, and whether its geotini side is a binary value: the output
+/// of an encoder, the input of a decoder, both for canonical.
+struct Function(Kind, bool);
 
 thread_local! {
     static DECODER: RefCell<Decoder> = RefCell::new(Decoder::new());
@@ -314,22 +403,25 @@ impl ScalarCallbacks for Function {
                 }
                 Ok(())
             }
-            Kind::Encode(input) => encode(input, vectors, output, n),
-            Kind::EncodeLine => encode_line(vectors, output, n),
-            Kind::Decode | Kind::TryDecode | Kind::ErrorCode => decode_text(self.0, vectors, output, n),
-            Kind::DecodeLine => decode_line(vectors, output, n),
-            Kind::DecodeWkb => decode_wkb(vectors, output, n),
-            Kind::Canonical => canonical(vectors, output, n),
+            Kind::Encode(input) => encode(input, self.1, vectors, output, n),
+            Kind::EncodeLine => encode_line(self.1, vectors, output, n),
+            Kind::Decode | Kind::TryDecode | Kind::ErrorCode => decode_text(self.0, self.1, vectors, output, n),
+            Kind::DecodeLine => decode_line(self.1, vectors, output, n),
+            Kind::DecodeWkb => decode_wkb(self.1, vectors, output, n),
+            Kind::Canonical => canonical(self.1, vectors, output, n),
+            Kind::ToBytes => to_bytes(vectors, output, n),
+            Kind::FromBytes => from_bytes(vectors, output, n),
+            Kind::NotABlob => not_a_blob(vectors, output, n),
         }
     }
 }
 
-fn encode(input: Input, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
-    let mut out = output.cast::<String>()?;
-    out.set_size(n)?;
-    let mut w = out.writer()?;
+fn encode(input: Input, value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+    let (mut t, mut b) = (None, None);
+    let mut w = out_writer(output, n, value, &mut t, &mut b)?;
     let mut opts = EncoderArgs::new(v, 1)?;
     let mut s = String::new();
+    let mut bytes = Vec::new();
     let mut encoder = Encoder::new();
     let read = ReadOptions::new();
     // Each input type has its own reader; the rows go through one loop.
@@ -365,22 +457,42 @@ fn encode(input: Input, v: &VectorCollection, output: Vector<'_, Unknown>, n: us
             continue;
         };
         s.clear();
-        match input {
-            Row::Json(g) => codec::encode_into(&g.map_err(fail)?, &o, &mut s).map_err(codec_error)?,
-            Row::Wkb(b) => encoder
-                .encode_wkb_into(b, &read, &o, &mut s)
-                .map_err(|e| fail(e.code()))?,
+        bytes.clear();
+        match (input, &mut w) {
+            (Row::Json(g), Out::Text(w)) => {
+                encoder
+                    .encode_into(&g.map_err(fail)?, &o, &mut s)
+                    .map_err(codec_error)?;
+                w.set(row, &s)?;
+            }
+            (Row::Json(g), Out::Value(w)) => {
+                encoder
+                    .encode_bytes_into(&g.map_err(fail)?, &o, &mut bytes)
+                    .map_err(codec_error)?;
+                w.set(row, &bytes)?;
+            }
+            (Row::Wkb(b), Out::Text(w)) => {
+                encoder
+                    .encode_wkb_into(b, &read, &o, &mut s)
+                    .map_err(|e| fail(e.code()))?;
+                w.set(row, &s)?;
+            }
+            (Row::Wkb(b), Out::Value(w)) => {
+                encoder
+                    .encode_wkb_bytes_into(b, &read, &o, &mut bytes)
+                    .map_err(|e| fail(e.code()))?;
+                w.set(row, &bytes)?;
+            }
         }
-        w.set(row, &s)?;
     }
     Ok(())
 }
 
-fn encode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
-    let mut out = output.cast::<String>()?;
-    out.set_size(n)?;
-    let mut w = out.writer()?;
+fn encode_line(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+    let (mut t, mut b) = (None, None);
+    let mut w = out_writer(output, n, value, &mut t, &mut b)?;
     let mut opts = EncoderArgs::new(v, 1)?;
+    let mut bytes = Vec::new();
     let points = v.get_vector_at::<List<List<f64>>>(0)?;
     let rows = points.list_reader()?;
     let mut flat = Vec::new();
@@ -416,21 +528,44 @@ fn encode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> R
         } else {
             Dim::from_size(size).unwrap()
         };
-        s.clear();
-        encoder.encode_line_into(&flat, dim, &o, &mut s).map_err(codec_error)?;
-        w.set(row, &s)?;
+        match &mut w {
+            Out::Text(w) => {
+                s.clear();
+                encoder.encode_line_into(&flat, dim, &o, &mut s).map_err(codec_error)?;
+                w.set(row, &s)?;
+            }
+            Out::Value(w) => {
+                bytes.clear();
+                encoder
+                    .encode_line_bytes_into(&flat, dim, &o, &mut bytes)
+                    .map_err(codec_error)?;
+                w.set(row, &bytes)?;
+            }
+        }
     }
     Ok(())
 }
 
 /// geotini_decode, geotini_try_decode and geotini_error: text out.
-fn decode_text(kind: Kind, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+fn decode_text(kind: Kind, value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
     let mut out = output.cast::<String>()?;
     out.set_size(n)?;
     let mut w = out.writer()?;
-    let strings = v.get_vector_at::<String>(0)?.reader()?;
+    let strings = Src::new(v, 0, value)?;
     let mut opts = DecoderArgs::new(v, 1)?;
     let mut text = String::new();
+    DECODER.with(|d| decode_rows(kind, &mut d.borrow_mut(), &strings, &mut opts, &mut w, &mut text, n))
+}
+
+fn decode_rows(
+    kind: Kind,
+    d: &mut Decoder,
+    strings: &Src<'_>,
+    opts: &mut DecoderArgs<'_>,
+    w: &mut VectorWriter<'_, String>,
+    text: &mut String,
+    n: usize,
+) -> Result<()> {
     for row in 0..n {
         // NULL in gives NULL out before the options are looked at, as a
         // STRICT function does in PostgreSQL.
@@ -442,26 +577,27 @@ fn decode_text(kind: Kind, v: &VectorCollection, output: Vector<'_, Unknown>, n:
             w.set_null(row)?;
             continue;
         };
-        match (kind, codec::decode_with(s, &o)) {
+        d.set_options(o);
+        match (kind, decode_in(d, s)) {
             (Kind::ErrorCode, Ok(_)) => w.set_null(row)?,
             (Kind::ErrorCode, Err(e)) => w.set(row, e.code())?,
             (Kind::TryDecode, Err(_)) => w.set_null(row)?,
             (_, Err(e)) => return Err(codec_error(e)),
             (_, Ok(g)) => {
                 text.clear();
-                geo::write_geojson(&g, &mut text);
-                w.set(row, &text)?;
+                geo::write_geojson(&g, text);
+                w.set(row, text)?;
             }
         }
     }
     Ok(())
 }
 
-fn decode_wkb(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+fn decode_wkb(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
     let mut out = output.cast::<BlobValue>()?;
     out.set_size(n)?;
     let mut w = out.writer()?;
-    let strings = v.get_vector_at::<String>(0)?.reader()?;
+    let strings = Src::new(v, 0, value)?;
     let mut opts = DecoderArgs::new(v, 1)?;
     let mut bytes = Vec::new();
     DECODER.with(|d| {
@@ -479,16 +615,19 @@ fn decode_wkb(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Re
             };
             d.set_options(o);
             bytes.clear();
-            d.decode_wkb_into(s, &WriteOptions::iso(), &mut bytes)
-                .map_err(codec_error)?;
+            match s {
+                In::Text(s) => d.decode_wkb_into(s, &WriteOptions::iso(), &mut bytes),
+                In::Value(b) => d.decode_wkb_bytes_into(b, &WriteOptions::iso(), &mut bytes),
+            }
+            .map_err(codec_error)?;
             w.set(row, &bytes)?;
         }
         Ok(())
     })
 }
 
-fn decode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
-    let strings = v.get_vector_at::<String>(0)?.reader()?;
+fn decode_line(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+    let strings = Src::new(v, 0, value)?;
     let mut opts = DecoderArgs::new(v, 1)?;
     // Every row first: the list's children are sized before they're written.
     let mut rows: Vec<Option<(usize, usize)>> = Vec::with_capacity(n);
@@ -514,7 +653,11 @@ fn decode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> R
             // the buffer it appends to doesn't hold whole positions of the
             // line's own dimension (geotini 0.1.0).
             one.clear();
-            let (count, dim) = d.decode_line_into(s, &mut one).map_err(codec_error)?;
+            let (count, dim) = match s {
+                In::Text(s) => d.decode_line_into(s, &mut one),
+                In::Value(b) => d.decode_line_bytes_into(b, &mut one),
+            }
+            .map_err(codec_error)?;
             flat.extend_from_slice(&one);
             rows.push(Some((count, dim.size())));
             points += count;
@@ -554,11 +697,10 @@ fn decode_line(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> R
 /// a NULL to_precision means the string's own settings; any other NULL
 /// gives NULL. The decoder's options are checked first, then the target's,
 /// then `s` is read.
-fn canonical(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
-    let mut out = output.cast::<String>()?;
-    out.set_size(n)?;
-    let mut w = out.writer()?;
-    let strings = v.get_vector_at::<String>(0)?.reader()?;
+fn canonical(value: bool, v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+    let (mut t, mut b) = (None, None);
+    let mut w = out_writer(output, n, value, &mut t, &mut b)?;
+    let strings = Src::new(v, 0, value)?;
     let to_p = v.get_vector_at::<i32>(1)?.reader()?;
     let to_z = v.get_vector_at::<i32>(2)?.reader()?;
     let to_m = v.get_vector_at::<i32>(3)?.reader()?;
@@ -583,8 +725,91 @@ fn canonical(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Res
             }
             Some(p) => Some(options(*p, *z, *m, c, "size")?),
         };
-        let c = codec::canonical_with(s, &o, to.as_ref()).map_err(codec_error)?;
-        w.set(row, &c)?;
+        match (s, &mut w) {
+            (In::Text(s), Out::Text(w)) => {
+                w.set(row, &codec::canonical_with(s, &o, to.as_ref()).map_err(codec_error)?)?
+            }
+            (In::Value(b), Out::Value(w)) => w.set(
+                row,
+                &codec::canonical_bytes_with(b, &o, to.as_ref()).map_err(codec_error)?,
+            )?,
+            _ => return Err(fail("INTERNAL_ERROR")),
+        }
+    }
+    Ok(())
+}
+
+/// geotini_to_bytes(s, checksum, max_length, max_positions): the value of a
+/// string, which is decoded with those options first.
+fn to_bytes(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+    let mut out = output.cast::<BlobValue>()?;
+    out.set_size(n)?;
+    let mut w = out.writer()?;
+    let strings = v.get_vector_at::<String>(0)?.reader()?;
+    let mut opts = DecoderArgs::new(v, 1)?;
+    let mut bytes = Vec::new();
+    DECODER.with(|d| {
+        let mut d = d.borrow_mut();
+        for row in 0..n {
+            let Some(s) = strings.get(row)? else {
+                w.set_null(row)?;
+                continue;
+            };
+            let Some(o) = opts.get(row)? else {
+                w.set_null(row)?;
+                continue;
+            };
+            d.set_options(o);
+            bytes.clear();
+            d.to_bytes_into(s, &mut bytes).map_err(codec_error)?;
+            w.set(row, &bytes)?;
+        }
+        Ok(())
+    })
+}
+
+/// geotini_from_bytes(value, checksum, max_length, max_positions): the
+/// string of a value.
+fn from_bytes(v: &VectorCollection, output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+    let mut out = output.cast::<String>()?;
+    out.set_size(n)?;
+    let mut w = out.writer()?;
+    let values = v.get_vector_at::<BlobValue>(0)?.reader()?;
+    let mut opts = DecoderArgs::new(v, 1)?;
+    let mut s = String::new();
+    DECODER.with(|d| {
+        let mut d = d.borrow_mut();
+        for row in 0..n {
+            let Some(b) = values.get(row)? else {
+                w.set_null(row)?;
+                continue;
+            };
+            let Some(o) = opts.get(row)? else {
+                w.set_null(row)?;
+                continue;
+            };
+            d.set_options(o);
+            s.clear();
+            d.from_bytes_into(b, &mut s).map_err(codec_error)?;
+            w.set(row, &s)?;
+        }
+        Ok(())
+    })
+}
+
+/// A function of values given VARCHAR: NULL for NULL, and NOT_A_BLOB for
+/// anything else. The output's type is whatever the function returns, and
+/// only NULLs are written to it.
+fn not_a_blob(v: &VectorCollection, mut output: Vector<'_, Unknown>, n: usize) -> Result<()> {
+    let strings = v.get_vector_at::<String>(0)?.reader()?;
+    for row in 0..n {
+        if strings.get(row)?.is_some() {
+            return Err(fail("NOT_A_BLOB"));
+        }
+    }
+    output.set_size(n)?;
+    for row in 0..n {
+        output.set_null_slow(row)?;
     }
     Ok(())
 }
@@ -615,7 +840,12 @@ fn decoder_params(sig: SignatureBuilder) -> SignatureBuilder {
 }
 
 fn scalar(ext: &Extension, name: &str, sig: SignatureBuilder, kind: Kind) -> Result<()> {
-    ScalarFunctionBuilder::new(name, sig, Function(kind)).register(ext)
+    ScalarFunctionBuilder::new(name, sig, Function(kind, false)).register(ext)
+}
+
+/// A function of the binary form, and its VARCHAR twin that refuses text.
+fn scalar_bytes(ext: &Extension, name: &str, sig: SignatureBuilder, kind: Kind) -> Result<()> {
+    ScalarFunctionBuilder::new(name, sig, Function(kind, true)).register(ext)
 }
 
 fn register(ext: &Extension) -> Result<()> {
@@ -741,10 +971,12 @@ fn register(ext: &Extension) -> Result<()> {
              or at the target's when to_precision is given. Use it as a key.",
             "geotini_canonical(s, to_precision := 6)",
         )),
-        Function(Kind::Canonical),
+        Function(Kind::Canonical, false),
     )
     .set_property(duckdb_neo::enums::FunctionProperty::HasSpecialNullHandling(true))
     .register(ext)?;
+
+    register_bytes(ext)?;
 
     // GEOMETRY out goes through DuckDB's own cast, which checks the WKB.
     MacroFunctionBuilder::new(
@@ -784,4 +1016,197 @@ fn register(ext: &Extension) -> Result<()> {
     )
     .register(ext)?;
     Ok(())
+}
+
+/// The binary form (SPEC.md section 23): each function above that has a
+/// geotini side, with `_bytes` at the end of its name and BLOB for the
+/// value, and the conversions between the forms. Each function that takes
+/// a value also has a VARCHAR twin that raises NOT_A_BLOB: DuckDB casts a
+/// string literal to BLOB on its own, and a string's characters taken as a
+/// value can decode to a geometry nobody wrote (section 23.7).
+fn register_bytes(ext: &Extension) -> Result<()> {
+    let text = || String::logical_type(ext);
+    let blob = || BlobValue::logical_type(ext);
+    let geometry = || LogicalType::from_text(ext, "GEOMETRY");
+    let rows = || List::<List<f64>>::logical_type(ext);
+    let pt = r#"'{"type":"Point","coordinates":[13.40495,52.52001]}'"#;
+
+    for (input, param, ty, description, example) in [
+        (
+            Input::GeoJson,
+            "geojson",
+            text()?,
+            "Encodes a GeoJSON geometry, given as text, to a geotini binary value.",
+            format!("geotini_encode_bytes({pt}, precision := 6)"),
+        ),
+        (
+            Input::Geometry,
+            "geom",
+            geometry()?,
+            "Encodes a GEOMETRY to a geotini binary value.",
+            "geotini_encode_bytes('POINT (13.40495 52.52001)'::GEOMETRY)".to_string(),
+        ),
+    ] {
+        scalar_bytes(
+            ext,
+            "geotini_encode_bytes",
+            encoder_params(SignatureBuilder::new().param(FunctionParameter::with_type(param, ty)))
+                .return_type(blob()?)
+                .documentation(docs(description, &example)),
+            Kind::Encode(input),
+        )?;
+    }
+    scalar_bytes(
+        ext,
+        "geotini_encode_wkb_bytes",
+        encoder_params(SignatureBuilder::new().param(FunctionParameter::with_type("wkb", blob()?)))
+            .return_type(blob()?)
+            .documentation(docs(
+                "Encodes WKB or EWKB to a geotini binary value.",
+                "geotini_encode_wkb_bytes(ST_AsWKB(geom), precision := 6)",
+            )),
+        Kind::Encode(Input::Wkb),
+    )?;
+    scalar_bytes(
+        ext,
+        "geotini_encode_line_bytes",
+        encoder_params(SignatureBuilder::new().param(FunctionParameter::with_type("points", rows()?)))
+            .return_type(blob()?)
+            .documentation(docs(
+                "Encodes [lat, lng(, z(, m))] points as a LineString, to a geotini binary value.",
+                "geotini_encode_line_bytes([[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]])",
+            )),
+        Kind::EncodeLine,
+    )?;
+
+    // What each function returns, made afresh for each signature.
+    let ret = |r: u8| -> Result<LogicalType> {
+        match r {
+            0 => text(),
+            1 => rows(),
+            _ => blob(),
+        }
+    };
+    let example = "from_hex('0d9a920ba84f3c')";
+    for (name, kind, ty, description) in [
+        (
+            "geotini_decode_bytes",
+            Kind::Decode,
+            0,
+            "Decodes a geotini binary value to GeoJSON text.",
+        ),
+        (
+            "geotini_try_decode_bytes",
+            Kind::TryDecode,
+            0,
+            "Decodes a geotini binary value to GeoJSON text, or NULL when the value is refused.",
+        ),
+        (
+            "geotini_error_bytes",
+            Kind::ErrorCode,
+            0,
+            "The code geotini_decode_bytes would refuse the value with, or NULL when it decodes.",
+        ),
+        (
+            "geotini_decode_line_bytes",
+            Kind::DecodeLine,
+            1,
+            "Decodes a geotini binary value that holds a LineString to [lat, lng(, z(, m))] points.",
+        ),
+        (
+            "geotini_decode_wkb_bytes",
+            Kind::DecodeWkb,
+            2,
+            "Decodes a geotini binary value to little-endian ISO WKB.",
+        ),
+        (
+            "geotini_from_bytes",
+            Kind::FromBytes,
+            0,
+            "The geotini string of a binary value: the same bits, 6 to a character.",
+        ),
+    ] {
+        scalar_bytes(
+            ext,
+            name,
+            decoder_params(SignatureBuilder::new().param(FunctionParameter::with_type("value", blob()?)))
+                .return_type(ret(ty)?)
+                .documentation(docs(description, &format!("{name}({example})"))),
+            kind,
+        )?;
+        refuse_text(
+            ext,
+            name,
+            decoder_params(SignatureBuilder::new().param(FunctionParameter::new::<String>("value")))
+                .return_type(ret(ty)?),
+        )?;
+    }
+
+    scalar_bytes(
+        ext,
+        "geotini_to_bytes",
+        decoder_params(SignatureBuilder::new().param(FunctionParameter::new::<String>("s")))
+            .return_type(blob()?)
+            .documentation(docs(
+                "The geotini binary value of a string: the same bits, 8 to a byte.",
+                "geotini_to_bytes('DZqSC6hPP')",
+            )),
+        Kind::ToBytes,
+    )?;
+
+    let target = |sig: SignatureBuilder| {
+        decoder_params(
+            sig.param(FunctionParameter::with_default("to_precision", None::<i32>))
+                .param(FunctionParameter::with_default("to_z_precision", -1i32))
+                .param(FunctionParameter::with_default("to_m_precision", -1i32))
+                .param(FunctionParameter::with_default("to_checksum", "none".to_string())),
+        )
+    };
+    ScalarFunctionBuilder::new(
+        "geotini_canonical_bytes",
+        target(SignatureBuilder::new().param(FunctionParameter::with_type("value", blob()?)))
+            .return_type(blob()?)
+            .documentation(docs(
+                "The canonical value for what a binary value decodes to: at its own precisions and kind of \
+                 check, or at the target's when to_precision is given.",
+                "geotini_canonical_bytes(value, to_precision := 6)",
+            )),
+        Function(Kind::Canonical, true),
+    )
+    .set_property(duckdb_neo::enums::FunctionProperty::HasSpecialNullHandling(true))
+    .register(ext)?;
+    refuse_text(
+        ext,
+        "geotini_canonical_bytes",
+        target(SignatureBuilder::new().param(FunctionParameter::new::<String>("value"))).return_type(blob()?),
+    )?;
+
+    MacroFunctionBuilder::new(
+        "geotini_decode_geometry_bytes",
+        SignatureBuilder::new()
+            .param(FunctionParameter::with_type("value", blob()?))
+            .param(FunctionParameter::with_default("checksum", false))
+            .param(FunctionParameter::with_default("max_length", 16_777_216i64))
+            .param(FunctionParameter::with_default("max_positions", 1_048_576i64))
+            .documentation(docs(
+                "Decodes a geotini binary value to a GEOMETRY.",
+                &format!("geotini_decode_geometry_bytes({example})"),
+            )),
+        MacroBody::Scalar(
+            "geotini_decode_wkb_bytes(value, checksum := checksum, max_length := max_length, \
+             max_positions := max_positions)::GEOMETRY"
+                .to_string(),
+        ),
+    )
+    .register(ext)?;
+    Ok(())
+}
+
+/// The VARCHAR twin of a function of values, with the signature `sig`. It
+/// sees NULL arguments itself, so that a NULL default can't turn a string
+/// literal's error into NULL.
+fn refuse_text(ext: &Extension, name: &str, sig: SignatureBuilder) -> Result<()> {
+    ScalarFunctionBuilder::new(name, sig, Function(Kind::NotABlob, false))
+        .set_property(duckdb_neo::enums::FunctionProperty::HasSpecialNullHandling(true))
+        .register(ext)
 }

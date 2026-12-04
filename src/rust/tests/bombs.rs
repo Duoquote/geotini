@@ -429,3 +429,178 @@ fn paths_with_z_and_m_reserve_within_the_rule() {
         }
     }
 }
+
+/// The bits of 32 nested collections whose every count is the largest the
+/// bounds rule allows, then zeros up to `total` bits. The innermost
+/// collection's members use up what's left, and every member left in the 31
+/// around it lies past the end.
+fn nested_past_the_end(total: usize) -> String {
+    fn eg3(n: usize) -> String {
+        let b = format!("{:b}", n + 8);
+        "0".repeat(b.len() - 4) + &b
+    }
+    let mut bits = String::from("10100");
+    for level in 0..32 {
+        if level > 0 {
+            bits.push_str("110");
+        }
+        let left = |b: &str, c: &str| total - b.len() - c.len();
+        let mut n = total / 4;
+        while n > left(&bits, &eg3(n)) / 4 {
+            n = left(&bits, &eg3(n)) / 4;
+        }
+        bits.push_str(&eg3(n));
+    }
+    bits.extend(std::iter::repeat('0').take(total - bits.len()));
+    bits
+}
+
+/// A decoder that reads zero bits past the end of a refused input builds an
+/// empty Point from every 4 of them (type 000, no position) before it finds
+/// the end: 84 MB and 66 ms for a value of 32,767 bytes, which the default
+/// maxPositions doesn't count, and gigabytes with the limits lifted. Every
+/// entry point stops at the first member past the end, TRUNCATED.
+#[test]
+fn members_past_the_end_are_not_built() {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let pack = |bits: &str, unit: usize| -> Vec<u8> {
+        bits.as_bytes()
+            .chunks(unit)
+            .map(|c| c.iter().fold(0u8, |v, &x| v << 1 | (x - b'0')))
+            .collect()
+    };
+    // Just under what the default maxPositions counts: 2^20 / 32 bytes and
+    // 2^20 / 24 characters.
+    let value = pack(&nested_past_the_end(8 * 32_767), 8);
+    let string: String = pack(&nested_past_the_end(6 * 43_690), 6)
+        .iter()
+        .map(|&v| A[v as usize] as char)
+        .collect();
+    let wo = wkb::WriteOptions::iso();
+    type Run<'a> = Box<dyn Fn(&mut Decoder) -> Result<(), Error> + 'a>;
+    let runs: Vec<(&str, Run<'_>)> = vec![
+        ("decode_bytes", Box::new(|d| d.decode_bytes(&value).map(|_| ()))),
+        ("decode", Box::new(|d| d.decode(&string).map(|_| ()))),
+        (
+            "decode_wkb_bytes_into",
+            Box::new(|d| d.decode_wkb_bytes_into(&value, &wo, &mut Vec::new())),
+        ),
+        (
+            "decode_wkb_into",
+            Box::new(|d| d.decode_wkb_into(&string, &wo, &mut Vec::new())),
+        ),
+        (
+            "from_bytes_into",
+            Box::new(|d| d.from_bytes_into(&value, &mut String::new())),
+        ),
+        ("to_bytes_into", Box::new(|d| d.to_bytes_into(&string, &mut Vec::new()))),
+        (
+            "canonical_bytes",
+            Box::new(|d| d.canonical_bytes(&value, None).map(|_| ())),
+        ),
+        ("canonical", Box::new(|d| d.canonical(&string, None).map(|_| ()))),
+    ];
+    for o in [DecodeOptions::new(), DecodeOptions::unlimited()] {
+        let mut dec = Decoder::with_options(o);
+        for (name, f) in &runs {
+            let t = Instant::now();
+            let (r, bytes) = peak_bytes(|| f(&mut dec));
+            assert_eq!(r, Err(Error::Truncated), "{name}");
+            // The members the input does hold: the innermost collection's
+            // 65,000 empty Points, 4 bits each, which take about 4 MB as a
+            // tree of geometries.
+            assert!(bytes <= 8 << 20, "{name}: {bytes} bytes");
+            assert!(t.elapsed() < Duration::from_millis(20), "{name}: {:?}", t.elapsed());
+        }
+    }
+}
+
+/// An input over max_length is refused before anything is reserved for it,
+/// by every free function. to_bytes and from_bytes reserved the size of
+/// their input and a third more, and decode_wkb six and eight times it,
+/// before the decoder judged the length: 64 MB to refuse 50 MB at
+/// max_length 10.
+#[test]
+fn over_max_length_reserves_nothing() {
+    let string = "A".repeat(20 << 20);
+    let value = vec![0u8; 20 << 20];
+    let o = DecodeOptions::new().with_max_length(Some(10));
+    type Run<'a> = Box<dyn Fn() -> Result<(), Error> + 'a>;
+    let runs: Vec<(&str, Run<'_>)> = vec![
+        ("to_bytes", Box::new(|| to_bytes(&string, &o).map(|_| ()))),
+        ("from_bytes", Box::new(|| from_bytes(&value, &o).map(|_| ()))),
+        ("decode_wkb", Box::new(|| decode_wkb(&string, &o).map(|_| ()))),
+        (
+            "decode_wkb_bytes",
+            Box::new(|| decode_wkb_bytes(&value, &o).map(|_| ())),
+        ),
+        ("decode_with", Box::new(|| decode_with(&string, &o).map(|_| ()))),
+        (
+            "decode_bytes_with",
+            Box::new(|| decode_bytes_with(&value, &o).map(|_| ())),
+        ),
+        (
+            "canonical_with",
+            Box::new(|| canonical_with(&string, &o, None).map(|_| ())),
+        ),
+        (
+            "canonical_bytes_with",
+            Box::new(|| canonical_bytes_with(&value, &o, None).map(|_| ())),
+        ),
+    ];
+    for (name, f) in runs {
+        let (r, bytes) = peak_bytes(f);
+        assert_eq!(r, Err(Error::LimitExceeded), "{name}");
+        assert!(bytes < 1024, "{name}: {bytes} bytes");
+    }
+}
+
+/// A value refused by its header or its check isn't copied first: the
+/// decoder copied every value whole before it looked at the first byte. And
+/// the thread's decoder, which the free functions use, doesn't keep what a
+/// large input made it allocate: it kept the copy of a 16 MB value and the
+/// values of the longest path it had written as WKB, for the life of the
+/// thread.
+#[test]
+fn values_are_judged_before_they_are_copied_and_nothing_large_is_kept() {
+    let live = || LIVE.with(|l| l.get());
+    let o = DecodeOptions::new();
+    let mut reserved = vec![0u8; 1 << 24];
+    reserved[0] = 0xf0;
+    // The extended header of a Point with the full check, and a check that fails.
+    let mut checked = vec![0u8; 1 << 24];
+    checked[..3].copy_from_slice(&[0xe0, 0x01, 0x00]);
+    // A valid line of a million points, 2.9 MB.
+    let pts: Vec<[f64; 2]> = (0..1_000_000)
+        .map(|i| [52.0 + (i % 977) as f64 * 1e-5, 13.0 + (i / 977) as f64 * 1e-5])
+        .collect();
+    let line = encode_line_bytes(&pts, &Options::default()).unwrap();
+    drop(pts);
+    let refused: [(&str, &[u8], Error); 2] = [
+        ("a reserved first byte", &reserved, Error::UnsupportedVersion),
+        ("a check that fails", &checked, Error::Checksum),
+    ];
+    for (name, v, code) in refused {
+        let base = live();
+        let (r, bytes) = peak_bytes(|| decode_bytes_with(v, &o).map(|_| ()));
+        assert_eq!(r, Err(code), "{name}");
+        assert!(bytes < 64 << 10, "{name}: {bytes} bytes");
+        let (r, bytes) = peak_bytes(|| from_bytes(v, &o).map(|_| ()));
+        assert_eq!(r, Err(code), "{name}, from_bytes");
+        assert!(bytes < 64 << 10, "{name}, from_bytes: {bytes} bytes");
+        assert!(live() - base < 64 << 10, "{name}: {} bytes kept", live() - base);
+    }
+    // Only the header is read: nothing like the value's size is copied.
+    let (r, bytes) = peak_bytes(|| Decoder::new().peek_bytes(&line).map(|_| ()));
+    assert_eq!(r, Ok(()));
+    assert!(bytes < 64 << 10, "peek_bytes: {bytes} bytes");
+    // A large value decoded and converted: what's kept between calls is at
+    // most 4 MiB for each of the decoder's three buffers. It was 16.8 MB
+    // here: the values of the line's path, 16 MB, and the copy of the value.
+    let base = live();
+    assert_eq!(decode_line_bytes(&line).map(|l| l.len()), Ok(1_000_000));
+    assert!(from_bytes(&line, &o).is_ok());
+    assert!(decode_wkb_bytes(&line, &o).is_ok());
+    let kept = live() - base;
+    assert!(kept <= 12 << 20, "{kept} bytes kept");
+}
