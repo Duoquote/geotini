@@ -13,15 +13,22 @@ blobs. The checks are then plain SQL, so they run the same through
 Python's sqlite3 module and through the sqlite3 shell (--cli), which is
 how an old SQLite gets tested. Each check returns the cases that fail.
 
+The binary form (SPEC.md section 23) runs the same way: the value of each
+case, from the vectors' `binary` fields, through every function ending in
+_bytes, binary-decode.json and binary-invalid.json, and the conversions
+both ways.
+
 Through Python's module the errors get checked too, one statement each:
-every invalid string must raise its code from every decoder, and the
-options must be refused with theirs. The shell can't catch an error inside
+every invalid string and value must raise its code from every decoder, the
+options must be refused with theirs, and TEXT where a value goes must be
+refused with NOT_A_BLOB. The shell can't catch an error inside
 a query, so there it only runs a few statements that must fail.
 
 --jsdiff N runs test/jsdiff.mjs with Node for N random geometries: their
-canonical strings, the strings of the JavaScript default encoder, and
-damaged copies of both with random decoder options, compared with what the
-JavaScript package gives for each.
+canonical strings and values, the strings of the JavaScript default
+encoder, the values of those strings, and damaged copies of each with
+random decoder options, compared with what the JavaScript package gives for
+each.
 """
 
 import argparse
@@ -262,15 +269,22 @@ def build(path, jsdiff_lines):
     db = sqlite3.connect(path)
     db.executescript('''
         CREATE TABLE dec(id INTEGER PRIMARY KEY, kind TEXT, s TEXT, chk INT, ll INT, lp INT,
-                         p INT, zp INT, mpr INT, gj TEXT, wkb BLOB, gpkg BLOB, spl BLOB, line TEXT, canon TEXT);
+                         p INT, zp INT, mpr INT, gj TEXT, wkb BLOB, gpkg BLOB, spl BLOB, line TEXT, canon TEXT,
+                         b BLOB, cb BLOB, own INT);
         CREATE TABLE inv(id INTEGER PRIMARY KEY, kind TEXT, s TEXT, code TEXT, chk INT, ll INT, lp INT);
+        CREATE TABLE binv(id INTEGER PRIMARY KEY, kind TEXT, b BLOB, code TEXT, chk INT, ll INT, lp INT);
         CREATE TABLE enc(id INTEGER PRIMARY KEY, kind TEXT, gj TEXT, pts TEXT, wkb BLOB, gpkg BLOB, spl BLOB,
-                         p INT, zp INT, mpr INT, chk TEXT, s TEXT);
+                         p INT, zp INT, mpr INT, chk TEXT, s TEXT, b BLOB);
         CREATE TABLE jdec(id INTEGER PRIMARY KEY, s TEXT, chk INT, ll INT, lp INT, gj TEXT, wkb BLOB, code TEXT,
                           line TEXT, line_code TEXT, canon TEXT, canon_code TEXT,
                           to_p INT, to_zp INT, to_mp INT, to_chk TEXT, canon_to TEXT, canon_to_code TEXT);
+        CREATE TABLE jbdec(id INTEGER PRIMARY KEY, b BLOB, chk INT, ll INT, lp INT, gj TEXT, wkb BLOB, code TEXT,
+                           line TEXT, line_code TEXT, s TEXT, canon BLOB, canon_code TEXT);
     ''')
-    for i, c in enumerate(load('decode.json')):
+    # binary-decode.json's cases come after decode.json's, and its options
+    # are for the value alone (own = 0): its string is converted without them.
+    cases = [(c, 1) for c in load('decode.json')] + [(c, 0) for c in load('binary-decode.json')]
+    for i, (c, own) in enumerate(cases):
         if c['kind'] == 'line':
             g = {'type': 'LineString', 'coordinates': swap(c['line'])}
         else:
@@ -278,10 +292,15 @@ def build(path, jsdiff_lines):
         d = 2 + ('zPrecision' in c) + ('mPrecision' in c)
         line = nested(swap(g['coordinates'])) if g['type'] == 'LineString' else None
         canon = c['string'] if c['canonical'] is True else c['canonical']
-        db.execute('INSERT INTO dec VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (
+        b = bytes.fromhex(c['binary'])
+        cb = b if c['canonical'] is True else bytes.fromhex(c['canonicalBinary'])
+        db.execute('INSERT INTO dec VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (
             i, c['kind'], c['string'], *limits(c.get('options')), c['precision'], c.get('zPrecision'),
             c.get('mPrecision'), geojson(g), wkb(g, d), gpkg(g, d),
-            spatialite(g, d) if spatialite_ok(g) else None, line, canon))
+            spatialite(g, d) if spatialite_ok(g) else None, line, canon, b, cb, own))
+    for i, c in enumerate(load('binary-invalid.json')):
+        db.execute('INSERT INTO binv VALUES (?,?,?,?,?,?,?)',
+                   (i, c['kind'], bytes.fromhex(c['binary']), c['code'], *limits(c.get('options'))))
     for i, c in enumerate(load('invalid.json')):
         db.execute('INSERT INTO inv VALUES (?,?,?,?,?,?,?)',
                    (i, c['kind'], c['string'], c['code'], *limits(c.get('options'))))
@@ -293,19 +312,28 @@ def build(path, jsdiff_lines):
         else:
             g, pts = c['input'], None
         d = dim_of(g)
-        db.execute('INSERT INTO enc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (
+        db.execute('INSERT INTO enc VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', (
             i, c['kind'], json.dumps(g), pts, wkb(g, d), gpkg(g, d),
             spatialite(g, d) if spatialite_ok(g) else None, o['precision'], o.get('zPrecision'),
-            o.get('mPrecision'), checksum_word(o.get('checksum')), c['string']))
+            o.get('mPrecision'), checksum_word(o.get('checksum')), c['string'], bytes.fromhex(c['binary'])))
     for i, line in enumerate(jsdiff_lines):
         c = json.loads(line)
         if c['k'] == 'enc':
             o, g = c['options'], c['input']
             d = dim_of(g)
-            db.execute('INSERT INTO enc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (
+            db.execute('INSERT INTO enc VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', (
                 100000 + i, 'jsdiff', json.dumps(g), None, wkb(g, d), gpkg(g, d),
                 spatialite(g, d) if spatialite_ok(g) else None, o['precision'], o.get('zPrecision'),
-                o.get('mPrecision'), checksum_word(o.get('checksum')), c['string']))
+                o.get('mPrecision'), checksum_word(o.get('checksum')), c['string'], bytes.fromhex(c['binary'])))
+            continue
+        if c['k'] == 'bdec':
+            g = c['geometry']
+            has = g is not None and any(True for _ in positions(g))
+            db.execute('INSERT INTO jbdec VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', (
+                i, bytes.fromhex(c['value']), *limits(c['options']), geojson(g) if g else None,
+                wkb(g, dim_of(g)) if has else None, c['code'],
+                nested(c['line']) if c['line'] is not None else None, c['lineCode'], c['string'],
+                bytes.fromhex(c['canonical']) if c['canonical'] is not None else None, c['canonicalCode']))
             continue
         g, to = c['geometry'], c['to']
         has = g is not None and any(True for _ in positions(g))
@@ -322,17 +350,39 @@ def build(path, jsdiff_lines):
 DEC = 'chk, ll, lp'
 ENC = "p, zp, mpr, chk, 'size'"
 CHECKS = [
-    ('decode: GeoJSON text', f'SELECT id FROM dec WHERE geotini_decode(s, {DEC}) IS NOT gj'),
-    ('decode: WKB', f'SELECT id FROM dec WHERE geotini_decode_wkb(s, {DEC}) IS NOT wkb'),
-    ('decode: GeoPackage', f'SELECT id FROM dec WHERE geotini_decode_gpkg(s, 4326, {DEC}) IS NOT gpkg'),
+    ('decode: GeoJSON text', f'SELECT id FROM dec WHERE own AND geotini_decode(s, {DEC}) IS NOT gj'),
+    ('decode: WKB', f'SELECT id FROM dec WHERE own AND geotini_decode_wkb(s, {DEC}) IS NOT wkb'),
+    ('decode: GeoPackage', f'SELECT id FROM dec WHERE own AND geotini_decode_gpkg(s, 4326, {DEC}) IS NOT gpkg'),
     ('decode: SpatiaLite',
-     f'SELECT id FROM dec WHERE spl IS NOT NULL AND geotini_decode_spatialite(s, 4326, {DEC}) IS NOT spl'),
-    ('decode: line', f'SELECT id FROM dec WHERE line IS NOT NULL AND geotini_decode_line(s, {DEC}) IS NOT line'),
-    ('decode: canonical', f'SELECT id FROM dec WHERE geotini_canonical(s, NULL, NULL, NULL, NULL, {DEC}) IS NOT canon'),
+     f'SELECT id FROM dec WHERE own AND spl IS NOT NULL AND geotini_decode_spatialite(s, 4326, {DEC}) IS NOT spl'),
+    ('decode: line',
+     f'SELECT id FROM dec WHERE own AND line IS NOT NULL AND geotini_decode_line(s, {DEC}) IS NOT line'),
+    ('decode: canonical',
+     f'SELECT id FROM dec WHERE own AND geotini_canonical(s, NULL, NULL, NULL, NULL, {DEC}) IS NOT canon'),
     ('decode: canonical is its own canonical',
-     'SELECT id FROM dec WHERE geotini_canonical(canon) IS NOT canon AND chk IS NULL'),
-    ('decode: try_decode', f'SELECT id FROM dec WHERE geotini_try_decode(s, {DEC}) IS NOT gj'),
-    ('decode: geotini_error is NULL', f'SELECT id FROM dec WHERE geotini_error(s, {DEC}) IS NOT NULL'),
+     'SELECT id FROM dec WHERE own AND geotini_canonical(canon) IS NOT canon AND chk IS NULL'),
+    ('decode: try_decode', f'SELECT id FROM dec WHERE own AND geotini_try_decode(s, {DEC}) IS NOT gj'),
+    ('decode: geotini_error is NULL', f'SELECT id FROM dec WHERE own AND geotini_error(s, {DEC}) IS NOT NULL'),
+    # The binary form: each case's value, under the same options, and in
+    # binary-decode.json under options for the value alone.
+    ('bytes: GeoJSON text', f'SELECT id FROM dec WHERE geotini_decode_bytes(b, {DEC}) IS NOT gj'),
+    ('bytes: WKB', f'SELECT id FROM dec WHERE geotini_decode_wkb_bytes(b, {DEC}) IS NOT wkb'),
+    ('bytes: GeoPackage', f'SELECT id FROM dec WHERE geotini_decode_gpkg_bytes(b, 4326, {DEC}) IS NOT gpkg'),
+    ('bytes: SpatiaLite',
+     f'SELECT id FROM dec WHERE spl IS NOT NULL AND geotini_decode_spatialite_bytes(b, 4326, {DEC}) IS NOT spl'),
+    ('bytes: line',
+     f'SELECT id FROM dec WHERE line IS NOT NULL AND geotini_decode_line_bytes(b, {DEC}) IS NOT line'),
+    ('bytes: canonical',
+     f'SELECT id FROM dec WHERE geotini_canonical_bytes(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT cb'),
+    ('bytes: try_decode', f'SELECT id FROM dec WHERE geotini_try_decode_bytes(b, {DEC}) IS NOT gj'),
+    ('bytes: geotini_error_bytes is NULL', f'SELECT id FROM dec WHERE geotini_error_bytes(b, {DEC}) IS NOT NULL'),
+    ('bytes: from_bytes', f'SELECT id FROM dec WHERE geotini_from_bytes(b, {DEC}) IS NOT s'),
+    ('bytes: to_bytes', f'SELECT id FROM dec WHERE own AND geotini_to_bytes(s, {DEC}) IS NOT b'),
+    ('bytes: to_bytes without options', 'SELECT id FROM dec WHERE NOT own AND geotini_to_bytes(s) IS NOT b'),
+    ('bytes: invalid, geotini_error_bytes',
+     f"SELECT id FROM binv WHERE kind = 'geometry' AND geotini_error_bytes(b, {DEC}) IS NOT code"),
+    ('bytes: invalid, try_decode',
+     f"SELECT id FROM binv WHERE kind = 'geometry' AND geotini_try_decode_bytes(b, {DEC}) IS NOT NULL"),
     ('invalid: geotini_error', f"SELECT id FROM inv WHERE kind = 'geometry' AND geotini_error(s, {DEC}) IS NOT code"),
     ('invalid: try_decode', f"SELECT id FROM inv WHERE kind = 'geometry' AND geotini_try_decode(s, {DEC}) IS NOT NULL"),
     ('encode: GeoJSON text', f'SELECT id FROM enc WHERE geotini_encode(gj, {ENC}) IS NOT s'),
@@ -340,6 +390,20 @@ CHECKS = [
     ('encode: GeoPackage', f'SELECT id FROM enc WHERE geotini_encode_gpkg(gpkg, {ENC}) IS NOT s'),
     ('encode: SpatiaLite', f'SELECT id FROM enc WHERE spl IS NOT NULL AND geotini_encode_spatialite(spl, {ENC}) IS NOT s'),
     ('encode: line', f'SELECT id FROM enc WHERE pts IS NOT NULL AND geotini_encode_line(pts, {ENC}) IS NOT s'),
+    ('encode bytes: GeoJSON text', f'SELECT id FROM enc WHERE geotini_encode_bytes(gj, {ENC}) IS NOT b'),
+    ('encode bytes: WKB', f'SELECT id FROM enc WHERE geotini_encode_wkb_bytes(wkb, {ENC}) IS NOT b'),
+    ('encode bytes: GeoPackage', f'SELECT id FROM enc WHERE geotini_encode_gpkg_bytes(gpkg, {ENC}) IS NOT b'),
+    ('encode bytes: SpatiaLite',
+     f'SELECT id FROM enc WHERE spl IS NOT NULL AND geotini_encode_spatialite_bytes(spl, {ENC}) IS NOT b'),
+    ('encode bytes: line',
+     f'SELECT id FROM enc WHERE pts IS NOT NULL AND geotini_encode_line_bytes(pts, {ENC}) IS NOT b'),
+    ('encode bytes: the value of the string', 'SELECT id FROM enc WHERE geotini_to_bytes(s) IS NOT b'),
+    ('encode bytes: the string of the value', 'SELECT id FROM enc WHERE geotini_from_bytes(b) IS NOT s'),
+    ('encode bytes: favor default, the value of its string',
+     'SELECT id FROM enc WHERE geotini_encode_bytes(gj, p, zp, mpr, chk) IS NOT '
+     'geotini_to_bytes(geotini_encode(gj, p, zp, mpr, chk))'),
+    ('encode bytes: favor speed, canonical of it',
+     "SELECT id FROM enc WHERE geotini_canonical_bytes(geotini_encode_bytes(gj, p, zp, mpr, chk, 'speed')) IS NOT b"),
     # The other encoders aren't normative: their strings must be valid and
     # stand for the same geometry, so their canonical string is s.
     ('encode: favor default, canonical of it',
@@ -355,6 +419,16 @@ CHECKS = [
     ('jsdiff: canonical at a target',
      f'SELECT id FROM jdec WHERE canon_to IS NOT NULL AND '
      f'geotini_canonical(s, to_p, to_zp, to_mp, to_chk, {DEC}) IS NOT canon_to'),
+    ('jsdiff bytes: geotini_error_bytes', f'SELECT id FROM jbdec WHERE geotini_error_bytes(b, {DEC}) IS NOT code'),
+    ('jsdiff bytes: decode', f'SELECT id FROM jbdec WHERE code IS NULL AND geotini_decode_bytes(b, {DEC}) IS NOT gj'),
+    ('jsdiff bytes: decode WKB',
+     f'SELECT id FROM jbdec WHERE wkb IS NOT NULL AND geotini_decode_wkb_bytes(b, {DEC}) IS NOT wkb'),
+    ('jsdiff bytes: decode line',
+     f'SELECT id FROM jbdec WHERE line IS NOT NULL AND geotini_decode_line_bytes(b, {DEC}) IS NOT line'),
+    ('jsdiff bytes: from_bytes', f'SELECT id FROM jbdec WHERE s IS NOT NULL AND geotini_from_bytes(b, {DEC}) IS NOT s'),
+    ('jsdiff bytes: canonical',
+     f'SELECT id FROM jbdec WHERE canon IS NOT NULL AND '
+     f'geotini_canonical_bytes(b, NULL, NULL, NULL, NULL, {DEC}) IS NOT canon'),
 ]
 
 # Statements that must fail with a code, for --cli, where a failure can't be
@@ -366,6 +440,10 @@ MUST_FAIL = [
     ("SELECT geotini_encode('{\"type\":\"Point\",\"coordinates\":[1,2]}', 16)", 'INVALID_PRECISION'),
     ("SELECT geotini_encode('[1,2]')", 'INVALID_GEOJSON'),
     ("SELECT geotini_decode('DZqSC6hPP', 0, 3)", 'LIMIT_EXCEEDED'),
+    ("SELECT geotini_decode_bytes(X'0d9a920ba84f')", 'TRUNCATED'),
+    ("SELECT geotini_decode_bytes('DZqSC6hPP')", 'NOT_A_BLOB'),
+    ("SELECT geotini_from_bytes(X'0000')", 'TRAILING_DATA'),
+    ("SELECT geotini_to_bytes('DZqSC6hP')", 'TRUNCATED'),
 ]
 
 # ---------------------------------------------------------------- running
@@ -454,10 +532,25 @@ def per_statement(m, failures):
             expect('invalid: canonical at a target', 'SELECT geotini_canonical(?, 6, NULL, NULL, NULL, ?, ?, ?)', a, code)
         else:
             expect('invalid: decode_line', 'SELECT geotini_decode_line(?, ?, ?, ?)', a, code)
-    for s, chk, ll, lp in db.execute("SELECT s, chk, ll, lp FROM dec WHERE line IS NULL").fetchall():
+    for i, kind, b, code, chk, ll, lp in db.execute('SELECT * FROM binv').fetchall():
+        a = (b, chk, ll, lp)
+        if kind == 'geometry':
+            expect('invalid bytes: decode', 'SELECT geotini_decode_bytes(?, ?, ?, ?)', a, code)
+            expect('invalid bytes: decode_wkb', 'SELECT geotini_decode_wkb_bytes(?, ?, ?, ?)', a, code)
+            expect('invalid bytes: decode_gpkg', 'SELECT geotini_decode_gpkg_bytes(?, 4326, ?, ?, ?)', a, code)
+            expect('invalid bytes: decode_spatialite', 'SELECT geotini_decode_spatialite_bytes(?, 4326, ?, ?, ?)', a,
+                   code)
+            expect('invalid bytes: canonical', 'SELECT geotini_canonical_bytes(?, NULL, NULL, NULL, NULL, ?, ?, ?)', a,
+                   code)
+            expect('invalid bytes: from_bytes', 'SELECT geotini_from_bytes(?, ?, ?, ?)', a, code)
+        else:
+            expect('invalid bytes: decode_line', 'SELECT geotini_decode_line_bytes(?, ?, ?, ?)', a, code)
+    for i, kind, s, code, chk, ll, lp in db.execute("SELECT * FROM inv WHERE kind = 'geometry'").fetchall():
+        expect('invalid: to_bytes', 'SELECT geotini_to_bytes(?, ?, ?, ?)', (s, chk, ll, lp), code)
+    for s, chk, ll, lp in db.execute("SELECT s, chk, ll, lp FROM dec WHERE own AND line IS NULL").fetchall():
         expect('decode: decode_line of another type', 'SELECT geotini_decode_line(?, ?, ?, ?)', (s, chk, ll, lp),
                'WRONG_TYPE')
-    for s, chk, ll, lp in db.execute("SELECT s, chk, ll, lp FROM dec WHERE spl IS NULL").fetchall():
+    for s, chk, ll, lp in db.execute("SELECT s, chk, ll, lp FROM dec WHERE own AND spl IS NULL").fetchall():
         expect('decode: SpatiaLite refuses what it cannot hold', 'SELECT geotini_decode_spatialite(?, 4326, ?, ?, ?)',
                (s, chk, ll, lp), 'UNSUPPORTED_GEOMETRY')
     rows = db.execute('SELECT s, chk, ll, lp, line_code, canon_code, to_p, to_zp, to_mp, to_chk, canon_to_code '
@@ -471,6 +564,16 @@ def per_statement(m, failures):
         if canon_to_code:
             expect('jsdiff: canonical at a target, code', 'SELECT geotini_canonical(?, ?, ?, ?, ?, ?, ?, ?)',
                    (s, tp, tzp, tmp, tchk, chk, ll, lp), canon_to_code)
+    for b, chk, ll, lp, code, line_code, canon_code in db.execute(
+            'SELECT b, chk, ll, lp, code, line_code, canon_code FROM jbdec').fetchall():
+        a = (b, chk, ll, lp)
+        if code:
+            expect('jsdiff bytes: from_bytes code', 'SELECT geotini_from_bytes(?, ?, ?, ?)', a, code)
+        if line_code:
+            expect('jsdiff bytes: decode_line code', 'SELECT geotini_decode_line_bytes(?, ?, ?, ?)', a, line_code)
+        if canon_code:
+            expect('jsdiff bytes: canonical code', 'SELECT geotini_canonical_bytes(?, NULL, NULL, NULL, NULL, ?, ?, ?)',
+                   a, canon_code)
 
     # Options, NULLs, and what each function refuses before it looks at
     # its input.
@@ -508,6 +611,26 @@ def per_statement(m, failures):
         ("SELECT geotini_encode(?, 6, NULL, NULL, 'true')", (pt,), '4MFgMjBBSydNAh6svhg'),
         ("SELECT geotini_decode(geotini_encode(?, 6, NULL, NULL, 'short'), 1)", (pt,),
          '{"type":"Point","coordinates":[13.404954,52.520008]}'),
+        # The binary form, with SPEC.md section 23.9's values.
+        ("SELECT hex(geotini_encode_bytes(?))", (pt,), '0D9A920BA84F3C'),
+        ("SELECT hex(geotini_encode_bytes(?, 6, NULL, NULL, 'full'))", (pt,), 'E0C16032304 14B274D00803F65F9'.replace(' ', '')),
+        ("SELECT hex(geotini_encode_bytes(?, 6, NULL, NULL, 'short'))", (pt,), 'E0C0E03230414B274D004000'),
+        ("SELECT hex(geotini_to_bytes('4MFgMjBBSydNAh6svhg'))", (), 'E0C16032304 14B274D00803F65F9'.replace(' ', '')),
+        ("SELECT geotini_from_bytes(X'0d9a920ba84f3c')", (), 'DZqSC6hPP'),
+        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c')", (), '{"type":"Point","coordinates":[13.40495,52.52001]}'),
+        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c', 0, 7)", (), '{"type":"Point","coordinates":[13.40495,52.52001]}'),
+        ("SELECT geotini_error_bytes(X'0d9a920ba84f3c', 0, 6)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_error_bytes(X'00', 1)", (), 'CHECKSUM'),
+        ("SELECT geotini_error_bytes(X'')", (), 'TRUNCATED'),
+        ("SELECT geotini_error_bytes(X'0000')", (), 'TRAILING_DATA'),
+        ("SELECT geotini_error_bytes(X'445a71534336685050')", (), 'TRUNCATED'),
+        ("SELECT geotini_decode_bytes(NULL, 'nonsense')", (), None),
+        ("SELECT geotini_from_bytes(NULL)", (), None),
+        ("SELECT geotini_to_bytes(NULL)", (), None),
+        ("SELECT hex(geotini_canonical_bytes(geotini_to_bytes('4MDgMjBBSydNArK'), 6))", (), '1C0646082964E9A0'),
+        ("SELECT geotini_decode_line_bytes(geotini_encode_line_bytes('[[38.5,-120.2],[40.7,-120.95],[43.252,-126.453]]'))",
+         (), '[[38.5,-120.2],[40.7,-120.95],[43.252,-126.453]]'),
+        ("SELECT length(geotini_encode_bytes(?)) * 9 = length(geotini_encode(?)) * 7", (pt, pt), 1),
     ]
     for sql, args, want in values:
         got = m.one(sql, args)
@@ -550,6 +673,28 @@ def per_statement(m, failures):
         ("SELECT geotini_canonical('DZqSC6hPP', 5, NULL, NULL, 'crc')", (), 'INVALID_OPTION'),
         ("SELECT geotini_canonical('DZqSC6hPP', 5, NULL, NULL, NULL, 0, -5)", (), 'INVALID_OPTION'),
         ("SELECT geotini_decode(?)", (b'DZq\xffhPP',), 'BAD_CHARACTER'),
+        # TEXT where a value goes (SPEC.md section 23.7): a string is not its
+        # value, and its characters as bytes could even decode. A number
+        # isn't a value either.
+        ("SELECT geotini_decode_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_bytes(?)", ('CYlrU1wjl',), 'NOT_A_BLOB'),
+        ("SELECT geotini_try_decode_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_error_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_line_bytes('JXO9tgHjZgAJOtsCSe-KJgFAo4')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_wkb_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_gpkg_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_spatialite_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_canonical_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_from_bytes('DZqSC6hPP')", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_from_bytes(7)", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_from_bytes(0.5)", (), 'NOT_A_BLOB'),
+        # The type before the options.
+        ("SELECT geotini_decode_bytes('DZqSC6hPP', 2)", (), 'NOT_A_BLOB'),
+        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c', 2)", (), 'INVALID_OPTION'),
+        ("SELECT geotini_canonical_bytes(X'0d9a920ba84f3c', 16)", (), 'INVALID_PRECISION'),
+        ("SELECT geotini_encode_bytes(?, 16)", (pt,), 'INVALID_PRECISION'),
+        ("SELECT geotini_decode_bytes(X'0d9a920ba84f3c', 0, 6)", (), 'LIMIT_EXCEEDED'),
+        ("SELECT geotini_to_bytes('DZqSC6hPP', 0, 8)", (), 'LIMIT_EXCEEDED'),
     ]
     for sql, args, want in errors:
         expect('errors', sql, args, want)
@@ -600,7 +745,7 @@ def main():
         path = os.path.join(tmp.name, 'cases.db')
     build(path, lines)
     counts = sqlite3.connect(path)
-    n = {t: counts.execute('SELECT count(*) FROM %s' % t).fetchone()[0] for t in ('dec', 'inv', 'enc', 'jdec')}
+    n = {t: counts.execute('SELECT count(*) FROM %s' % t).fetchone()[0] for t in ('dec', 'inv', 'enc', 'binv', 'jdec', 'jbdec')}
     counts.close()
 
     failures = []
@@ -627,8 +772,8 @@ def main():
         per_statement(m, failures)
         m.db.close()
 
-    print('%d decode, %d invalid and %d encode cases (vectors and jsdiff), %d jsdiff strings' %
-          (n['dec'], n['inv'], n['enc'], n['jdec']))
+    print('%d decode, %d invalid and %d encode cases (vectors and jsdiff), %d invalid values, '
+          '%d jsdiff strings and %d jsdiff values' % (n['dec'], n['inv'], n['enc'], n['binv'], n['jdec'], n['jbdec']))
     for label, detail in failures[:40]:
         print('FAIL %s: %s' % (label, detail))
     if tmp:
