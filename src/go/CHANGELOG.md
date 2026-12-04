@@ -18,14 +18,14 @@ It passes every case in `vectors/`: the 1,703 canonical strings of `encode.json`
 
 SPEC.md section 23 adds a second form of the same format: the bits of a string, 8 to a byte instead of 6 to a character, for places that store bytes as they are. A value is about three quarters of its string. Nothing about strings changed for it.
 
-- `EncodeBytes`, `EncodeLineBytes` and `EncodeLinePositionsBytes` write a value, and `AppendBytes` and `AppendLineBytes` append it to a slice. Every encoder writes for a value the bits it writes for the string, and the check goes over the bytes: 2 bytes with the top 16 bits of the CRC for `ChecksumShort`, 4 with all 32 for `ChecksumFull`.
-- `DecodeBytes`, `DecodeLineBytes` and `DecodeLinePositionsBytes` read one, with the codes a string gets except `BAD_CHARACTER`, which a value never gets. A value pads with fewer than 8 zero bits, where a string pads with fewer than 6.
-- `CanonicalBytes` and `CanonicalBytesTo` give the canonical value, the value of the canonical string.
-- `ToBytes` and `FromBytes` convert between the forms. Each decodes what it reads, because only the end of the geometry says where the padding starts, and refuses what the decoder refuses with its code.
+- `EncodeValue`, `EncodeLineValue` and `EncodeLinePositionsValue` write a value, and `AppendValue` and `AppendLineValue` append it to a slice. Every encoder writes for a value the bits it writes for the string, and the check goes over the bytes: 2 bytes with the top 16 bits of the CRC for `ChecksumShort`, 4 with all 32 for `ChecksumFull`.
+- `DecodeValue`, `DecodeLineValue` and `DecodeLinePositionsValue` read one, with the codes a string gets except `BAD_CHARACTER`, which a value never gets. A value pads with fewer than 8 zero bits, where a string pads with fewer than 6.
+- `CanonicalValue` and `CanonicalValueTo` give the canonical value, the value of the canonical string.
+- `ToValue` and `FromValue` convert between the forms. Each decodes what it reads, because only the end of the geometry says where the padding starts, and refuses what the decoder refuses with its code.
 - `DecodeOptions` has all of them as methods. `MaxLength` counts bytes for a value, with the same default. A value of at most 32,768 bytes can't hold more than the default `MaxPositions` and isn't counted.
 - No function keeps the caller's slice.
 
-The decoder reads a value through the same functions as a string. Only loading it, the check and the padding differ, so decoding a string costs what it did. Every binary vector passes: the values of the 4,416 strings of `decode.json`, both ways and with their canonical values, the 1,703 values of `encode.json` byte for byte, the 46 cases of `binary-decode.json`, 6 of them with the canonical value at a target, the 5,980 refused values of `binary-invalid.json`, and the 1,949 refused geometry strings of `invalid.json` through `ToBytes`. `FuzzDecodeBytes` reads any bytes as a value, `TestJavaScript` compares every binary function with both JavaScript codecs, and the bomb tests run on values too.
+The decoder reads a value through the same functions as a string. Only loading it, the check and the padding differ, so decoding a string costs what it did. Every binary vector passes: the values of the 4,416 strings of `decode.json`, both ways and with their canonical values, the 1,703 values of `encode.json` byte for byte, the 46 cases of `binary-decode.json`, 6 of them with the canonical value at a target, the 5,980 refused values of `binary-invalid.json`, and the 1,949 refused geometry strings of `invalid.json` through `ToValue`. `FuzzDecodeValue` reads any bytes as a value, `TestJavaScript` compares every binary function with both JavaScript codecs, and the bomb tests run on values too.
 
 ### The format freeze
 

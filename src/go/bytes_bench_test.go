@@ -3,21 +3,21 @@ package geotini
 import "testing"
 
 // The binary form on the data of bench_test.go, to set beside the string
-// benchmarks there: BenchmarkDecodeBytes beside BenchmarkDecode, and so on.
+// benchmarks there: BenchmarkDecodeValue beside BenchmarkDecode, and so on.
 
-func BenchmarkDecodeLineBytes(b *testing.B) {
+func BenchmarkDecodeLineValue(b *testing.B) {
 	for _, set := range benchLines() {
 		vals := make([][]byte, len(set.lines))
 		points := 0
 		for i, l := range set.lines {
-			vals[i], _ = EncodeLineBytes(l, Options{Precision: 5})
+			vals[i], _ = EncodeLineValue(l, Options{Precision: 5})
 			points += len(l)
 		}
 		b.Run(set.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				for _, v := range vals {
-					if _, err := DecodeLineBytes(v); err != nil {
+					if _, err := DecodeLineValue(v); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -27,17 +27,17 @@ func BenchmarkDecodeLineBytes(b *testing.B) {
 	}
 }
 
-func BenchmarkDecodeBytes(b *testing.B) {
+func BenchmarkDecodeValue(b *testing.B) {
 	for _, set := range benchGeometries() {
 		vals := make([][]byte, len(set.geoms))
 		for i, g := range set.geoms {
-			vals[i], _ = EncodeBytes(g, Options{Precision: 6})
+			vals[i], _ = EncodeValue(g, Options{Precision: 6})
 		}
 		b.Run(set.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				for _, v := range vals {
-					if _, err := DecodeBytes(v); err != nil {
+					if _, err := DecodeValue(v); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -47,7 +47,7 @@ func BenchmarkDecodeBytes(b *testing.B) {
 	}
 }
 
-func BenchmarkEncodeBytes(b *testing.B) {
+func BenchmarkEncodeValue(b *testing.B) {
 	for _, set := range benchGeometries() {
 		for _, f := range []struct {
 			name  string
@@ -61,7 +61,7 @@ func BenchmarkEncodeBytes(b *testing.B) {
 					dst = dst[:0]
 					for _, g := range set.geoms {
 						var err error
-						if dst, err = AppendBytes(dst[:0], g, opts); err != nil {
+						if dst, err = AppendValue(dst[:0], g, opts); err != nil {
 							b.Fatal(err)
 						}
 					}
@@ -72,31 +72,31 @@ func BenchmarkEncodeBytes(b *testing.B) {
 	}
 }
 
-// BenchmarkConvert is ToBytes and FromBytes: each decodes what it reads.
+// BenchmarkConvert is ToValue and FromValue: each decodes what it reads.
 func BenchmarkConvert(b *testing.B) {
 	for _, set := range benchGeometries() {
 		strs := make([]string, len(set.geoms))
 		vals := make([][]byte, len(set.geoms))
 		for i, g := range set.geoms {
 			strs[i], _ = Encode(g, Options{Precision: 6})
-			vals[i], _ = EncodeBytes(g, Options{Precision: 6})
+			vals[i], _ = EncodeValue(g, Options{Precision: 6})
 		}
-		b.Run(set.name+"/ToBytes", func(b *testing.B) {
+		b.Run(set.name+"/ToValue", func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				for _, s := range strs {
-					if _, err := ToBytes(s); err != nil {
+					if _, err := ToValue(s); err != nil {
 						b.Fatal(err)
 					}
 				}
 			}
 			reportPerPoint(b, set.points)
 		})
-		b.Run(set.name+"/FromBytes", func(b *testing.B) {
+		b.Run(set.name+"/FromValue", func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				for _, v := range vals {
-					if _, err := FromBytes(v); err != nil {
+					if _, err := FromValue(v); err != nil {
 						b.Fatal(err)
 					}
 				}

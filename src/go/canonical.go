@@ -945,7 +945,7 @@ func (e *encoder) canonicalOf(s string, val []byte, bin bool, l limits, to *Opti
 			return "", err
 		}
 		if to.Favor == FavorSpeed {
-			return "", fmt.Errorf("%w: CanonicalTo and CanonicalBytesTo write with FavorSize", ErrInvalidOptions)
+			return "", fmt.Errorf("%w: CanonicalTo and CanonicalValueTo write with FavorSize", ErrInvalidOptions)
 		}
 		check = to.Checksum
 	}

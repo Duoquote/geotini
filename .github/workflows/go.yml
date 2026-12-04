@@ -59,7 +59,7 @@ jobs:
           go test -run '^$' -fuzz '^FuzzDecodeOptions$' -fuzztime 20s .
           go test -run '^$' -fuzz '^FuzzEncode$' -fuzztime 30s .
           go test -run '^$' -fuzz '^FuzzEncodeLine$' -fuzztime 20s .
-          go test -run '^$' -fuzz '^FuzzDecodeBytes$' -fuzztime 30s .
+          go test -run '^$' -fuzz '^FuzzDecodeValue$' -fuzztime 30s .
       - name: orb adapter (its own module)
         working-directory: src/go/orb
         run: |

@@ -19,9 +19,9 @@ import (
 // and CanonicalTo agree, and decoding gives the same numbers and the same
 // error codes, with and without decoder options, on valid, damaged and
 // random strings, through Decode and DecodeLine. The binary form is
-// compared the same way: EncodeBytes, DecodeBytes and DecodeLineBytes,
-// CanonicalBytes and CanonicalBytesTo, ToBytes on every string and
-// FromBytes on every value, with values that are valid, damaged and
+// compared the same way: EncodeValue, DecodeValue and DecodeLineValue,
+// CanonicalValue and CanonicalValueTo, ToValue on every string and
+// FromValue on every value, with values that are valid, damaged and
 // random. It needs Node.js, and runs only when asked:
 //
 //	GEOTINI_JS=1 go test -run TestJavaScript
@@ -118,11 +118,11 @@ func TestJavaScript(t *testing.T) {
 		if kind == "geometry" {
 			// The string's value, or the decoder's refusal.
 			ot, jot := randomDecodeOptions(len(s))
-			jobs = append(jobs, job{Op: "toBytes", String: str(s), Options: jot, check: func(t *testing.T, fast, ref json.RawMessage) {
-				b, err := ot.ToBytes(s)
+			jobs = append(jobs, job{Op: "toValue", String: str(s), Options: jot, check: func(t *testing.T, fast, ref json.RawMessage) {
+				b, err := ot.ToValue(s)
 				for _, js := range []json.RawMessage{fast, ref} {
-					if !sameBytesAsJS(b, err, js) {
-						report(t, "toBytes %q %v: Go %x (%v), JavaScript %s", s, jot, b, err, js)
+					if !sameValueAsJS(b, err, js) {
+						report(t, "toValue %q %v: Go %x (%v), JavaScript %s", s, jot, b, err, js)
 						return
 					}
 				}
@@ -153,27 +153,27 @@ func TestJavaScript(t *testing.T) {
 			}})
 		}
 	}
-	// A binary value through DecodeBytes or DecodeLineBytes, and as a
-	// geometry through FromBytes, CanonicalBytes and CanonicalBytesTo.
-	addDecodeBytes := func(kind string, b []byte) {
+	// A binary value through DecodeValue or DecodeLineValue, and as a
+	// geometry through FromValue, CanonicalValue and CanonicalValueTo.
+	addDecodeValue := func(kind string, b []byte) {
 		h := hex.EncodeToString(b)
 		o, jo := randomDecodeOptions(len(b))
-		jobs = append(jobs, job{Op: "decodeBytes", Kind: kind, Hex: str(h), Options: jo, check: func(t *testing.T, fast, ref json.RawMessage) {
+		jobs = append(jobs, job{Op: "decodeValue", Kind: kind, Hex: str(h), Options: jo, check: func(t *testing.T, fast, ref json.RawMessage) {
 			var got any
 			var gerr error
 			if kind == "line" {
-				ps, err := o.DecodeLinePositionsBytes(b)
+				ps, err := o.DecodeLinePositionsValue(b)
 				got, gerr = ps, err
-				two, err2 := o.DecodeLineBytes(b)
+				two, err2 := o.DecodeLineValue(b)
 				if !errors.Is(err, err2) && (err != nil || err2 != nil) || err == nil && len(two) != len(ps) {
-					report(t, "%x: DecodeLineBytes %v, DecodeLinePositionsBytes %v", b, err2, err)
+					report(t, "%x: DecodeLineValue %v, DecodeLinePositionsValue %v", b, err2, err)
 				}
 			} else {
-				got, gerr = o.DecodeBytes(b)
+				got, gerr = o.DecodeValue(b)
 			}
 			for _, js := range []json.RawMessage{fast, ref} {
 				if !sameAsJS(got, gerr, kind, js) {
-					report(t, "decodeBytes %s %s %v: Go %v (%v), JavaScript %s", kind, h, jo, got, gerr, js)
+					report(t, "decodeValue %s %s %v: Go %v (%v), JavaScript %s", kind, h, jo, got, gerr, js)
 					return
 				}
 			}
@@ -182,21 +182,21 @@ func TestJavaScript(t *testing.T) {
 			return
 		}
 		of, jof := randomDecodeOptions(len(b))
-		jobs = append(jobs, job{Op: "fromBytes", Hex: str(h), Options: jof, check: func(t *testing.T, fast, ref json.RawMessage) {
-			s, err := of.FromBytes(b)
+		jobs = append(jobs, job{Op: "fromValue", Hex: str(h), Options: jof, check: func(t *testing.T, fast, ref json.RawMessage) {
+			s, err := of.FromValue(b)
 			for _, js := range []json.RawMessage{fast, ref} {
 				if !sameStringAsJS(s, err, js) {
-					report(t, "fromBytes %s %v: Go %q (%v), JavaScript %s", h, jof, s, err, js)
+					report(t, "fromValue %s %v: Go %q (%v), JavaScript %s", h, jof, s, err, js)
 					return
 				}
 			}
 		}})
 		oc, joc := randomDecodeOptions(len(b))
-		jobs = append(jobs, job{Op: "canonicalBytes", Hex: str(h), Options: joc, check: func(t *testing.T, fast, ref json.RawMessage) {
-			c, err := oc.CanonicalBytes(b)
+		jobs = append(jobs, job{Op: "canonicalValue", Hex: str(h), Options: joc, check: func(t *testing.T, fast, ref json.RawMessage) {
+			c, err := oc.CanonicalValue(b)
 			for _, js := range []json.RawMessage{fast, ref} {
-				if !sameBytesAsJS(c, err, js) {
-					report(t, "canonicalBytes %s %v: Go %x (%v), JavaScript %s", h, joc, c, err, js)
+				if !sameValueAsJS(c, err, js) {
+					report(t, "canonicalValue %s %v: Go %x (%v), JavaScript %s", h, joc, c, err, js)
 					return
 				}
 			}
@@ -206,11 +206,11 @@ func TestJavaScript(t *testing.T) {
 			to.ZPrecision = Prec(r.IntN(16))
 		}
 		jto := jsOpts(to)
-		jobs = append(jobs, job{Op: "canonicalBytes", Hex: str(h), Options: map[string]any{"to": jto}, check: func(t *testing.T, fast, ref json.RawMessage) {
-			c, err := CanonicalBytesTo(b, to)
+		jobs = append(jobs, job{Op: "canonicalValue", Hex: str(h), Options: map[string]any{"to": jto}, check: func(t *testing.T, fast, ref json.RawMessage) {
+			c, err := CanonicalValueTo(b, to)
 			for _, js := range []json.RawMessage{fast, ref} {
-				if !sameBytesAsJS(c, err, js) {
-					report(t, "canonicalBytes %s to %v: Go %x (%v), JavaScript %s", h, jto, c, err, js)
+				if !sameValueAsJS(c, err, js) {
+					report(t, "canonicalValue %s to %v: Go %x (%v), JavaScript %s", h, jto, c, err, js)
 					return
 				}
 			}
@@ -335,24 +335,24 @@ func TestJavaScript(t *testing.T) {
 		var v []byte
 		var verr error
 		if kind == "line" {
-			v, verr = EncodeLinePositionsBytes(line, opts)
+			v, verr = EncodeLinePositionsValue(line, opts)
 		} else {
-			v, verr = EncodeBytes(geom, opts)
+			v, verr = EncodeValue(geom, opts)
 		}
-		jobs = append(jobs, job{Op: "encodeBytes", Kind: kind, Input: input, Options: jsOpts(opts), check: func(t *testing.T, fast, ref json.RawMessage) {
+		jobs = append(jobs, job{Op: "encodeValue", Kind: kind, Input: input, Options: jsOpts(opts), check: func(t *testing.T, fast, ref json.RawMessage) {
 			if (verr == nil) != (gerr == nil) {
-				report(t, "encodeBytes %s %+v: %v, and Encode %v", kind, opts, verr, gerr)
+				report(t, "encodeValue %s %+v: %v, and Encode %v", kind, opts, verr, gerr)
 			} else if gerr == nil {
-				if want, err := ToBytes(s); err != nil || !bytes.Equal(v, want) {
-					report(t, "encodeBytes %s %+v: %x, the value of %q is %x (%v)", kind, opts, v, s, want, err)
+				if want, err := ToValue(s); err != nil || !bytes.Equal(v, want) {
+					report(t, "encodeValue %s %+v: %x, the value of %q is %x (%v)", kind, opts, v, s, want, err)
 				}
 			}
-			if opts.Favor == FavorSize && !sameBytesAsJS(v, verr, ref) {
-				report(t, "encodeBytes %s %+v: Go %x (%v), reference %s", kind, opts, v, verr, ref)
+			if opts.Favor == FavorSize && !sameValueAsJS(v, verr, ref) {
+				report(t, "encodeValue %s %+v: Go %x (%v), reference %s", kind, opts, v, verr, ref)
 			}
-			if !sameBytesAsJS(v, verr, fast) {
+			if !sameValueAsJS(v, verr, fast) {
 				if opts.Favor == FavorSize {
-					report(t, "encodeBytes %s %+v: Go %x (%v), JavaScript %s", kind, opts, v, verr, fast)
+					report(t, "encodeValue %s %+v: Go %x (%v), JavaScript %s", kind, opts, v, verr, fast)
 				} else {
 					jsOther++
 				}
@@ -377,16 +377,16 @@ func TestJavaScript(t *testing.T) {
 		if verr != nil {
 			continue
 		}
-		addDecodeBytes(kind, v)
+		addDecodeValue(kind, v)
 		if kind == "line" {
-			addDecodeBytes("geometry", v)
+			addDecodeValue("geometry", v)
 		}
 		for k := 0; k < 4; k++ {
 			d := damageBytes(v)
 			for r.IntN(3) == 0 {
 				d = damageBytes(d)
 			}
-			addDecodeBytes([]string{"geometry", "line"}[r.IntN(2)], d)
+			addDecodeValue([]string{"geometry", "line"}[r.IntN(2)], d)
 		}
 	}
 	for i := 0; i < cases; i++ {
@@ -407,7 +407,7 @@ func TestJavaScript(t *testing.T) {
 		if r.IntN(4) == 0 {
 			v = b
 		}
-		addDecodeBytes([]string{"geometry", "line"}[r.IntN(2)], v)
+		addDecodeValue([]string{"geometry", "line"}[r.IntN(2)], v)
 	}
 
 	dir := t.TempDir()
@@ -529,9 +529,9 @@ func sameStringAsJS(s string, err error, js json.RawMessage) bool {
 	return err == nil && json.Unmarshal(js, &want) == nil && want == s
 }
 
-// sameBytesAsJS compares a binary value with run.mjs's {hex}, or a refusal
+// sameValueAsJS compares a binary value with run.mjs's {hex}, or a refusal
 // with its {code}.
-func sameBytesAsJS(b []byte, err error, js json.RawMessage) bool {
+func sameValueAsJS(b []byte, err error, js json.RawMessage) bool {
 	if r, isErr := parseJS(js); isErr {
 		if err == nil {
 			return false
