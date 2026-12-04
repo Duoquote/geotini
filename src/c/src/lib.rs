@@ -1465,7 +1465,7 @@ fn infer(
     with_decoder(o, |dec| {
         for (i, s) in strings.iter().enumerate() {
             let info: Info = if values {
-                dec.peek_bytes(s).map_err(status)
+                dec.peek_value(s).map_err(status)
             } else {
                 geotini_text(s, o).and_then(|s| dec.peek(s).map_err(status))
             }
@@ -1629,7 +1629,7 @@ pub unsafe extern "C" fn geotini_free_ragged(ragged: *mut geotini_ragged) {
 // in about three quarters of the room, for a BLOB or bytea column, a cache
 // or a binary message. Each function here is a function above for values:
 // it takes a value as const uint8_t * and a length, and gives one as a
-// uint8_t * buffer and its length, which geotini_free_bytes() frees. A value
+// uint8_t * buffer and its length, which geotini_free_value() frees. A value
 // has no terminator and can hold any byte, so every length is explicit and
 // GEOTINI_NUL_TERMINATED isn't one. A value is refused with the codes a
 // string is, except that max_length counts bytes and no value is
@@ -1689,10 +1689,10 @@ unsafe fn put_string(out: *mut *mut c_char, out_len: *mut usize, s: String) -> R
 /// options may be NULL for the defaults.
 ///
 /// On success, *out is the value and *out_len its length; free it with
-/// geotini_free_bytes(*out, *out_len). On failure *out is NULL and *out_len
+/// geotini_free_value(*out, *out_len). On failure *out is NULL and *out_len
 /// 0.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_encode_geojson_bytes(
+pub unsafe extern "C" fn geotini_encode_geojson_value(
     json: *const c_char,
     json_len: usize,
     options: *const geotini_options,
@@ -1705,7 +1705,7 @@ pub unsafe extern "C" fn geotini_encode_geojson_bytes(
         // SAFETY: pointer rules of the header.
         let (text, o) = unsafe { (input_str(json, json_len)?, read_options(options)?) };
         let g = geojson::parse(text)?;
-        let b = with_encoder(|e| e.encode_bytes(&g, &o)).map_err(status)?;
+        let b = with_encoder(|e| e.encode_value(&g, &o)).map_err(status)?;
         // SAFETY: checked by bytes_start().
         unsafe { put_bytes(out, out_len, b) };
         Ok(())
@@ -1723,7 +1723,7 @@ pub unsafe extern "C" fn geotini_encode_geojson_bytes(
 /// with geotini_free_string(). On failure *out is NULL and the result is
 /// the value's refusal code.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_decode_geojson_bytes(
+pub unsafe extern "C" fn geotini_decode_geojson_value(
     value: *const u8,
     value_len: usize,
     options: *const geotini_decode_options,
@@ -1735,7 +1735,7 @@ pub unsafe extern "C" fn geotini_decode_geojson_bytes(
         unsafe { string_start(out, out_len)? };
         // SAFETY: pointer rules of the header.
         let (v, o) = unsafe { (input(value, value_len)?, read_decode_options(options)?) };
-        let g = with_decoder(&o, |d| d.decode_bytes(v)).map_err(status)?;
+        let g = with_decoder(&o, |d| d.decode_value(v)).map_err(status)?;
         let json = serde_json::to_string(&g).map_err(|_| GEOTINI_INTERNAL_ERROR)?;
         // SAFETY: checked by string_start().
         unsafe { put_string(out, out_len, json) }
@@ -1751,10 +1751,10 @@ pub unsafe extern "C" fn geotini_decode_geojson_bytes(
 ///
 /// value is value_len bytes, read with the decoder options (NULL for the
 /// defaults). On success, *out is the canonical value and *out_len its
-/// length; free it with geotini_free_bytes(). On failure *out is NULL and
+/// length; free it with geotini_free_value(). On failure *out is NULL and
 /// *out_len 0.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_canonical_bytes(
+pub unsafe extern "C" fn geotini_canonical_value(
     value: *const u8,
     value_len: usize,
     options: *const geotini_decode_options,
@@ -1775,7 +1775,7 @@ pub unsafe extern "C" fn geotini_canonical_bytes(
         };
         // SAFETY: pointer rules of the header.
         let v = unsafe { input(value, value_len)? };
-        let c = with_decoder(&o, |d| d.canonical_bytes(v, target.as_ref())).map_err(status)?;
+        let c = with_decoder(&o, |d| d.canonical_value(v, target.as_ref())).map_err(status)?;
         // SAFETY: checked by bytes_start().
         unsafe { put_bytes(out, out_len, c) };
         Ok(())
@@ -1783,10 +1783,10 @@ pub unsafe extern "C" fn geotini_canonical_bytes(
 }
 
 /// Encodes one line, as geotini_encode_line() does, as a binary value: the
-/// same value as geotini_encode_geojson_bytes() of the LineString with the
-/// same positions. Free *out with geotini_free_bytes(*out, *out_len).
+/// same value as geotini_encode_geojson_value() of the LineString with the
+/// same positions. Free *out with geotini_free_value(*out, *out_len).
 #[no_mangle]
-pub unsafe extern "C" fn geotini_encode_line_bytes(
+pub unsafe extern "C" fn geotini_encode_line_value(
     coords: *const f64,
     coords_len: usize,
     dim: i32,
@@ -1801,7 +1801,7 @@ pub unsafe extern "C" fn geotini_encode_line_bytes(
         // SAFETY: pointer rules of the header.
         let (c, o) = unsafe { (input(coords, coords_len)?, read_options(options)?) };
         let mut b = Vec::new();
-        with_encoder(|e| e.encode_line_bytes_into(c, d, &o, &mut b)).map_err(status)?;
+        with_encoder(|e| e.encode_line_value_into(c, d, &o, &mut b)).map_err(status)?;
         // SAFETY: checked by bytes_start().
         unsafe { put_bytes(out, out_len, b) };
         Ok(())
@@ -1814,7 +1814,7 @@ pub unsafe extern "C" fn geotini_encode_line_bytes(
 /// holds the line; free it with geotini_free_line(). On failure *out is
 /// zeroed.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_decode_line_bytes(
+pub unsafe extern "C" fn geotini_decode_line_value(
     value: *const u8,
     value_len: usize,
     options: *const geotini_decode_options,
@@ -1832,7 +1832,7 @@ pub unsafe extern "C" fn geotini_decode_line_bytes(
         // SAFETY: pointer rules of the header.
         let (v, o) = unsafe { (input(value, value_len)?, read_decode_options(options)?) };
         let mut flat = Vec::new();
-        let (_, dim) = with_decoder(&o, |d| d.decode_line_bytes_into(v, &mut flat)).map_err(status)?;
+        let (_, dim) = with_decoder(&o, |d| d.decode_line_value_into(v, &mut flat)).map_err(status)?;
         let (coords, len) = give(flat);
         let line = geotini_line {
             coords,
@@ -1846,10 +1846,10 @@ pub unsafe extern "C" fn geotini_decode_line_bytes(
 }
 
 /// Encodes WKB straight to a binary value, as geotini_encode_wkb() does to
-/// a string, with the same flags. Free *out with geotini_free_bytes(*out,
+/// a string, with the same flags. Free *out with geotini_free_value(*out,
 /// *out_len).
 #[no_mangle]
-pub unsafe extern "C" fn geotini_encode_wkb_bytes(
+pub unsafe extern "C" fn geotini_encode_wkb_value(
     wkb: *const u8,
     wkb_len: usize,
     options: *const geotini_options,
@@ -1867,7 +1867,7 @@ pub unsafe extern "C" fn geotini_encode_wkb_bytes(
         let (b, o) = unsafe { (input(wkb, wkb_len)?, read_options(options)?) };
         let read = ReadOptions::new().with_drop_m(flags & GEOTINI_WKB_DROP_M != 0);
         let mut v = Vec::new();
-        with_encoder(|e| e.encode_wkb_bytes_into(b, &read, &o, &mut v)).map_err(wkb_status)?;
+        with_encoder(|e| e.encode_wkb_value_into(b, &read, &o, &mut v)).map_err(wkb_status)?;
         // SAFETY: checked by bytes_start().
         unsafe { put_bytes(out, out_len, v) };
         Ok(())
@@ -1877,9 +1877,9 @@ pub unsafe extern "C" fn geotini_encode_wkb_bytes(
 /// Decodes a binary value straight to WKB, as geotini_decode_wkb() decodes
 /// a string, with the same flags and srid. value is value_len bytes, read
 /// with the decoder options (NULL for the defaults). Free *out with
-/// geotini_free_bytes(*out, *out_len) (or geotini_free_wkb()).
+/// geotini_free_value(*out, *out_len) (or geotini_free_wkb()).
 #[no_mangle]
-pub unsafe extern "C" fn geotini_decode_wkb_bytes(
+pub unsafe extern "C" fn geotini_decode_wkb_value(
     value: *const u8,
     value_len: usize,
     options: *const geotini_decode_options,
@@ -1895,7 +1895,7 @@ pub unsafe extern "C" fn geotini_decode_wkb_bytes(
         // SAFETY: pointer rules of the header.
         let (v, o) = unsafe { (input(value, value_len)?, read_decode_options(options)?) };
         let mut b = Vec::new();
-        with_decoder(&o, |d| d.decode_wkb_bytes_into(v, &w, &mut b)).map_err(status)?;
+        with_decoder(&o, |d| d.decode_wkb_value_into(v, &w, &mut b)).map_err(status)?;
         // SAFETY: checked by bytes_start().
         unsafe { put_bytes(out, out_len, b) };
         Ok(())
@@ -1907,7 +1907,7 @@ pub unsafe extern "C" fn geotini_decode_wkb_bytes(
 /// value is value_len bytes, read with the decoder options (NULL for the
 /// defaults). On failure *out is zeroed.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_peek_bytes(
+pub unsafe extern "C" fn geotini_peek_value(
     value: *const u8,
     value_len: usize,
     options: *const geotini_decode_options,
@@ -1919,7 +1919,7 @@ pub unsafe extern "C" fn geotini_peek_bytes(
         unsafe { out.write(geotini_info::default()) };
         // SAFETY: pointer rules of the header.
         let (v, o) = unsafe { (input(value, value_len)?, read_decode_options(options)?) };
-        let info = with_decoder(&o, |d| d.peek_bytes(v)).map_err(status)?;
+        let info = with_decoder(&o, |d| d.peek_value(v)).map_err(status)?;
         // SAFETY: as above.
         unsafe { out.write(info_of(&info)) };
         Ok(())
@@ -1946,9 +1946,9 @@ fn info_of(info: &Info) -> geotini_info {
 ///
 /// s is s_len bytes, or NUL-terminated with GEOTINI_NUL_TERMINATED. On
 /// success, *out is the value and *out_len its length; free it with
-/// geotini_free_bytes(). On failure *out is NULL and *out_len 0.
+/// geotini_free_value(). On failure *out is NULL and *out_len 0.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_to_bytes(
+pub unsafe extern "C" fn geotini_to_value(
     s: *const c_char,
     s_len: usize,
     options: *const geotini_decode_options,
@@ -1963,7 +1963,7 @@ pub unsafe extern "C" fn geotini_to_bytes(
         // SAFETY: pointer rules of the header.
         let text = geotini_text(unsafe { input_str(s, s_len)? }, &o)?;
         let mut b = Vec::new();
-        with_decoder(&o, |d| d.to_bytes_into(text, &mut b)).map_err(status)?;
+        with_decoder(&o, |d| d.to_value_into(text, &mut b)).map_err(status)?;
         // SAFETY: checked by bytes_start().
         unsafe { put_bytes(out, out_len, b) };
         Ok(())
@@ -1980,7 +1980,7 @@ pub unsafe extern "C" fn geotini_to_bytes(
 /// NUL-terminated, and *out_len its length (out_len may be NULL). Free *out
 /// with geotini_free_string(). On failure *out is NULL.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_from_bytes(
+pub unsafe extern "C" fn geotini_from_value(
     value: *const u8,
     value_len: usize,
     options: *const geotini_decode_options,
@@ -1993,7 +1993,7 @@ pub unsafe extern "C" fn geotini_from_bytes(
         // SAFETY: pointer rules of the header.
         let (v, o) = unsafe { (input(value, value_len)?, read_decode_options(options)?) };
         let mut s = String::new();
-        with_decoder(&o, |d| d.from_bytes_into(v, &mut s)).map_err(status)?;
+        with_decoder(&o, |d| d.from_value_into(v, &mut s)).map_err(status)?;
         // SAFETY: checked by string_start().
         unsafe { put_string(out, out_len, s) }
     })
@@ -2002,7 +2002,7 @@ pub unsafe extern "C" fn geotini_from_bytes(
 /// Frees bytes from a function of the binary form (or WKB from
 /// geotini_decode_wkb()), with the length it gave. Does nothing for NULL.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_free_bytes(bytes: *mut u8, len: usize) {
+pub unsafe extern "C" fn geotini_free_value(bytes: *mut u8, len: usize) {
     let _ = catch_unwind(|| {
         // SAFETY: bytes this library returned, with their length, unchanged.
         unsafe { take(bytes, len) };
@@ -2035,7 +2035,7 @@ fn give_values(data: Vec<u8>, ends: Vec<usize>) -> geotini_values {
 /// failure *out is zeroed, and *error_index (if error_index isn't NULL) is
 /// the geometry that failed, or GEOTINI_NO_INDEX.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_encode_ragged_bytes(
+pub unsafe extern "C" fn geotini_encode_ragged_value(
     geometry_type: i32,
     dim: i32,
     coords: *const f64,
@@ -2066,7 +2066,7 @@ pub unsafe extern "C" fn geotini_encode_ragged_bytes(
         }
         let arr = RaggedRef::new(ty, d, c, &levels).map_err(status)?;
         let (mut data, mut ends) = (Vec::new(), Vec::new());
-        with_encoder(|e| e.encode_ragged_bytes_into(&arr, &o, &mut data, &mut ends)).map_err(|e| {
+        with_encoder(|e| e.encode_ragged_value_into(&arr, &o, &mut data, &mut ends)).map_err(|e| {
             // SAFETY: NULL or writable.
             unsafe { put_opt(error_index, e.index) };
             status(e.error)
@@ -2081,7 +2081,7 @@ pub unsafe extern "C" fn geotini_encode_ragged_bytes(
 /// strings, with the same arguments. On success *out holds the values; free
 /// it with geotini_free_values().
 #[no_mangle]
-pub unsafe extern "C" fn geotini_encode_lines_bytes(
+pub unsafe extern "C" fn geotini_encode_lines_value(
     coords: *const f64,
     coords_len: usize,
     dim: i32,
@@ -2107,7 +2107,7 @@ pub unsafe extern "C" fn geotini_encode_lines_bytes(
             return Err(GEOTINI_DIMENSION_MISMATCH);
         }
         let (mut data, mut ends) = (Vec::new(), Vec::new());
-        with_encoder(|e| e.encode_lines_bytes_into(c, d, offs, &o, &mut data, &mut ends)).map_err(|e| {
+        with_encoder(|e| e.encode_lines_value_into(c, d, offs, &o, &mut data, &mut ends)).map_err(|e| {
             let index = if e.error == Error::InvalidOffsets {
                 GEOTINI_NO_INDEX
             } else {
@@ -2153,7 +2153,7 @@ pub unsafe extern "C" fn geotini_free_values(values: *mut geotini_values) {
 /// failure *out is zeroed, and *error_index (if error_index isn't NULL) is
 /// the value that failed, or GEOTINI_NO_INDEX.
 #[no_mangle]
-pub unsafe extern "C" fn geotini_decode_ragged_bytes(
+pub unsafe extern "C" fn geotini_decode_ragged_value(
     values: *const *const u8,
     lens: *const usize,
     count: usize,
@@ -2192,7 +2192,7 @@ pub unsafe extern "C" fn geotini_decode_ragged_bytes(
         let mut arr = RaggedArray::new(t, d).map_err(status)?;
         with_decoder(&o, |dec| {
             for (i, v) in vals.iter().enumerate() {
-                dec.decode_ragged_bytes_push(v, &mut arr)
+                dec.decode_ragged_value_push(v, &mut arr)
                     .map_err(|e| fail(i, status(e)))?;
             }
             Ok(())
