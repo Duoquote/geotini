@@ -1373,7 +1373,15 @@ public final class Decoder {
    */
   public Geometry decode(String s, DecodeOptions options) {
     if (s == null) throw new NullPointerException("s");
-    return geometry(s, null, 0, 0, options);
+    // The lines of geometry() again, so that a string's decode is no call
+    // deeper than it was before values.
+    int t = header(s, null, 0, 0, false, options);
+    stride = 2 + nx;
+    latIdx = 1;
+    lngIdx = 0;
+    Geometry g = body(t, 0);
+    finish();
+    return g;
   }
 
   private Geometry geometry(String s, byte[] b, int off, int n, DecodeOptions options) {
