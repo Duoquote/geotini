@@ -114,6 +114,73 @@ public final class GeotiniJts {
     return toJts(Geotini.decode(s, options), factory);
   }
 
+  // ------------------------------------------------------------------ binary values
+
+  /**
+   * Encodes a JTS geometry as a geotini binary value (SPEC.md section 23):
+   * the bits of its string, 8 to a byte. For a {@code bytea} or {@code BLOB}
+   * column where WKB would otherwise go.
+   *
+   * @param g the geometry
+   * @param options the options
+   * @return the value
+   * @throws io.github.duoquote.geotini.GeotiniException for input the format can't hold
+   */
+  public static byte[] encodeBytes(org.locationtech.jts.geom.Geometry g, Options options) {
+    return Geotini.encodeBytes(fromJts(g), options);
+  }
+
+  /**
+   * Encodes a JTS geometry as a binary value at precision 5.
+   *
+   * @param g the geometry
+   * @return the value
+   * @throws io.github.duoquote.geotini.GeotiniException for input the format can't hold
+   */
+  public static byte[] encodeBytes(org.locationtech.jts.geom.Geometry g) {
+    return Geotini.encodeBytes(fromJts(g));
+  }
+
+  /**
+   * Decodes a binary value into a JTS geometry made by a default GeometryFactory.
+   *
+   * @param value the value
+   * @return the geometry
+   * @throws io.github.duoquote.geotini.GeotiniException with the code of the
+   *     first rule the value breaks
+   */
+  public static org.locationtech.jts.geom.Geometry decodeBytes(byte[] value) {
+    return toJts(Geotini.decodeBytes(value), DEFAULT);
+  }
+
+  /**
+   * Decodes a binary value into a JTS geometry made by the given factory.
+   *
+   * @param value the value
+   * @param factory the factory
+   * @return the geometry
+   * @throws io.github.duoquote.geotini.GeotiniException with the code of the
+   *     first rule the value breaks
+   */
+  public static org.locationtech.jts.geom.Geometry decodeBytes(byte[] value, GeometryFactory factory) {
+    return toJts(Geotini.decodeBytes(value), factory);
+  }
+
+  /**
+   * Decodes a binary value into a JTS geometry made by the given factory,
+   * with decoder options. The length limit counts bytes.
+   *
+   * @param value the value
+   * @param options the decoder's options, or null for the defaults
+   * @param factory the factory
+   * @return the geometry
+   * @throws io.github.duoquote.geotini.GeotiniException with the code of the
+   *     first rule the value breaks, or {@code LIMIT_EXCEEDED}
+   */
+  public static org.locationtech.jts.geom.Geometry decodeBytes(byte[] value, DecodeOptions options, GeometryFactory factory) {
+    return toJts(Geotini.decodeBytes(value, options), factory);
+  }
+
   // ------------------------------------------------------------------ to JTS
 
   /**

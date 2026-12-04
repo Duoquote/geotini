@@ -76,6 +76,19 @@ final class TestUtil {
     return b.build();
   }
 
+  /** Lower-case hexadecimal, two digits a byte, as the vectors write binary values. */
+  static String hex(byte[] b) {
+    StringBuilder sb = new StringBuilder(b.length * 2);
+    for (byte x : b) sb.append(Character.forDigit((x >> 4) & 15, 16)).append(Character.forDigit(x & 15, 16));
+    return sb.toString();
+  }
+
+  static byte[] unhex(String h) {
+    byte[] b = new byte[h.length() / 2];
+    for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16);
+    return b;
+  }
+
   @SuppressWarnings("unchecked")
   static double[][] line(Object input) {
     List<Object> pts = (List<Object>) input;

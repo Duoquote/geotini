@@ -3,6 +3,7 @@ package io.github.duoquote.geotini;
 import static io.github.duoquote.geotini.Tables.*;
 
 import io.github.duoquote.geotini.GeotiniException.Code;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /**
@@ -17,6 +18,11 @@ import java.util.Arrays;
  * 14 gives for the string and the {@link DecodeOptions}, whatever was decoded
  * before. Nothing else is ever thrown for any string, and the output is at
  * most 24 points per character.
+ *
+ * <p>The methods named {@code *Bytes} read binary values (SPEC.md section 23)
+ * the same way, with the codes of section 23.4: at most 32 points per byte,
+ * and never {@code BAD_CHARACTER}. The decoder doesn't keep the caller's
+ * array or buffer after a call, and doesn't move a buffer's position.
  */
 public final class Decoder {
   /**
@@ -25,6 +31,9 @@ public final class Decoder {
    * with LIMIT_EXCEEDED.
    */
   static final int MAX_CHARS = 357_913_920;
+
+  /** The longest binary value a decoder takes: as many bits as MAX_CHARS characters. */
+  static final int MAX_BYTES = MAX_CHARS / 4 * 3;
 
   /**
    * How much a count sizes up front (SPEC.md section 15). The bounds rule
@@ -60,6 +69,10 @@ public final class Decoder {
 
   private int pos;
   private int end;
+  /** The most padding bits after the geometry: 5 in a string, 7 in a binary value. */
+  private int pad;
+  /** A copy of a ByteBuffer that has no array, kept between calls like words. */
+  private byte[] copy = new byte[0];
 
   // The header.
   private int prec;
@@ -310,7 +323,7 @@ public final class Decoder {
       if (steps == 0 && ((nx > 0 && xpred[0]) || (nx > 1 && xpred[1]))) throw err(Code.NON_CANONICAL);
     }
     int left = end - pos;
-    if (left > 5) throw err(Code.TRAILING_DATA);
+    if (left > pad) throw err(Code.TRAILING_DATA);
     if (left > 0 && (peek() >>> (64 - left)) != 0) throw err(Code.TRAILING_DATA);
   }
 
@@ -365,11 +378,63 @@ public final class Decoder {
         nb = r;
       }
     }
-    if (bad < 0) throw err(Code.BAD_CHARACTER);
+    // maxLength counts UTF-8 bytes (SPEC.md section 14), and s.length()
+    // counts UTF-16 units, which are never more. They differ only when s
+    // has a character past ASCII, and such a string is refused here: so its
+    // bytes are counted only now, and a valid string never pays for it.
+    if (bad < 0) throw err(utf8Length(s) > maxLength ? Code.LIMIT_EXCEEDED : Code.BAD_CHARACTER);
     if (nb > 0) wd[wi++] = acc << (64 - nb);
     Arrays.fill(wd, wi, need, 0L);
     pos = 0;
     end = n * 6;
+    pad = 5;
+  }
+
+  /**
+   * The UTF-8 bytes of s: 1, 2 or 3 a char, and 4 for a surrogate pair. A
+   * lone surrogate counts 3, as it would encoded on its own.
+   */
+  static long utf8Length(String s) {
+    long n = 0;
+    for (int i = 0, len = s.length(); i < len; i++) {
+      char c = s.charAt(i);
+      if (c < 0x80) n++;
+      else if (c < 0x800) n += 2;
+      else if (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+        n += 4;
+        i++;
+      } else n += 3;
+    }
+    return n;
+  }
+
+  /**
+   * Checks the length of a binary value and loads its n bytes from off into
+   * the words, 8 at a time (SPEC.md section 23.1). Every byte is a valid one.
+   */
+  private void loadBytes(byte[] b, int off, int n, long maxLength) {
+    // The length is judged first of all, before any byte is looked at.
+    if (n > maxLength || n > MAX_BYTES) throw err(Code.LIMIT_EXCEEDED);
+    if (n == 0) throw err(Code.TRUNCATED);
+    int need = (int) ((n * 8L + 63) >>> 6) + 2;
+    if (words.length < need) words = new long[need + (need >> 2)];
+    long[] wd = words;
+    int wi = 0;
+    int i = off;
+    int e = off + n;
+    for (; i + 8 <= e; i += 8) {
+      wd[wi++] = (b[i] & 0xFFL) << 56 | (b[i + 1] & 0xFFL) << 48 | (b[i + 2] & 0xFFL) << 40 | (b[i + 3] & 0xFFL) << 32
+          | (b[i + 4] & 0xFFL) << 24 | (b[i + 5] & 0xFFL) << 16 | (b[i + 6] & 0xFFL) << 8 | (b[i + 7] & 0xFFL);
+    }
+    if (i < e) {
+      long acc = 0;
+      for (int sh = 56; i < e; i++, sh -= 8) acc |= (b[i] & 0xFFL) << sh;
+      wd[wi++] = acc;
+    }
+    Arrays.fill(wd, wi, need, 0L);
+    pos = 0;
+    end = n * 8;
+    pad = 7;
   }
 
   /** Sets every bit from bit p on to zero. */
@@ -405,15 +470,39 @@ public final class Decoder {
   }
 
   /**
-   * Takes the options, reads the header and verifies the check (SPEC.md
-   * sections 3 and 12), and resets the carried state. Returns the type.
+   * Verifies the check in the last tail bytes of a binary value against the
+   * CRC-32C of the bytes before them (SPEC.md section 23.2): all 4 bytes of
+   * it, or its high 2. From then on the value ends where the check starts.
    */
-  private int header(String s, boolean line, DecodeOptions o) {
+  private void verifyBytes(byte[] b, int off, int n, int tail) {
+    if (n < 3 + tail) throw err(Code.TRUNCATED);
+    int body = n - tail;
+    int crc = crc32c(b, off, body);
+    int at = off + body;
+    int got = (b[at] & 0xFF) << 8 | (b[at + 1] & 0xFF);
+    if (tail == 4) {
+      got = got << 16 | (b[at + 2] & 0xFF) << 8 | (b[at + 3] & 0xFF);
+      if (got != crc) throw err(Code.CHECKSUM);
+    } else if (got != crc >>> 16) {
+      throw err(Code.CHECKSUM);
+    }
+    end = body * 8;
+    clearFrom(end);
+  }
+
+  /**
+   * Takes the options, reads the header and verifies the check (SPEC.md
+   * sections 3 and 12), and resets the carried state. Returns the type. The
+   * input is the string s, or when s is null the n bytes of b from off, a
+   * binary value (SPEC.md section 23).
+   */
+  private int header(String s, byte[] b, int off, int n, boolean line, DecodeOptions o) {
     if (o == null) o = DecodeOptions.DEFAULT;
     needCheck = o.requireChecksum();
     maxPositions = o.maxPositions();
     counted = 0;
-    load(s, o.maxLength());
+    if (s != null) load(s, o.maxLength());
+    else loadBytes(b, off, n, o.maxLength());
     wide = false;
     open = false;
     nx = 0;
@@ -462,7 +551,10 @@ public final class Decoder {
       check = opts & 3;
       if (check == 3) throw err(Code.UNSUPPORTED_VERSION);
       if (check == 0 && needCheck) throw err(Code.CHECKSUM);
-      if (check != 0) verify(s, check == 2 ? 6 : 2);
+      if (check != 0) {
+        if (s != null) verify(s, check == 2 ? 6 : 2);
+        else verifyBytes(b, off, n, check == 2 ? 4 : 2);
+      }
       if (typ == 7) throw err(Code.UNSUPPORTED_VERSION);
       wide = (opts & 32) != 0;
       open = (opts & 16) != 0;
@@ -1302,7 +1394,20 @@ public final class Decoder {
    * @throws NullPointerException if s is null
    */
   public Geometry decode(String s, DecodeOptions options) {
-    int t = header(s, false, options);
+    if (s == null) throw new NullPointerException("s");
+    // The lines of geometry() again, so that a string's decode is no call
+    // deeper than it was before values.
+    int t = header(s, null, 0, 0, false, options);
+    stride = 2 + nx;
+    latIdx = 1;
+    lngIdx = 0;
+    Geometry g = body(t, 0);
+    finish();
+    return g;
+  }
+
+  private Geometry geometry(String s, byte[] b, int off, int n, DecodeOptions options) {
+    int t = header(s, b, off, n, false, options);
     stride = 2 + nx;
     latIdx = 1;
     lngIdx = 0;
@@ -1312,8 +1417,8 @@ public final class Decoder {
   }
 
   /** Decodes a LineString string, latitude first, and returns its flat values. */
-  private double[] line(String s, DecodeOptions options) {
-    header(s, true, options);
+  private double[] line(String s, byte[] b, int off, int n, DecodeOptions options) {
+    header(s, b, off, n, true, options);
     stride = 2 + nx;
     latIdx = 0;
     lngIdx = 1;
@@ -1348,7 +1453,12 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the string breaks
    */
   public double[][] decodeLine(String s, DecodeOptions options) {
-    double[] flat = line(s, options);
+    if (s == null) throw new NullPointerException("s");
+    return points(line(s, null, 0, 0, options));
+  }
+
+  /** The flat values of a line as one array per point. */
+  private double[][] points(double[] flat) {
     int st = stride;
     int n = flat.length / st;
     double[][] out = new double[n][];
@@ -1381,8 +1491,269 @@ public final class Decoder {
    * @throws GeotiniException with the code of the first rule the string breaks
    */
   public FlatLine decodeLineFlat(String s, DecodeOptions options) {
-    double[] flat = line(s, options);
+    if (s == null) throw new NullPointerException("s");
+    double[] flat = line(s, null, 0, 0, options);
     return new FlatLine(flat, stride);
+  }
+
+  // ------------------------------------------------------------------ binary values
+
+  /**
+   * Decodes a binary value (SPEC.md section 23) into a geometry, longitude
+   * first: the geometry {@link #decode(String)} gives for its string. The
+   * default {@link DecodeOptions} apply.
+   *
+   * @param b the value
+   * @return the geometry
+   * @throws GeotiniException with the code of the first rule the value breaks
+   * @throws NullPointerException if b is null
+   */
+  public Geometry decodeBytes(byte[] b) {
+    return decodeBytes(b, 0, b.length, DecodeOptions.DEFAULT);
+  }
+
+  /**
+   * {@link #decodeBytes(byte[])} with options. {@link DecodeOptions#maxLength()}
+   * counts bytes.
+   *
+   * @param b the value
+   * @param options the options, or null for the defaults
+   * @return the geometry
+   * @throws GeotiniException with the code of the first rule the value breaks
+   * @throws NullPointerException if b is null
+   */
+  public Geometry decodeBytes(byte[] b, DecodeOptions options) {
+    return decodeBytes(b, 0, b.length, options);
+  }
+
+  /**
+   * {@link #decodeBytes(byte[], DecodeOptions)} for the len bytes of b from off.
+   *
+   * @param b the array that holds the value
+   * @param off where the value starts
+   * @param len how many bytes it has
+   * @param options the options, or null for the defaults
+   * @return the geometry
+   * @throws GeotiniException with the code of the first rule the value breaks
+   * @throws IndexOutOfBoundsException if off and len aren't within b
+   */
+  public Geometry decodeBytes(byte[] b, int off, int len, DecodeOptions options) {
+    checkRange(b, off, len);
+    return geometry(null, b, off, len, options);
+  }
+
+  /**
+   * {@link #decodeBytes(byte[], DecodeOptions)} for the bytes from the
+   * buffer's position to its limit. The buffer's position, limit and mark
+   * are left as they were.
+   *
+   * @param buf the value
+   * @param options the options, or null for the defaults
+   * @return the geometry
+   * @throws GeotiniException with the code of the first rule the value breaks
+   */
+  public Geometry decodeBytes(ByteBuffer buf, DecodeOptions options) {
+    byte[] b = array(buf, options);
+    return geometry(null, b, start(buf, b), buf.remaining(), options);
+  }
+
+  /**
+   * Decodes a binary LineString value into points in polyline order:
+   * latitude, longitude, then Z and M when the value has them. Any other
+   * type is refused with {@code WRONG_TYPE}.
+   *
+   * @param b the value
+   * @return one array per point
+   * @throws GeotiniException with the code of the first rule the value breaks
+   */
+  public double[][] decodeLineBytes(byte[] b) {
+    return decodeLineBytes(b, 0, b.length, DecodeOptions.DEFAULT);
+  }
+
+  /**
+   * {@link #decodeLineBytes(byte[])} with options.
+   *
+   * @param b the value
+   * @param options the options, or null for the defaults
+   * @return one array per point
+   * @throws GeotiniException with the code of the first rule the value breaks
+   */
+  public double[][] decodeLineBytes(byte[] b, DecodeOptions options) {
+    return decodeLineBytes(b, 0, b.length, options);
+  }
+
+  /**
+   * {@link #decodeLineBytes(byte[], DecodeOptions)} for the len bytes of b from off.
+   *
+   * @param b the array that holds the value
+   * @param off where the value starts
+   * @param len how many bytes it has
+   * @param options the options, or null for the defaults
+   * @return one array per point
+   * @throws GeotiniException with the code of the first rule the value breaks
+   * @throws IndexOutOfBoundsException if off and len aren't within b
+   */
+  public double[][] decodeLineBytes(byte[] b, int off, int len, DecodeOptions options) {
+    checkRange(b, off, len);
+    return points(line(null, b, off, len, options));
+  }
+
+  /**
+   * {@link #decodeLineBytes(byte[], DecodeOptions)} for the bytes from the
+   * buffer's position to its limit, which are left as they were.
+   *
+   * @param buf the value
+   * @param options the options, or null for the defaults
+   * @return one array per point
+   * @throws GeotiniException with the code of the first rule the value breaks
+   */
+  public double[][] decodeLineBytes(ByteBuffer buf, DecodeOptions options) {
+    byte[] b = array(buf, options);
+    return points(line(null, b, start(buf, b), buf.remaining(), options));
+  }
+
+  /**
+   * {@link #decodeLineBytes(byte[], DecodeOptions)} into one flat array.
+   *
+   * @param b the value
+   * @param options the options, or null for the defaults
+   * @return the values, latitude first, and their dimension
+   * @throws GeotiniException with the code of the first rule the value breaks
+   */
+  public FlatLine decodeLineFlatBytes(byte[] b, DecodeOptions options) {
+    return decodeLineFlatBytes(b, 0, b.length, options);
+  }
+
+  /**
+   * {@link #decodeLineFlatBytes(byte[], DecodeOptions)} for the len bytes of b from off.
+   *
+   * @param b the array that holds the value
+   * @param off where the value starts
+   * @param len how many bytes it has
+   * @param options the options, or null for the defaults
+   * @return the values, latitude first, and their dimension
+   * @throws GeotiniException with the code of the first rule the value breaks
+   * @throws IndexOutOfBoundsException if off and len aren't within b
+   */
+  public FlatLine decodeLineFlatBytes(byte[] b, int off, int len, DecodeOptions options) {
+    checkRange(b, off, len);
+    double[] flat = line(null, b, off, len, options);
+    return new FlatLine(flat, stride);
+  }
+
+  /**
+   * {@link #decodeLineFlatBytes(byte[], DecodeOptions)} for the bytes from
+   * the buffer's position to its limit, which are left as they were.
+   *
+   * @param buf the value
+   * @param options the options, or null for the defaults
+   * @return the values, latitude first, and their dimension
+   * @throws GeotiniException with the code of the first rule the value breaks
+   */
+  public FlatLine decodeLineFlatBytes(ByteBuffer buf, DecodeOptions options) {
+    byte[] b = array(buf, options);
+    double[] flat = line(null, b, start(buf, b), buf.remaining(), options);
+    return new FlatLine(flat, stride);
+  }
+
+  /**
+   * The value for a string (SPEC.md section 23.6). The string is decoded
+   * with the options, so it's refused with the code {@link #decode} gives,
+   * and its payload, the bits up to the end of the geometry, is written 8 to
+   * a byte with the value's own check.
+   *
+   * @param s the string
+   * @param options the options, or null for the defaults; maxLength counts the string's UTF-8 bytes
+   * @return the value
+   * @throws GeotiniException with the code of the first rule the string breaks
+   */
+  public byte[] toBytes(String s, DecodeOptions options) {
+    decode(s, options);
+    int n = (pos + 7) >>> 3;
+    int tail = check == 2 ? 4 : check == 1 ? 2 : 0;
+    byte[] out = new byte[n + tail];
+    // Every bit after the payload is zero: the padding is, or the string was
+    // refused, and the check was cleared from the words once verified.
+    long[] wd = words;
+    for (int i = 0; i < n; i++) out[i] = (byte) (wd[i >>> 3] >>> (56 - ((i & 7) << 3)));
+    if (tail > 0) putCheckBytes(out, n, tail);
+    return out;
+  }
+
+  /**
+   * The string for a binary value (SPEC.md section 23.6): the value is
+   * decoded with the options, so it's refused with the code
+   * {@link #decodeBytes(byte[], DecodeOptions)} gives, and its payload is
+   * written 6 bits to a character with the string's own check.
+   *
+   * @param b the array that holds the value
+   * @param off where the value starts
+   * @param len how many bytes it has
+   * @param options the options, or null for the defaults; maxLength counts bytes
+   * @return the string
+   * @throws GeotiniException with the code of the first rule the value breaks
+   * @throws IndexOutOfBoundsException if off and len aren't within b
+   */
+  public String fromBytes(byte[] b, int off, int len, DecodeOptions options) {
+    decodeBytes(b, off, len, options);
+    return payloadText();
+  }
+
+  /**
+   * {@link #fromBytes(byte[], int, int, DecodeOptions)} for the bytes from
+   * the buffer's position to its limit, which are left as they were.
+   *
+   * @param buf the value
+   * @param options the options, or null for the defaults
+   * @return the string
+   * @throws GeotiniException with the code of the first rule the value breaks
+   */
+  public String fromBytes(ByteBuffer buf, DecodeOptions options) {
+    decodeBytes(buf, options);
+    return payloadText();
+  }
+
+  /** The payload of the value decoded last as a string, with the string's check. */
+  private String payloadText() {
+    int n = (pos + 5) / 6;
+    int tail = check == 2 ? 6 : check == 1 ? 2 : 0;
+    byte[] out = new byte[n + tail];
+    byte[] al = ALPHA;
+    long[] wd = words;
+    for (int i = 0, p = 0; i < n; i++, p += 6) {
+      int wi = p >>> 6;
+      int sh = p & 63;
+      long w = (wd[wi] << sh) | ((wd[wi + 1] >>> 1) >>> (63 - sh));
+      out[i] = al[(int) (w >>> 58)];
+    }
+    if (tail > 0) putCheckChars(out, n, tail);
+    return BitWriter.ascii(out);
+  }
+
+  private static void checkRange(byte[] b, int off, int len) {
+    if (off < 0 || len < 0 || off > b.length - len) {
+      throw new IndexOutOfBoundsException("off " + off + ", len " + len + ", length " + b.length);
+    }
+  }
+
+  /**
+   * The array that holds the bytes of buf: its own when it has one, or a
+   * copy in this decoder's buffer. The limit is judged before anything is
+   * copied.
+   */
+  private byte[] array(ByteBuffer buf, DecodeOptions o) {
+    if (buf.hasArray()) return buf.array();
+    int n = buf.remaining();
+    long max = o == null ? DecodeOptions.DEFAULT_MAX_LENGTH : o.maxLength();
+    if (n > max || n > MAX_BYTES) throw err(Code.LIMIT_EXCEEDED);
+    if (copy.length < n) copy = new byte[Math.max(n, 64)];
+    buf.duplicate().get(copy, 0, n);
+    return copy;
+  }
+
+  /** Where the bytes of buf start in the array {@link #array} gave. */
+  private static int start(ByteBuffer buf, byte[] b) {
+    return buf.hasArray() ? buf.arrayOffset() + buf.position() : 0;
   }
 
   /** The settings of the string decoded last, for canonical(): precision, Z and M precisions, and check. */
@@ -1397,5 +1768,6 @@ public final class Decoder {
   /** Shrinks the internal buffer if a long string made it large. */
   void trim() {
     if (words.length > 1 << 16) words = new long[32];
+    if (copy.length > 1 << 16) copy = new byte[0];
   }
 }

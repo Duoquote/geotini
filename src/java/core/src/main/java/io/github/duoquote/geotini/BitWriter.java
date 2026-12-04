@@ -224,22 +224,33 @@ final class BitWriter {
       if (o < chars) out[o++] = al[(v >>> 6) & 63];
       if (o < chars) out[o++] = al[v & 63];
     }
-    if (checksum) {
-      int c = crc32c(out, chars);
-      out[chars] = al[c >>> 26];
-      out[chars + 1] = al[(c >>> 20) & 63];
-      if (tail == 6) {
-        out[chars + 2] = al[(c >>> 14) & 63];
-        out[chars + 3] = al[(c >>> 8) & 63];
-        out[chars + 4] = al[(c >>> 2) & 63];
-        out[chars + 5] = al[(c << 4) & 63];
-      }
-    }
+    if (checksum) putCheckChars(out, chars, tail);
     return ascii(out);
   }
 
+  /**
+   * The bits as a binary value (SPEC.md section 23.5): 8 to a byte, the last
+   * byte filled with zero bits, then the check of section 23.2 when one is
+   * asked for, the 16 high bits of the CRC-32C or all 32.
+   */
+  byte[] bytes(Checksum check) {
+    int tail = check == Checksum.FULL ? 4 : check == Checksum.SHORT ? 2 : 0;
+    int nb = len + ((n + 7) >> 3);
+    byte[] out = new byte[nb + tail];
+    System.arraycopy(buf, 0, out, 0, len);
+    if (n > 0) {
+      int x = (int) (acc << (32 - n));
+      for (int i = len; i < nb; i++) {
+        out[i] = (byte) (x >>> 24);
+        x <<= 8;
+      }
+    }
+    if (tail > 0) putCheckBytes(out, nb, tail);
+    return out;
+  }
+
   @SuppressWarnings("deprecation")
-  private static String ascii(byte[] b) {
+  static String ascii(byte[] b) {
     // The deprecated constructor copies ASCII bytes straight into the string,
     // without a charset decoder.
     return new String(b, 0, 0, b.length);

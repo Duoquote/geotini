@@ -111,6 +111,117 @@ class FuzzTest {
     return ((Tables.B64[s.charAt(2) & 127] >> 1) & 3) != 0;
   }
 
+  private static String outcome(Decoder d, byte[] v, boolean line, DecodeOptions o) {
+    try {
+      if (line) return "line " + java.util.Arrays.deepToString(d.decodeLineBytes(v, o));
+      return d.decodeBytes(v, o).toString();
+    } catch (GeotiniException e) {
+      if (!e.code().isSpecCode() || e.code() == GeotiniException.Code.BAD_CHARACTER) fail(TestUtil.hex(v) + ": " + e.code());
+      return e.code().name();
+    } catch (Throwable t) {
+      throw new AssertionError("decoding " + TestUtil.hex(v) + " threw " + t, t);
+    }
+  }
+
+  /**
+   * Binary values (SPEC.md section 23): random, mutated and cut values. The
+   * decoder gives a geometry or a GeotiniException and never
+   * BAD_CHARACTER, the same answer whatever was decoded before, and every
+   * value it takes converts to a string and back to the same bytes, and
+   * that string decodes to the same geometry. {@code -Dgeotini.fuzz=N} sets
+   * the number of values too.
+   */
+  @Test
+  void valueDecoderOnlyThrowsGeotiniException() {
+    int n = Integer.getInteger("geotini.fuzz", 300_000);
+    Gen g = new Gen(Long.getLong("geotini.fuzz.seed", 2024L) ^ 0xb7e5L);
+    List<byte[]> seeds = new ArrayList<>();
+    for (Map<String, Object> c : TestUtil.cases("decode.json")) seeds.add(TestUtil.unhex((String) c.get("binary")));
+    for (Map<String, Object> c : TestUtil.cases("binary-invalid.json")) seeds.add(TestUtil.unhex((String) c.get("binary")));
+    for (int i = 0; i < 300; i++) {
+      Options o = g.options();
+      try {
+        seeds.add(Geotini.encodeBytes(g.geometry(o.precision(), g.dim(), 0), o));
+      } catch (GeotiniException e) {
+        // out of range for the precision
+      }
+    }
+    Decoder reused = new Decoder();
+    DecodeOptions lifted = DecodeOptions.DEFAULT.toBuilder().maxPositions(DecodeOptions.NO_LIMIT).build();
+    long accepted = 0;
+    long start = System.nanoTime();
+    for (int i = 0; i < n; i++) {
+      byte[] v;
+      int how = g.below(10);
+      if (how < 7) {
+        v = seeds.get(g.below(seeds.size())).clone();
+        for (int k = 1 + g.below(3); k > 0 && v.length > 0; k--) {
+          int at = g.below(v.length);
+          switch (g.below(4)) {
+            case 0:
+              v[at] = (byte) g.below(256);
+              break;
+            case 1:
+              v[at] ^= (byte) (1 << g.below(8));
+              break;
+            case 2:
+              v = java.util.Arrays.copyOf(v, at);
+              break;
+            default:
+              v = java.util.Arrays.copyOf(v, v.length + 1 + g.below(4));
+          }
+        }
+        // Half the values whose header names a check get the check of their new bytes.
+        if (v.length >= 3 && (v[0] & 0xF0) == 0xE0 && g.chance(0.5)) {
+          int check = (v[1] & 1) << 1 | (v[2] & 0xFF) >>> 7;
+          int tail = check == 2 ? 4 : check == 1 ? 2 : 0;
+          if (tail > 0 && v.length >= 3 + tail) Tables.putCheckBytes(v, v.length - tail, tail);
+        }
+      } else {
+        v = new byte[g.below(how == 9 ? 300 : 20)];
+        for (int j = 0; j < v.length; j++) v[j] = (byte) g.below(256);
+      }
+      boolean line = g.chance(0.3);
+      DecodeOptions o = DecodeOptions.DEFAULT;
+      if (g.chance(0.25)) {
+        o = DecodeOptions.builder().requireChecksum(g.chance(0.2))
+            .maxPositions(g.chance(0.5) ? g.below(16) : g.below(4 * v.length + 2)).build();
+      }
+      String a = outcome(reused, v, line, o);
+      boolean ok = a.startsWith("{") || a.startsWith("line");
+      if (ok) accepted++;
+      if ((i & 15) == 0) assertEquals(a, outcome(new Decoder(), v, line, o), TestUtil.hex(v));
+      if (ok && !line) {
+        String s = Geotini.fromBytes(v, o);
+        assertEquals(TestUtil.hex(v), TestUtil.hex(Geotini.toBytes(s, lifted)), s);
+        TestUtil.sameGeometry(reused.decodeBytes(v, o), Geotini.decode(s, lifted), s);
+        if ((i & 3) == 0) {
+          byte[] c = Geotini.canonicalBytes(v, o);
+          assertEquals(TestUtil.hex(c), TestUtil.hex(Geotini.toBytes(Geotini.canonical(s, lifted))), s);
+        }
+      } else if (!ok) {
+        if (!line) {
+          try {
+            Geotini.fromBytes(v, o);
+            fail("fromBytes took " + TestUtil.hex(v));
+          } catch (GeotiniException e) {
+            assertEquals(a, e.code().name(), TestUtil.hex(v));
+          }
+        }
+        // Bytes appended to a value whose header says no check follows keep
+        // a refusal other than TRUNCATED and TRAILING_DATA (SPEC.md section 23.4).
+        if (o == DecodeOptions.DEFAULT && !a.equals("TRUNCATED") && !a.equals("TRAILING_DATA") && !(v.length >= 3 && (v[0] & 0xF0) == 0xE0
+            && ((v[1] & 1) | (v[2] & 0x80)) != 0)) {
+          byte[] longer = java.util.Arrays.copyOf(v, v.length + 1 + g.below(8));
+          for (int j = v.length; j < longer.length; j++) longer[j] = (byte) g.below(256);
+          assertEquals(a, outcome(reused, longer, line, o), TestUtil.hex(v) + " and " + TestUtil.hex(longer));
+        }
+      }
+    }
+    double secs = (System.nanoTime() - start) / 1e9;
+    System.out.printf("[fuzz] %d values in %.1f s, %d decoded%n", n, secs, accepted);
+  }
+
   @Test
   void encoderOnlyThrowsGeotiniException() {
     Gen g = new Gen(7);

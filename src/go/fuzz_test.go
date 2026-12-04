@@ -1,7 +1,9 @@
 package geotini
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -36,10 +38,30 @@ func decodeWithSettings(s string, o DecodeOptions) (Geometry, Options, Code) {
 	}
 	d := getDecoder()
 	defer putDecoder(d)
-	g, c := d.decode(s, l)
+	g, c := d.decode(s, nil, false, l)
 	if c != 0 {
 		return nil, Options{}, c
 	}
+	return g, d.settings(), 0
+}
+
+// decodeBytesWithSettings is decodeWithSettings for a binary value.
+func decodeBytesWithSettings(b []byte, o DecodeOptions) (Geometry, Options, Code) {
+	l, err := o.limits()
+	if err != nil {
+		panic(err)
+	}
+	d := getDecoder()
+	defer putDecoder(d)
+	g, c := d.decode("", b, true, l)
+	if c != 0 {
+		return nil, Options{}, c
+	}
+	return g, d.settings(), 0
+}
+
+// settings are the settings of what d decoded.
+func (d *decoder) settings() Options {
 	opts := Options{Precision: d.prec, ZPrecision: Prec(d.prec), MPrecision: Prec(d.prec), Checksum: Checksum(d.check)}
 	if d.nx > 0 {
 		opts.ZPrecision = Prec(d.xp[0])
@@ -47,7 +69,7 @@ func decodeWithSettings(s string, o DecodeOptions) (Geometry, Options, Code) {
 	if d.nx > 1 {
 		opts.MPrecision = Prec(d.xp[1])
 	}
-	return g, opts, 0
+	return opts
 }
 
 // held is what a decoded geometry counts against maxPositions (SPEC.md
@@ -144,9 +166,13 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("DecodeLine %v, DecodeLinePositions %v", err1, err2)
 		}
 		canon, err := Canonical(s)
+		b, errB := ToBytes(s)
 		if c != 0 {
 			if !errors.Is(err, c.err()) {
 				t.Fatalf("Decode %v, Canonical %v", c.err(), err)
+			}
+			if !errors.Is(errB, c.err()) {
+				t.Fatalf("Decode %v, ToBytes %v", c.err(), errB)
 			}
 			return
 		}
@@ -154,6 +180,17 @@ func FuzzDecode(f *testing.F) {
 		walkPositions(g, func(Position) { n++ })
 		if n > 25*len(s)+2 {
 			t.Fatalf("%d points from %d characters", n, len(s))
+		}
+		// The string's value decodes to the same numbers and turns back
+		// into the string (SPEC.md section 23.6).
+		if errB != nil {
+			t.Fatalf("ToBytes(%q): %v", s, errB)
+		}
+		if gb, err := DecodeBytes(b); err != nil || !sameGeometry(g, gb) {
+			t.Fatalf("%q: its value %x decodes differently (%v)", s, b, err)
+		}
+		if s2, err := FromBytes(b); err != nil || s2 != s {
+			t.Fatalf("%q: ToBytes %x, FromBytes %q (%v)", s, b, s2, err)
 		}
 		// The canonical string is what FavorSize writes at the string's
 		// settings, it's its own canonical string, and it decodes to the
@@ -234,6 +271,139 @@ func FuzzDecodeOptions(f *testing.F) {
 		if _, err := (DecodeOptions{MaxPositions: Limit(int(maxPos))}).DecodeLine(s); c == 0 && err == nil {
 			if l, ok := g.(LineString); ok && len(l.Coordinates)+2 > int(maxPos) {
 				t.Fatalf("%q: a line of %d positions passes maxPositions %d", s, len(l.Coordinates), maxPos)
+			}
+		}
+	})
+}
+
+// FuzzDecodeBytes decodes any bytes as a binary value (SPEC.md section 23).
+// The decoder and the conversion refuse the same values with the same
+// code. A value that decodes turns into a string that decodes to the same
+// numbers and turns back into the value, its canonical value is the value
+// of its canonical string, every encoder writes for it the value of what
+// it writes as a string, and the options refuse exactly what they should.
+//
+//	go test -run '^$' -fuzz '^FuzzDecodeBytes$' -fuzztime 10m
+func FuzzDecodeBytes(f *testing.F) {
+	i := 0
+	add := func(h *string, n int) {
+		if h == nil {
+			return
+		}
+		b, err := hex.DecodeString(*h)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b, uint32(i%40), uint32(len(b)+n-i%3), i%5 == 0)
+		i++
+	}
+	for _, c := range loadVectors[decodeCase](f, "decode.json") {
+		add(c.Binary, 0)
+	}
+	for _, c := range loadVectorsMin[decodeCase](f, "binary-decode.json", 30) {
+		add(c.Binary, 0)
+	}
+	for _, c := range loadVectors[invalidCase](f, "binary-invalid.json") {
+		add(c.Binary, 1)
+	}
+	for _, c := range loadVectors[encodeCase](f, "encode.json") {
+		add(c.Binary, 0)
+	}
+	f.Fuzz(func(t *testing.T, b []byte, maxPos, maxLen uint32, require bool) {
+		maxPos, maxLen = maxPos>>1, maxLen>>1 // within an int on 32-bit platforms
+		keep := append([]byte(nil), b...)
+		g, opts, c := decodeBytesWithSettings(b, DecodeOptions{})
+		_, err1 := DecodeLineBytes(b)
+		_, err2 := DecodeLinePositionsBytes(b)
+		if !errors.Is(err1, err2) && !(err1 == nil && err2 == nil) {
+			t.Fatalf("DecodeLineBytes %v, DecodeLinePositionsBytes %v", err1, err2)
+		}
+		if c == CodeBadCharacter {
+			t.Fatalf("%x: BAD_CHARACTER from a value", b)
+		}
+		canon, errC := CanonicalBytes(b)
+		s, errS := FromBytes(b)
+		if !bytes.Equal(b, keep) {
+			t.Fatalf("the decoders changed the caller's bytes: %x, was %x", b, keep)
+		}
+
+		// The options, against the value decoded without them.
+		none := DecodeOptions{MaxLength: Limit(NoLimit), MaxPositions: Limit(NoLimit)}
+		if _, _, c0 := decodeBytesWithSettings(b, none); c0 != c && c != CodeLimitExceeded {
+			t.Fatalf("%x: %v with the default limits, %v without", b, c, c0)
+		}
+		o := DecodeOptions{RequireChecksum: require, MaxPositions: Limit(int(maxPos)), MaxLength: Limit(int(maxLen))}
+		_, _, c2 := decodeBytesWithSettings(b, o)
+		switch {
+		case len(b) > int(maxLen):
+			if c2 != CodeLimitExceeded {
+				t.Fatalf("%x at maxLength %d: %v", b, maxLen, c2)
+			}
+		case require && c == 0 && opts.Checksum == ChecksumNone:
+			if c2 != CodeChecksum {
+				t.Fatalf("%x without a check, one required: %v", b, c2)
+			}
+		case require && c != 0:
+			if c2 == 0 {
+				t.Fatalf("%x: %v without options, accepted with %+v", b, c, o)
+			}
+		case c == 0:
+			if h := held(g); h > int(maxPos) {
+				if c2 != CodeLimitExceeded {
+					t.Fatalf("%x holds %d, at maxPositions %d: %v", b, h, maxPos, c2)
+				}
+			} else if c2 != 0 {
+				t.Fatalf("%x holds %d, at maxPositions %d: %v", b, h, maxPos, c2)
+			}
+		default:
+			if c2 != c && c2 != CodeLimitExceeded {
+				t.Fatalf("%x: %v without options, %v with %+v", b, c, c2, o)
+			}
+		}
+
+		if c != 0 {
+			if !errors.Is(errC, c.err()) || !errors.Is(errS, c.err()) {
+				t.Fatalf("%x: DecodeBytes %v, CanonicalBytes %v, FromBytes %v", b, c.err(), errC, errS)
+			}
+			return
+		}
+		n := 0
+		walkPositions(g, func(Position) { n++ })
+		if n > 33*len(b)+2 {
+			t.Fatalf("%d points from %d bytes", n, len(b))
+		}
+		if errC != nil || errS != nil {
+			t.Fatalf("%x decodes, but CanonicalBytes %v, FromBytes %v", b, errC, errS)
+		}
+		if len(b) > len(s) {
+			t.Fatalf("%x is longer than its string %q", b, s)
+		}
+		gs, err := Decode(s)
+		if err != nil || !sameGeometry(g, gs) {
+			t.Fatalf("%x: its string %q decodes differently (%v)", b, s, err)
+		}
+		if b2, err := ToBytes(s); err != nil || !bytes.Equal(b2, b) {
+			t.Fatalf("%x: FromBytes %q, ToBytes %x (%v)", b, s, b2, err)
+		}
+		cs, err := Canonical(s)
+		if err != nil {
+			t.Fatalf("Canonical(%q): %v", s, err)
+		}
+		if want, err := ToBytes(cs); err != nil || !bytes.Equal(canon, want) {
+			t.Fatalf("%x: CanonicalBytes %x, the value of Canonical %q is %x (%v)", b, canon, cs, want, err)
+		}
+		for _, f := range []Favor{FavorSize, FavorDefault, FavorSpeed} {
+			opts.Favor = f
+			s2, err := Encode(g, opts)
+			if err != nil {
+				t.Fatalf("re-encoding %x: %v", b, err)
+			}
+			want, err := ToBytes(s2)
+			if err != nil {
+				t.Fatalf("ToBytes(%q): %v", s2, err)
+			}
+			if got, err := EncodeBytes(g, opts); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("%x favor %d: EncodeBytes %x (%v), the value of Encode %q is %x", b, f, got, err, s2, want)
 			}
 		}
 	})

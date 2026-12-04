@@ -60,7 +60,10 @@ public final class GeotiniException extends RuntimeException {
      * input to the encoder.
      */
     TOO_DEEP(true, "geometry collections are nested more than 32 deep"),
-    /** Six or more bits left after the geometry, or a 1 bit in the padding. */
+    /**
+     * Six or more bits left after the geometry (eight or more in a binary
+     * value), or a 1 bit in the padding.
+     */
     TRAILING_DATA(true, "there is data after the geometry"),
     /** A line was asked for and the string holds another geometry type. */
     WRONG_TYPE(true, "the string is not a LineString"),
@@ -68,8 +71,9 @@ public final class GeotiniException extends RuntimeException {
      * The string is longer than {@link DecodeOptions#maxLength()} allows, or
      * holds more than {@link DecodeOptions#maxPositions()}. This says nothing
      * about the string, which may be valid: with other limits it may decode.
-     * A string of more than 357,913,920 characters gets it whatever the
-     * limits, because this decoder keeps bit positions in an {@code int}.
+     * A string of more than 357,913,920 characters, or a binary value of
+     * more than 268,435,440 bytes, gets it whatever the limits, because this
+     * decoder keeps bit positions in an {@code int}.
      */
     LIMIT_EXCEEDED(true, "the string is longer, or holds more, than this decoder was told to take"),
 

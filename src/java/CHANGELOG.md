@@ -9,14 +9,16 @@ The first release of the Java library: `io.github.duoquote:geotini`, an encoder 
 - Immutable geometry classes (`Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, `GeometryCollection`) over `Coords`, a flat sequence of positions.
 - `Options` with a builder: `precision`, `zPrecision`, `mPrecision`, `checksum` (`Checksum.NONE`, `SHORT` or `FULL`) and `favor` (`Favor.DEFAULT`, `SIZE`, `SPEED`). A value outside an option's values throws `IllegalArgumentException` when it's set.
 - `Favor.SIZE` is the canonical encoder of SPEC.md section 16.4, and writes the same string as every other implementation. It also writes every wide string and every string with Z or M. The default and `SPEED` encoders are ports of the JavaScript ones and write what they write today, but their strings aren't normative.
-- `DecodeOptions` for every decode method: `requireChecksum`, `maxLength` (2^24 characters by default) and `maxPositions` (2^20 by default), counted as SPEC.md section 14 says. A string over a limit is refused with `LIMIT_EXCEEDED`.
+- `DecodeOptions` for every decode method: `requireChecksum`, `maxLength` (2^24 by default, the UTF-8 bytes of a string or the bytes of a value) and `maxPositions` (2^20 by default), counted as SPEC.md section 14 says. A string over a limit is refused with `LIMIT_EXCEEDED`.
 - `Geotini.canonical(s)`, the canonical string at the string's own settings, and `Geotini.canonical(s, to)` at settings the caller fixes, both with optional `DecodeOptions`.
 - `GeotiniException`, unchecked, with a `Code` for every refusal rule, named as in SPEC.md section 14, and codes of its own for input the format can't hold.
 - `GeoJson.parse` and `GeoJson.write`, and `Geotini.encodeGeoJson` and `decodeToGeoJson`, with a small JSON reader inside the library.
 - `Encoder` and `Decoder`, which keep their buffers between calls. The static methods are thread-safe.
 - `geotini-jts`: `GeotiniJts.toJts`, `fromJts`, `encode` and `decode` for JTS 1.20 geometries, keeping Z, and M when there's Z, and `decode(s, options, factory)` with decoder options. It works with GeoTools as it is, since GeoTools geometries are JTS geometries; the README shows how, and `src/java/geotools` tests it on GeoTools 30.5 and 35.2. There's no separate GeoTools artifact.
 
-It passes every case in `vectors/`: the 1,703 canonical encoder strings byte for byte, the 4,416 decoded values bit for bit with their canonical strings, and the 3,267 refused strings with their codes, the 130 cases with decoder options included, on Java 8, 17 and 21.
+- The binary form of SPEC.md section 23: the same bits 8 to a byte, about three quarters of the string's length, for columns and fields that store bytes as they are. `Geotini.encodeBytes`, `encodeLineBytes` and `encodeLineFlatBytes` write a `byte[]`; `decodeBytes`, `decodeLineBytes`, `decodeLineFlatBytes`, `canonicalBytes` and `fromBytes` read a `byte[]`, a `byte[]` with an offset and a length, or a `ByteBuffer` from its position to its limit without moving them; `toBytes` and `fromBytes` convert between the forms. A value's check is the CRC-32C of its bytes, 2 bytes short or 4 full, and `maxLength` counts bytes. `Encoder` and `Decoder` have the same methods, and `GeotiniJts` has `encodeBytes` and `decodeBytes`.
+
+It passes every case in `vectors/`: the 1,703 canonical encoder strings byte for byte, the 4,416 decoded values bit for bit with their canonical strings, and the 3,270 refused strings with their codes, the 130 cases with decoder options included, and for the binary form the value of each of those cases, the 38 values of `binary-decode.json` and the 5,930 refused values of `binary-invalid.json`, on Java 8, 17 and 21.
 
 ### The format change
 

@@ -928,6 +928,15 @@ func (o DecodeOptions) CanonicalTo(s string, to Options) (string, error) {
 }
 
 func canonicalOf(s string, l limits, to *Options) (string, error) {
+	e := getEncoder()
+	defer putEncoder(e)
+	return e.canonicalOf(s, nil, false, l, to)
+}
+
+// canonicalOf decodes the string s, or the binary value val when bin is
+// true, and writes it again with the canonical encoder. For a value, e.bin
+// is set and the result is in e.text.
+func (e *encoder) canonicalOf(s string, val []byte, bin bool, l limits, to *Options) (string, error) {
 	var prec, zp, mp int
 	var check Checksum
 	if to != nil {
@@ -936,12 +945,12 @@ func canonicalOf(s string, l limits, to *Options) (string, error) {
 			return "", err
 		}
 		if to.Favor == FavorSpeed {
-			return "", fmt.Errorf("%w: CanonicalTo writes with FavorSize", ErrInvalidOptions)
+			return "", fmt.Errorf("%w: CanonicalTo and CanonicalBytesTo write with FavorSize", ErrInvalidOptions)
 		}
 		check = to.Checksum
 	}
 	d := getDecoder()
-	g, c := d.decode(s, l)
+	g, c := d.decode(s, val, bin, l)
 	if c != 0 {
 		putDecoder(d)
 		return "", c.err()
@@ -956,7 +965,5 @@ func canonicalOf(s string, l limits, to *Options) (string, error) {
 		}
 	}
 	putDecoder(d)
-	e := getEncoder()
-	defer putEncoder(e)
 	return e.canonical(g, prec, zp, mp, check)
 }

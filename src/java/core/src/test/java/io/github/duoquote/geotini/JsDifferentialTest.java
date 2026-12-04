@@ -301,17 +301,17 @@ class JsDifferentialTest {
   }
 
   /** Random decoder options: often none, else a required check and limits near what the string holds. */
-  private static String decodeOptions(Gen g, String s) {
+  private static String decodeOptions(Gen g, int len) {
     if (g.chance(0.5)) return null;
     StringBuilder sb = new StringBuilder("{");
     if (g.chance(0.3)) sb.append("\"checksum\":").append(g.chance(0.5) ? "true" : "\"short\"");
     if (g.chance(0.3)) {
       if (sb.length() > 1) sb.append(',');
-      sb.append("\"maxLength\":").append(Math.max(0, s.length() - 2 + g.below(5)));
+      sb.append("\"maxLength\":").append(Math.max(0, len - 2 + g.below(5)));
     }
     if (g.chance(0.7)) {
       if (sb.length() > 1) sb.append(',');
-      int n = g.chance(0.5) ? g.below(12) : g.below(Math.max(1, 4 * s.length()));
+      int n = g.chance(0.5) ? g.below(12) : g.below(Math.max(1, 4 * len));
       sb.append("\"maxPositions\":").append(n);
     }
     return sb.append('}').toString();
@@ -349,7 +349,7 @@ class JsDifferentialTest {
         kinds.add(k == 4 ? (kind.equals("line") ? "geometry" : "line") : kind);
         String str = k == 0 ? s : g.mutate(s);
         strings.add(str);
-        opts.add(decodeOptions(g, str));
+        opts.add(decodeOptions(g, str.length()));
         targets.add(g.chance(0.3) ? g.options().toBuilder().favor(Favor.SIZE).build() : null);
       }
     }
@@ -412,6 +412,251 @@ class JsDifferentialTest {
     System.out.println("[js] " + strings.size() + " strings decoded, " + refused + " refused (" + limits + " by a limit), "
         + canons + " canonical strings; the two JavaScript codecs differ on " + jsSplit);
     assertTrue(failures.isEmpty(), failures.size() + " of " + strings.size() + " differ:\n"
+        + String.join("\n", failures.subList(0, Math.min(10, failures.size()))));
+  }
+
+  // ------------------------------------------------------------------ the binary form (SPEC.md section 23)
+
+  /**
+   * encodeBytes with favor "size" writes JavaScript's values byte for byte,
+   * from both of its codecs. The default and "speed" encoders write the
+   * value of the string they write.
+   */
+  @Test
+  void encodersWriteTheSameValues() throws Exception {
+    assumeTrue(node, "node is not on the PATH");
+    List<Case> cases = new ArrayList<>();
+    for (Case c : edges()) if (c.options.favor() == Favor.SIZE) cases.add(c);
+    for (Case c : random(new Gen(seed() ^ 0xb17eL), cases() / 2)) {
+      cases.add(c.with(Favor.SIZE));
+      cases.add(c.with(c.options.favor() == Favor.SIZE ? Favor.DEFAULT : c.options.favor()));
+    }
+    List<String> items = new ArrayList<>(cases.size());
+    for (Case c : cases) {
+      StringBuilder sb = new StringBuilder();
+      c.json(sb);
+      items.add("{\"op\":\"encode\"," + sb.substring(1));
+    }
+    List<?> want = runBatched("bytes.mjs", items, "encb" + seed());
+    Encoder enc = new Encoder();
+    List<String> failures = new ArrayList<>();
+    int refused = 0, informative = 0, sameAsJs = 0;
+    for (int i = 0; i < cases.size(); i++) {
+      Case c = cases.get(i);
+      Map<?, ?> w = (Map<?, ?>) want.get(i);
+      Object fast = w.get("fast");
+      byte[] got;
+      String text = null;
+      try {
+        got = c.geometry != null ? enc.encodeBytes(c.geometry, c.options) : enc.encodeLineBytes(c.line, c.options);
+        text = c.encode(enc);
+      } catch (GeotiniException e) {
+        got = null;
+      }
+      if (got == null || fast instanceof Map) {
+        if (got == null && fast instanceof Map) refused++;
+        else failures.add("case " + i + ": java " + (got == null ? null : TestUtil.hex(got)) + ", js " + fast);
+        continue;
+      }
+      String hex = TestUtil.hex(got);
+      if (!hex.equals(TestUtil.hex(Geotini.toBytes(text))) || !text.equals(Geotini.fromBytes(got))) {
+        failures.add("case " + i + ": " + hex + " isn't the value of " + text);
+      }
+      if (c.options.favor() == Favor.SIZE) {
+        if (!hex.equals(fast) || !hex.equals(w.get("ref"))) failures.add("case " + i + ": java " + hex + ", js " + fast + ", reference " + w.get("ref"));
+      } else {
+        informative++;
+        if (hex.equals(fast)) sameAsJs++;
+      }
+    }
+    System.out.println("[js] " + cases.size() + " values encoded, " + refused + " refused by both, " + failures.size() + " differ; "
+        + sameAsJs + " of " + informative + " default and speed values are JavaScript's");
+    assertTrue(failures.isEmpty(), failures.size() + " of " + cases.size() + " differ:\n"
+        + String.join("\n", failures.subList(0, Math.min(5, failures.size()))));
+  }
+
+  /**
+   * A damaged copy of a value: a byte replaced, a bit flipped, a byte
+   * dropped or added, two neighbours swapped, a cut, or bytes appended. Half
+   * the time a value whose header names a check gets the check of its new
+   * bytes, so that the damage reaches the body.
+   */
+  private static byte[] damage(Gen g, byte[] v) {
+    int n = v.length;
+    byte[] o;
+    int at = g.below(n);
+    switch (g.below(7)) {
+      case 0:
+        o = v.clone();
+        o[at] = (byte) g.below(256);
+        break;
+      case 1:
+        o = v.clone();
+        o[at] ^= (byte) (1 << g.below(8));
+        break;
+      case 2:
+        o = new byte[n - 1];
+        System.arraycopy(v, 0, o, 0, at);
+        System.arraycopy(v, at + 1, o, at, n - at - 1);
+        break;
+      case 3:
+        at = g.below(n + 1);
+        o = new byte[n + 1];
+        System.arraycopy(v, 0, o, 0, at);
+        o[at] = (byte) g.below(256);
+        System.arraycopy(v, at, o, at + 1, n - at);
+        break;
+      case 4:
+        o = v.clone();
+        if (at + 1 < n) {
+          o[at] = v[at + 1];
+          o[at + 1] = v[at];
+        }
+        break;
+      case 5:
+        o = java.util.Arrays.copyOf(v, at);
+        break;
+      default:
+        o = java.util.Arrays.copyOf(v, n + 1 + g.below(3));
+        for (int i = n; i < o.length; i++) o[i] = (byte) (g.chance(0.5) ? 0 : g.below(256));
+    }
+    if (o.length >= 3 && (o[0] & 0xF0) == 0xE0 && g.chance(0.5)) {
+      int check = (o[1] & 1) << 1 | (o[2] & 0xFF) >>> 7;
+      int tail = check == 2 ? 4 : check == 1 ? 2 : 0;
+      if (tail > 0 && o.length >= 3 + tail) Tables.putCheckBytes(o, o.length - tail, tail);
+    }
+    return o;
+  }
+
+  /** What a call of the JavaScript bridge gave, as text: the hexadecimal or string, or {code=...}. */
+  private static String text(Object o) {
+    String c = codeOf(o);
+    return c != null ? "{code=" + c + "}" : String.valueOf(o);
+  }
+
+  private interface Call {
+    Object run();
+  }
+
+  /** What a Java call gave, as {@link #text}. */
+  private static String javaText(Call r) {
+    try {
+      Object v = r.run();
+      return v instanceof byte[] ? TestUtil.hex((byte[]) v) : String.valueOf(v);
+    } catch (GeotiniException e) {
+      return "{code=" + (e.code().isSpecCode() ? e.code().name() : "ENCODER") + "}";
+    }
+  }
+
+  /**
+   * decodeBytes, decodeLineBytes, fromBytes and canonicalBytes against both
+   * JavaScript codecs, on valid and damaged values with random decoder
+   * options, and toBytes on valid and damaged strings.
+   */
+  @Test
+  void valuesAgreeWithJavaScript() throws Exception {
+    assumeTrue(node, "node is not on the PATH");
+    Gen g = new Gen(seed() ^ 0xb1a5L);
+    Encoder enc = new Encoder();
+    List<String> items = new ArrayList<>();
+    List<String> kinds = new ArrayList<>();
+    List<byte[]> values = new ArrayList<>();
+    List<String> strings = new ArrayList<>();
+    List<String> opts = new ArrayList<>();
+    List<Options> targets = new ArrayList<>();
+    for (Case c : random(g, cases() / 2)) {
+      byte[] v;
+      String s;
+      try {
+        v = c.geometry != null ? enc.encodeBytes(c.geometry, c.options) : enc.encodeLineBytes(c.line, c.options);
+        s = c.encode(enc);
+      } catch (GeotiniException e) {
+        continue;
+      }
+      String kind = c.geometry != null ? "geometry" : "line";
+      for (int k = 0; k < 7; k++) {
+        String o;
+        StringBuilder sb;
+        if (k >= 5) {
+          // toBytes of the string and of a damaged copy.
+          String str = k == 5 ? s : g.mutate(s);
+          o = decodeOptions(g, str.length());
+          sb = new StringBuilder("{\"op\":\"toBytes\",\"string\":\"").append(str).append('"');
+          kinds.add("toBytes");
+          values.add(null);
+          strings.add(str);
+          targets.add(null);
+        } else {
+          // The value itself, three damaged copies, and one through the other entry point.
+          String kd = k == 4 ? (kind.equals("line") ? "geometry" : "line") : kind;
+          byte[] val = k == 0 || k == 4 ? v : damage(g, v);
+          Options to = g.chance(0.3) ? g.options().toBuilder().favor(Favor.SIZE).build() : null;
+          o = decodeOptions(g, val.length);
+          sb = new StringBuilder("{\"op\":\"decode\",\"kind\":\"").append(kd).append("\",\"binary\":\"").append(TestUtil.hex(val)).append('"');
+          if (to != null) {
+            sb.append(",\"to\":");
+            options(sb, to);
+          }
+          kinds.add(kd);
+          values.add(val);
+          strings.add(null);
+          targets.add(to);
+        }
+        if (o != null) sb.append(",\"options\":").append(o);
+        opts.add(o);
+        items.add(sb.append('}').toString());
+      }
+    }
+    List<?> want = runBatched("bytes.mjs", items, "valb" + seed());
+    Decoder dec = new Decoder();
+    List<String> failures = new ArrayList<>();
+    int decoded = 0, refused = 0, limits = 0, jsSplit = 0, converted = 0;
+    for (int i = 0; i < items.size(); i++) {
+      String kind = kinds.get(i);
+      DecodeOptions o = parse(opts.get(i));
+      Map<?, ?> w = (Map<?, ?>) want.get(i);
+      if (kind.equals("toBytes")) {
+        String s = strings.get(i);
+        if (!text(w.get("ref")).equals(text(w.get("fast"))) && jsSplit++ < 3) System.out.println("[js] codecs differ on " + items.get(i) + ": " + abbreviate(w));
+        String got = javaText(() -> Geotini.toBytes(s, o));
+        if (!got.equals(text(w.get("fast")))) failures.add(items.get(i) + ": toBytes java " + got + ", js " + text(w.get("fast")));
+        if (codeOf(w.get("fast")) == null) converted++;
+        continue;
+      }
+      byte[] v = values.get(i);
+      Options to = targets.get(i);
+      Object ref = w.get("ref");
+      if ((!text(ref).equals(text(w.get("fast"))) || !text(w.get("fromRef")).equals(text(w.get("fromFast")))
+          || !text(w.get("canonRef")).equals(text(w.get("canonFast")))) && jsSplit++ < 3) {
+        System.out.println("[js] codecs differ on " + items.get(i) + ": " + abbreviate(w));
+      }
+      String wantCode = codeOf(ref);
+      if (wantCode != null) refused++;
+      else decoded++;
+      if ("LIMIT_EXCEEDED".equals(wantCode)) limits++;
+      try {
+        if (kind.equals("line")) {
+          double[][] got = dec.decodeLineBytes(v, o);
+          if (wantCode != null) throw new AssertionError("accepted, reference refused with " + wantCode);
+          TestUtil.sameLine(TestUtil.line(ref), got, TestUtil.hex(v));
+        } else {
+          Geometry got = dec.decodeBytes(v, o);
+          if (wantCode != null) throw new AssertionError("accepted, reference refused with " + wantCode);
+          TestUtil.sameGeometry(GeoJson.geometry(ref, 0), got, TestUtil.hex(v));
+        }
+      } catch (GeotiniException e) {
+        if (!e.code().name().equals(wantCode)) failures.add(items.get(i) + ": java " + e.code() + ", reference " + abbreviate(ref));
+      } catch (AssertionError e) {
+        failures.add(items.get(i) + ": " + e.getMessage());
+      }
+      String from = javaText(() -> Geotini.fromBytes(v, o));
+      if (!from.equals(text(w.get("fromFast")))) failures.add(items.get(i) + ": fromBytes java " + from + ", js " + text(w.get("fromFast")));
+      String canon = javaText(() -> Geotini.canonicalBytes(v, to, o));
+      if (!canon.equals(text(w.get("canonFast")))) failures.add(items.get(i) + ": canonicalBytes java " + canon + ", js " + text(w.get("canonFast")));
+    }
+    System.out.println("[js] " + items.size() + " values and strings: " + decoded + " values decoded, " + refused + " refused (" + limits
+        + " by a limit), " + converted + " strings converted; the two JavaScript codecs differ on " + jsSplit);
+    assertTrue(failures.isEmpty(), failures.size() + " of " + items.size() + " differ:\n"
         + String.join("\n", failures.subList(0, Math.min(10, failures.size()))));
   }
 

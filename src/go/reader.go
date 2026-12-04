@@ -261,10 +261,11 @@ func (r *reader) single(k, maxBits int) (uint64, Code) {
 	return q<<uint(k) | f, 0
 }
 
-// finish checks the end of the string (SPEC.md section 13).
-func (r *reader) finish() Code {
+// finish checks the end of the string (SPEC.md section 13), or of a binary
+// value (section 23.3): at most pad bits left, 5 or 7, all of them zero.
+func (r *reader) finish(pad int) Code {
 	left := r.end - r.pos
-	if left > 5 {
+	if left > pad {
 		return CodeTrailingData
 	}
 	if left > 0 && r.peek()>>uint(64-left) != 0 {

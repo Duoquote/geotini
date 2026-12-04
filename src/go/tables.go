@@ -1,6 +1,9 @@
 package geotini
 
-import "math/bits"
+import (
+	"hash/crc32"
+	"math/bits"
+)
 
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
@@ -89,6 +92,13 @@ func crc32c(s string) uint32 {
 	}
 	return ^crc
 }
+
+// castagnoli is the table hash/crc32 uses for a binary value's check
+// (SPEC.md section 23.2). On a []byte it needs no conversion, and it uses
+// the CPU's CRC-32C instruction where there is one.
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+func crc32cBytes(b []byte) uint32 { return crc32.Checksum(b, castagnoli) }
 
 // ---------------------------------------------------------------- 32-bit helpers
 

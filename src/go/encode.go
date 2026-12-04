@@ -128,6 +128,7 @@ var invN = func() (t [40]int) {
 type encoder struct {
 	w    bitWriter
 	text []byte
+	bin  bool // finish writes a binary value into text, not a string
 
 	qa, qb     []int32 // rounded latitude and longitude of every collected position
 	ps, pm, pc []int   // per path: first index in qa, coded points, closed (0 or 1)
@@ -1892,8 +1893,19 @@ func (e *encoder) lineFast(n, prec int, check Checksum, favor Favor) (string, bo
 	return e.finish(check), true
 }
 
-// finish turns the written bits into the string, with its check.
+// finish turns the written bits into the string, with its check. When
+// e.bin is set it writes the binary value into e.text instead (SPEC.md
+// section 23.5), the same bits 8 to a byte with the value's check, and
+// returns "": every encoder writes a value through here, so each writes
+// for a value the bits it writes for the string.
 func (e *encoder) finish(check Checksum) string {
+	if e.bin {
+		e.text = e.w.bytes(e.text[:0])
+		if check != ChecksumNone {
+			e.text = appendCheckBytes(e.text, 0, check)
+		}
+		return ""
+	}
 	e.text = e.w.text(e.text[:0])
 	if check != ChecksumNone {
 		e.text = appendChecksum(e.text, check)
@@ -1912,6 +1924,12 @@ var errTooManyPoints = fmt.Errorf("%w: more than %d points in a path, or parts i
 // It refuses input the format can't hold with an error wrapping
 // ErrInvalidGeometry, and bad options with ErrInvalidOptions.
 func Encode(g Geometry, opts Options) (string, error) {
+	e := getEncoder()
+	defer putEncoder(e)
+	return e.encode(g, opts)
+}
+
+func (e *encoder) encode(g Geometry, opts Options) (string, error) {
 	prec, zp, mp, err := opts.resolve()
 	if err != nil {
 		return "", err
@@ -1920,8 +1938,6 @@ func Encode(g Geometry, opts Options) (string, error) {
 	if g == nil {
 		return "", fmt.Errorf("%w: nil geometry", ErrInvalidGeometry)
 	}
-	e := getEncoder()
-	defer putEncoder(e)
 	if prec < 8 && opts.Favor != FavorSize {
 		e.resetCollect()
 		if e.collect(g, 0, pow10[prec]) {
@@ -1954,12 +1970,16 @@ func Encode(g Geometry, opts Options) (string, error) {
 // string: the same string Encode writes for the LineString of those
 // positions, at every setting.
 func EncodeLine(points [][2]float64, opts Options) (string, error) {
+	e := getEncoder()
+	defer putEncoder(e)
+	return e.encodeLine(points, opts)
+}
+
+func (e *encoder) encodeLine(points [][2]float64, opts Options) (string, error) {
 	prec, zp, mp, err := opts.resolve()
 	if err != nil {
 		return "", err
 	}
-	e := getEncoder()
-	defer putEncoder(e)
 	if prec < 8 && opts.Favor != FavorSize {
 		e.resetCollect()
 		if e.addLine(points, pow10[prec]) {
@@ -1977,6 +1997,12 @@ func EncodeLine(points [][2]float64, opts Options) (string, error) {
 // EncodeLinePositions is EncodeLine for positions in [lat, lng, z, m]
 // order, so a line can carry Z and M, at ZPrecision and MPrecision.
 func EncodeLinePositions(points []Position, opts Options) (string, error) {
+	e := getEncoder()
+	defer putEncoder(e)
+	return e.encodeLinePositions(points, opts)
+}
+
+func (e *encoder) encodeLinePositions(points []Position, opts Options) (string, error) {
 	prec, zp, mp, err := opts.resolve()
 	if err != nil {
 		return "", err
@@ -1993,9 +2019,7 @@ func EncodeLinePositions(points []Position, opts Options) (string, error) {
 		for i, p := range points {
 			pts[i] = [2]float64{p[0], p[1]}
 		}
-		return EncodeLine(pts, opts)
+		return e.encodeLine(pts, opts)
 	}
-	e := getEncoder()
-	defer putEncoder(e)
 	return e.canonicalLine(points, nil, prec, zp, mp, opts.Checksum)
 }

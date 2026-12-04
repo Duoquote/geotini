@@ -99,7 +99,14 @@ func benchGeometries() []geoSet {
 	for i := range streets {
 		streets[i] = toGeo(benchTrack(r, 2+r.IntN(30)))
 	}
+	// Points from a source of their own, so the other sets stay as they were.
+	rp := rand.New(rand.NewPCG(19, 23))
+	points := make([]Geometry, 200)
+	for i := range points {
+		points[i] = Point{Coordinates: Position{-180 + rp.Float64()*360, -60 + rp.Float64()*130}}
+	}
 	sets := []geoSet{
+		{name: "points", geoms: points},
 		{name: "buildings", geoms: buildings},
 		{name: "multipolygon50", geoms: []Geometry{MultiPolygon{Coordinates: block}}},
 		{name: "streets", geoms: []Geometry{MultiLineString{Coordinates: streets}}},

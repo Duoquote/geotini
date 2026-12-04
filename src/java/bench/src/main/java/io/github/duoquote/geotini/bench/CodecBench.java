@@ -9,6 +9,7 @@ import io.github.duoquote.geotini.Geometry;
 import io.github.duoquote.geotini.LineString;
 import io.github.duoquote.geotini.MultiPolygon;
 import io.github.duoquote.geotini.Options;
+import io.github.duoquote.geotini.Point;
 import io.github.duoquote.geotini.Polygon;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,6 +40,11 @@ import org.openjdk.jmh.infra.Blackhole;
  *   <li>multi: 1,000 MultiPolygons of 10 polygons of 10 positions.
  * </ul>
  *
+ * <p>The benchmarks named {@code *Bytes} do the same with binary values
+ * (SPEC.md section 23), and {@code decodePoints} and
+ * {@code decodePointsBytes} decode 100,000 Points at precision 5, where
+ * what a call costs on top of its positions shows most.
+ *
  * <p>Every benchmark goes through a whole set, so the score is nanoseconds
  * per position. Run with {@code java -jar bench/target/benchmarks.jar}.
  */
@@ -68,6 +74,13 @@ public class CodecBench {
   String[] longStrings;
   String[] buildingStrings;
   String[] multiStrings;
+
+  byte[][] shortValues;
+  byte[][] longValues;
+  byte[][] buildingValues;
+  byte[][] multiValues;
+  String[] pointStrings;
+  byte[][] pointValues;
 
   /** A GPS-like line in [lat, lng] order, flat. */
   static double[] track(SplittableRandom r, int n) {
@@ -146,6 +159,25 @@ public class CodecBench {
     for (int i = 0; i < buildings.length; i++) buildingStrings[i] = enc.encode(buildings[i], OPTS);
     multiStrings = new String[multis.length];
     for (int i = 0; i < multis.length; i++) multiStrings[i] = enc.encode(multis[i], OPTS);
+    // The values are written by the encoder, not converted from the strings:
+    // toBytes decodes, and decoding every set here gave the JIT a profile of
+    // all of them before a benchmark of one. Text decoding then measured 3 to
+    // 18% slower than in a build whose setup didn't decode.
+    shortValues = new byte[shortFlat.length][];
+    for (int i = 0; i < shortFlat.length; i++) shortValues[i] = enc.encodeLineFlatBytes(shortFlat[i], 2, OPTS);
+    longValues = new byte[longFlat.length][];
+    for (int i = 0; i < longFlat.length; i++) longValues[i] = enc.encodeLineFlatBytes(longFlat[i], 2, OPTS);
+    buildingValues = new byte[buildings.length][];
+    for (int i = 0; i < buildings.length; i++) buildingValues[i] = enc.encodeBytes(buildings[i], OPTS);
+    multiValues = new byte[multis.length][];
+    for (int i = 0; i < multis.length; i++) multiValues[i] = enc.encodeBytes(multis[i], OPTS);
+    pointStrings = new String[POSITIONS];
+    pointValues = new byte[POSITIONS][];
+    for (int i = 0; i < POSITIONS; i++) {
+      Geometry p = Point.of(-180 + r.nextDouble() * 360, -90 + r.nextDouble() * 180);
+      pointStrings[i] = enc.encode(p, Options.DEFAULT);
+      pointValues[i] = enc.encodeBytes(p, Options.DEFAULT);
+    }
   }
 
   // ------------------------------------------------------------------ decode
@@ -186,6 +218,70 @@ public class CodecBench {
     for (String s : multiStrings) bh.consume(dec.decode(s));
   }
 
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodePoints(Blackhole bh) {
+    for (String s : pointStrings) bh.consume(dec.decode(s));
+  }
+
+  // ------------------------------------------------------------------ decode binary values
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeShortLinesFlatBytes(Blackhole bh) {
+    for (byte[] v : shortValues) bh.consume(dec.decodeLineFlatBytes(v, null));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeShortLinesArraysBytes(Blackhole bh) {
+    for (byte[] v : shortValues) bh.consume(dec.decodeLineBytes(v));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeLongLinesFlatBytes(Blackhole bh) {
+    for (byte[] v : longValues) bh.consume(dec.decodeLineFlatBytes(v, null));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeLongLinesGeometryBytes(Blackhole bh) {
+    for (byte[] v : longValues) bh.consume(dec.decodeBytes(v));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeBuildingsBytes(Blackhole bh) {
+    for (byte[] v : buildingValues) bh.consume(dec.decodeBytes(v));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodeMultiPolygonsBytes(Blackhole bh) {
+    for (byte[] v : multiValues) bh.consume(dec.decodeBytes(v));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void decodePointsBytes(Blackhole bh) {
+    for (byte[] v : pointValues) bh.consume(dec.decodeBytes(v));
+  }
+
+  // ------------------------------------------------------------------ converting between the forms
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void toBytesBuildings(Blackhole bh) {
+    for (String s : buildingStrings) bh.consume(dec.toBytes(s, null));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void fromBytesBuildings(Blackhole bh) {
+    for (byte[] v : buildingValues) bh.consume(dec.fromBytes(v, 0, v.length, null));
+  }
+
   // ------------------------------------------------------------------ encode
 
   @Benchmark
@@ -222,6 +318,24 @@ public class CodecBench {
   @OperationsPerInvocation(POSITIONS)
   public void encodeMultiPolygons(Blackhole bh) {
     for (Geometry g : multis) bh.consume(enc.encode(g, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeShortLinesFlatBytes(Blackhole bh) {
+    for (double[] l : shortFlat) bh.consume(enc.encodeLineFlatBytes(l, 2, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeBuildingsBytes(Blackhole bh) {
+    for (Geometry g : buildings) bh.consume(enc.encodeBytes(g, OPTS));
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(POSITIONS)
+  public void encodeBuildingsSizeBytes(Blackhole bh) {
+    for (Geometry g : buildings) bh.consume(enc.encodeBytes(g, SIZE));
   }
 
   // ------------------------------------------------------------------ canonical encoder (Favor.SIZE)
@@ -268,6 +382,20 @@ public class CodecBench {
     for (Geometry g : b.buildings) size[2] += b.enc.encode(g, SIZE).length();
     for (Geometry g : b.multis) size[3] += b.enc.encode(g, SIZE).length();
     for (int i = 0; i < 4; i++) System.out.printf("%-10s %.2f characters per position with Favor.SIZE%n", names[i], size[i] / (double) POSITIONS);
+    long[] bytes = new long[4];
+    for (byte[] v : b.shortValues) bytes[0] += v.length;
+    for (byte[] v : b.longValues) bytes[1] += v.length;
+    for (byte[] v : b.buildingValues) bytes[2] += v.length;
+    for (byte[] v : b.multiValues) bytes[3] += v.length;
+    for (int i = 0; i < 4; i++) System.out.printf("%-10s %.2f bytes per position as binary values%n", names[i], bytes[i] / (double) POSITIONS);
+    // Each value is the value of its string.
+    int wrong = 0;
+    String[][] ss = {b.shortStrings, b.longStrings, b.buildingStrings, b.multiStrings, b.pointStrings};
+    byte[][][] vs = {b.shortValues, b.longValues, b.buildingValues, b.multiValues, b.pointValues};
+    for (int k = 0; k < ss.length; k++) {
+      for (int i = 0; i < ss[k].length; i++) if (!java.util.Arrays.equals(vs[k][i], b.dec.toBytes(ss[k][i], null))) wrong++;
+    }
+    System.out.println("values that aren't their string's: " + wrong);
     // A hash of the strings, to tell whether two builds decode the same strings.
     long h = 0;
     for (String[] set : new String[][] {b.shortStrings, b.longStrings, b.buildingStrings, b.multiStrings}) {

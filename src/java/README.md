@@ -90,7 +90,7 @@ Geotini.decode(s, need); // CHECKSUM for a string without a check, short or full
 
 A string can expand to 24 positions per character, so a megabyte of characters can hold 24 million positions. Every decode method takes a `DecodeOptions` with two limits, and a string over either is refused with `LIMIT_EXCEEDED` before the work is done:
 
-- `maxLength` is the most characters a string may have, 2^24 (16,777,216) by default. It's checked before anything else.
+- `maxLength` is the most UTF-8 bytes a string may have, 2^24 (16,777,216) by default. For a string of the base64url alphabet that's its characters, and a string with `é` in it is judged by its bytes before it's refused for the `é`. It's checked before anything else.
 - `maxPositions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, which take memory even when empty. The default is 2^20, about a million. A LineString of n positions counts n + 2. A path's count comes before its points, so a string that holds too much is refused at that count.
 
 ```java
@@ -118,6 +118,32 @@ Geotini.canonical(s, key, DecodeOptions.builder().maxPositions(100_000).build())
 ```
 
 With a target, the result is `encode(decode(s), to)` with `Favor.SIZE`, and nothing but the geometry is taken from `s`: the key above has no check, whatever `s` had. A target with `Favor.SPEED` throws `IllegalArgumentException`, and a geometry that doesn't fit the target fails like `encode` does.
+
+## Binary values
+
+Where bytes are stored as they are, like a `bytea` or `BLOB` column, a Redis value or a field of a binary message, the same bits fit 8 to a byte instead of 6 to a character. That's the binary form of SPEC.md section 23. A value is about three quarters of its string: the buildings below take 2.64 bytes a position, where their strings take 3.50 characters. Each method has a `Bytes` twin:
+
+```java
+byte[] v = Geotini.encodeBytes(Point.of(13.40495, 52.52001)); // 0d 9a 92 0b a8 4f 3c, the 7 bytes of "DZqSC6hPP"
+Geometry g = Geotini.decodeBytes(v);
+byte[] line = Geotini.encodeLineBytes(new double[][] {{38.5, -120.2}, {40.7, -120.95}, {43.252, -126.453}});
+double[][] pts = Geotini.decodeLineBytes(line);
+byte[] key = Geotini.canonicalBytes(v, Options.precision(6));
+```
+
+The encoders (`encodeBytes`, `encodeLineBytes`, `encodeLineFlatBytes`) write the bits they'd write for the string and fill the last byte with zero bits. A check is the CRC-32C of the bytes before it: `Checksum.SHORT` keeps its 16 high bits in 2 bytes, `Checksum.FULL` all 32 in 4. The readers (`decodeBytes`, `decodeLineBytes`, `decodeLineFlatBytes`, `canonicalBytes`, `fromBytes`) take a `byte[]`, a `byte[]` with an offset and a length, or a `ByteBuffer`. For a buffer they read from its position to its limit and leave both where they were. Nothing keeps your array or buffer after the call returns.
+
+`toBytes(String)` and `fromBytes(byte[])` convert between the two forms, and each undoes the other. Neither can just repack the bits, because only decoding tells where the geometry ends and so how many bytes or characters there are. So a conversion costs a decode, and refuses what the decoder refuses, with the same code. If you often need both forms of the same geometries, keep both.
+
+Some things work a little differently for values:
+
+- `maxLength` counts bytes when a value is read. `toBytes` reads a string, so there it counts the string's bytes.
+- A value can expand to 32 positions per byte. The decoder refuses a value of more than 268,435,440 bytes, the same number of bits as its longest string.
+- `BAD_CHARACTER` never happens, since every byte is allowed.
+- A value doesn't say that it's a geotini value. Whatever stores it has to know. WKB is refused (`TRAILING_DATA`), and so are nearly all strings given as bytes, but random bytes do decode now and then. Where a value could be taken for something else, write it with a check and read it with `requireChecksum(true)`.
+- A `byte[]` has no equality of its own. Compare values with `Arrays.equals`, or use `ByteBuffer.wrap(v)` as a map key. Values don't sort in the order of their strings either, because the base64url alphabet isn't in ASCII order.
+
+Under compression there's nothing to gain: gzip and brotli find the 6 bits in each character by themselves (SPEC.md section 23.8 has the numbers). The binary form is for bytes stored or sent as they are.
 
 ## Errors
 
@@ -147,7 +173,9 @@ The default and `SPEED` encoders were ported from the JavaScript ones choice for
 
 SPEC.md section 17 forbids fused multiply-adds in the rounding step. Java never fuses `x * f + h` on its own, and the library never calls `Math.fma`.
 
-The tests check all of `vectors/`, on Java 8, 17 and 21: the 1,703 canonical encoder strings, the 4,416 decoded values with the canonical string of each, and the 3,267 refused strings with their codes, the 130 cases with decoder options included. A differential test runs the JavaScript encoders, both JavaScript decoders and both `canonical` functions through Node on random input, with random decoder options and random targets. On one run of 200,957 encodes and 221,910 random, mutated and cut strings, there was no difference in a canonical string, a number or an error code. A fuzz run of 10 million strings threw nothing but `GeotiniException`, and for every fourth valid string among them, the canonical string held the same geometry and was its own canonical string.
+The tests check all of `vectors/`, on Java 8, 17 and 21: the 1,703 canonical encoder strings, the 4,416 decoded values with the canonical string of each, and the 3,270 refused strings with their codes, the 130 cases with decoder options included. A differential test runs the JavaScript encoders, both JavaScript decoders and both `canonical` functions through Node on random input, with random decoder options and random targets. On one run of 200,957 encodes and 221,910 random, mutated and cut strings, there was no difference in a canonical string, a number or an error code. A fuzz run of 10 million strings threw nothing but `GeotiniException`, and for every fourth valid string among them, the canonical string held the same geometry and was its own canonical string.
+
+Binary values get the same treatment. The tests check every `binary` field and both `vectors/binary-*.json` files: the 1,703 values the canonical encoder writes, 4,454 values decoded, converted both ways and made canonical, 5,930 refused values through the decoder and through `fromBytes`, and 1,935 refused strings through `toBytes`. On one differential run of 60,957 encodes and 186,578 values and strings, valid and damaged, against both JavaScript codecs, nothing differed. A fuzz run of 5 million mutated, cut and random values threw nothing but `GeotiniException`, and every value that decoded turned into a string and back into the same bytes.
 
 ## Speed
 
@@ -164,6 +192,20 @@ JMH benchmarks on synthetic data at precision 6, in nanoseconds per position, wi
 
 They're from a Ryzen 7 5800X on Windows, Temurin 21.0.3 and 8u412, on a machine that had other work running, so treat them as about ±10%. Decoding on Java 21 is the median of 5 runs of 5 one-second iterations each; the rest is one run. Against the decoder before the format change, the same strings decoded within 5% either way on every set, paired in alternating runs, which is inside that noise. The default encoder takes about twice as long as decoding, because it picks a predictor and a Rice parameter per block of 16 points. The canonical encoder (`Favor.SIZE`, also what `Geotini.canonical` runs) costs every predictor and every parameter exactly, and takes 160 to 240 ns a position: 0.2 seconds for a string that holds the default limit of a million positions. Where strangers can call `canonical`, set `maxPositions` to what you expect. `java -jar bench/target/benchmarks.jar` runs them after `./mvnw package`.
 
+Binary values decode faster than strings, by 13 to 28% here. A value is shorter, and its bytes go into the decoder's buffer 8 at a time without the base64url step. The same sets as values, on Java 21, the median of 2 runs, with 100,000 Points at precision 5 added:
+
+| Set | Bytes per position | Call | Decode a string | Decode a value |
+|---|--:|---|--:|--:|
+| short lines | 2.31 | `decodeLineFlat` / `decodeLineFlatBytes` | 16.3 | 12.2 |
+| short lines | | `decodeLine` / `decodeLineBytes` | 27.1 | 23.5 |
+| long lines | 1.37 | `decodeLineFlat` / `decodeLineFlatBytes` | 8.7 | 6.9 |
+| long lines | | `decode` / `decodeBytes` | 9.1 | 7.1 |
+| buildings | 2.64 | `decode` / `decodeBytes` | 25.5 | 19.6 |
+| MultiPolygons | 1.74 | `decode` / `decodeBytes` | 14.0 | 11.2 |
+| Points | 7 bytes each | `decode` / `decodeBytes` | 41.9 | 30.2 |
+
+Writing a value takes about as long as writing the string, or a little less: 31.8 ns a position for the buildings against 40.8 with the default encoder, and the same 202 with `Favor.SIZE`. `toBytes` and `fromBytes` decode, so they cost what decoding costs, 31.9 and 28.8 ns a position for the buildings. Adding values didn't change how fast strings decode: in 5 paired rounds against the decoder before them, every set came out within 2%, inside the noise of this machine.
+
 ## JTS
 
 `io.github.duoquote:geotini-jts` converts to and from [JTS](https://github.com/locationtech/jts) geometries. It's a separate artifact, so the core doesn't pull in JTS:
@@ -175,6 +217,8 @@ String s = GeotiniJts.encode(new WKTReader().read("POLYGON ((0 0, 1 0, 1 1, 0 1,
 org.locationtech.jts.geom.Geometry g = GeotiniJts.decode(s, new GeometryFactory());
 org.locationtech.jts.geom.Geometry h = GeotiniJts.decode(s, DecodeOptions.builder().maxPositions(10_000).build(), new GeometryFactory());
 ```
+
+`GeotiniJts.encodeBytes` and `GeotiniJts.decodeBytes` do the same with binary values, for a `bytea` or `BLOB` column where WKB would otherwise go.
 
 Z is kept both ways. M is kept too when there's Z: geotini XYZM becomes a JTS sequence of dimension 4 with one measure, and back. geotini can't hold M without Z, so a JTS XYM geometry loses its M. JTS keeps a NaN Z on 2D coordinates, so a geometry only counts as having Z when some coordinate has a real one. JTS rings must be closed, so an open geotini ring gets its first position repeated at the end. It's tested against JTS 1.20.0, and 1.19.0 through GeoTools 30.5.
 
@@ -218,7 +262,7 @@ cd src/java
 
 That needs JDK 9 or newer for `--release 8`; the wrapper downloads Maven itself. `-Djvm=/path/to/jdk8/bin/java` runs the tests on another JVM, which is how Java 8 gets tested. I picked Maven over Gradle because Sonatype's own plugin publishes to the Central Portal, the wrapper is two scripts and no binary jar, and the POM is the build file.
 
-The tests read the vectors from `../../vectors/`. They also cover round trips of every type with and without Z and M, a fuzz loop of 300,000 random, mutated and cut strings (`-Dgeotini.fuzz=N` for more), forged counts, deep nesting and the allocation rule by values per position, and the comparison with the JavaScript implementation, which needs `node` on the PATH and is skipped without it (`-Dgeotini.js.cases=N` for more cases). `bench/` has the JMH benchmarks, run with `java -jar bench/target/benchmarks.jar`.
+The tests read the vectors from `../../vectors/`. They also cover round trips of every type with and without Z and M, fuzz loops of 300,000 random, mutated and cut strings and as many binary values (`-Dgeotini.fuzz=N` for more), forged counts, deep nesting and the allocation rule by values per position, and the comparison with the JavaScript implementation, which needs `node` on the PATH and is skipped without it (`-Dgeotini.js.cases=N` for more cases). `bench/` has the JMH benchmarks, run with `java -jar bench/target/benchmarks.jar`.
 
 ## License
 
