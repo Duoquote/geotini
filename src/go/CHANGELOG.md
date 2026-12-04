@@ -14,6 +14,19 @@ The first release of the Go module `github.com/duoquote/geotini/src/go`: an enco
 
 It passes every case in `vectors/`: the 1,703 canonical strings of `encode.json` byte for byte, the 4,416 decoded values of `decode.json` bit for bit with their canonical strings, and the 3,270 refused strings of `invalid.json` with their codes, 133 cases of the two with decoder options among them. The default and speed encoders write all 1,448 strings of `encode-informative.json` the way the JavaScript ones do today, which isn't required.
 
+### The binary form
+
+SPEC.md section 23 adds a second form of the same format: the bits of a string, 8 to a byte instead of 6 to a character, for places that store bytes as they are. A value is about three quarters of its string. Nothing about strings changed for it.
+
+- `EncodeBytes`, `EncodeLineBytes` and `EncodeLinePositionsBytes` write a value, and `AppendBytes` and `AppendLineBytes` append it to a slice. Every encoder writes for a value the bits it writes for the string, and the check goes over the bytes: 2 bytes with the top 16 bits of the CRC for `ChecksumShort`, 4 with all 32 for `ChecksumFull`.
+- `DecodeBytes`, `DecodeLineBytes` and `DecodeLinePositionsBytes` read one, with the codes a string gets except `BAD_CHARACTER`, which a value never gets. A value pads with fewer than 8 zero bits, where a string pads with fewer than 6.
+- `CanonicalBytes` and `CanonicalBytesTo` give the canonical value, the value of the canonical string.
+- `ToBytes` and `FromBytes` convert between the forms. Each decodes what it reads, because only the end of the geometry says where the padding starts, and refuses what the decoder refuses with its code.
+- `DecodeOptions` has all of them as methods. `MaxLength` counts bytes for a value, with the same default. A value of at most 32,768 bytes can't hold more than the default `MaxPositions` and isn't counted.
+- No function keeps the caller's slice.
+
+The decoder reads a value through the same functions as a string. Only loading it, the check and the padding differ, so decoding a string costs what it did. Every binary vector passes: the values of the 4,416 strings of `decode.json`, both ways and with their canonical values, the 1,703 values of `encode.json` byte for byte, the 38 cases of `binary-decode.json`, the 5,930 refused values of `binary-invalid.json`, and the 1,935 refused geometry strings of `invalid.json` through `ToBytes`. `FuzzDecodeBytes` reads any bytes as a value, `TestJavaScript` compares every binary function with both JavaScript codecs, and the bomb tests run on values too.
+
 ### The format freeze
 
 The format got its last changes before this release (see the JavaScript CHANGELOG for the reasons and the measurements). Nothing was published before, so no string in the wild is affected, but strings from development builds aren't compatible: some are refused now, and at precisions 0 to 4 and 7 the first position reads differently. What changed here:
