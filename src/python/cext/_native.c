@@ -176,9 +176,18 @@ static void raise_repr(PyObject *exc, const char *prefix, PyObject *x) {
     }
 }
 
-/* geotini._error.GeotiniError(code), raised, with .index when index >= 0. */
-static void raise_geotini(int32_t code, Py_ssize_t index) {
-    PyObject *e = PyObject_CallFunction(GeotiniError, "s", geotini_error_name(code));
+/* geotini._error.GeotiniError(code), raised, with .index when index >= 0.
+ * For a binary value (value set) the message says "value", as as_value() of
+ * _dec.py has it: GeotiniError(code, 'Invalid geotini value: ' + code). */
+static void raise_code(int32_t code, Py_ssize_t index, int value) {
+    PyObject *e;
+    if (value) {
+        char msg[64];
+        PyOS_snprintf(msg, sizeof msg, "Invalid geotini value: %s", geotini_error_name(code));
+        e = PyObject_CallFunction(GeotiniError, "ss", geotini_error_name(code), msg);
+    } else {
+        e = PyObject_CallFunction(GeotiniError, "s", geotini_error_name(code));
+    }
     if (!e) return;
     if (index >= 0) {
         PyObject *i = PyLong_FromSsize_t(index);
@@ -192,6 +201,8 @@ static void raise_geotini(int32_t code, Py_ssize_t index) {
     PyErr_SetObject((PyObject *)Py_TYPE(e), e);
     Py_DECREF(e);
 }
+
+static void raise_geotini(int32_t code, Py_ssize_t index) { raise_code(code, index, 0); }
 
 /* A library error that isn't a string's refusal: the encoder's ValueError,
  * or SystemError for a library bug. */
@@ -1015,17 +1026,24 @@ static int js_numbers(Conv *cv, cvec *out) {
     return 0;
 }
 
+/* A value from the library as bytes, freed. */
+static PyObject *bytes_of(uint8_t *v, size_t n) {
+    PyObject *b = PyBytes_FromStringAndSize((const char *)v, (Py_ssize_t)n);
+    geotini_free_value(v, n);
+    return b;
+}
+
 /* encode(geometry, precision=5, z_precision=None, m_precision=None,
- *        checksum=False, favor=None) */
-static PyObject *py_encode(PyObject *self, PyObject *args, PyObject *kw) {
+ *        checksum=False, favor=None), and with value set encode_value(),
+ * the same as a binary value: bytes. */
+static PyObject *encode_any(PyObject *args, PyObject *kw, int value) {
     static const char *const names[] = {"geometry", "precision", "z_precision", "m_precision", "checksum", "favor"};
     static PyObject *keys[6];
     PyObject *a[6], *g = NULL, *out = NULL;
     geotini_options o;
     Conv cv;
     int r, ty = -1;
-    (void)self;
-    if (parse_args("encode", args, kw, names, keys, 6, 6, 1, a) < 0) return NULL;
+    if (parse_args(value ? "encode_value" : "encode", args, kw, names, keys, 6, 6, 1, a) < 0) return NULL;
     if (options_of(a[1], a[2], a[3], a[4], a[5], &o) < 0) return NULL;
     g = a[0];
     Py_INCREF(g);
@@ -1081,15 +1099,21 @@ static PyObject *py_encode(PyObject *self, PyObject *args, PyObject *kw) {
                 conv_free(&cv);
                 goto done_g;
             }
+            uint8_t *v = NULL;
             if (cv.positions >= DETACH_POSITIONS) ts = PyEval_SaveThread();
-            st = geotini_encode_geojson(text.v, text.n, &o, &s, &n);
+            if (value)
+                st = geotini_encode_geojson_value(text.v, text.n, &o, &v, &n);
+            else
+                st = geotini_encode_geojson(text.v, text.n, &o, &s, &n);
             if (ts) PyEval_RestoreThread(ts);
             free(text.v);
-            if (st == GEOTINI_OK) out = str_of(s, n);
-            else raise_status(st);
+            if (st != GEOTINI_OK) raise_status(st);
+            else if (value) out = bytes_of(v, n);
+            else out = str_of(s, n);
             geotini_free_string(s);
         } else {
             geotini_strings ss;
+            geotini_values vs;
             const int64_t *offs[3];
             size_t lens[3], n_off, k, i;
             dvec *c = &cv.coords;
@@ -1114,16 +1138,25 @@ static PyObject *py_encode(PyObject *self, PyObject *args, PyObject *kw) {
             /* off[0] holds value counts; the library counts positions. */
             for (i = 0; i < cv.off[0].n; i++) cv.off[0].v[i] /= d;
             if (cv.positions >= DETACH_POSITIONS) ts = PyEval_SaveThread();
-            if (ty == 0 && c->n == 0)
-                st = geotini_encode_ragged(0, d, nan2, (size_t)d, NULL, NULL, 0, &o, &ss, NULL);
-            else
+            if (ty == 0 && c->n == 0) {
+                if (value)
+                    st = geotini_encode_ragged_value(0, d, nan2, (size_t)d, NULL, NULL, 0, &o, &vs, NULL);
+                else
+                    st = geotini_encode_ragged(0, d, nan2, (size_t)d, NULL, NULL, 0, &o, &ss, NULL);
+            } else if (value) {
+                st = geotini_encode_ragged_value(ty, d, c->v, c->n, offs, lens, n_off, &o, &vs, NULL);
+            } else {
                 st = geotini_encode_ragged(ty, d, c->v, c->n, offs, lens, n_off, &o, &ss, NULL);
+            }
             if (ts) PyEval_RestoreThread(ts);
-            if (st == GEOTINI_OK) {
+            if (st != GEOTINI_OK) {
+                raise_status(st);
+            } else if (value) {
+                out = PyBytes_FromStringAndSize((const char *)vs.data, (Py_ssize_t)vs.ends[0]);
+                geotini_free_values(&vs);
+            } else {
                 out = str_of(ss.text, ss.ends[0]);
                 geotini_free_strings(&ss);
-            } else {
-                raise_status(st);
             }
         }
     }
@@ -1131,6 +1164,16 @@ static PyObject *py_encode(PyObject *self, PyObject *args, PyObject *kw) {
 done_g:
     Py_DECREF(g);
     return out;
+}
+
+static PyObject *py_encode(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return encode_any(args, kw, 0);
+}
+
+static PyObject *py_encode_value(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return encode_any(args, kw, 1);
 }
 
 static int line_item(Conv *cv, PyObject *c, void *arg) {
@@ -1155,32 +1198,47 @@ static int line_input(Conv *cv, PyObject *points, int *dim) {
     return 0;
 }
 
-/* encode_line(points, precision=5, ...) */
-static PyObject *py_encode_line(PyObject *self, PyObject *args, PyObject *kw) {
+/* encode_line(points, precision=5, ...), and with value set
+ * encode_line_value(), as bytes. */
+static PyObject *encode_line_any(PyObject *args, PyObject *kw, int value) {
     static const char *const names[] = {"points", "precision", "z_precision", "m_precision", "checksum", "favor"};
     static PyObject *keys[6];
     PyObject *a[6], *out = NULL;
     geotini_options o;
     Conv cv;
     int dim;
-    (void)self;
-    if (parse_args("encode_line", args, kw, names, keys, 6, 6, 1, a) < 0) return NULL;
+    if (parse_args(value ? "encode_line_value" : "encode_line", args, kw, names, keys, 6, 6, 1, a) < 0) return NULL;
     if (options_of(a[1], a[2], a[3], a[4], a[5], &o) < 0) return NULL;
     conv_init(&cv, &o);
     if (line_input(&cv, a[0], &dim) == 0) {
         char *s = NULL;
+        uint8_t *v = NULL;
         size_t n = 0;
         int32_t st;
         PyThreadState *ts = NULL;
         if (cv.coords.n >= 2 * DETACH_POSITIONS) ts = PyEval_SaveThread();
-        st = geotini_encode_line(cv.coords.v, cv.coords.n, dim, &o, &s, &n);
+        if (value)
+            st = geotini_encode_line_value(cv.coords.v, cv.coords.n, dim, &o, &v, &n);
+        else
+            st = geotini_encode_line(cv.coords.v, cv.coords.n, dim, &o, &s, &n);
         if (ts) PyEval_RestoreThread(ts);
-        if (st == GEOTINI_OK) out = str_of(s, n);
-        else raise_status(st);
+        if (st != GEOTINI_OK) raise_status(st);
+        else if (value) out = bytes_of(v, n);
+        else out = str_of(s, n);
         geotini_free_string(s);
     }
     conv_free(&cv);
     return out;
+}
+
+static PyObject *py_encode_line(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return encode_line_any(args, kw, 0);
+}
+
+static PyObject *py_encode_line_value(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return encode_line_any(args, kw, 1);
 }
 
 /* ------------------------------------------------------------------ decoding */
@@ -1684,6 +1742,279 @@ static PyObject *py_canonical(PyObject *self, PyObject *args, PyObject *kw) {
     return out;
 }
 
+/* ------------------------------------------------------------ binary values
+ *
+ * The binary form of SPEC.md section 23: encode_value and encode_line_value
+ * above, and below the functions that read a value, decode_value,
+ * decode_line_value, canonical_value and from_value, and to_value, which
+ * reads a string. They behave like geotini/_pure.py's: the same checks in
+ * the same order, the same exceptions and messages, and a refused value is
+ * a GeotiniError whose message says "value". */
+
+/* Values this size or larger are read with the GIL released: the bits of
+ * DETACH_CHARS characters. */
+#define DETACH_BYTES (DETACH_CHARS * 3 / 4)
+
+/* value_bytes of _dec.py: a value as a bytes object of its own, a new
+ * reference, or NULL with TypeError. bytes is taken as it is; a bytearray
+ * or a subclass of either is bytes(b), a copy; a memoryview must be
+ * C-contiguous and is read as its raw bytes, b.tobytes(). Anything else is
+ * a TypeError, a str and other objects with the buffer protocol
+ * (array.array, mmap) included. The type is judged here, before anything
+ * reads a buffer: the 3.3 stable ABI has no Py_buffer, and "y*" would take
+ * those objects too. */
+static PyObject *value_of(PyObject *b) {
+    PyObject *x;
+    int r;
+    if (PyBytes_CheckExact(b)) {
+        Py_INCREF(b);
+        return b;
+    }
+    if (PyBytes_Check(b) || PyByteArray_Check(b))
+        return PyObject_CallFunctionObjArgs((PyObject *)&PyBytes_Type, b, NULL);
+    if (PyMemoryView_Check(b)) {
+        x = PyObject_GetAttrString(b, "c_contiguous");
+        if (!x) return NULL;
+        r = PyObject_IsTrue(x);
+        Py_DECREF(x);
+        if (r < 0) return NULL;
+        if (!r) {
+            PyErr_SetString(PyExc_TypeError, "Expected a C-contiguous memoryview");
+            return NULL;
+        }
+        x = PyObject_CallMethodObjArgs(b, S_tobytes, NULL);
+        if (x && !PyBytes_Check(x)) {
+            Py_DECREF(x);
+            PyErr_SetString(PyExc_TypeError, "memoryview.tobytes() didn't return bytes");
+            return NULL;
+        }
+        return x;
+    }
+    x = type_name(b);
+    if (x) {
+        PyErr_Format(PyExc_TypeError, "Expected bytes, bytearray or memoryview, got %U", x);
+        Py_DECREF(x);
+    }
+    return NULL;
+}
+
+/* A value's bytes and length, from the bytes object value_of() gave. */
+#define VALUE_PTR(held) ((const uint8_t *)PyBytes_AsString(held))
+#define VALUE_LEN(held) ((size_t)PyBytes_Size(held))
+
+/* A refusal of a value with its code, or another library error. */
+static void raise_value(int32_t st) {
+    if (is_decode_code(st))
+        raise_code(st, -1, 1);
+    else
+        raise_status(st);
+}
+
+/* A value decoded to the dict the pure decoder returns, as decode_text()
+ * does a string. o is NULL for the default decoder options. */
+static PyObject *decode_bin(const uint8_t *v, size_t n, const geotini_decode_options *o) {
+    PyObject *out = NULL;
+    geotini_ragged r;
+    int32_t st;
+    PyThreadState *ts = NULL;
+    if (n >= DETACH_BYTES) ts = PyEval_SaveThread();
+    st = geotini_decode_ragged_value(&v, &n, 1, GEOTINI_AUTO, 0, o, &r, NULL);
+    if (ts) PyEval_RestoreThread(ts);
+    if (st == GEOTINI_WRONG_TYPE) {
+        /* Only a GeometryCollection gets here, as in decode_text(). */
+        char *json = NULL;
+        size_t jn = 0;
+        ts = NULL;
+        if (n >= DETACH_BYTES) ts = PyEval_SaveThread();
+        st = geotini_decode_geojson_value(v, n, o, &json, &jn);
+        if (ts) PyEval_RestoreThread(ts);
+        if (st == GEOTINI_OK) {
+            Json j;
+            j.p = json;
+            j.end = json + jn;
+            out = json_value(&j, 0);
+        } else {
+            raise_value(st);
+        }
+        geotini_free_string(json);
+    } else if (st == GEOTINI_OK) {
+        out = geometry_dict(S_TYPE[r.geometry_type], S_coordinates, ragged_coordinates(&r));
+        geotini_free_ragged(&r);
+    } else {
+        raise_value(st);
+    }
+    return out;
+}
+
+static const char *const VALUE_NAMES[] = {"b", "checksum", "max_length", "max_positions"};
+
+/* decode_value(b, *, checksum=False, max_length=None, max_positions=None) */
+static PyObject *py_decode_value(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[4];
+    PyObject *a[4], *held, *out = NULL;
+    geotini_decode_options o;
+    int use;
+    (void)self;
+    if (parse_args("decode_value", args, kw, VALUE_NAMES, keys, 4, 1, 1, a) < 0) return NULL;
+    held = value_of(a[0]);
+    if (!held) return NULL;
+    if (decode_options_of(a[1], a[2], a[3], &o, &use) == 0)
+        out = decode_bin(VALUE_PTR(held), VALUE_LEN(held), use ? &o : NULL);
+    Py_DECREF(held);
+    return out;
+}
+
+/* decode_line_value(b, *, checksum=False, max_length=None, max_positions=None) */
+static PyObject *py_decode_line_value(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[4];
+    PyObject *a[4], *held, *out = NULL;
+    size_t n;
+    geotini_decode_options o;
+    geotini_line line;
+    int32_t st;
+    int use;
+    PyThreadState *ts = NULL;
+    (void)self;
+    if (parse_args("decode_line_value", args, kw, VALUE_NAMES, keys, 4, 1, 1, a) < 0) return NULL;
+    held = value_of(a[0]);
+    if (!held) return NULL;
+    if (decode_options_of(a[1], a[2], a[3], &o, &use) < 0) {
+        Py_DECREF(held);
+        return NULL;
+    }
+    n = VALUE_LEN(held);
+    if (n >= DETACH_BYTES) ts = PyEval_SaveThread();
+    st = geotini_decode_line_value(VALUE_PTR(held), n, use ? &o : NULL, &line);
+    if (ts) PyEval_RestoreThread(ts);
+    if (st == GEOTINI_OK)
+        out = rows(line.coords, line.len, line.dim);
+    else
+        raise_value(st);
+    geotini_free_line(&line);
+    Py_DECREF(held);
+    return out;
+}
+
+static const char *const CANONICAL_VALUE_NAMES[] = {"b", "to", "checksum", "max_length", "max_positions"};
+
+/* canonical_value(b, *, to=None, checksum=False, max_length=None,
+ *                 max_positions=None) */
+static PyObject *py_canonical_value(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[5];
+    PyObject *a[5], *held, *out = NULL;
+    geotini_decode_options o;
+    geotini_options t;
+    const uint8_t *v;
+    uint8_t *c = NULL;
+    size_t n, cn = 0;
+    int32_t st;
+    int use, has_to;
+    PyThreadState *ts = NULL;
+    (void)self;
+    if (parse_args("canonical_value", args, kw, CANONICAL_VALUE_NAMES, keys, 5, 1, 1, a) < 0) return NULL;
+    held = value_of(a[0]);
+    if (!held) return NULL;
+    has_to = a[1] && a[1] != Py_None;
+    if (decode_options_of(a[2], a[3], a[4], &o, &use) < 0 || (has_to && target_of(a[1], &t) < 0)) {
+        Py_DECREF(held);
+        return NULL;
+    }
+    v = VALUE_PTR(held);
+    n = VALUE_LEN(held);
+    if (n >= DETACH_BYTES) ts = PyEval_SaveThread();
+    st = geotini_canonical_value(v, n, use ? &o : NULL, has_to ? &t : NULL, &c, &cn);
+    if (ts) PyEval_RestoreThread(ts);
+    if (st == GEOTINI_OK) {
+        out = bytes_of(c, cn);
+    } else if (is_decode_code(st)) {
+        raise_value(st);
+    } else if (st == GEOTINI_COORDINATE_TOO_LARGE && has_to) {
+        /* The encoder's ValueError, which names the value, as canonical()
+         * raises it for a string. */
+        PyObject *g = decode_bin(v, n, use ? &o : NULL), *x = NULL;
+        double sc[4];
+        sc[0] = sc[1] = POW[t.precision];
+        sc[2] = POW[t.z_precision < 0 ? t.precision : t.z_precision];
+        sc[3] = POW[t.m_precision < 0 ? t.precision : t.m_precision];
+        if (g) x = geometry_too_large(g, sc);
+        if (x) {
+            raise_repr(PyExc_ValueError, "Coordinate too large: ", x);
+            Py_DECREF(x);
+        } else if (!PyErr_Occurred()) {
+            raise_status(st);
+        }
+        Py_XDECREF(g);
+    } else {
+        raise_status(st);
+    }
+    Py_DECREF(held);
+    return out;
+}
+
+/* to_value(s, *, checksum=False, max_length=None, max_positions=None):
+ * reads a string, and refuses it as decode() does. */
+static PyObject *py_to_value(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[4];
+    PyObject *a[4], *held, *out = NULL;
+    geotini_decode_options o;
+    uint8_t *v = NULL;
+    size_t n, vn = 0;
+    int32_t st;
+    int use;
+    PyThreadState *ts = NULL;
+    (void)self;
+    if (parse_args("to_value", args, kw, DECODE_NAMES, keys, 4, 1, 1, a) < 0) return NULL;
+    held = text_of(a[0]);
+    if (!held) return NULL;
+    if (decode_options_of(a[1], a[2], a[3], &o, &use) < 0) {
+        Py_DECREF(held);
+        return NULL;
+    }
+    n = (size_t)PyBytes_Size(held);
+    if (n >= DETACH_CHARS) ts = PyEval_SaveThread();
+    st = geotini_to_value(PyBytes_AsString(held), n, use ? &o : NULL, &v, &vn);
+    if (ts) PyEval_RestoreThread(ts);
+    if (st == GEOTINI_OK)
+        out = bytes_of(v, vn);
+    else if (is_decode_code(st))
+        raise_geotini(st, -1);
+    else
+        raise_status(st);
+    Py_DECREF(held);
+    return out;
+}
+
+/* from_value(b, *, checksum=False, max_length=None, max_positions=None) */
+static PyObject *py_from_value(PyObject *self, PyObject *args, PyObject *kw) {
+    static PyObject *keys[4];
+    PyObject *a[4], *held, *out = NULL;
+    geotini_decode_options o;
+    char *s = NULL;
+    size_t n, sn = 0;
+    int32_t st;
+    int use;
+    PyThreadState *ts = NULL;
+    (void)self;
+    if (parse_args("from_value", args, kw, VALUE_NAMES, keys, 4, 1, 1, a) < 0) return NULL;
+    held = value_of(a[0]);
+    if (!held) return NULL;
+    if (decode_options_of(a[1], a[2], a[3], &o, &use) < 0) {
+        Py_DECREF(held);
+        return NULL;
+    }
+    n = VALUE_LEN(held);
+    if (n >= DETACH_BYTES) ts = PyEval_SaveThread();
+    st = geotini_from_value(VALUE_PTR(held), n, use ? &o : NULL, &s, &sn);
+    if (ts) PyEval_RestoreThread(ts);
+    if (st == GEOTINI_OK)
+        out = str_of(s, sn);
+    else
+        raise_value(st);
+    geotini_free_string(s);
+    Py_DECREF(held);
+    return out;
+}
+
 /* ------------------------------------------------------------ batch functions
  *
  * Over flat buffers, for the array adapters; a port of
@@ -1868,7 +2199,7 @@ static int integers(PyObject *obj, const char *what, ivec *out) {
 /* A batch error as a Python exception with an index attribute: a
  * GeotiniError for the codes of SPEC.md section 14, a ValueError for the
  * rest; a plain ValueError when it's about the arguments. */
-static void batch_error(int32_t st, size_t index) {
+static void batch_error(int32_t st, size_t index, int value) {
     PyObject *t, *v, *tb, *i;
     if (st >= GEOTINI_NULL_POINTER && st != GEOTINI_INVALID_ARGUMENT) {
         raise_status(st);
@@ -1879,7 +2210,7 @@ static void batch_error(int32_t st, size_t index) {
         return;
     }
     if (is_decode_code(st)) {
-        raise_geotini(st, (Py_ssize_t)index);
+        raise_code(st, (Py_ssize_t)index, value);
         return;
     }
     PyErr_Format(PyExc_ValueError, "item %zu: %s", index, geotini_error_message(st));
@@ -1897,8 +2228,9 @@ static void batch_error(int32_t st, size_t index) {
 
 /* encode_ragged(geometry_type, coords, offsets=(), *, dim=None, precision=5,
  *               z_precision=None, m_precision=None, checksum=False,
- *               favor=None) */
-static PyObject *py_encode_ragged(PyObject *self, PyObject *args, PyObject *kw) {
+ *               favor=None), and with value set encode_ragged_value(), a
+ * list of bytes. */
+static PyObject *encode_ragged_any(PyObject *args, PyObject *kw, int value) {
     static PyObject *keys[9];
     static const char *const names[] = {"geometry_type", "coords",      "offsets",  "dim",  "precision",
                                         "z_precision",   "m_precision", "checksum", "favor"};
@@ -1913,12 +2245,12 @@ static PyObject *py_encode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
     const int64_t *offs[3];
     size_t lens[3];
     geotini_strings ss;
+    geotini_values vs;
     size_t eidx = GEOTINI_NO_INDEX;
     int32_t st;
     PyThreadState *ts;
-    (void)self;
     memset(lev, 0, sizeof lev);
-    if (parse_args("encode_ragged", args, kw, names, keys, 9, 3, 2, a) < 0) return NULL;
+    if (parse_args(value ? "encode_ragged_value" : "encode_ragged", args, kw, names, keys, 9, 3, 2, a) < 0) return NULL;
     if (options_of(a[4], a[5], a[6], a[7], a[8], &o) < 0) return NULL;
     if ((ty = parse_type(a[0])) < 0) return NULL;
     d = opt_size(a[3]);
@@ -1991,30 +2323,48 @@ static PyObject *py_encode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
         lens[k] = lev[k].n;
     }
     ts = PyEval_SaveThread();
-    st = geotini_encode_ragged(ty, (int32_t)d, values, nvals, offs, lens, (size_t)n_off, &o, &ss, &eidx);
+    if (value)
+        st = geotini_encode_ragged_value(ty, (int32_t)d, values, nvals, offs, lens, (size_t)n_off, &o, &vs, &eidx);
+    else
+        st = geotini_encode_ragged(ty, (int32_t)d, values, nvals, offs, lens, (size_t)n_off, &o, &ss, &eidx);
     PyEval_RestoreThread(ts);
     if (st != GEOTINI_OK) {
-        batch_error(st, eidx);
+        batch_error(st, eidx, value);
         goto done;
     }
-    out = PyList_New((Py_ssize_t)ss.count);
+    out = PyList_New((Py_ssize_t)(value ? vs.count : ss.count));
     if (out) {
-        size_t start = 0;
-        for (i = 0; i < ss.count; i++) {
-            PyObject *s = str_of(ss.text + start, ss.ends[i] - start);
+        size_t start = 0, count = value ? vs.count : ss.count;
+        for (i = 0; i < count; i++) {
+            size_t end = value ? vs.ends[i] : ss.ends[i];
+            PyObject *s = value ? PyBytes_FromStringAndSize((const char *)vs.data + start, (Py_ssize_t)(end - start))
+                                : str_of(ss.text + start, end - start);
             if (!s) {
                 Py_CLEAR(out);
                 break;
             }
             PyList_SetItem(out, (Py_ssize_t)i, s);
-            start = ss.ends[i];
+            start = end;
         }
     }
-    geotini_free_strings(&ss);
+    if (value)
+        geotini_free_values(&vs);
+    else
+        geotini_free_strings(&ss);
 done:
     free(values);
     for (k = 0; k < 3; k++) free(lev[k].v);
     return out;
+}
+
+static PyObject *py_encode_ragged(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return encode_ragged_any(args, kw, 0);
+}
+
+static PyObject *py_encode_ragged_value(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return encode_ragged_any(args, kw, 1);
 }
 
 /* A one-dimensional memoryview of n items of size bytes each, format code,
@@ -2034,9 +2384,11 @@ static PyObject *view(const void *v, size_t n, size_t size, const char *code) {
 /* decode_ragged(strings, geometry_type=None, dim=None, *, checksum=False,
  *               max_length=None, max_positions=None)
  *     -> (geometry_type, dim, coords, offsets) */
-static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) {
+static PyObject *decode_ragged_any(PyObject *args, PyObject *kw, int value) {
     static const char *const names[] = {"strings", "geometry_type", "dim", "checksum", "max_length", "max_positions"};
-    static PyObject *keys[6];
+    static const char *const value_names[] = {"values", "geometry_type", "dim", "checksum", "max_length",
+                                              "max_positions"};
+    static PyObject *keys[6], *value_keys[6];
     PyObject *a[6], *iter = NULL, *x, *out = NULL, **held = NULL;
     const char **texts = NULL;
     size_t *lens = NULL, count = 0, cap = 0, i, eidx = GEOTINI_NO_INDEX;
@@ -2047,8 +2399,9 @@ static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
     int32_t st;
     int use;
     PyThreadState *ts;
-    (void)self;
-    if (parse_args("decode_ragged", args, kw, names, keys, 6, 3, 1, a) < 0) return NULL;
+    if ((value ? parse_args("decode_ragged_value", args, kw, value_names, value_keys, 6, 3, 1, a)
+               : parse_args("decode_ragged", args, kw, names, keys, 6, 3, 1, a)) < 0)
+        return NULL;
     if (a[1] && a[1] != Py_None && (ty = parse_type(a[1])) < 0) return NULL;
     if (a[2] && a[2] != Py_None) {
         d = opt_size(a[2]);
@@ -2058,7 +2411,7 @@ static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
     iter = PyObject_GetIter(a[0]);
     if (!iter) return NULL;
     while ((x = PyIter_Next(iter)) != NULL) {
-        PyObject *t = text_of(x);
+        PyObject *t = value ? value_of(x) : text_of(x);
         Py_DECREF(x);
         if (!t) goto done;
         if (count == cap) {
@@ -2085,14 +2438,19 @@ static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
     }
     if (PyErr_Occurred()) goto done;
     ts = PyEval_SaveThread();
-    st = geotini_decode_ragged_with(texts, lens, count, ty, (int32_t)d, use ? &o : NULL, &r, &eidx);
+    if (value)
+        st = geotini_decode_ragged_value((const uint8_t *const *)texts, lens, count, ty, (int32_t)d, use ? &o : NULL,
+                                         &r, &eidx);
+    else
+        st = geotini_decode_ragged_with(texts, lens, count, ty, (int32_t)d, use ? &o : NULL, &r, &eidx);
     PyEval_RestoreThread(ts);
     if (st != GEOTINI_OK) {
         geotini_info info;
         /* Given no type, the library refuses a GeometryCollection with
          * WRONG_TYPE; the PyO3 module calls it a ValueError of its own. */
         if (st == GEOTINI_WRONG_TYPE && ty == GEOTINI_AUTO && eidx < count &&
-            geotini_peek_with(texts[eidx], lens[eidx], use ? &o : NULL, &info) == GEOTINI_OK &&
+            (value ? geotini_peek_value((const uint8_t *)texts[eidx], lens[eidx], use ? &o : NULL, &info)
+                   : geotini_peek_with(texts[eidx], lens[eidx], use ? &o : NULL, &info)) == GEOTINI_OK &&
             info.geometry_type == GEOTINI_GEOMETRYCOLLECTION) {
             PyObject *t, *v, *tb, *ix;
             PyErr_Format(PyExc_ValueError, "item %zu: a GeometryCollection has no ragged layout", eidx);
@@ -2107,7 +2465,7 @@ static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) 
             Py_XDECREF(ix);
             PyErr_Restore(t, v, tb);
         } else {
-            batch_error(st, eidx);
+            batch_error(st, eidx, value);
         }
         goto done;
     }
@@ -2141,6 +2499,16 @@ done:
     return out;
 }
 
+static PyObject *py_decode_ragged(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return decode_ragged_any(args, kw, 0);
+}
+
+static PyObject *py_decode_ragged_value(PyObject *self, PyObject *args, PyObject *kw) {
+    (void)self;
+    return decode_ragged_any(args, kw, 1);
+}
+
 /* ------------------------------------------------------------------ module */
 
 static PyMethodDef methods[] = {
@@ -2165,6 +2533,33 @@ static PyMethodDef methods[] = {
      "16.5): at the string's own precisions and kind of check, or at the\n"
      "settings of to (a precision, or a dict of encode()'s options). Same as\n"
      "geotini._pure.canonical."},
+    {"encode_value", (PyCFunction)(void (*)(void))py_encode_value, METH_VARARGS | METH_KEYWORDS,
+     "encode_value(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None)\n--\n\n"
+     "encode() as a binary value (SPEC.md section 23): the bits of its string,\n8 to a byte, then the value's "
+     "check. Same as geotini._pure.encode_value."},
+    {"encode_line_value", (PyCFunction)(void (*)(void))py_encode_line_value, METH_VARARGS | METH_KEYWORDS,
+     "encode_line_value(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None)\n"
+     "--\n\nencode_line() as a binary value. Same as geotini._pure.encode_line_value."},
+    {"decode_value", (PyCFunction)(void (*)(void))py_decode_value, METH_VARARGS | METH_KEYWORDS,
+     "decode_value(b, *, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "Decode a binary value (bytes, bytearray or memoryview) to a GeoJSON\ngeometry dict. Raises GeotiniError. "
+     "Same as geotini._pure.decode_value."},
+    {"decode_line_value", (PyCFunction)(void (*)(void))py_decode_line_value, METH_VARARGS | METH_KEYWORDS,
+     "decode_line_value(b, *, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "Decode a binary LineString value to [[lat, lng], ...]. Raises\nGeotiniError, with code WRONG_TYPE for any "
+     "other type. Same as\ngeotini._pure.decode_line_value."},
+    {"canonical_value", (PyCFunction)(void (*)(void))py_canonical_value, METH_VARARGS | METH_KEYWORDS,
+     "canonical_value(b, *, to=None, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "canonical() for a binary value: the canonical value for the geometry b\ndecodes to, at its own settings "
+     "or at to's. Returns bytes. Same as\ngeotini._pure.canonical_value."},
+    {"to_value", (PyCFunction)(void (*)(void))py_to_value, METH_VARARGS | METH_KEYWORDS,
+     "to_value(s, *, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "The binary value of a string (SPEC.md section 23.6), as bytes. Refuses\nwhat decode() refuses, with the "
+     "same GeotiniError. Same as\ngeotini._pure.to_value."},
+    {"from_value", (PyCFunction)(void (*)(void))py_from_value, METH_VARARGS | METH_KEYWORDS,
+     "from_value(b, *, checksum=False, max_length=None, max_positions=None)\n--\n\n"
+     "The string of a binary value (SPEC.md section 23.6). Refuses what\ndecode_value() refuses, with the same "
+     "GeotiniError. Same as\ngeotini._pure.from_value."},
     {"encode_ragged", (PyCFunction)(void (*)(void))py_encode_ragged, METH_VARARGS | METH_KEYWORDS,
      "encode_ragged(geometry_type, coords, offsets=(), *, dim=None, precision=5,\n"
      "              z_precision=None, m_precision=None, checksum=False, favor=None)\n\n"
@@ -2198,14 +2593,28 @@ static PyMethodDef methods[] = {
      "doesn't fit the type (WRONG_TYPE), and ValueError for a dimension that\n"
      "doesn't match or a GeometryCollection; the exception's index attribute\n"
      "is the string that failed."},
+    {"encode_ragged_value", (PyCFunction)(void (*)(void))py_encode_ragged_value, METH_VARARGS | METH_KEYWORDS,
+     "encode_ragged_value(geometry_type, coords, offsets=(), *, dim=None,\n"
+     "                    precision=5, z_precision=None, m_precision=None,\n"
+     "                    checksum=False, favor=None)\n\n"
+     "encode_ragged(), as binary values (SPEC.md section 23): a list of bytes,\n"
+     "the value of each string encode_ragged() writes."},
+    {"decode_ragged_value", (PyCFunction)(void (*)(void))py_decode_ragged_value, METH_VARARGS | METH_KEYWORDS,
+     "decode_ragged_value(values, geometry_type=None, dim=None, *,\n"
+     "                    checksum=False, max_length=None, max_positions=None)\n"
+     "    -> (geometry_type, dim, coords, offsets)\n\n"
+     "decode_ragged() for binary values (SPEC.md section 23): values is any\n"
+     "iterable of bytes, bytearray or memoryview, read as decode_value() reads\n"
+     "one, and max_length counts each one's bytes. Returns what\n"
+     "decode_ragged() returns for their strings."},
     {NULL, NULL, 0, NULL}};
 
 static struct PyModuleDef moduledef = {
     PyModuleDef_HEAD_INIT, "geotini._native",
     "geotini's compiled module: the Rust crate through libgeotini, its C interface.\n\n"
     "geotini/__init__.py takes encode, decode, encode_line, decode_line and\n"
-    "canonical from here when it imports. They behave like the ones in\n"
-    "geotini._pure.",
+    "canonical from here when it imports, and the seven functions of the\n"
+    "binary form. They behave like the ones in geotini._pure.",
     -1, methods, NULL, NULL, NULL, NULL};
 
 static PyObject *intern(const char *s) { return PyUnicode_InternFromString(s); }
