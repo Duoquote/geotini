@@ -227,6 +227,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE code
   WHEN 'INVALID_WKB' THEN 'not valid WKB'
   WHEN 'UNSUPPORTED_GEOMETRY' THEN 'a geometry GeoJSON can''t hold: curves, surfaces, XYM, or an empty point in a MultiPoint'
   WHEN 'INVALID_ARRAY' THEN 'points must be a two-dimensional float8 array of [lat, lng], 2 to 4 values each, without NULLs'
+  WHEN 'NOT_A_BLOB' THEN 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes'
   ELSE '' END $$;
 
 -- Raises 'geotini: CODE' with the code alone in DETAIL. Refused strings get
@@ -2719,5 +2720,51 @@ BEGIN
 END $$;
 COMMENT ON FUNCTION geotini.geotini_from_bytes(bytea, boolean, bigint, bigint) IS
   'The string of a binary value: its bits 6 to a character, with a string''s check if it has one.';
+
+-- ---------------------------------------------------------------- text where a value goes
+
+-- A quoted literal has no type until a function takes it, and neither has
+-- an untyped parameter that a client sends. With bytea alone they went to
+-- bytea, whose escape format reads any text as its characters' bytes, so
+-- the characters of a geotini string decoded as a value now and then: the
+-- nine of the Point CYlrU1wjl are a valid Polygon (SPEC.md section 23.7).
+-- So each function that reads a value has a text twin, which PostgreSQL
+-- picks for such input. It takes bytea's hex form, '\x' and hex digits,
+-- exactly as bytea reads it, and refuses any other text with NOT_A_BLOB.
+-- A value in bytea, or cast to it ($1::bytea), goes to the bytea function.
+-- The native extension defines these same functions with the same text.
+CREATE OR REPLACE FUNCTION geotini._value(v text) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+BEGIN
+  -- E'\\x' is a backslash and an x whatever standard_conforming_strings is.
+  IF left(v, 2) = E'\\x' THEN RETURN v::bytea; END IF;
+  RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'geotini: NOT_A_BLOB', DETAIL = 'NOT_A_BLOB',
+    HINT = 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes';
+END $$;
+
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_try_decode_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_line_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_bytes(value text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_wkb_bytes(geotini._value($1), $2, $3, $4, $5) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, to_precision integer, to_z_precision integer DEFAULT -1,
+  to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4, $5, $6, $7, $8) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_from_bytes(value text, checksum boolean DEFAULT false,
+  max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_from_bytes(geotini._value($1), $2, $3, $4) $$;
+COMMENT ON FUNCTION geotini.geotini_decode_bytes(text, boolean, bigint, bigint) IS
+  'A binary value given as text, in bytea''s hex form; other text is NOT_A_BLOB. Untyped literals and parameters come here.';
 
 COMMIT;

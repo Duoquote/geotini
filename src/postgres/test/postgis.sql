@@ -66,6 +66,11 @@ BEGIN
      OR ST_AsEWKB(geotini.geotini_decode_geometry_bytes('\x0d9a920ba84f3c')) <> ST_AsEWKB(geotini.geotini_decode_geometry('DZqSC6hPP')) THEN
     RAISE EXCEPTION 'literals';
   END IF;
+  -- Text that isn't bytea's hex form isn't read as bytes.
+  IF geotini_test.code_of($q$SELECT geotini.geotini_decode_geometry_bytes('CYlrU1wjl')$q$) <> 'NOT_A_BLOB'
+     OR geotini_test.code_of($q$SELECT geotini.geotini_decode_geometry_bytes('\x0d9a920ba84f3c'::text)$q$) <> 'no error' THEN
+    RAISE EXCEPTION 'text given to geotini_decode_geometry_bytes';
+  END IF;
   RAISE WARNING 'postgis exact: % geometries', n + 1;
 END $$;
 
