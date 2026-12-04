@@ -75,18 +75,10 @@ const verErr = () => err('UNSUPPORTED_VERSION');
 // str.length counts UTF-16 units, which are never more. They differ only
 // for a string with a character outside ASCII, which is refused anyway, so
 // its bytes are counted here, where it's refused, and a string over the
-// limit in bytes is LIMIT_EXCEEDED as in every other implementation. A lone
-// surrogate counts the 3 bytes of the U+FFFD that stands for it in UTF-8.
-function badChar(str) {
-  let n = str.length;
-  for (let i = 0; i < str.length; i++) {
-    const c = str.charCodeAt(i);
-    if (c < 128) continue;
-    n += c < 2048 ? 1 : 2;
-    if (c >= 0xd800 && c < 0xdc00 && (str.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i++;
-  }
-  return n > CAPL ? over(0) : err('BAD_CHARACTER');
-}
+// limit in bytes is LIMIT_EXCEEDED as in every other implementation. A unit
+// is at most 3 bytes, so most refused strings aren't counted at all. A lone
+// surrogate counts the 3 bytes of the U+FFFD TextEncoder writes for it.
+const badChar = (str) => (str.length * 3 > CAPL && new TextEncoder().encode(str).length > CAPL ? over(0) : err('BAD_CHARACTER'));
 
 // ---------------------------------------------------------------- lookup tables
 
@@ -166,13 +158,15 @@ function toBytes(str, len) {
   const b = dv === DV ? BUF : new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), whole = len & ~3;
   let w = (whole >> 2) * 3, i = whole, bad = 0, v = 0;
   if (len >= NATIVE_FROM) {
-    const all = len === str.length ? str : str.slice(0, len);
+    // Cut only for the characters before a check, which were judged whole
+    // first, so badChar never sees a cut string.
+    if (len !== str.length) str = str.slice(0, len);
     if (NATIVE === 1) {
-      const s = len - whole === 1 ? all.slice(0, whole) : all;
+      const s = len - whole === 1 ? str.slice(0, whole) : str;
       const nb = dv === DV ? b : BufferCtor.from(b.buffer, b.byteOffset, b.byteLength);
-      if (nb.base64urlWrite(s, 0) !== (s.length * 3) >> 2 || all.includes('+') || all.includes('/')) throw badChar(str);
+      if (nb.base64urlWrite(s, 0) !== (s.length * 3) >> 2 || str.includes('+') || str.includes('/')) throw badChar(str);
     } else {
-      let r; try { r = b.setFromBase64(all, TC39); } catch { throw badChar(str); }
+      let r; try { r = b.setFromBase64(str, TC39); } catch { throw badChar(str); }
       if (r.read !== whole || r.written !== w) throw badChar(str);
     }
   } else if (len >= COPY_FROM && len === str.length && len <= RAW.length) {
