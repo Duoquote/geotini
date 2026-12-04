@@ -53,7 +53,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['b_points', 'b_lines', 'b_polygons'] LOOP
     EXECUTE format('ALTER TABLE geotini_test.%I ADD gj text, ADD j jsonb, ADD s text, ADD b bytea', t);
     EXECUTE format('UPDATE geotini_test.%I SET gj = ST_AsGeoJSON(g, 6), j = ST_AsGeoJSON(g, 6)::jsonb, s = geotini.geotini_encode(g, 6)', t);
-    EXECUTE format('UPDATE geotini_test.%I SET b = geotini.geotini_to_bytes(s)', t);
+    EXECUTE format('UPDATE geotini_test.%I SET b = geotini.geotini_to_value(s)', t);
   END LOOP;
 END $$;
 VACUUM ANALYZE geotini_test.b_points, geotini_test.b_lines, geotini_test.b_polygons;
@@ -118,11 +118,11 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['b_points', 'b_lines', 'b_polygons'] LOOP
     EXECUTE format('SELECT sum(ST_NPoints(g)) FROM geotini_test.%I', t) INTO n;
     FOR c IN SELECT * FROM (VALUES
-      (1, 'encode: native, geometry', 'count(geotini.geotini_encode(g, 6))', 'count(geotini.geotini_encode_bytes(g, 6))'),
-      (2, 'decode: native, geometry', 'count(geotini.geotini_decode_geometry(s))', 'count(geotini.geotini_decode_geometry_bytes(b))'),
-      (3, 'decode: native, jsonb', 'count(geotini.geotini_decode(s))', 'count(geotini.geotini_decode_bytes(b))'),
-      (4, 'decode: plpgsql, WKB', 'count(geotini_pl.geotini_decode_wkb(s, 4326))', 'count(geotini_pl.geotini_decode_wkb_bytes(b, 4326))'),
-      (5, 'decode: plpgsql, jsonb', 'count(geotini_pl.geotini_decode(s))', 'count(geotini_pl.geotini_decode_bytes(b))'))
+      (1, 'encode: native, geometry', 'count(geotini.geotini_encode(g, 6))', 'count(geotini.geotini_encode_value(g, 6))'),
+      (2, 'decode: native, geometry', 'count(geotini.geotini_decode_geometry(s))', 'count(geotini.geotini_decode_geometry_value(b))'),
+      (3, 'decode: native, jsonb', 'count(geotini.geotini_decode(s))', 'count(geotini.geotini_decode_value(b))'),
+      (4, 'decode: plpgsql, WKB', 'count(geotini_pl.geotini_decode_wkb(s, 4326))', 'count(geotini_pl.geotini_decode_wkb_value(b, 4326))'),
+      (5, 'decode: plpgsql, jsonb', 'count(geotini_pl.geotini_decode(s))', 'count(geotini_pl.geotini_decode_value(b))'))
       v(k, what, qs, qb) ORDER BY k LOOP
       r := geotini_test.bench_pair(format('SELECT %s FROM geotini_test.%I', c.qs, t), format('SELECT %s FROM geotini_test.%I', c.qb, t), reps);
       INSERT INTO pairs VALUES (t, c.k, c.what, round((r.a / n)::numeric, 3), round((r.b / n)::numeric, 3), round((r.b / r.a)::numeric, 2));

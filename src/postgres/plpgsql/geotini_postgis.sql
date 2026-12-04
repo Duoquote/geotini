@@ -1,5 +1,5 @@
 -- geotini for PostGIS: geometry overloads over geotini_encode_wkb and
--- geotini_decode_wkb, and their _bytes twins for binary values. Optional;
+-- geotini_decode_wkb, and their _value twins for binary values. Optional;
 -- needs geotini (either implementation) and PostGIS installed first.
 --
 --   psql -f geotini_postgis.sql
@@ -23,7 +23,7 @@ BEGIN
   IF to_regprocedure('geotini.geotini_encode_wkb(bytea,integer,integer,integer,text,text)') IS NULL THEN
     RAISE EXCEPTION 'geotini_postgis needs geotini: install geotini.sql or CREATE EXTENSION geotini first';
   END IF;
-  IF to_regprocedure('geotini.geotini_encode_wkb_bytes(bytea,integer,integer,integer,text,text)') IS NULL THEN
+  IF to_regprocedure('geotini.geotini_encode_wkb_value(bytea,integer,integer,integer,text,text)') IS NULL THEN
     RAISE EXCEPTION 'geotini_postgis needs a geotini with binary values: install the newer geotini.sql first';
   END IF;
 
@@ -56,37 +56,37 @@ BEGIN
   $f$;
 
   -- The same for binary values (SPEC.md section 23), over
-  -- geotini_encode_wkb_bytes and geotini_decode_wkb_bytes.
+  -- geotini_encode_wkb_value and geotini_decode_wkb_value.
   EXECUTE format($f$
-    CREATE OR REPLACE FUNCTION geotini.geotini_encode_bytes(geom %1$I.geometry, "precision" integer DEFAULT 5,
+    CREATE OR REPLACE FUNCTION geotini.geotini_encode_value(geom %1$I.geometry, "precision" integer DEFAULT 5,
       z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none',
       favor text DEFAULT 'default')
     RETURNS bytea LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    AS 'SELECT geotini.geotini_encode_wkb_bytes(%1$I.st_asewkb($1), $2, $3, $4, $5, $6)'
+    AS 'SELECT geotini.geotini_encode_wkb_value(%1$I.st_asewkb($1), $2, $3, $4, $5, $6)'
   $f$, s);
   EXECUTE format($f$
-    COMMENT ON FUNCTION geotini.geotini_encode_bytes(%1$I.geometry, integer, integer, integer, text, text) IS
+    COMMENT ON FUNCTION geotini.geotini_encode_value(%1$I.geometry, integer, integer, integer, text, text) IS
       'Encodes a PostGIS geometry as a binary value, Z and M included. The SRID is dropped.'
   $f$, s);
   EXECUTE format($f$
-    CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry_bytes(value bytea, srid integer DEFAULT 4326,
+    CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry_value(value bytea, srid integer DEFAULT 4326,
       checksum boolean DEFAULT false, max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576)
     RETURNS %1$I.geometry LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb_bytes($1, $2, $3, $4, $5))'
+    AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb_value($1, $2, $3, $4, $5))'
   $f$, s);
   EXECUTE $f$
-    COMMENT ON FUNCTION geotini.geotini_decode_geometry_bytes(bytea, integer, boolean, bigint, bigint) IS
+    COMMENT ON FUNCTION geotini.geotini_decode_geometry_value(bytea, integer, boolean, bigint, bigint) IS
       'Decodes a binary value to a PostGIS geometry with the given SRID (default 4326).'
   $f$;
   -- Its text twin, for quoted literals and untyped parameters: bytea's hex
-  -- form, or NOT_A_BLOB, as geotini_decode_wkb_bytes(text, ...) has it. A
+  -- form, or NOT_A_BLOB, as geotini_decode_wkb_value(text, ...) has it. A
   -- geotini without that twin gets none here either.
-  IF to_regprocedure('geotini.geotini_decode_wkb_bytes(text,integer,boolean,bigint,bigint)') IS NOT NULL THEN
+  IF to_regprocedure('geotini.geotini_decode_wkb_value(text,integer,boolean,bigint,bigint)') IS NOT NULL THEN
     EXECUTE format($f$
-      CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry_bytes(value text, srid integer DEFAULT 4326,
+      CREATE OR REPLACE FUNCTION geotini.geotini_decode_geometry_value(value text, srid integer DEFAULT 4326,
         checksum boolean DEFAULT false, max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576)
       RETURNS %1$I.geometry LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-      AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb_bytes($1, $2, $3, $4, $5))'
+      AS 'SELECT %1$I.st_geomfromewkb(geotini.geotini_decode_wkb_value($1, $2, $3, $4, $5))'
     $f$, s);
   END IF;
 END

@@ -20,7 +20,7 @@
 -- src/postgres/README.md says how that's checked. The binary form of
 -- SPEC.md section 23 goes through the same encoder and decoder: only the
 -- unit, the check and the padding differ, and the functions for it end in
--- _bytes.
+-- _value.
 --
 -- How this file is written, for speed:
 -- * Small helpers like geotini._i32 are SQL functions with a single
@@ -227,7 +227,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE code
   WHEN 'INVALID_WKB' THEN 'not valid WKB'
   WHEN 'UNSUPPORTED_GEOMETRY' THEN 'a geometry GeoJSON can''t hold: curves, surfaces, XYM, or an empty point in a MultiPoint'
   WHEN 'INVALID_ARRAY' THEN 'points must be a two-dimensional float8 array of [lat, lng], 2 to 4 values each, without NULLs'
-  WHEN 'NOT_A_BLOB' THEN 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes'
+  WHEN 'NOT_A_BLOB' THEN 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _value'
   ELSE '' END $$;
 
 -- Raises 'geotini: CODE' with the code alone in DETAIL. Refused strings get
@@ -2554,12 +2554,12 @@ COMMENT ON FUNCTION geotini.geotini_canonical(text, integer, integer, integer, t
 
 -- ---------------------------------------------------------------- the SQL API for binary values (SPEC.md section 23)
 
--- Each function above has a twin ending in _bytes that writes or reads a
+-- Each function above has a twin ending in _value that writes or reads a
 -- binary value as bytea, with the same options. A value has the bits of
 -- its string, 8 to a byte; max_length counts its bytes, and its check is a
 -- CRC-32C of its bytes, 4 of them for 'full' and 2 for 'short'.
 
-CREATE OR REPLACE FUNCTION geotini.geotini_encode_bytes(geojson jsonb, "precision" integer DEFAULT 5,
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_value(geojson jsonb, "precision" integer DEFAULT 5,
   z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
@@ -2568,10 +2568,10 @@ BEGIN
   RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
     CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode_bytes(jsonb, integer, integer, integer, text, text) IS
+COMMENT ON FUNCTION geotini.geotini_encode_value(jsonb, integer, integer, integer, text, text) IS
   'Encodes a GeoJSON geometry as a binary value.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_encode_bytes(geojson text, "precision" integer DEFAULT 5,
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_value(geojson text, "precision" integer DEFAULT 5,
   z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
@@ -2583,10 +2583,10 @@ BEGIN
   RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
     CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode_bytes(text, integer, integer, integer, text, text) IS
+COMMENT ON FUNCTION geotini.geotini_encode_value(text, integer, integer, integer, text, text) IS
   'Encodes GeoJSON given as text as a binary value.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_encode_wkb_bytes(wkb bytea, "precision" integer DEFAULT 5,
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_wkb_value(wkb bytea, "precision" integer DEFAULT 5,
   z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
@@ -2595,10 +2595,10 @@ BEGIN
   RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
     CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode_wkb_bytes(bytea, integer, integer, integer, text, text) IS
+COMMENT ON FUNCTION geotini.geotini_encode_wkb_value(bytea, integer, integer, integer, text, text) IS
   'Encodes WKB or EWKB, in either byte order, as a binary value. The SRID is dropped.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_encode_line_bytes(points float8[], "precision" integer DEFAULT 5,
+CREATE OR REPLACE FUNCTION geotini.geotini_encode_line_value(points float8[], "precision" integer DEFAULT 5,
   z_precision integer DEFAULT -1, m_precision integer DEFAULT -1, checksum text DEFAULT 'none', favor text DEFAULT 'default')
 RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE c integer := geotini._options($2, $3, $4, $6, $5); r record;
@@ -2607,10 +2607,10 @@ BEGIN
   RETURN decode(geotini._canon(r.g, r.xs, r.ys, r.zs, r.ms, r.dims, $2,
     CASE WHEN $3 < 0 THEN $2 ELSE $3 END, CASE WHEN $4 < 0 THEN $2 ELSE $4 END, c, true), 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_encode_line_bytes(float8[], integer, integer, integer, text, text) IS
+COMMENT ON FUNCTION geotini.geotini_encode_line_value(float8[], integer, integer, integer, text, text) IS
   'Encodes [lat, lng(, z(, m))] rows, in polyline order, as the binary value of a LineString.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_bytes(value bytea, checksum boolean DEFAULT false,
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_value(value bytea, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE r record := geotini._decode(NULL, $1, 0, 0, $2, $3, $4);
@@ -2618,20 +2618,20 @@ BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.txt::jsonb;
 END $$;
-COMMENT ON FUNCTION geotini.geotini_decode_bytes(bytea, boolean, bigint, bigint) IS
+COMMENT ON FUNCTION geotini.geotini_decode_value(bytea, boolean, bigint, bigint) IS
   'Decodes a binary value to a GeoJSON geometry. max_length counts bytes.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_bytes(value bytea, checksum boolean DEFAULT false,
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_value(value bytea, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE r record := geotini._decode(NULL, $1, 0, 0, $2, $3, $4);
 BEGIN
   RETURN r.txt::jsonb;
 END $$;
-COMMENT ON FUNCTION geotini.geotini_try_decode_bytes(bytea, boolean, bigint, bigint) IS
-  'Like geotini_decode_bytes, but NULL for a value it refuses.';
+COMMENT ON FUNCTION geotini.geotini_try_decode_value(bytea, boolean, bigint, bigint) IS
+  'Like geotini_decode_value, but NULL for a value it refuses.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_bytes(value bytea, checksum boolean DEFAULT false,
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_value(value bytea, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE r record := geotini._decode(NULL, $1, 1, 0, $2, $3, $4);
@@ -2639,10 +2639,10 @@ BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.line;
 END $$;
-COMMENT ON FUNCTION geotini.geotini_decode_line_bytes(bytea, boolean, bigint, bigint) IS
+COMMENT ON FUNCTION geotini.geotini_decode_line_value(bytea, boolean, bigint, bigint) IS
   'Decodes the binary value of a LineString to [lat, lng(, z(, m))] rows.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_bytes(value bytea, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_value(value bytea, srid integer DEFAULT 0, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE r record := geotini._decode(NULL, $1, 2, $2, $3, $4, $5);
@@ -2650,10 +2650,10 @@ BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN decode(r.txt, 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_decode_wkb_bytes(bytea, integer, boolean, bigint, bigint) IS
+COMMENT ON FUNCTION geotini.geotini_decode_wkb_value(bytea, integer, boolean, bigint, bigint) IS
   'Decodes a binary value to big-endian EWKB, with the SRID when it''s above 0.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value bytea, checksum boolean DEFAULT false,
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_value(value bytea, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE r record := geotini._decode(NULL, $1, 3, 0, $2, $3, $4);
@@ -2667,10 +2667,10 @@ BEGIN
   RETURN decode(geotini._canon_q(r.prog[1:n - 5], qa, qb, qz, qm, r.prog[n], r.prog[n - 4], r.prog[n - 3], r.prog[n - 2],
     r.prog[n - 1], true), 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_canonical_bytes(bytea, boolean, bigint, bigint) IS
+COMMENT ON FUNCTION geotini.geotini_canonical_value(bytea, boolean, bigint, bigint) IS
   'The canonical value for what a binary value decodes to, at its own precisions and kind of check.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value bytea, to_precision integer, to_z_precision integer DEFAULT -1,
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_value(value bytea, to_precision integer, to_z_precision integer DEFAULT -1,
   to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
@@ -2692,14 +2692,14 @@ BEGIN
     CASE WHEN to_z_precision < 0 THEN to_precision ELSE to_z_precision END,
     CASE WHEN to_m_precision < 0 THEN to_precision ELSE to_m_precision END, c, true), 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_canonical_bytes(bytea, integer, integer, integer, text, boolean, bigint, bigint) IS
+COMMENT ON FUNCTION geotini.geotini_canonical_value(bytea, integer, integer, integer, text, boolean, bigint, bigint) IS
   'The canonical value for what a binary value decodes to, at the precisions and check given.';
 
 -- The two conversions (SPEC.md section 23.6). Each decodes what it's given,
 -- refuses it with the decoder's code, and computes the other form's check
--- again. max_length counts what's read: characters for geotini_to_bytes,
--- bytes for geotini_from_bytes.
-CREATE OR REPLACE FUNCTION geotini.geotini_to_bytes(s text, checksum boolean DEFAULT false,
+-- again. max_length counts what's read: characters for geotini_to_value,
+-- bytes for geotini_from_value.
+CREATE OR REPLACE FUNCTION geotini.geotini_to_value(s text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE r record := geotini._decode(s, NULL, 4, 0, checksum, max_length, max_positions);
@@ -2707,10 +2707,10 @@ BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN decode(r.txt, 'hex');
 END $$;
-COMMENT ON FUNCTION geotini.geotini_to_bytes(text, boolean, bigint, bigint) IS
+COMMENT ON FUNCTION geotini.geotini_to_value(text, boolean, bigint, bigint) IS
   'The binary value of a string: its bits 8 to a byte, with a value''s check if it has one.';
 
-CREATE OR REPLACE FUNCTION geotini.geotini_from_bytes(value bytea, checksum boolean DEFAULT false,
+CREATE OR REPLACE FUNCTION geotini.geotini_from_value(value bytea, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
 DECLARE r record := geotini._decode(NULL, $1, 4, 0, $2, $3, $4);
@@ -2718,7 +2718,7 @@ BEGIN
   IF r.code IS NOT NULL THEN PERFORM geotini._raise(r.code, true); END IF;
   RETURN r.txt;
 END $$;
-COMMENT ON FUNCTION geotini.geotini_from_bytes(bytea, boolean, bigint, bigint) IS
+COMMENT ON FUNCTION geotini.geotini_from_value(bytea, boolean, bigint, bigint) IS
   'The string of a binary value: its bits 6 to a character, with a string''s check if it has one.';
 
 -- ---------------------------------------------------------------- text where a value goes
@@ -2739,32 +2739,32 @@ BEGIN
   -- E'\\x' is a backslash and an x whatever standard_conforming_strings is.
   IF left(v, 2) = E'\\x' THEN RETURN v::bytea; END IF;
   RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'geotini: NOT_A_BLOB', DETAIL = 'NOT_A_BLOB',
-    HINT = 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _bytes';
+    HINT = 'a binary value must be bytea, or text in bytea''s hex form: other text is a geotini string, for the functions without _value';
 END $$;
 
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_bytes(value text, checksum boolean DEFAULT false,
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_value(value text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_bytes(geotini._value($1), $2, $3, $4) $$;
-CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_bytes(value text, checksum boolean DEFAULT false,
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_value(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_try_decode_value(value text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS jsonb
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_try_decode_bytes(geotini._value($1), $2, $3, $4) $$;
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_bytes(value text, checksum boolean DEFAULT false,
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_try_decode_value(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_line_value(value text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS float8[]
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_line_bytes(geotini._value($1), $2, $3, $4) $$;
-CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_bytes(value text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_line_value(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_decode_wkb_value(value text, srid integer DEFAULT 0, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_wkb_bytes(geotini._value($1), $2, $3, $4, $5) $$;
-CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, checksum boolean DEFAULT false,
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_decode_wkb_value(geotini._value($1), $2, $3, $4, $5) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_value(value text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4) $$;
-CREATE OR REPLACE FUNCTION geotini.geotini_canonical_bytes(value text, to_precision integer, to_z_precision integer DEFAULT -1,
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_value(geotini._value($1), $2, $3, $4) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_canonical_value(value text, to_precision integer, to_z_precision integer DEFAULT -1,
   to_m_precision integer DEFAULT -1, to_checksum text DEFAULT 'none', checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS bytea
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_bytes(geotini._value($1), $2, $3, $4, $5, $6, $7, $8) $$;
-CREATE OR REPLACE FUNCTION geotini.geotini_from_bytes(value text, checksum boolean DEFAULT false,
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_canonical_value(geotini._value($1), $2, $3, $4, $5, $6, $7, $8) $$;
+CREATE OR REPLACE FUNCTION geotini.geotini_from_value(value text, checksum boolean DEFAULT false,
   max_length bigint DEFAULT 16777216, max_positions bigint DEFAULT 1048576) RETURNS text
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_from_bytes(geotini._value($1), $2, $3, $4) $$;
-COMMENT ON FUNCTION geotini.geotini_decode_bytes(text, boolean, bigint, bigint) IS
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT geotini.geotini_from_value(geotini._value($1), $2, $3, $4) $$;
+COMMENT ON FUNCTION geotini.geotini_decode_value(text, boolean, bigint, bigint) IS
   'A binary value given as text, in bytea''s hex form; other text is NOT_A_BLOB. Untyped literals and parameters come here.';
 
 COMMIT;

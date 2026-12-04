@@ -10,11 +10,11 @@
 -- string. Then for the string and damaged copies of it, with random
 -- decoder options: the same decoded value, or the same error code, from
 -- geotini_decode, geotini_try_decode, geotini_decode_line,
--- geotini_decode_wkb, geotini_canonical and geotini_to_bytes.
+-- geotini_decode_wkb, geotini_canonical and geotini_to_value.
 --
 -- Binary values (SPEC.md section 23) the same way: the canonical value from
--- each _bytes encoder, the value of each other encoder's string from the
--- _bytes encoder with the same favor, and the value of the canonical string
+-- each _value encoder, the value of each other encoder's string from the
+-- _value encoder with the same favor, and the value of the canonical string
 -- and damaged copies of it through every function that reads a value.
 --
 -- psql variables: seed (default 0.5), geometries (default 1500), damage
@@ -228,8 +228,8 @@ BEGIN
           RAISE EXCEPTION '% favor % wrote % for % (%), whose canonical string isn''t %', q, fv, other, g, args, s;
         END IF;
         -- Its value has the bits of its string.
-        IF geotini_test.result_of(format('SELECT encode(%I.geotini_encode_bytes(%L::jsonb, %s, %s, %s, %L, %L), ''hex'')', q, g, p, zp, mp, cs, fv))
-           IS DISTINCT FROM geotini_test.result_of(format('SELECT encode(%I.geotini_to_bytes(%L), ''hex'')', q, other)) THEN
+        IF geotini_test.result_of(format('SELECT encode(%I.geotini_encode_value(%L::jsonb, %s, %s, %s, %L, %L), ''hex'')', q, g, p, zp, mp, cs, fv))
+           IS DISTINCT FROM geotini_test.result_of(format('SELECT encode(%I.geotini_to_value(%L), ''hex'')', q, other)) THEN
           RAISE EXCEPTION '% favor % wrote a value for % (%) that isn''t the value of %', q, fv, g, args, other;
         END IF;
       END LOOP;
@@ -237,18 +237,18 @@ BEGIN
 
     -- The canonical value (SPEC.md section 23), from each input: the
     -- value of the canonical string.
-    v := geotini_test.result_of(format('SELECT encode(geotini.geotini_to_bytes(%L), ''hex'')', s));
-    FOREACH q IN ARRAY ARRAY['SELECT encode(%%I.geotini_encode_bytes(%L::jsonb, %s), ''hex'')', 'SELECT encode(%%I.geotini_encode_wkb_bytes(%L::bytea, %s), ''hex'')',
-        'SELECT encode(%%I.geotini_to_bytes(%L), ''hex'')'] LOOP
-      r := geotini_test.both(format(q, CASE WHEN q LIKE '%wkb%' THEN geotini_test.wkb(g)::text WHEN q LIKE '%to_bytes%' THEN s ELSE g::text END, args));
+    v := geotini_test.result_of(format('SELECT encode(geotini.geotini_to_value(%L), ''hex'')', s));
+    FOREACH q IN ARRAY ARRAY['SELECT encode(%%I.geotini_encode_value(%L::jsonb, %s), ''hex'')', 'SELECT encode(%%I.geotini_encode_wkb_value(%L::bytea, %s), ''hex'')',
+        'SELECT encode(%%I.geotini_to_value(%L), ''hex'')'] LOOP
+      r := geotini_test.both(format(q, CASE WHEN q LIKE '%wkb%' THEN geotini_test.wkb(g)::text WHEN q LIKE '%to_value%' THEN s ELSE g::text END, args));
       IF r.native IS DISTINCT FROM v OR r.plpgsql IS DISTINCT FROM v THEN
         RAISE EXCEPTION 'values differ for % (%): % native % plpgsql %', g, args, q, r.native, r.plpgsql;
       END IF;
     END LOOP;
     IF t = 1 THEN
-      r := geotini_test.both(format('SELECT encode(%%I.geotini_encode_line_bytes(%L::float8[], %s), ''hex'')', rows, args));
+      r := geotini_test.both(format('SELECT encode(%%I.geotini_encode_line_value(%L::float8[], %s), ''hex'')', rows, args));
       IF r.native IS DISTINCT FROM v OR r.plpgsql IS DISTINCT FROM v THEN
-        RAISE EXCEPTION 'encode_line_bytes differs for % (%): % native % plpgsql %', rows, args, v, r.native, r.plpgsql;
+        RAISE EXCEPTION 'encode_line_value differs for % (%): % native % plpgsql %', rows, args, v, r.native, r.plpgsql;
       END IF;
     END IF;
 
@@ -260,10 +260,10 @@ BEGIN
       dargs := CASE WHEN random() < 0.6 THEN 'false, 16777216, 1048576'
         ELSE format('%s, %s, %s', random() < 0.3, CASE WHEN random() < 0.3 THEN greatest(0, length(dmgb) - 2 + floor(random() * 4)::integer) ELSE -1 END,
           floor(random() * CASE WHEN random() < 0.5 THEN 8 ELSE 400 END)::integer) END;
-      FOREACH q IN ARRAY ARRAY['SELECT %%I.geotini_decode_bytes(%L::bytea, %s)::text', 'SELECT %%I.geotini_try_decode_bytes(%L::bytea, %s)::text',
-          'SELECT %%I.geotini_decode_line_bytes(%L::bytea, %s)::text', 'SELECT encode(%%I.geotini_decode_wkb_bytes(%L::bytea, 4326, %s), ''hex'')',
-          'SELECT encode(%%I.geotini_canonical_bytes(%L::bytea, %s), ''hex'')', 'SELECT %%I.geotini_from_bytes(%L::bytea, %s)',
-          'SELECT encode(%%I.geotini_canonical_bytes(%L::bytea, 6, -1, -1, ''short'', %s), ''hex'')'] LOOP
+      FOREACH q IN ARRAY ARRAY['SELECT %%I.geotini_decode_value(%L::bytea, %s)::text', 'SELECT %%I.geotini_try_decode_value(%L::bytea, %s)::text',
+          'SELECT %%I.geotini_decode_line_value(%L::bytea, %s)::text', 'SELECT encode(%%I.geotini_decode_wkb_value(%L::bytea, 4326, %s), ''hex'')',
+          'SELECT encode(%%I.geotini_canonical_value(%L::bytea, %s), ''hex'')', 'SELECT %%I.geotini_from_value(%L::bytea, %s)',
+          'SELECT encode(%%I.geotini_canonical_value(%L::bytea, 6, -1, -1, ''short'', %s), ''hex'')'] LOOP
         r := geotini_test.both(format(q, dmgb, dargs));
         IF r.native IS DISTINCT FROM r.plpgsql THEN
           RAISE EXCEPTION 'decoders differ on value % (from %): % native % plpgsql %', encode(dmgb, 'hex'), v, q, left(r.native, 500), left(r.plpgsql, 500);
@@ -281,7 +281,7 @@ BEGIN
           floor(random() * CASE WHEN random() < 0.5 THEN 8 ELSE 400 END)::integer) END;
       FOREACH q IN ARRAY ARRAY['SELECT %%I.geotini_decode(%L, %s)::text', 'SELECT %%I.geotini_try_decode(%L, %s)::text',
           'SELECT %%I.geotini_decode_line(%L, %s)::text', 'SELECT encode(%%I.geotini_decode_wkb(%L, 4326, %s), ''hex'')',
-          'SELECT %%I.geotini_canonical(%L, %s)', 'SELECT encode(%%I.geotini_to_bytes(%L, %s), ''hex'')'] LOOP
+          'SELECT %%I.geotini_canonical(%L, %s)', 'SELECT encode(%%I.geotini_to_value(%L, %s), ''hex'')'] LOOP
         r := geotini_test.both(format(q, dmg, dargs));
         IF r.native IS DISTINCT FROM r.plpgsql THEN
           RAISE EXCEPTION 'decoders differ on % (from %): % native % plpgsql %', dmg, s, q, left(r.native, 500), left(r.plpgsql, 500);
