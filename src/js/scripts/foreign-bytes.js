@@ -89,9 +89,14 @@ tally('EWKB with SRID 4326, little endian', geometries.map((g) => wkb(g, true, 4
 tally('EWKB with SRID 4326, big endian', geometries.map((g) => wkb(g, false, 4326)), decodeBytes, big);
 
 // GeoPackage: G, P, a version byte, a byte of flags (bit 0 little endian,
-// bits 1 to 3 the kind of envelope), the SRS id, the envelope, then WKB.
+// bits 1 to 3 the kind of envelope, bit 4 an empty geometry), the SRS id,
+// the envelope, then WKB. An empty geometry sets bit 4 and has no envelope
+// (GeoPackage 1.4, requirement 152), so it's written once, without one:
+// before, the 7 empty geometries of the corpus went in without the flag,
+// and with an envelope too, 56 blobs GeoPackage doesn't allow.
+const empty = (g) => (g.type === 'GeometryCollection' ? g.geometries.every(empty) : !JSON.stringify(g.coordinates).match(/\d/));
 function gpkg(g, envelope, srs) {
-  const head = [0x47, 0x50, 0, 1 | (envelope ? 2 : 0)];
+  const head = [0x47, 0x50, 0, 1 | (envelope ? 2 : 0) | (empty(g) ? 16 : 0)];
   const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, srs, true); head.push(...b);
   if (envelope) {
     let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
@@ -103,7 +108,7 @@ function gpkg(g, envelope, srs) {
   return Uint8Array.from([...head, ...wkb(g, true)]);
 }
 const packages = [];
-for (const srs of [4326, 3857, 0, -1]) for (const envelope of [false, true]) for (const g of geometries) packages.push(gpkg(g, envelope, srs));
+for (const srs of [4326, 3857, 0, -1]) for (const envelope of [false, true]) for (const g of geometries) if (!(envelope && empty(g))) packages.push(gpkg(g, envelope, srs));
 tally('GeoPackage geometries, with and without an envelope, at SRS 4326, 3857, 0 and -1', packages, decodeBytes, big);
 
 // TWKB: type and precision, a byte of metadata, then zigzag varints.
