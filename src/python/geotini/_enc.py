@@ -2775,7 +2775,7 @@ def encode(geometry, precision=5, z_precision=None, m_precision=None, checksum=F
         _give(e)
 
 
-def encode_bytes(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
+def encode_value(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
     """encode(), as a binary value (SPEC.md section 23): the bits of the
     string, 8 to a byte, the last byte filled with zero bits, then the
     value's check (4 bytes for checksum=True, 2 for 'short'). Returns bytes.
@@ -2852,9 +2852,9 @@ def encode_line(points, precision=5, z_precision=None, m_precision=None, checksu
         _give(e)
 
 
-def encode_line_bytes(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
+def encode_line_value(points, precision=5, z_precision=None, m_precision=None, checksum=False, favor=None):
     """encode_line(), as a binary value: the value of its string, the one
-    encode_bytes() writes for the LineString with the same positions."""
+    encode_value() writes for the LineString with the same positions."""
     prec, zp, mp, check = _options(precision, z_precision, m_precision, checksum, favor)
     e = _take()
     e.bin = True

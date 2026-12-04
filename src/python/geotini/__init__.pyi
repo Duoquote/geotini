@@ -94,7 +94,7 @@ def canonical(
 # counts bytes where a value is read. A str where a value is expected, or
 # bytes where a string is, is a TypeError.
 
-def encode_bytes(
+def encode_value(
     geometry: Geometry,
     precision: Optional[int] = ...,
     z_precision: Optional[int] = ...,
@@ -105,7 +105,7 @@ def encode_bytes(
     """encode(), as a binary value: the bits of its string, 8 to a byte, then
     the value's check (4 bytes for checksum=True, 2 for 'short')."""
 
-def decode_bytes(
+def decode_value(
     b: Value,
     *,
     checksum: Checksum = ...,
@@ -114,7 +114,7 @@ def decode_bytes(
 ) -> Dict[str, Any]:
     """A binary value to a GeoJSON geometry dict. Raises GeotiniError."""
 
-def encode_line_bytes(
+def encode_line_value(
     points: Sequence[Position],
     precision: Optional[int] = ...,
     z_precision: Optional[int] = ...,
@@ -124,7 +124,7 @@ def encode_line_bytes(
 ) -> bytes:
     """encode_line(), as a binary value."""
 
-def decode_line_bytes(
+def decode_line_value(
     b: Value,
     *,
     checksum: Checksum = ...,
@@ -133,7 +133,7 @@ def decode_line_bytes(
 ) -> List[List[float]]:
     """A binary LineString value to [[lat, lng], ...]. Raises GeotiniError."""
 
-def canonical_bytes(
+def canonical_value(
     b: Value,
     *,
     to: Optional[Target] = ...,
@@ -143,7 +143,7 @@ def canonical_bytes(
 ) -> bytes:
     """canonical() for a binary value: the canonical value for its geometry."""
 
-def to_bytes(
+def to_value(
     s: str,
     *,
     checksum: Checksum = ...,
@@ -152,11 +152,11 @@ def to_bytes(
 ) -> bytes:
     """The binary value of a string. Refuses what decode() refuses, with the same code."""
 
-def from_bytes(
+def from_value(
     b: Value,
     *,
     checksum: Checksum = ...,
     max_length: Limit = ...,
     max_positions: Limit = ...,
 ) -> str:
-    """The string of a binary value. Refuses what decode_bytes() refuses, with the same code."""
+    """The string of a binary value. Refuses what decode_value() refuses, with the same code."""

@@ -192,12 +192,12 @@ def main():
         print('| %s | %s |' % (name, fmt(row)))
     # The binary form, next to the text: the same geometries decoded from
     # their strings and from their values, and the conversions.
-    with_bytes = [(n, m) for n, m in zip(names, impls) if hasattr(m, 'decode_bytes')]
+    with_values = [(n, m) for n, m in zip(names, impls) if hasattr(m, 'decode_value')]
     print()
-    print('| ns per point | %s |' % ' | '.join('%s %s' % (n, op) for n, _ in with_bytes
-                                               for op in ('decode', 'decode_bytes', 'to_bytes', 'from_bytes',
-                                                          'encode', 'encode_bytes')))
-    print('|---|%s' % ('--:|' * 6 * len(with_bytes)))
+    print('| ns per point | %s |' % ' | '.join('%s %s' % (n, op) for n, _ in with_values
+                                               for op in ('decode', 'decode_value', 'to_value', 'from_value',
+                                                          'encode', 'encode_value')))
+    print('|---|%s' % ('--:|' * 6 * len(with_values)))
     binary = {'Point': [{'type': 'Point', 'coordinates': x[0][::-1]} for x in lines['line 10 pts']]}
     binary.update(('LineString, ' + k[5:], [{'type': 'LineString', 'coordinates': [[b, a] for a, b in x]} for x in v])
                   for k, v in lines.items())
@@ -207,12 +207,12 @@ def main():
             continue
         pts = sum(points_in(g) for g in items)
         strings = [geotini.encode(g) for g in items]
-        values = [geotini.encode_bytes(g) for g in items]
+        values = [geotini.encode_value(g) for g in items]
         row = []
-        for _, m in with_bytes:
-            row += [per_point(m.decode, strings, pts, q), per_point(m.decode_bytes, values, pts, q),
-                    per_point(m.to_bytes, strings, pts, q), per_point(m.from_bytes, values, pts, q),
-                    per_point(m.encode, items, pts, q), per_point(m.encode_bytes, items, pts, q)]
+        for _, m in with_values:
+            row += [per_point(m.decode, strings, pts, q), per_point(m.decode_value, values, pts, q),
+                    per_point(m.to_value, strings, pts, q), per_point(m.from_value, values, pts, q),
+                    per_point(m.encode, items, pts, q), per_point(m.encode_value, items, pts, q)]
         print('| %s | %s |' % (name, fmt(row)))
     if not _native:
         return

@@ -944,7 +944,7 @@ def settings(s):
     return prec, prec, prec, 0
 
 
-def settings_bytes(b):
+def value_settings(b):
     """settings() for a valid value, whose header is the same bits 8 to a byte."""
     # The first 30 bits, as settings() has the first 5 characters.
     v = bytes_to_int((b[:4] + b'\0\0\0\0')[:4], 'big') >> 2

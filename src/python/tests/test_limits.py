@@ -44,7 +44,7 @@ class MaxLength(unittest.TestCase):
         # max_length counts a string's UTF-8 bytes (SPEC.md section 14), and
         # an unpaired surrogate 3, the bytes of U+FFFD.
         from geotini import _pure
-        for fn in (_pure.decode, _pure.decode_line, _pure.canonical, _pure.to_bytes):
+        for fn in (_pure.decode, _pure.decode_line, _pure.canonical, _pure.to_value):
             for s, n in (('\u00e9', 2), ('\U0001F600', 4), ('\ud800', 3), ('DZqSC6hPP\u00e9', 11),
                          ('\ud83d\ude00', 6), ('A\u20ac', 4)):
                 self.assertEqual(code(fn, s, max_length=n - 1), 'LIMIT_EXCEEDED', (fn, s))

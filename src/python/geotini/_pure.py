@@ -7,9 +7,9 @@
 - _ref.py: the decoder that follows SPEC.md field by field. It decodes wide
   strings, and gives every refusal its error code.
 
-Each has a binary form too (SPEC.md section 23): encode_bytes,
-decode_bytes, encode_line_bytes, decode_line_bytes and canonical_bytes take
-or give the same bits 8 to a byte, and to_bytes and from_bytes convert.
+Each has a binary form too (SPEC.md section 23): encode_value,
+decode_value, encode_line_value, decode_line_value and canonical_value take
+or give the same bits 8 to a byte, and to_value and from_value convert.
 
 A compiled implementation (geotini._native) exposes the same functions with
 the same signatures; geotini/__init__.py picks one.
@@ -18,15 +18,15 @@ the same signatures; geotini/__init__.py picks one.
 import binascii
 import sys
 
-from ._dec import (_decode, as_value, decode, decode_bytes, decode_line, decode_line_bytes, decode_options,
+from ._dec import (_decode, as_value, decode, decode_value, decode_line, decode_line_value, decode_options,
                    string_bits, value_bits, value_bytes)
-from ._enc import (bytes_sum, canonical_encode, encode, encode_bytes, encode_line, encode_line_bytes,
+from ._enc import (bytes_sum, canonical_encode, encode, encode_value, encode_line, encode_line_value,
                    string_sum, target)
 from ._error import GeotiniError
-from ._ref import settings, settings_bytes
+from ._ref import settings, value_settings
 
-__all__ = ['encode', 'decode', 'encode_line', 'decode_line', 'canonical', 'encode_bytes', 'decode_bytes',
-           'encode_line_bytes', 'decode_line_bytes', 'canonical_bytes', 'to_bytes', 'from_bytes', 'GeotiniError']
+__all__ = ['encode', 'decode', 'encode_line', 'decode_line', 'canonical', 'encode_value', 'decode_value',
+           'encode_line_value', 'decode_line_value', 'canonical_value', 'to_value', 'from_value', 'GeotiniError']
 
 _URLSAFE = bytes.maketrans(b'+/', b'-_')
 
@@ -62,7 +62,7 @@ def canonical(s, *, to=None, checksum=False, max_length=None, max_positions=None
     return canonical_encode(g, to[0], to[1], to[2], to[3])
 
 
-def canonical_bytes(b, *, to=None, checksum=False, max_length=None, max_positions=None):
+def canonical_value(b, *, to=None, checksum=False, max_length=None, max_positions=None):
     """canonical() for a binary value: the canonical value for the geometry b
     decodes to, at b's own settings or at to (SPEC.md section 23.5). It's
     the value of canonical() of b's string. b is bytes, a bytearray or a
@@ -78,11 +78,11 @@ def canonical_bytes(b, *, to=None, checksum=False, max_length=None, max_position
         as_value(e)
         raise
     if to is None:
-        to = settings_bytes(b)
+        to = value_settings(b)
     return canonical_encode(g, to[0], to[1], to[2], to[3], True)
 
 
-def to_bytes(s, *, checksum=False, max_length=None, max_positions=None):
+def to_value(s, *, checksum=False, max_length=None, max_positions=None):
     """The binary value of a string (SPEC.md section 23.6): bytes.
 
     The string is decoded first, with these options (those of decode(),
@@ -105,11 +105,11 @@ def to_bytes(s, *, checksum=False, max_length=None, max_positions=None):
     return bytes_sum(out, check) if check else bytes(out)
 
 
-def from_bytes(b, *, checksum=False, max_length=None, max_positions=None):
+def from_value(b, *, checksum=False, max_length=None, max_positions=None):
     """The string of a binary value (SPEC.md section 23.6): a str.
 
     The value is decoded first, with these options (those of decode(),
-    max_length counting its bytes), and a value decode_bytes() refuses is
+    max_length counting its bytes), and a value decode_value() refuses is
     refused here with the same GeotiniError. Its payload bits go 6 to a
     character with zero bits after them, then the string's check if the
     value has a check. b is bytes, a bytearray or a memoryview.
@@ -124,7 +124,7 @@ def from_bytes(b, *, checksum=False, max_length=None, max_positions=None):
     # A valid value's bits after the payload, to the end of its byte, are
     # zero padding; base64 fills the last character with zero bits too.
     s = binascii.b2a_base64(b[:(nbits + 7) >> 3])[:(nbits + 5) // 6].translate(_URLSAFE).decode('ascii')
-    check = settings_bytes(b)[3]
+    check = value_settings(b)[3]
     return string_sum(s, check) if check else s
 
 
@@ -150,9 +150,9 @@ if sys.version_info < (3, 6):
 
     decode.__doc__ = _decode_dict.__doc__
 
-    _decode_bytes_dict = decode_bytes
+    _decode_value_dict = decode_value
 
-    def decode_bytes(b, *, checksum=False, max_length=None, max_positions=None):
-        return _ordered(_decode_bytes_dict(b, checksum=checksum, max_length=max_length, max_positions=max_positions))
+    def decode_value(b, *, checksum=False, max_length=None, max_positions=None):
+        return _ordered(_decode_value_dict(b, checksum=checksum, max_length=max_length, max_positions=max_positions))
 
-    decode_bytes.__doc__ = _decode_bytes_dict.__doc__
+    decode_value.__doc__ = _decode_value_dict.__doc__
