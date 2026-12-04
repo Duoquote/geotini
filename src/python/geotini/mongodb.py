@@ -23,6 +23,11 @@ one document per geometry, and key() gives the value to look one up by.
 
 Z and M stay in the string. The index geometry is 2D, because the 2dsphere
 index reads longitude and latitude only.
+
+With binary=True the field holds the geometry's binary value (SPEC.md
+section 23) instead of its string: bytes, which pymongo stores as BSON
+Binary and gives back as bytes, about three quarters of the string's size.
+from_document reads either, since BSON says which a field holds.
 """
 
 import geotini
@@ -46,20 +51,45 @@ def _fields(field, index_field):
     return field, index_field
 
 
+def _bytes(v):
+    """v when it's a binary value as pymongo gives one back (bytes, or a
+    bson.Binary of the generic subtype, 0), a bytearray or a memoryview;
+    None otherwise."""
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        if getattr(v, 'subtype', 0) != 0:
+            raise TypeError('A BSON Binary of subtype %r is not a geotini value' % (v.subtype,))
+        return v
+    return None
+
+
 def _decode(s, options):
+    """A geotini string or a binary value, decoded with decode's options."""
+    if _bytes(s) is not None:
+        return geotini.decode_value(s, **dict(options or {}))
     return geotini.decode(s, **dict(options or {}))
 
 
-def key(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, decode=None):
+def key(geometry, precision=5, z_precision=None, m_precision=None, checksum=False, decode=None, binary=False):
     """The canonical string for a geometry, a Feature, anything with
-    __geo_interface__, or a geotini string, at the settings given: what
-    to_document writes, and so the value to look a geometry up by or to keep
-    unique. A string is read with decode, a dict of geotini.decode's
-    options, and written again at the settings: its own precision doesn't
-    carry over."""
+    __geo_interface__, a geotini string or a binary value, at the settings
+    given: what to_document writes, and so the value to look a geometry up
+    by or to keep unique. With binary=True it's the canonical binary value,
+    bytes. A string or a value is read with decode, a dict of
+    geotini.decode's options, and written again at the settings: its own
+    precision doesn't carry over."""
+    if binary is not True and binary is not False:
+        raise TypeError('binary must be True or False')
     to = {'precision': precision, 'z_precision': z_precision, 'm_precision': m_precision, 'checksum': checksum}
+    read = dict(decode or {})
     if isinstance(geometry, str):
-        return geotini.canonical(geometry, to=to, **dict(decode or {}))
+        s = geotini.canonical(geometry, to=to, **read)
+        return geotini.to_value(s, max_length=_INF, max_positions=_INF) if binary else s
+    if _bytes(geometry) is not None:
+        if binary:
+            return geotini.canonical_value(geometry, to=to, **read)
+        return geotini.canonical(geotini.from_value(geometry, **read), to=to, max_length=_INF, max_positions=_INF)
+    if binary:
+        return geotini.encode_value(geometry, favor='size', **to)
     return geotini.encode(geometry, favor='size', **to)
 
 
@@ -93,34 +123,37 @@ def index_geometry(geometry, index='bbox'):
 
 
 def to_document(geometry, field='geom', index_field=None, index='bbox', precision=5, z_precision=None,
-                m_precision=None, checksum=False, decode=None):
+                m_precision=None, checksum=False, decode=None, binary=False):
     """The fields to put in a document, as a dict: the canonical geotini
-    string at `field`, and the index geometry at `index_field` (field +
+    string at `field`, or with binary=True its binary value (bytes, stored
+    as BSON Binary), and the index geometry at `index_field` (field +
     '_index'), None when there's nothing to index. `index` is 'bbox', the
     default, 'centroid', 'geometry', or False for no index field. The other
     options are geotini.encode's, and `decode` (a dict of geotini.decode's
-    options) reads a geotini string."""
+    options) reads a geotini string or a binary value."""
     field, index_field = _fields(field, index_field)
     if index is not False and index not in MODES:
         raise ValueError('index must be one of %s, or False' % ', '.join(MODES))
-    s = key(geometry, precision, z_precision, m_precision, checksum, decode)
+    s = key(geometry, precision, z_precision, m_precision, checksum, decode, binary)
     out = {field: s}
     if index is not False:
-        out[index_field] = index_geometry(geotini.decode(s, max_length=_INF, max_positions=_INF), index)
+        out[index_field] = index_geometry(_decode(s, {'max_length': _INF, 'max_positions': _INF}), index)
     return out
 
 
 def from_document(doc, field='geom', checksum=False, max_length=None, max_positions=None):
     """The geometry of a document, decoded from `field` (a dotted path
-    works), or None when the document has none. The other options are
-    geotini.decode's: set them for documents others can write."""
+    works), or None when the document has none. A string field is decoded
+    as a string, and a binary one (bytes, or a bson.Binary of subtype 0) as
+    a binary value. The other options are geotini.decode's: set them for
+    documents others can write."""
     field, _ = _fields(field, None)
     v = doc
     for part in field.split('.'):
         v = v.get(part) if isinstance(v, dict) or hasattr(v, 'get') else None
         if v is None:
             return None
-    return geotini.decode(v, checksum=checksum, max_length=max_length, max_positions=max_positions)
+    return _decode(v, {'checksum': checksum, 'max_length': max_length, 'max_positions': max_positions})
 
 
 def index_spec(field='geom', index_field=None):
@@ -130,7 +163,7 @@ def index_spec(field='geom', index_field=None):
 
 
 def _area(area, strict, decode):
-    g = _decode(area, decode) if isinstance(area, str) else _geojson(area)
+    g = _decode(area, decode) if isinstance(area, str) or _bytes(area) is not None else _geojson(area)
     _geoindex.on_globe(g, "MongoDB's 2dsphere index")
     out = _geoindex.sphere_geometry(g)
     if out is None:
@@ -162,7 +195,7 @@ def near(point, field='geom', index_field=None, max_distance=None, min_distance=
     max_distance and min_distance are in metres. It needs the 2dsphere
     index."""
     p = point
-    if isinstance(p, str):
+    if isinstance(p, str) or _bytes(p) is not None:
         p = _decode(p, decode)
     elif hasattr(p, '__geo_interface__'):
         p = p.__geo_interface__

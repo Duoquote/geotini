@@ -15,6 +15,11 @@ pipeline), and the functions send it raw commands. The extra (pip install
 geotini[redis]) installs redis-py for convenience. Replies may be bytes or
 str (decode_responses either way). GEOSEARCH needs Redis 6.2 or newer, or
 Valkey.
+
+Store(..., binary=True) keeps each geometry's binary value (SPEC.md section
+23) instead of its string, about three quarters of the bytes. Its reads ask
+redis-py for bytes (NEVER_DECODE, redis-py 4.1 and newer), so they work
+with decode_responses set too.
 """
 
 import geotini
@@ -35,9 +40,19 @@ def _text(v):
     return str(v)
 
 
-def _write(geometry, to, decode):
+def _write(geometry, to, decode, binary=False):
+    """The canonical string at `to`, or with binary its value, for a
+    geometry, a geotini string or a binary value."""
+    read = dict(decode or {})
     if isinstance(geometry, str):
-        return geotini.canonical(geometry, to=to, **dict(decode or {}))
+        s = geotini.canonical(geometry, to=to, **read)
+        return geotini.to_value(s, max_length=_INF, max_positions=_INF) if binary else s
+    if isinstance(geometry, (bytes, bytearray, memoryview)):
+        if binary:
+            return geotini.canonical_value(geometry, to=to, **read)
+        return geotini.canonical(geotini.from_value(geometry, **read), to=to, max_length=_INF, max_positions=_INF)
+    if binary:
+        return geotini.encode_value(geometry, favor='size', **to)
     return geotini.encode(geometry, favor='size', **to)
 
 
@@ -70,10 +85,11 @@ class Store(object):
     hash; and its point is in the GEO set `geo_key` (prefix + 'geo' unless
     given, False for none). Writes go in one MULTI, so the string and the
     point change together. `decode` is a dict of geotini.decode's options,
-    for every string the store reads."""
+    for every string the store reads. With binary=True each geometry is
+    kept as its binary value, bytes, and read back as bytes."""
 
     def __init__(self, client, prefix='geotini:', geo_key=None, hash=None, precision=5, z_precision=None,
-                 m_precision=None, checksum=False, decode=None):
+                 m_precision=None, checksum=False, decode=None, binary=False):
         if not hasattr(client, 'execute_command') or not hasattr(client, 'pipeline'):
             raise TypeError('Expected a redis-py client')
         if hash is not None and (not isinstance(hash, str) or not hash):
@@ -82,6 +98,9 @@ class Store(object):
             geo_key = prefix + 'geo'
         if geo_key is not False and (not isinstance(geo_key, str) or not geo_key or geo_key == hash):
             raise TypeError('geo_key must be a non-empty string other than hash, or False')
+        if binary is not True and binary is not False:
+            raise TypeError('binary must be True or False')
+        self.binary = binary
         self.client = client
         self.prefix = prefix
         self.geo_key = geo_key
@@ -102,7 +121,18 @@ class Store(object):
         return ('HGET', self.hash, k) if self.hash is not None else ('GET', self.prefix + k)
 
     def _geometry(self, s):
-        return None if s is None else geotini.decode(_text(s), **self.decode)
+        if s is None:
+            return None
+        if self.binary:
+            return geotini.decode_value(s, **self.decode)
+        return geotini.decode(_text(s), **self.decode)
+
+    def _read(self, *args):
+        """A command whose reply is the stored form: bytes in a binary store,
+        whatever the client decodes to otherwise."""
+        if self.binary:
+            return self.client.execute_command(*args, NEVER_DECODE=True)
+        return self.client.execute_command(*args)
 
     def _transaction(self, cmds):
         pipe = self.client.pipeline(transaction=True)
@@ -111,14 +141,16 @@ class Store(object):
         return pipe.execute()
 
     def set(self, id, geometry, point=None):
-        """Writes a geometry, a Feature, anything with __geo_interface__, or
-        a geotini string under id, and returns the string it wrote. `point`,
-        (lng, lat), overrides the centroid."""
+        """Writes a geometry, a Feature, anything with __geo_interface__, a
+        geotini string or a binary value under id, and returns what it
+        wrote: the string, or the value in a binary store. `point`, (lng,
+        lat), overrides the centroid."""
         k = self._id(id)
-        s = _write(geometry, self.to, self.decode)
+        s = _write(geometry, self.to, self.decode, self.binary)
         cmds = [('HSET', self.hash, k, s) if self.hash is not None else ('SET', self.prefix + k, s)]
         if self.geo_key is not False:
-            p = point if point is not None else geo_point(geotini.decode(s, max_length=_INF, max_positions=_INF))
+            own = geotini.decode_value if self.binary else geotini.decode
+            p = point if point is not None else geo_point(own(s, max_length=_INF, max_positions=_INF))
             if p is not None:
                 if not (-180 <= p[0] <= 180 and -MAX_LAT <= p[1] <= MAX_LAT):
                     raise ValueError('A GEO point needs a longitude and a latitude within 85.05112878')
@@ -130,11 +162,14 @@ class Store(object):
 
     def get(self, id):
         """The geometry under id, or None."""
-        return self._geometry(self.client.execute_command(*self._get_cmd(self._id(id))))
+        return self._geometry(self._read(*self._get_cmd(self._id(id))))
 
     def get_string(self, id):
-        """The string under id, or None."""
-        return _text(self.client.execute_command(*self._get_cmd(self._id(id))))
+        """The string under id, or None. A binary store converts its value."""
+        v = self._read(*self._get_cmd(self._id(id)))
+        if self.binary and v is not None:
+            return geotini.from_value(v, **self.decode)
+        return _text(v)
 
     def get_many(self, ids):
         """The geometries under several ids, in order, None where there's none."""
@@ -142,9 +177,9 @@ class Store(object):
         if not ks:
             return []
         if self.hash is not None:
-            out = self.client.execute_command('HMGET', self.hash, *ks)
+            out = self._read('HMGET', self.hash, *ks)
         else:
-            out = self.client.execute_command('MGET', *[self.prefix + k for k in ks])
+            out = self._read('MGET', *[self.prefix + k for k in ks])
         return [self._geometry(s) for s in out]
 
     def delete(self, id):
