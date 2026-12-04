@@ -1,6 +1,7 @@
-// Seeds fuzz/corpus/decode with every string in ../../vectors, and
-// fuzz/corpus/wkb with every geometry of decode.json as WKB: little-endian
-// ISO, and big-endian EWKB with an SRID.
+// Seeds fuzz/corpus/decode with every string in ../../vectors,
+// fuzz/corpus/bytes with every binary value there, and fuzz/corpus/wkb
+// with every geometry of decode.json as WKB: little-endian ISO, and
+// big-endian EWKB with an SRID.
 //   node fuzz/seed.mjs
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -19,6 +20,18 @@ for (const name of ['encode.json', 'decode.json', 'invalid.json']) {
   for (const c of vectors(name)) {
     save(decodeDir, Buffer.from(c.string, 'utf8'));
     n++;
+  }
+}
+
+const bytesDir = new URL('./corpus/bytes/', import.meta.url);
+let b = 0;
+for (const name of ['encode.json', 'decode.json', 'invalid.json', 'binary-decode.json', 'binary-invalid.json']) {
+  for (const c of vectors(name)) {
+    for (const v of [c.binary, c.canonicalBinary]) {
+      if (typeof v !== 'string' || v === '') continue;
+      save(bytesDir, Buffer.from(v, 'hex'));
+      b++;
+    }
   }
 }
 
@@ -85,4 +98,4 @@ for (const c of vectors('decode.json')) {
     m++;
   }
 }
-console.log(`${n} decode seeds, ${m} wkb seeds`);
+console.log(`${n} decode seeds, ${b} bytes seeds, ${m} wkb seeds`);
