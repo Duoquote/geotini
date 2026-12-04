@@ -72,7 +72,7 @@ The options of `encode` and `encode_line`:
 The options of `decode`, `decode_line` and `canonical`:
 
 - `checksum=True` (or `'short'`, which means the same) requires a check, of either kind. A string without one is refused with `CHECKSUM`. Set it when every string you read was written with a check: the header says whether one follows, so damage to the first characters can otherwise turn a checked string into a valid one without a check.
-- `max_length` is the most characters a string may have, 16,777,216 (2^24) by default. A longer one is refused with `LIMIT_EXCEEDED` before anything else is looked at.
+- `max_length` is the most characters a string may have, 16,777,216 (2^24) by default. A longer one is refused with `LIMIT_EXCEEDED` before anything else is looked at. It counts the string's bytes in UTF-8, as every implementation does. For a valid string that's its number of characters. It only differs for a string with a character outside ASCII, which is refused anyway: `'é'` counts 2, so it's `LIMIT_EXCEEDED` at `max_length=1` and `BAD_CHARACTER` at 2. A lone surrogate counts 3.
 - `max_positions` is the most a string may hold: its positions, plus one for every line, ring, polygon and geometry, which take memory even when they're empty. The default is 1,048,576 (2^20). A string that holds more is refused with `LIMIT_EXCEEDED` at the count that says so, before the positions are read. A line counts its positions plus 2, through `decode_line` too.
 - Either limit is an integer from 0 up, or `float('inf')` for no limit.
 

@@ -104,10 +104,13 @@ class Vectors(unittest.TestCase):
             self.assertEqual(tohex(got), c['binary'], '%s %s' % (c['kind'], c['options']))
 
     def test_binary_decode(self):
-        # The options are for the value alone; its string converts back
-        # without them.
+        # A case decodes, converts to its string and gives its canonical
+        # value under its options, which are for the value alone; its string
+        # converts back without them. A case with a target gives the
+        # canonical string and value at it.
         cases = load('binary-decode.json')
         self.assertGreater(len(cases), 20)
+        targets = 0
         for c in cases:
             line = c['kind'] == 'line'
             want = c['line'] if line else c['geometry']
@@ -118,6 +121,15 @@ class Vectors(unittest.TestCase):
                 self.assertEqual(diff(got, want), '', c['binary'])
                 self.assertEqual(impl.from_bytes(b, **kw), c['string'], c['binary'])
                 self.assertEqual(tohex(impl.to_bytes(c['string'])), c['binary'], c['string'])
+                want_c = c['binary'] if c['canonical'] is True else c['canonicalBinary']
+                self.assertEqual(tohex(impl.canonical_bytes(b, **kw)), want_c, c['binary'])
+                if 'to' in c:
+                    to = options(c['to'])
+                    del to['favor']
+                    self.assertEqual(impl.canonical(c['string'], to=to), c['canonicalTo'], c['binary'])
+                    self.assertEqual(tohex(impl.canonical_bytes(b, to=to, **kw)), c['canonicalBinaryTo'], c['binary'])
+                    targets += 1
+        self.assertGreater(targets, 5)
 
     def test_binary_invalid(self):
         cases = load('binary-invalid.json')

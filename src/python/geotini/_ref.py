@@ -781,8 +781,18 @@ def read_form(src, binary, line=False, require=False, max_length=DEFAULT_MAX_LEN
     holds them, most significant bit first: the value itself, or the bytes
     of the string's characters.
     """
-    if max_length is not None and len(src) > max_length:
-        _refuse('LIMIT_EXCEEDED')
+    if max_length is not None:
+        n = len(src)
+        # A string's length is its UTF-8 bytes (section 14), at most 4 a
+        # character, so only a string within 4 times the limit is encoded to
+        # count them. Only here: the fast decoder in _dec.py takes nothing but
+        # ASCII, where bytes are characters, and leaves the rest to this one.
+        # An unpaired surrogate counts 3, the bytes of the U+FFFD that stands
+        # for it in UTF-8.
+        if not binary and n <= max_length < 4 * n:
+            n = len(src.encode('utf-8', 'surrogatepass'))
+        if n > max_length:
+            _refuse('LIMIT_EXCEEDED')
     if binary:
         # Every byte can occur, so there's nothing to check before reading.
         if not src:
