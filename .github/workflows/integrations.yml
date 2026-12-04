@@ -148,6 +148,7 @@ jobs:
         run: python -I integrations/udf/test_python.py integrations/dist
       - uses: actions/upload-artifact@v6
         with:
+          retention-days: 14
           name: geotini-udf
           path: |
             integrations/dist/bigquery

@@ -140,6 +140,7 @@ jobs:
           ./consumer-pc-static
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 14
           name: libgeotini-${{ matrix.name }}
           path: dist/libgeotini-${{ matrix.name }}
           if-no-files-found: error
