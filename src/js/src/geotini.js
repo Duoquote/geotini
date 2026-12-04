@@ -2818,6 +2818,12 @@ export function canonical(str, options) {
 // holds more than 4 to a bit), so it's decoded without being counted.
 const MAX_BYTES = 3 * 2 ** 26, FREE_BYTES = 32768;
 const notBytes = () => new TypeError('Expected a Uint8Array');
+// Whether b isn't a Uint8Array. instanceof is false for one made in another
+// realm (a vm context, an iframe), so that one is asked for the name of its
+// typed array, through this realm's getter: the internal name, which a
+// property can't fake, and undefined for anything else.
+const TA_NAME = /* @__PURE__ */ Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+const notU8 = (b) => !(b instanceof Uint8Array) && TA_NAME.call(b) !== 'Uint8Array';
 // The message of a refusal says "string". For a value it says "value".
 const asValue = (e) => { if (e instanceof GeotiniError) e.message = e.message.replace('string', 'value'); return e; };
 
@@ -2935,11 +2941,13 @@ function lineBytesWith(bytes, len, options) {
 
 export function decodeBytes(bytes, options) { try { return valueGeometry(bytes, options); } catch (e) { throw asValue(e); } }
 function valueGeometry(bytes, options) {
-  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  if (notU8(bytes)) throw notBytes();
   const len = bytes.length;
   // As in decode: a call with options, a value long enough to pass a default
-  // limit and the empty value leave here.
-  if (options != null || (len - 1) >>> 0 >= FREE_BYTES) return bytesWith(bytes, len, options);
+  // limit and the empty value leave here. Not with decode's (len - 1) >>> 0,
+  // because a Uint8Array can have 2^32 bytes or more, and a length wrapped
+  // to 32 bits took a value of 2^32 + 1 bytes for one of 1, past every limit.
+  if (options != null || len > FREE_BYTES || len === 0) return bytesWith(bytes, len, options);
   // A Point at precision 5 or 6 with a position: 7 or 8 bytes that start
   // with 0000 1 or 0001 1. Its bytes go to the buffer as two integers, with
   // zero bytes after them.
@@ -2964,7 +2972,7 @@ export function decodeLineBytes(bytes, options) { try { return valueLine(bytes, 
 // decodeLine's text with 8 bits a byte and at most 7 bits of padding:
 // test/binary.test.js compares the two.
 function valueLine(bytes, options) {
-  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  if (notU8(bytes)) throw notBytes();
   const len = bytes.length;
   if (options !== undefined || len > FREE_BYTES) return lineBytesWith(bytes, len, options);
   const d = loadBytes(bytes, len);
@@ -3096,7 +3104,7 @@ export function encodeLineBytes(points, options) {
 // canonical() for a value: the canonical value for what it decodes to, at
 // its own settings or at options.to.
 export function canonicalBytes(bytes, options) {
-  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  if (notU8(bytes)) throw notBytes();
   try {
     let need = false, to;
     if (options !== undefined) { need = decodeOptions(options); if (options !== null) to = options.to; }
@@ -3133,7 +3141,7 @@ export { valueFor as toBytes };
 // The string for a value: the same the other way. The value's bits go to
 // the encoder's buffer, and toText writes them as it writes any string.
 export function fromBytes(bytes, options) {
-  if (!(bytes instanceof Uint8Array)) throw notBytes();
+  if (notU8(bytes)) throw notBytes();
   try {
     bodyBytes(bytes, bytes.length, options != null && decodeOptions(options));
     const n = SP >> 3, bits = SP & 7, check = OPTS & 3, src = bufOf(DD);

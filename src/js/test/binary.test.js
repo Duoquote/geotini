@@ -146,6 +146,63 @@ test('what goes in and what comes out: a Uint8Array, a Buffer or a view; anythin
   ok(same(Fast.encodeBytes({ type: 'Feature', properties: {}, geometry: g }), v), 'a Feature');
 });
 
+// A Uint8Array made in another realm (an iframe, a worker's message, a vm
+// context) has another Uint8Array as its constructor, and fails instanceof.
+// It's still a Uint8Array, and every function for values takes it.
+test('a Uint8Array from another realm is taken like one from this realm', async () => {
+  let vm;
+  try { vm = await import('node:vm'); } catch { return; }
+  let point, line, view;
+  try {
+    point = vm.runInNewContext('Uint8Array.of(0x0d, 0x9a, 0x92, 0x0b, 0xa8, 0x4f, 0x3c)');
+    line = vm.runInNewContext('Uint8Array.of(0x25, 0x73, 0xbd, 0xb6, 0x01, 0xe3, 0x66, 0x00, 0x09, 0x3a, 0xdb, 0x02, 0x49, 0xef, 0x8a, 0x26, 0x01, 0x40, 0xa3, 0x80)');
+    view = vm.runInNewContext('new Uint8Array([255, 0x00, 255]).subarray(1, 2)');
+  } catch { return; } // a runtime without vm contexts
+  if (point instanceof Uint8Array) return; // the same realm after all: nothing to test here
+  for (const M of [Fast, Ref]) {
+    exact(M.decodeBytes(point), { type: 'Point', coordinates: [13.40495, 52.52001] }, 'decodeBytes');
+    exact(M.decodeBytes(point, { checksum: false }), { type: 'Point', coordinates: [13.40495, 52.52001] }, 'decodeBytes with options');
+    exact(M.decodeLineBytes(line), [[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]], 'decodeLineBytes');
+    ok(M.fromBytes(point) === 'DZqSC6hPP', 'fromBytes');
+    ok(same(M.canonicalBytes(point), unhex('0d9a920ba84f3c')), 'canonicalBytes');
+    exact(M.decodeBytes(view), { type: 'Point', coordinates: [] }, 'a view from another realm');
+    // what another realm has that isn't a Uint8Array is still a TypeError
+    for (const bad of ['new DataView(new ArrayBuffer(1))', 'Int8Array.of(0)', 'Uint8ClampedArray.of(0)', 'new Uint16Array(1)', '[0]', 'new ArrayBuffer(1)']) {
+      const x = vm.runInNewContext(bad);
+      for (const fn of [M.decodeBytes, M.decodeLineBytes, M.fromBytes, M.canonicalBytes]) throws(() => fn(x), (e) => e instanceof TypeError, `${fn.name} of ${bad} from another realm`);
+    }
+  }
+  // Something that says it's a Uint8Array and isn't one.
+  const fake = { length: 1, 0: 0, [Symbol.toStringTag]: 'Uint8Array' };
+  for (const M of [Fast, Ref]) for (const fn of [M.decodeBytes, M.decodeLineBytes, M.fromBytes, M.canonicalBytes]) throws(() => fn(fake), (e) => e instanceof TypeError, `${fn.name} of an object tagged Uint8Array`);
+});
+
+// A Uint8Array can have 2^32 bytes or more on 64-bit Node and Deno. Its
+// length must be compared as it is, not wrapped to 32 bits, or a value of
+// 2^32 + 1 bytes is taken for one of 1 byte, decoded without a limit and
+// copied whole. These arrays only say they're that long, so that the test
+// doesn't need the memory: a decoder that judges the length first never
+// reads past the first bytes.
+test('a value of 2^32 bytes or more is over every limit', () => {
+  const sized = (n, first) => {
+    const a = new (class extends Uint8Array { get length() { return n; } })(64);
+    a[0] = first;
+    return a;
+  };
+  for (const n of [2 ** 32, 2 ** 32 + 1, 2 ** 32 + 7, 2 ** 32 + 8, 2 ** 32 + 32768, 2 ** 33 + 1, 2 ** 53 - 1]) {
+    for (const first of [0x00, 0x0d, 0x21, 0xe0, 0xf0]) {
+      for (const M of [Fast, Ref]) {
+        for (const fn of [M.decodeBytes, M.decodeLineBytes, M.fromBytes, M.canonicalBytes]) {
+          for (const o of [undefined, { maxLength: Infinity, maxPositions: Infinity }]) {
+            const r = run(fn, sized(n, first), o);
+            ok(r.code === 'LIMIT_EXCEEDED', `${fn.name} of ${n} bytes starting ${first.toString(16)}, ${JSON.stringify(o)}: ${r.code ?? 'decoded'}`);
+          }
+        }
+      }
+    }
+  }
+});
+
 // The encoders are the text encoders with a switch set while they run. It
 // must be off again whatever happens, or the next encode would return bytes.
 test('an encoder that throws in binary leaves the text encoders as they were', () => {
@@ -168,6 +225,13 @@ test('a refusal says "value" where a string\'s says "string", with the same code
     for (const [fn, input, code] of [[M.decodeBytes, unhex('0000'), 'TRAILING_DATA'], [M.decodeLineBytes, unhex('00'), 'WRONG_TYPE'], [M.fromBytes, new Uint8Array(0), 'TRUNCATED'], [M.canonicalBytes, unhex('f0'), 'UNSUPPORTED_VERSION']]) {
       const e = throws(() => fn(input), (x) => x instanceof GeotiniError && x.code === code, fn.name);
       ok(/value/.test(e.message) && !/string/.test(e.message), `${fn.name}: ${e.message}`);
+    }
+    // a required check that's missing, after a short header and after an extended one
+    for (const input of [unhex('00'), unhex('e00000')]) {
+      for (const fn of [M.decodeBytes, M.fromBytes, M.canonicalBytes]) {
+        const e = throws(() => fn(input, { checksum: true }), (x) => x instanceof GeotiniError && x.code === 'CHECKSUM', `${fn.name}(${hex(input)}) with a check required`);
+        ok(/value/.test(e.message) && !/string/.test(e.message), `${fn.name}(${hex(input)}) with a check required: ${e.message}`);
+      }
     }
     const over = throws(() => M.decodeBytes(unhex('2100'), { maxLength: 1 }), (x) => x.code === 'LIMIT_EXCEEDED', 'maxLength');
     ok(/value/.test(over.message) && /maxLength/.test(over.message), over.message);
