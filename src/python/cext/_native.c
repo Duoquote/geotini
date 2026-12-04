@@ -1093,13 +1093,13 @@ static PyObject *encode_any(PyObject *args, PyObject *kw, int value) {
         if (cv.json) {
             cvec text = {NULL, 0, 0};
             char *s = NULL;
+            uint8_t *v = NULL;
             size_t n = 0;
             if (js_numbers(&cv, &text) < 0) {
                 free(text.v);
                 conv_free(&cv);
                 goto done_g;
             }
-            uint8_t *v = NULL;
             if (cv.positions >= DETACH_POSITIONS) ts = PyEval_SaveThread();
             if (value)
                 st = geotini_encode_geojson_value(text.v, text.n, &o, &v, &n);
