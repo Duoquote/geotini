@@ -1268,7 +1268,10 @@ CREATE OR REPLACE FUNCTION geotini._exactdec(q bigint, p integer) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 SELECT CASE WHEN p = 0 THEN q::text
   ELSE CASE WHEN q < 0 THEN '-' ELSE '' END
-    || rtrim(rtrim(left(lpad(abs(q)::text, p + 1, '0'), -p) || '.' || right(lpad(abs(q)::text, p + 1, '0'), p), '0'), '.') END $$;
+    || rtrim(rtrim(left(d, -p) || '.' || right(d, p), '0'), '.') END
+FROM (SELECT lpad(abs(q)::text, greatest(length(abs(q)::text), p + 1), '0') AS d) AS t $$;
+-- lpad cuts a string longer than its length, so the padding length is never
+-- below the number of digits (12.34567 at precision 5 lost its first digit).
 
 CREATE OR REPLACE FUNCTION geotini._jnum(q bigint, f float8, p integer, ef boolean) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS

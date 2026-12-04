@@ -325,6 +325,38 @@ BEGIN
   RETURN format('%s, %s extra values: %s MB', fn, nx, coalesce(grew::text, 'not measured (no /proc)'));
 END $$;
 
+-- 6. extra_float_digits is a display setting and must not change a decoded
+--    number. At 0 and below the PL/pgSQL version writes the exact decimal
+--    itself; that path once cut the leading digits (13.40495 came out as
+--    1.34049), for strings and values alike, with a check required too.
+--    The setting is read per statement, so each one is SET at top level.
+CREATE TEMP TABLE efd_case(q text PRIMARY KEY, want text);
+INSERT INTO efd_case(q) VALUES
+  ($q$SELECT geotini.geotini_decode('DZqSC6hPP')::text$q$),
+  ($q$SELECT geotini.geotini_decode_bytes('\x0f64170f85ee00'::bytea)::text$q$),
+  ($q$SELECT geotini.geotini_decode(geotini.geotini_encode('{"type":"LineString","coordinates":[[-123.456789,0.00001],[179.999999,-89.999999]]}'::jsonb, 6))::text$q$),
+  -- decode_line gives float8, which PostgreSQL itself prints with fewer
+  -- digits at these settings, so compare its bits.
+  ($q$SELECT string_agg(encode(float8send(x), 'hex'), ',') FROM unnest(geotini.geotini_decode_line(geotini.geotini_encode('{"type":"LineString","coordinates":[[13.40495,52.52001],[-0.5,1e-7]]}'::jsonb, 7))) AS x$q$);
+DO $$ DECLARE c record; r text; BEGIN
+  FOR c IN SELECT q FROM efd_case LOOP EXECUTE c.q INTO r; UPDATE efd_case SET want = r WHERE q = c.q; END LOOP;
+  IF (SELECT want FROM efd_case WHERE q LIKE '%DZqSC6hPP%') NOT LIKE '%13.40495, 52.52001%' THEN
+    RAISE EXCEPTION 'unexpected decode at the default setting'; END IF;
+END $$;
+CREATE FUNCTION pg_temp.efd_check() RETURNS void LANGUAGE plpgsql AS $$
+DECLARE c record; r text; BEGIN
+  FOR c IN SELECT q, want FROM efd_case LOOP
+    EXECUTE c.q INTO r;
+    IF r IS DISTINCT FROM c.want THEN
+      RAISE EXCEPTION 'extra_float_digits % changed %: % not %', current_setting('extra_float_digits'), c.q, r, c.want; END IF;
+  END LOOP;
+END $$;
+SET extra_float_digits = 3;   SELECT pg_temp.efd_check();
+SET extra_float_digits = 0;   SELECT pg_temp.efd_check();
+SET extra_float_digits = -1;  SELECT pg_temp.efd_check();
+SET extra_float_digits = -15; SELECT pg_temp.efd_check();
+RESET extra_float_digits;
+
 \pset footer off
 \pset tuples_only on
 \connect
