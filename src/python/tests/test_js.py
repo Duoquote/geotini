@@ -213,6 +213,10 @@ class AgainstJavaScript(unittest.TestCase):
             self.assertEqual(o, size)
         return o
 
+    def has_bytes(self):
+        # A compiled module built before the binary form has the text functions only.
+        return hasattr(self.M, 'to_bytes')
+
     def encode_bytes(self, fn, text_fn, name, g, kw, size, requests, mine):
         """The canonical encoder's value, against JavaScript's, and every
         encoder's value is the value of its string."""
@@ -246,6 +250,8 @@ class AgainstJavaScript(unittest.TestCase):
             for codec in ('fast', 'ref'):
                 requests.append({'f': 'canonical', 'codec': codec, 's': t, 'options': js_decode_options(kw)})
                 mine.append(b)
+            if not self.has_bytes():
+                continue
             kw = rand_decode_options(r, t)
             b = outcome(self.M.to_bytes, t, **kw)
             for codec in ('fast', 'ref'):
@@ -280,7 +286,8 @@ class AgainstJavaScript(unittest.TestCase):
                 requests.append({'f': 'encode', 'codec': codec, 'g': g,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
-            self.encode_bytes(self.M.encode_bytes, self.M.encode, 'encodeBytes', g, kw, size, requests, mine)
+            if self.has_bytes():
+                self.encode_bytes(self.M.encode_bytes, self.M.encode, 'encodeBytes', g, kw, size, requests, mine)
             for favor in (None, 'speed'):
                 o = self.other_encoder(self.M.encode, g, favor, kw, size)
                 if 'ok' in o and o['ok'] != size['ok'] and favor is None:
@@ -303,7 +310,9 @@ class AgainstJavaScript(unittest.TestCase):
                 requests.append({'f': 'encodeLine', 'codec': codec, 'g': pts,
                                  'options': js_encode_options(dict(kw, favor='size'))})
                 mine.append(size)
-            self.encode_bytes(self.M.encode_line_bytes, self.M.encode_line, 'encodeLineBytes', pts, kw, size, requests, mine)
+            if self.has_bytes():
+                self.encode_bytes(self.M.encode_line_bytes, self.M.encode_line, 'encodeLineBytes', pts, kw, size,
+                                  requests, mine)
             if 'ok' in size:
                 self.strings(r, size['ok'], requests, mine, True)
             for favor in (None, 'speed'):
@@ -315,6 +324,8 @@ class AgainstJavaScript(unittest.TestCase):
     def test_random_bytes(self):
         # Values that are mostly refused, and some that decode: random bytes,
         # and random bytes behind a header with a check.
+        if not self.has_bytes():
+            self.skipTest('%s has no binary form' % self.M.__name__)
         r = random.Random(0x18)
         requests = []
         mine = []
