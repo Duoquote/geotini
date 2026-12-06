@@ -19,6 +19,7 @@ name: sqlite
 
 on:
   push:
+    branches: [main]
     paths: ['src/sqlite/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/sqlite.yml']
   pull_request:
     paths: ['src/sqlite/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/sqlite.yml']

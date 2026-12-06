@@ -19,6 +19,7 @@ name: duckdb
 
 on:
   push:
+    branches: [main]
     paths: ['src/duckdb/**', 'src/rust/**', 'src/sqlite/src/geo.rs', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
   pull_request:
     paths: ['src/duckdb/**', 'src/rust/**', 'src/sqlite/src/geo.rs', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']

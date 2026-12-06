@@ -6,6 +6,7 @@ name: java
 
 on:
   push:
+    branches: [main]
     paths: ['src/java/**', 'vectors/**', 'SPEC.md', 'src/js/src/**', '.github/workflows/java.yml']
   pull_request:
     paths: ['src/java/**', 'vectors/**', 'SPEC.md', 'src/js/src/**', '.github/workflows/java.yml']

@@ -6,6 +6,7 @@ name: go
 
 on:
   push:
+    branches: [main]
     paths: ['src/go/**', 'vectors/**', 'SPEC.md', 'src/js/src/**', '.github/workflows/go.yml']
   pull_request:
     paths: ['src/go/**', 'vectors/**', 'SPEC.md', 'src/js/src/**', '.github/workflows/go.yml']

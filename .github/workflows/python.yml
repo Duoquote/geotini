@@ -23,6 +23,7 @@ name: python
 
 on:
   push:
+    branches: [main]
     paths: ['src/python/**', 'src/rust/**', 'src/c/**', 'vectors/**', 'SPEC.md', '.github/workflows/python.yml',
             '.github/actions/old-cpython/**', '.github/actions/old-cpython-windows/**',
             'src/js/src/geotini.js', 'src/js/src/reference.js', 'src/js/src/error.js']

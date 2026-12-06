@@ -4,6 +4,7 @@ name: spec
 
 on:
   push:
+    branches: [main]
     paths: ['SPEC.md', 'vectors/**', 'reimpl/**', '.github/workflows/spec.yml']
   pull_request:
     paths: ['SPEC.md', 'vectors/**', 'reimpl/**', '.github/workflows/spec.yml']

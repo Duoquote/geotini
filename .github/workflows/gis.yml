@@ -20,6 +20,7 @@ name: gis
 
 on:
   push:
+    branches: [main]
     paths: ['integrations/qgis/**', 'integrations/gdal/**', 'integrations/arcgis/**', 'integrations/vendor/**',
             'src/python/geotini/**', 'src/python/native/**', 'src/sqlite/**', 'src/rust/**', 'vectors/**',
             '.github/workflows/gis.yml']

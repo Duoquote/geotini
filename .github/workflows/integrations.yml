@@ -10,6 +10,7 @@ name: integrations
 
 on:
   push:
+    branches: [main]
     paths: ['integrations/**', 'src/js/src/**', 'src/python/geotini/**', 'src/python/tests/test_mongodb.py',
             'src/python/tests/test_redis.py', 'src/python/tests/adapters.py', 'src/python/tests/helpers.py',
             'vectors/**', '.github/workflows/integrations.yml']

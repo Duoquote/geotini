@@ -5,6 +5,7 @@ name: js
 
 on:
   push:
+    branches: [main]
     paths: ['src/js/**', 'vectors/**', 'SPEC.md', '.github/workflows/js.yml']
   pull_request:
     paths: ['src/js/**', 'vectors/**', 'SPEC.md', '.github/workflows/js.yml']

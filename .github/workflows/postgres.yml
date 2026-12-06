@@ -5,6 +5,7 @@ name: postgres
 
 on:
   push:
+    branches: [main]
     paths: ['src/postgres/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/postgres.yml']
   pull_request:
     paths: ['src/postgres/**', 'src/rust/**', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/postgres.yml']

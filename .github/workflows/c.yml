@@ -16,6 +16,7 @@ name: c
 
 on:
   push:
+    branches: [main]
     paths: ['src/c/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/c.yml']
   pull_request:
     paths: ['src/c/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/c.yml']

@@ -5,6 +5,7 @@ name: rust
 
 on:
   push:
+    branches: [main]
     paths: ['src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/rust.yml']
   pull_request:
     paths: ['src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/rust.yml']
