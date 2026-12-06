@@ -8,7 +8,7 @@ Use GitHub's private vulnerability reporting: open the [Security tab](https://gi
 
 The most useful report has the implementation and its version, the string or value that does it (or a short program that makes one), and what happened. For a hang or a memory problem, say how long the input is and how much time or memory it took.
 
-I'll reply in the report. Once a fix is ready we agree on when it goes out, and the advisory is published with the release that fixes it. Tell me if you want to be credited.
+I'll answer in the private report on GitHub, usually within a week. Once a fix is ready we agree on when it goes out, and the advisory is published with the release that fixes it. Tell me if you want to be credited.
 
 ## What counts
 
