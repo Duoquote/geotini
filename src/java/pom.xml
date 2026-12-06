@@ -78,6 +78,20 @@
   </dependencyManagement>
 
   <build>
+    <!-- Every jar carries the license text in META-INF, not only the
+         <licenses> entry above. src/java/LICENSE is the root LICENSE. -->
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <directory>${project.basedir}/..</directory>
+        <targetPath>META-INF</targetPath>
+        <includes>
+          <include>LICENSE</include>
+        </includes>
+      </resource>
+    </resources>
     <pluginManagement>
       <plugins>
         <plugin>

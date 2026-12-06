@@ -10,6 +10,7 @@ name: integrations
 
 on:
   push:
+    branches: [main]
     paths: ['integrations/**', 'src/js/src/**', 'src/python/geotini/**', 'src/python/tests/test_mongodb.py',
             'src/python/tests/test_redis.py', 'src/python/tests/adapters.py', 'src/python/tests/helpers.py',
             'vectors/**', '.github/workflows/integrations.yml']
@@ -46,8 +47,8 @@ jobs:
     env:
       GEOTINI_MONGODB_URL: mongodb://127.0.0.1:27017
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -60,7 +61,7 @@ jobs:
       - name: '@duoquote/geotini/mongodb through the Node driver'
         working-directory: integrations
         run: node --test --test-reporter=spec mongodb/test.mjs
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -q "${{ matrix.pymongo }}" && python -m pip list | grep -i pymongo
@@ -93,8 +94,8 @@ jobs:
     env:
       GEOTINI_REDIS_URL: redis://127.0.0.1:6379
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -107,7 +108,7 @@ jobs:
       - name: '@duoquote/geotini/redis through node-redis and ioredis'
         working-directory: integrations
         run: node --test --test-reporter=spec redis/test.mjs
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -q "${{ matrix.py }}" && python -m pip list | grep -i redis
@@ -122,8 +123,8 @@ jobs:
   udf:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -136,17 +137,17 @@ jobs:
       - name: Build the files a user takes
         working-directory: integrations
         run: node udf/build.mjs
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.9'
       - name: Snowflake's Python UDFs on 3.9
         run: python -I integrations/udf/test_python.py integrations/dist
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
       - name: Snowflake's Python UDFs on 3.13
         run: python -I integrations/udf/test_python.py integrations/dist
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           retention-days: 14
           name: geotini-udf

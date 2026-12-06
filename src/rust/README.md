@@ -2,12 +2,18 @@
 
 `geotini` encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. Points, lines, polygons with holes, the multi-geometries and collections all work, with optional Z and M values. It's the Rust implementation of the [geotini format](https://github.com/duoquote/geotini/blob/main/SPEC.md): it decodes every string to the same doubles as the JavaScript package, refuses the same broken strings with the same error codes, and its canonical encoder writes the same strings, byte for byte.
 
+```sh
+cargo add geotini
+```
+
+or in `Cargo.toml`:
+
 ```toml
 [dependencies]
 geotini = "0.1"
 ```
 
-It has no required dependencies and no `unsafe` code, and it builds on Rust 1.81 and newer.
+It's on [crates.io](https://crates.io/crates/geotini), with the API docs on [docs.rs](https://docs.rs/geotini). It has no required dependencies and no `unsafe` code, and it builds on Rust 1.81 and newer.
 
 ## Usage
 

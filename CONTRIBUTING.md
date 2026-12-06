@@ -8,6 +8,8 @@ Open an issue before a large change, so we can agree on it first. The most usefu
 
 A string that one implementation accepts and another refuses, or decodes differently, is always a bug in at least one of them. So is a string that decodes differently from what SPEC.md says.
 
+Some bugs are security bugs, since geotini parses untrusted input: a string that crashes a decoder, hangs it, makes it use far more memory than SPEC.md section 15 allows, or decodes differently in two implementations. Report those privately, as [SECURITY.md](SECURITY.md) describes, and not in an issue.
+
 ## Pull requests
 
 - Keep it small and about one thing. For a bug, add a test that fails before your fix.

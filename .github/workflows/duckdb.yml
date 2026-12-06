@@ -19,6 +19,7 @@ name: duckdb
 
 on:
   push:
+    branches: [main]
     paths: ['src/duckdb/**', 'src/rust/**', 'src/sqlite/src/geo.rs', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
   pull_request:
     paths: ['src/duckdb/**', 'src/rust/**', 'src/sqlite/src/geo.rs', 'src/js/src/**', 'vectors/**', 'SPEC.md', '.github/workflows/duckdb.yml']
@@ -43,14 +44,15 @@ jobs:
       run:
         working-directory: src/duckdb
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: clippy, rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --release --locked
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: '1.88'
       - run: cargo +1.88 test --release --locked
@@ -69,12 +71,14 @@ jobs:
           - { platform: windows_amd64, runner: windows-latest }
           - { platform: windows_arm64, runner: windows-11-arm }
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: python -m pip install "duckdb==$DUCKDB_VERSION"
@@ -94,7 +98,7 @@ jobs:
           mkdir -p "$dist"
           cp src/duckdb/build/release/geotini.duckdb_extension src/duckdb/README.md src/duckdb/LICENSE \
             src/duckdb/CHANGELOG.md "$dist/"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           retention-days: 14
           name: geotini-duckdb-${{ env.DUCKDB_VERSION }}-${{ matrix.platform }}

@@ -92,8 +92,6 @@ The plugin carries the pure package in `geotini_qgis/_vendor/geotini`, copied by
 python -m pip install geotini
 ```
 
-geotini isn't on PyPI yet, so for now that's a wheel built from `src/python` (`maturin build --release`), installed the same way.
-
 The plugin logs which one it uses in the geotini tab of the Log Messages panel, and the Processing log of each run starts with it. `GEOTINI_QGIS_VENDORED=1` in the environment forces the copy, and `GEOTINI_PURE=1` makes either one pure Python.
 
 The pin is the SHA-256 of every file it copies. When `src/python/geotini` changes, `build.py` refuses to run until someone checks the new files and takes them:

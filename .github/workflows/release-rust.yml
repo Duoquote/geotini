@@ -29,7 +29,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: check
         name: Cargo.toml must match the tag
         env:
@@ -54,8 +54,10 @@ jobs:
       contents: read
       id-token: write # OIDC trusted publishing
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - name: Skip if crates.io already has this version
         id: have
         env:
@@ -63,7 +65,7 @@ jobs:
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' -A 'geotini-release' "https://crates.io/api/v1/crates/geotini/$VERSION")
           echo "published=$([ "$code" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - uses: rust-lang/crates-io-auth-action@v1
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.have.outputs.published != 'true'
         id: auth
       - name: Publish with OIDC trusted publishing

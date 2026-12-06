@@ -21,7 +21,7 @@ python -m pip install geotini
 proswap geotini-py3
 ```
 
-(geotini isn't on PyPI yet: until it is, `pip install` a wheel built from `src/python`.) The toolbox uses an installed geotini when it's the same version as its copy or newer, and the copy otherwise; `GEOTINI_ARCGIS_VENDORED=1` forces the copy. Each run's messages start with which one it used.
+The toolbox uses an installed geotini when it's the same version as its copy or newer, and the copy otherwise; `GEOTINI_ARCGIS_VENDORED=1` forces the copy. Each run's messages start with which one it used.
 
 ## Encode Geometries To A geotini Field
 

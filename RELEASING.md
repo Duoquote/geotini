@@ -19,6 +19,21 @@ Each implementation is released by pushing a tag:
 
 A tag releases only its own implementation. Before tagging any of them, the vectors must be current (`node vectors/generate.mjs --check`) and every implementation must pass them.
 
+Push release tags one at a time, one `git push origin <tag>` each. GitHub starts no workflows at all for a push that carries more than three tags, so `git push --tags` or one push of four tags releases nothing. That happened at 0.1.0: the tags had to be deleted on GitHub and pushed again one by one.
+
+The Rust, Python and Java workflows publish from an environment (`crates-io`, `pypi`, `maven-central`) with the maintainer as required reviewer, so each run stops before its publish job and waits. Approve it on the run's page: "Review deployments", tick the environment, then "Approve and deploy". Java waits once more after that, on central.sonatype.com (below). The JavaScript workflow has no environment and publishes as soon as its tests pass.
+
+### Release checklist
+
+The order that worked for 0.1.0, for releasing several implementations at once:
+
+1. `main` is green, `node vectors/generate.mjs --check` passes, and each version bump and CHANGELOG is committed and pushed.
+2. Only for a package's first version: publish it by hand where the registry needs the package to exist before trusted publishing can be set up. At 0.1.0 that was npm (`npm publish --access public` from `src/js`) and crates.io (`cargo publish` from `src/rust`), each followed by adding the trusted publisher. JSR, PyPI and Maven Central took their first version from the workflow.
+3. Push the tags one at a time, waiting for each run to show up under Actions before the next: `js-v…`, `python-v…`, `java-v…`, `rust-v…`.
+4. Approve the `crates-io`, `pypi` and `maven-central` runs under "Review deployments" once their tests pass, then press Publish for the Java deployment on central.sonatype.com.
+5. Go last: the core tag `src/go/v…`, then the commit that makes `src/go/orb` require that version, then the orb tag `src/go/orb/v…`, then ask the proxy for both (the Go section has the commands).
+6. Check that each registry shows the new version: npm, JSR, PyPI, crates.io (and docs.rs a few minutes later), Maven Central (its search lags behind the repository) and pkg.go.dev.
+
 ## JavaScript
 
 Releases go out from GitHub Actions to JSR and npm, from `src/js/`. Neither registry needs a stored token: both trust GitHub's OIDC token for this repository.
@@ -46,7 +61,9 @@ cd src/js
 npm publish --access public
 ```
 
-Then, on npmjs.com, open `@duoquote/geotini` > Settings > Trusted publishing and add a GitHub Actions publisher: organization or user `Duoquote`, repository `geotini`, workflow `release-js.yml`, no environment. Every release after that goes through the workflow, which uses Node 24 because trusted publishing needs npm 11.5.1 or newer. Then it's worth setting the package to "Require two-factor authentication and disallow tokens".
+Then, on npmjs.com, open `@duoquote/geotini` > Settings > Trusted publishing and add a GitHub Actions publisher: organization or user `Duoquote`, repository `geotini`, workflow `release-js.yml`, no environment. Every release after that goes through the workflow, which uses Node 24 because trusted publishing needs npm 11.5.1 or newer.
+
+The trusted publisher isn't proven until one version has gone out through it. At 0.1.0 the workflow skipped npm, since the hand-published version was already there, so 0.1.1 is the first npm publish from the workflow. Watch that run's npm job. If it fails with a 404 or an authentication error, check the publisher's fields on npmjs.com against the workflow file name and the repository. Once a version has gone out that way, set the package to "Require two-factor authentication and disallow tokens".
 
 ### Checking a release locally
 

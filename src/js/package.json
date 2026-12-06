@@ -1,6 +1,6 @@
 {
   "name": "@duoquote/geotini",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A compact, URL-safe text encoding for whole GeoJSON geometries: points, lines, polygons with holes, multi-geometries and collections, with optional Z and M. Lossless at the precision you pick, and no dependencies.",
   "keywords": [
     "geojson",

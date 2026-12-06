@@ -12,17 +12,19 @@ That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJS
 
 ## Implementations
 
-| Language | Package | Install |
-|---|---|---|
-| JavaScript and TypeScript | [`@duoquote/geotini`](src/js) | `npm i @duoquote/geotini` or `deno add jsr:@duoquote/geotini` |
-| Python | [`geotini`](src/python) | `pip install geotini` |
-| Rust | [`geotini`](src/rust) | `cargo add geotini` |
-| Go | [`github.com/duoquote/geotini/src/go`](src/go) | `go get github.com/duoquote/geotini/src/go` |
-| Java and Kotlin | [`io.github.duoquote:geotini`](src/java) | not published yet |
-| C and C++ | [libgeotini](src/c) | not published yet: build it with CMake from `src/c` |
-| PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | not published yet; build from `src/postgres` |
-| SQLite | [loadable extension](src/sqlite) | not published yet; build from `src/sqlite` |
-| DuckDB | [native extension](src/duckdb) | not published yet; build from `src/duckdb` |
+| Language | Package | Install | Published on |
+|---|---|---|---|
+| JavaScript and TypeScript | [`@duoquote/geotini`](src/js) | `npm i @duoquote/geotini` or `deno add jsr:@duoquote/geotini` | [npm](https://www.npmjs.com/package/@duoquote/geotini), [JSR](https://jsr.io/@duoquote/geotini) |
+| Python | [`geotini`](src/python) | `pip install geotini` | [PyPI](https://pypi.org/project/geotini/) |
+| Rust | [`geotini`](src/rust) | `cargo add geotini` | [crates.io](https://crates.io/crates/geotini), docs on [docs.rs](https://docs.rs/geotini) |
+| Go | [`github.com/duoquote/geotini/src/go`](src/go) | `go get github.com/duoquote/geotini/src/go` | [pkg.go.dev](https://pkg.go.dev/github.com/duoquote/geotini/src/go) |
+| Java and Kotlin | [`io.github.duoquote:geotini`](src/java) | `io.github.duoquote:geotini:0.1.0` in Maven or Gradle | [Maven Central](https://central.sonatype.com/artifact/io.github.duoquote/geotini) |
+| C and C++ | [libgeotini](src/c) | build it with CMake from `src/c` | built from source |
+| PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | build from `src/postgres` | built from source |
+| SQLite | [loadable extension](src/sqlite) | build from `src/sqlite` | built from source |
+| DuckDB | [native extension](src/duckdb) | build from `src/duckdb` | built from source |
+
+libgeotini and the PostgreSQL, SQLite and DuckDB extensions aren't on any registry yet, so you build them from their folders. Each README says how. CI also keeps built libgeotini, SQLite and DuckDB files as workflow artifacts for 14 days.
 
 The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps.
 
@@ -106,6 +108,10 @@ polytini encodes and decodes Google's polyline format: one line, no structure, a
 [SPEC.md](SPEC.md) describes the format completely, with worked examples bit by bit: how to decode a string, the one canonical encoder, and which strings a decoder must refuse. It's a release candidate. No further change is planned, and it's frozen for good when the JavaScript package reaches 1.0. [vectors/](vectors) has the conformance suite every implementation must pass: about 9,400 cases of strings to decode, invalid strings with their error codes, and inputs with the canonical string for each. [reimpl/](reimpl) is a decoder in Python that was written from the spec alone, and passes them.
 
 Section 23 of the spec has a binary form as well: the same bits stored 8 to a byte, for a `bytea` or `BLOB` column or anywhere else bytes go in as they are. A value is three quarters the size of its string (a Point at precision 5 is 7 bytes for 9 or 10 characters), and each one turns into the other exactly. Under gzip or brotli there's nothing to gain from it, so it's for storage that isn't compressed. It's optional for an implementation. The JavaScript package has it, as `encodeValue` and `decodeValue`, and so do the Rust crate, libgeotini, Go, Java, Python (pure and both compiled modules), the SQLite and DuckDB extensions and both PostgreSQL versions. The vectors have about 6,000 more cases for it.
+
+## Security
+
+geotini parses untrusted input, so a crash, a hang or a wrong decode can be a security bug. Report those privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## License
 
