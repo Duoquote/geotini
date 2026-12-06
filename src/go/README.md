@@ -6,7 +6,7 @@ This module encodes GeoJSON geometries as short, URL-safe strings and decodes th
 go get github.com/duoquote/geotini/src/go
 ```
 
-The module lives in `src/go/` of the repository, so its release tags are `src/go/v0.1.0` and so on. That's how Go finds versions of a module in a subfolder; the other languages use tags like `js-v0.1.0`.
+The API docs are on [pkg.go.dev](https://pkg.go.dev/github.com/duoquote/geotini/src/go). The module lives in `src/go/` of the repository, so its release tags are `src/go/v0.1.0` and so on. That's how Go finds versions of a module in a subfolder; the other languages use tags like `js-v0.1.0`.
 
 ## Usage
 

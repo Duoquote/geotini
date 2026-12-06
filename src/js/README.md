@@ -10,6 +10,8 @@ npm i @duoquote/geotini
 deno add jsr:@duoquote/geotini
 ```
 
+It's on [npm](https://www.npmjs.com/package/@duoquote/geotini) and [JSR](https://jsr.io/@duoquote/geotini), the same code on both. Bun takes it from npm with `bun add @duoquote/geotini`.
+
 It's ESM with TypeScript types. `require('@duoquote/geotini')` works too on Node 22.12 and newer, which can require an ES module. Node 22.0 to 22.11 need `import`.
 
 ## Usage
@@ -146,7 +148,7 @@ Decoding a value skips base64, and that shows on short geometries. `decodeValue`
 
 `encodeValue` takes the time of `encode` on Node and Bun: 0.99 and 0.97 as geometric means over 15 kinds of input. On Deno it's slower for small geometries, 6.5 times for Points and 1.2 times for short lines and building outlines. A new `Uint8Array` took 0.5 to 1 microsecond there, even one of 7 bytes, which is more than encoding a Point takes. Each call returns an array of its own with its own buffer and not a view into a shared one, and that's what it costs. `toValue` took 0.9 to 1.5 times as long as decoding the string for lines and polygons on Node and Bun, and 2.5 to 3.2 times for Points, where `decode` has a shortcut. These are medians of paired runs in fresh processes on a Linux machine with Node 26, Bun 1.4.5 and Deno 2.9.8.
 
-The Rust crate has the binary form too, and so has everything built on it: libgeotini in C, the SQLite and DuckDB extensions and the native PostgreSQL extension. So has the PL/pgSQL version. The Go, Java and Python packages don't have it yet.
+The Rust crate has the binary form too, and so has everything built on it: libgeotini in C, the SQLite and DuckDB extensions and the native PostgreSQL extension. So have the PL/pgSQL version and the Go, Java and Python packages.
 
 ## The reference codec
 

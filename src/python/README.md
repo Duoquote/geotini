@@ -6,7 +6,7 @@
 pip install geotini
 ```
 
-On the common platforms pip installs a compiled version built from the Rust crate in this repository: on CPython 3.9 and newer, and on older versions down to 3.5 on Linux and 3.3 on Windows, as long as pip itself isn't too old. Everywhere else it installs the pure Python one. Both give the same results and the same errors. The compiled one decodes about 10 times faster and encodes about 30 times faster. [Compiled and pure](#compiled-and-pure) has the details, and [Old Pythons](#old-pythons) says which version gets what.
+It's on [PyPI](https://pypi.org/project/geotini/). On the common platforms pip installs a compiled version built from the Rust crate in this repository: on CPython 3.9 and newer, and on older versions down to 3.5 on Linux and 3.3 on Windows, as long as pip itself isn't too old. Everywhere else it installs the pure Python one. Both give the same results and the same errors. The compiled one decodes about 10 times faster and encodes about 30 times faster. [Compiled and pure](#compiled-and-pure) has the details, and [Old Pythons](#old-pythons) says which version gets what.
 
 This is a port of the JavaScript package, `@duoquote/geotini`. With `favor='size'` it writes the canonical string of SPEC.md section 16.4, the one string every implementation writes for the same geometry and options, so a key made in the browser and one made on the server match. The default and `'speed'` encoders are ports of the JavaScript ones and write the same strings today, but the format doesn't fix what they write.
 

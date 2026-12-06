@@ -104,7 +104,7 @@ BigQuery keeps GEOGRAPHY as points on the sphere, so a coordinate read back can 
 
 ## Python UDFs
 
-BigQuery also runs Python UDFs, and those can install a package from PyPI with `packages = ['geotini']`. That needs geotini on PyPI, which it isn't yet, so there's no build for it here. Python UDFs can't take or give GEOGRAPHY, so they'd work on `ST_ASGEOJSON` text the same way.
+BigQuery also runs Python UDFs, and those can install a package from PyPI with `packages = ['geotini']`. geotini is on PyPI now, but I haven't written or tested one, so there's no build for it here. Python UDFs can't take or give GEOGRAPHY, so they'd work on `ST_ASGEOJSON` text the same way.
 
 ## Tested
 

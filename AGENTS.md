@@ -2,7 +2,7 @@
 
 Notes for AI coding agents working in this repository. People can read it too; CONTRIBUTING.md is the short version for everyone.
 
-geotini is a text format for whole GeoJSON geometries. The repository holds the format (SPEC.md), the conformance vectors every implementation must pass (vectors/), and one folder per implementation under `src/`. Today there are: JavaScript (`src/js/`, `@duoquote/geotini` on npm and JSR), Python (`src/python/`), Rust (`src/rust/`), Go (`src/go/`), Java (`src/java/`), PostgreSQL (`src/postgres/`, pgrx and PL/pgSQL), and the C interface libgeotini (`src/c/`) over the Rust crate.
+geotini is a text format for whole GeoJSON geometries. The repository holds the format (SPEC.md), the conformance vectors every implementation must pass (vectors/), and one folder per implementation under `src/`. Today there are: JavaScript (`src/js/`, `@duoquote/geotini` on npm and JSR), Python (`src/python/`, `geotini` on PyPI), Rust (`src/rust/`, `geotini` on crates.io), Go (`src/go/`, through the Go module proxy), Java (`src/java/`, `io.github.duoquote:geotini` on Maven Central), PostgreSQL (`src/postgres/`, pgrx and PL/pgSQL), and the C interface libgeotini (`src/c/`) over the Rust crate.
 
 ## Layout
 
