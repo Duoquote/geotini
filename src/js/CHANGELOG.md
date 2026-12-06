@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+Documentation and links only. The code is the same as in 0.1.0.
+
+- The README links the package on npm and JSR, and says how to add it with Bun.
+- The README said the Go, Java and Python packages don't have the binary form. They do, in their 0.1.0 releases.
+- This CHANGELOG dates 0.1.0. It shipped saying "unreleased".
+- The first release that npm gets from the release workflow, through trusted publishing with provenance. 0.1.0 was published by hand.
+
 ## 0.1.0 (2026-12-06)
 
 The first release of `@duoquote/geotini`: an encoder and decoder for the geotini format, version 1, as SPEC.md now means to freeze it.
