@@ -61,8 +61,8 @@ jobs:
           - os: macos-latest
             python: '3.13'
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest -v
@@ -116,11 +116,13 @@ jobs:
               extra: 'shapely,geopandas,polars,geoarrow,duckdb,django', pin: polars-st geoarrow-pyarrow,
               tests: test_shapely test_geopandas test_polars test_geoarrow test_duckdb test_django test_arrays }
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - if: matrix.apt
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ${{ matrix.apt }}
       - name: pip install the package with its extra, then the pinned versions
@@ -159,7 +161,7 @@ jobs:
           - { gdal: '3.1', image: 'osgeo/gdal:ubuntu-small-3.1.3' }
           - { gdal: newest, image: 'ghcr.io/osgeo/gdal:ubuntu-small-latest' }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - working-directory: .
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo/src/python -e PYTHONDONTWRITEBYTECODE=1 ${{ matrix.image }} \
@@ -183,8 +185,8 @@ jobs:
       # unittest discovers tests from 3.2 on; tests/__main__.py runs them on 3.1.
       UNITTEST: ${{ matrix.python == '3.1' && 'python -m tests' || 'python -m unittest' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: wheels-pure
           path: src/python/dist
@@ -219,12 +221,13 @@ jobs:
   native-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: clippy, rustfmt
       - working-directory: src/python/native
         run: cargo fmt --check
@@ -236,8 +239,8 @@ jobs:
   pure:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
       - run: python -m pip install build
@@ -259,7 +262,7 @@ jobs:
             ! command -v cargo &&
             pip install -q /repo/src/python/dist/geotini-*.tar.gz &&
             mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w && python -m unittest'
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wheels-pure
           path: src/python/dist
@@ -287,37 +290,37 @@ jobs:
           - { name: windows x64, runner: windows-latest, target: x64, arch: x64 }
           - { name: windows arm64, runner: windows-11-arm, target: aarch64, arch: arm64 }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Linux builds run in the manylinux and musllinux containers, which
       # have every CPython. On macOS and Windows maturin builds with the
       # interpreter setup-python puts first; any 3.9+ gives the same
       # cp39-abi3 wheel.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         if: runner.os != 'Linux'
         with:
           python-version: '3.13'
           architecture: ${{ matrix.arch }}
       - name: abi3 wheel, CPython 3.9 and newer
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           working-directory: src/python
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           args: --release --locked --out dist
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         if: runner.os != 'Linux'
         with:
           python-version: '3.14t'
           architecture: ${{ matrix.arch }}
       - name: cp314t wheel, free-threaded 3.14
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           working-directory: src/python
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           args: --release --locked --out dist -i python3.14t
       - run: ls dist && test "$(ls dist | wc -l | tr -d " ")" = 2
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         if: matrix.manylinux != 'musllinux_1_2'
       - name: pip install and test on 3.9, 3.13, 3.14 and 3.14t
         if: matrix.manylinux != 'musllinux_1_2'
@@ -349,7 +352,7 @@ jobs:
               pip install -q --no-index --find-links /repo/src/python/dist geotini &&
               mkdir /w && cp -r /repo/src/python/tests /w/ && cd /w && python -m unittest'
           done
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wheels-${{ matrix.runner }}-${{ matrix.target }}-${{ matrix.manylinux || 'native' }}
           path: src/python/dist
@@ -381,12 +384,12 @@ jobs:
           - { name: windows x64, runner: windows-latest, build: cp312-win_amd64, arch: x64 }
           - { name: windows x86, runner: windows-latest, build: cp312-win32, arch: x86 }
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
       - run: python build_cext.py --stage stage
-      - uses: pypa/cibuildwheel@v4.3.5
+      - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
           package-dir: src/python/stage
           output-dir: src/python/dist
@@ -456,7 +459,7 @@ jobs:
             echo "::endgroup::"
           done
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         if: runner.os != 'Linux'
       - name: macOS, 3.8, 3.9 and 3.14 from uv
         if: runner.os == 'macOS'
@@ -516,7 +519,7 @@ jobs:
             "$venv/Scripts/python.exe" -m pip install -q --no-index --find-links dist geotini
             run_tests "$v" "$venv/Scripts/python.exe"
           done
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wheels-cext-${{ matrix.build }}
           path: src/python/dist
@@ -534,19 +537,19 @@ jobs:
     needs: [pure, wheels, cext]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/old-cpython
         with:
           python: '3.1'
       - uses: ./.github/actions/old-cpython
         with:
           python: '3.2'
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: wheels-*
           merge-multiple: true
           path: all
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: pip picks the right file
         working-directory: .
         run: |
@@ -611,16 +614,16 @@ jobs:
       matrix:
         arch: [x64, x86]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/old-cpython-windows
         with:
           arch: ${{ matrix.arch }}
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: wheels-*
           merge-multiple: true
           path: all
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: pip picks the right file
         working-directory: .
         run: |
@@ -681,12 +684,12 @@ jobs:
           - { runner: macos-15-intel, arch: x86_64 }
           - { runner: macos-latest, arch: arm64 }
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: wheels-*
           merge-multiple: true
           path: all
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: pip picks the right file
         working-directory: .
         run: |

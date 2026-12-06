@@ -40,8 +40,8 @@ jobs:
   vendor:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
       - run: python integrations/vendor/vendor.py check
@@ -49,14 +49,14 @@ jobs:
   wheel:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: abi3 wheel for CPython 3.9 and newer
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           working-directory: src/python
           manylinux: '2014'
           args: --release --locked --out dist
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           retention-days: 14
           name: gis-wheel
@@ -75,9 +75,9 @@ jobs:
           - { name: 'latest release', image: 'qgis/qgis:stable' }
           - { name: 'latest release, compiled geotini', image: 'qgis/qgis:stable', wheel: true }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: matrix.wheel
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: gis-wheel
           path: wheel
@@ -91,7 +91,7 @@ jobs:
       - name: Build the zip
         if: matrix.name == 'latest release'
         run: python3 integrations/qgis/build.py dist
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: matrix.name == 'latest release'
         with:
           retention-days: 14
@@ -110,13 +110,15 @@ jobs:
           - { name: newest, image: 'ghcr.io/osgeo/gdal:ubuntu-small-latest' }
           - { name: 'newest, compiled geotini', image: 'ghcr.io/osgeo/gdal:ubuntu-small-latest', wheel: true }
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - name: The SQLite extension, for the SQL routes
         working-directory: src/sqlite
         run: cargo build --release --locked && cp target/release/libgeotini_sqlite.so "$GITHUB_WORKSPACE/geotini.so"
       - if: matrix.wheel
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: gis-wheel
           path: wheel
@@ -130,7 +132,7 @@ jobs:
       - name: Build the driver folder
         if: matrix.name == 'newest'
         run: python3 integrations/gdal/build.py dist/geotini-ogr
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: matrix.name == 'newest'
         with:
           retention-days: 14
@@ -150,8 +152,8 @@ jobs:
           - { os: windows-latest, python: '3.13' }
           - { os: ubuntu-latest, python: '3.13' }
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       - name: The toolbox against a stand-in for arcpy
@@ -159,7 +161,7 @@ jobs:
       - name: Build the toolbox folder
         if: matrix.os == 'windows-latest' && matrix.python == '3.13'
         run: python integrations/arcgis/build.py dist/geotini-arcgis
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: matrix.os == 'windows-latest' && matrix.python == '3.13'
         with:
           retention-days: 14
