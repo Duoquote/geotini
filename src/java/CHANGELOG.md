@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-06)
 
 The first release of the Java library: `io.github.duoquote:geotini`, an encoder and decoder for the geotini format, version 1 (SPEC.md, a release candidate until the JavaScript package reaches 1.0), and `io.github.duoquote:geotini-jts`, conversions to and from JTS. It's pure Java, compiled for Java 8, with no runtime dependencies.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-06)
 
 The first release of `@duoquote/geotini`: an encoder and decoder for the geotini format, version 1, as SPEC.md now means to freeze it.
 

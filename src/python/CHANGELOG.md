@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-06)
 
 The first release of `geotini` for Python: an encoder and decoder for the geotini format, version 1 (SPEC.md, a release candidate until the JavaScript package reaches 1.0). No dependencies, Python 3.1 and newer, compiled from the Rust crate where there's a wheel and pure Python everywhere else.
 
