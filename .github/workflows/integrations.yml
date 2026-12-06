@@ -61,7 +61,7 @@ jobs:
       - name: '@duoquote/geotini/mongodb through the Node driver'
         working-directory: integrations
         run: node --test --test-reporter=spec mongodb/test.mjs
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -q "${{ matrix.pymongo }}" && python -m pip list | grep -i pymongo
@@ -108,7 +108,7 @@ jobs:
       - name: '@duoquote/geotini/redis through node-redis and ioredis'
         working-directory: integrations
         run: node --test --test-reporter=spec redis/test.mjs
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -q "${{ matrix.py }}" && python -m pip list | grep -i redis
@@ -137,17 +137,17 @@ jobs:
       - name: Build the files a user takes
         working-directory: integrations
         run: node udf/build.mjs
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.9'
       - name: Snowflake's Python UDFs on 3.9
         run: python -I integrations/udf/test_python.py integrations/dist
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: Snowflake's Python UDFs on 3.13
         run: python -I integrations/udf/test_python.py integrations/dist
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           retention-days: 14
           name: geotini-udf
