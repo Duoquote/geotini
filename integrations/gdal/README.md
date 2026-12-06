@@ -46,6 +46,8 @@ There's no precision in the header on purpose: each string holds its own precisi
 
 I kept it this small because the format is the strings. A file of them with nothing else is already readable by anything that splits lines, and the header only adds what a string can't say about itself. For anything with attributes, use a CSV with a column of strings and the `GEOTINI:` prefix.
 
+This file layout is meant to last, like the strings in it. It becomes fixed together with the format at 1.0: from then on a reader that follows this section reads every `.geotini` file, and new header keys only ever come with a newer reader, which the rule above makes safe.
+
 ## The layer
 
 A `.geotini` file is one layer named after the file. Each line that holds a string is a feature, its FID the line number, with two fields: `geotini`, the string, and `geotini_error`, the code it was refused with or NULL. A refused string gives a feature with no geometry.

@@ -12,7 +12,8 @@ Each implementation is released by pushing a tag:
 | JavaScript | `src/js/` | `js-v<version>`, e.g. `js-v0.1.0` | `.github/workflows/release-js.yml` |
 | Python | `src/python/` | `python-v<version>`, e.g. `python-v0.1.0` | `.github/workflows/release-python.yml` |
 | PostgreSQL (planned) | `src/postgres/` | `postgres-v<version>`, e.g. `postgres-v0.1.0` | none yet: PGXN and the Docker image are uploaded by hand |
-| Go (planned) | `src/go/` | `src/go/v<version>`, as Go requires for a nested module | |
+| Rust | `src/rust/` | `rust-v<version>`, e.g. `rust-v0.1.0` | `.github/workflows/release-rust.yml` |
+| Go | `src/go/` | `src/go/v<version>`, and `src/go/orb/v<version>` for the orb adapter, as Go requires for nested modules | none: the Go proxy reads the tags |
 | Java | `src/java/` | `java-v<version>`, e.g. `java-v0.1.0` | `.github/workflows/release-java.yml` |
 | Others (planned) | `src/<language>/` | `<language>-v<version>` | `release-<language>.yml` |
 
@@ -98,6 +99,52 @@ python build_pure.py
 ```
 
 `dist/` then has the PyO3 and the C extension wheel for this platform (on Windows also the C one's cp33 and cp34 copies), the pure wheel and the sdist. `build_cext.py --inplace` leaves `geotini/_native` behind, so delete it before going back to pure Python. Nothing in this list publishes anything.
+
+## Rust
+
+Releases go out from GitHub Actions to crates.io, from `src/rust/`, with crates.io's trusted publishing, so there's no stored token. Only the crate `geotini` is published; the other crates in the repository (libgeotini, the SQLite, DuckDB and PostgreSQL extensions, the Python bindings) have `publish = false` and are built from source or released as files.
+
+### Every release
+
+1. Bump `version` in `src/rust/Cargo.toml` and move the "Unreleased" notes in `src/rust/CHANGELOG.md` under the new version. The crates that depend on it by path (`src/c`, `src/sqlite`, `src/duckdb`, `src/postgres/pgrx`, `src/python/native`) need `cargo update -p geotini` for their lock files.
+2. Commit, then tag and push: `git tag rust-v0.1.0 && git push origin rust-v0.1.0`.
+
+The workflow runs the Rust CI, checks that `Cargo.toml` matches the tag, and runs `cargo publish --locked` in the `crates-io` environment, which waits for the maintainer's approval. It skips a version crates.io already has.
+
+### One-time setup
+
+crates.io sets up trusted publishing on a crate that exists, so the first version is published by hand, from `src/rust/`, after logging in at crates.io with GitHub and making an API token with the `publish-new` scope (account settings > API Tokens; let it expire in a day):
+
+```bash
+cargo login            # paste the token
+cargo publish --dry-run
+cargo publish
+```
+
+Then, on crates.io, open `geotini` > Settings > Trusted Publishing and add GitHub: owner `Duoquote`, repository `geotini`, workflow `release-rust.yml`, environment `crates-io`. Revoke the token afterwards. Every release after that goes through the workflow.
+
+### Checking a release locally
+
+```bash
+cd src/rust
+cargo publish --dry-run --allow-dirty   # builds the crate from the packaged files alone
+cargo package --list --allow-dirty      # exactly what goes up
+```
+
+## Go
+
+Go has no registry: the module proxy reads git tags. The core module is `github.com/duoquote/geotini/src/go` and the orb adapter is its own module, `github.com/duoquote/geotini/src/go/orb`. The benchmarks module is never tagged.
+
+### Every release
+
+The orb module requires the core module at a version, and its `replace` line only applies inside this repository, so the core goes first:
+
+1. Move the "Unreleased" notes in `src/go/CHANGELOG.md` under the new version, commit, then tag and push the core: `git tag src/go/v0.1.0 && git push origin src/go/v0.1.0`.
+2. In `src/go/orb`, require that version and update `go.sum`: `GOFLAGS=-mod=mod go get github.com/duoquote/geotini/src/go@v0.1.0`, which leaves the `replace` line for local work. Commit.
+3. Tag and push the adapter: `git tag src/go/orb/v0.1.0 && git push origin src/go/orb/v0.1.0`.
+4. Ask the proxy for both, so pkg.go.dev picks them up: `GOPROXY=https://proxy.golang.org go list -m github.com/duoquote/geotini/src/go@v0.1.0` and the same for `/orb`.
+
+A Go tag can't be taken back: the proxy keeps whatever it has seen. To withdraw a version, publish a newer one with a `retract` line in `go.mod`.
 
 ## Java
 
