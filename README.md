@@ -107,6 +107,10 @@ polytini encodes and decodes Google's polyline format: one line, no structure, a
 
 Section 23 of the spec has a binary form as well: the same bits stored 8 to a byte, for a `bytea` or `BLOB` column or anywhere else bytes go in as they are. A value is three quarters the size of its string (a Point at precision 5 is 7 bytes for 9 or 10 characters), and each one turns into the other exactly. Under gzip or brotli there's nothing to gain from it, so it's for storage that isn't compressed. It's optional for an implementation. The JavaScript package has it, as `encodeValue` and `decodeValue`, and so do the Rust crate, libgeotini, Go, Java, Python (pure and both compiled modules), the SQLite and DuckDB extensions and both PostgreSQL versions. The vectors have about 6,000 more cases for it.
 
+## Security
+
+geotini parses untrusted input, so a crash, a hang or a wrong decode can be a security bug. Report those privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
