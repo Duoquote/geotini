@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1
+## 0.1.1 (2026-12-07)
 
 Documentation and links only. The code is the same as in 0.1.0.
 
