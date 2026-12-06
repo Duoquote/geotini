@@ -20,7 +20,7 @@ Anything an untrusted string or binary value can make a decoder do that it shoul
 - Wrong decoding. A valid string that decodes to other numbers than SPEC.md gives, or a string the spec says to refuse that decodes anyway.
 - Disagreement. A valid string or value that decodes differently in two implementations, or is accepted by one and refused by another. Two systems that read the same input differently can be played against each other, so this counts even when each answer looks fine on its own.
 
-A flaw in SPEC.md itself counts too, like two valid strings that differ in something other than their geometry, settings and coding choices (section 16.3).
+A flaw in SPEC.md itself counts too, like two different valid strings with the same geometry, settings and coding choices (section 16.3).
 
 Some things are known and documented in SPEC.md section 22, so they aren't vulnerabilities: the CRC-32C check isn't a signature and anyone can compute it, a string without a check passes unless the reader requires one, a valid string can hold coordinates off the globe or rings that cross, and a large valid string within the limits builds a large geometry. Plain bugs that aren't about untrusted input, like a wrong error code or a typo in a README, can go in a normal issue.
 
