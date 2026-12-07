@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for PostgreSQL
 
 geotini encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. This folder has it for PostgreSQL, in two forms with the same SQL API:

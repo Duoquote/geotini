@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for ArcGIS Pro
 
 A Python toolbox for ArcGIS Pro with two tools, the same pair as the QGIS plugin's algorithms: one adds a text field of geotini strings to a feature class, the other makes a feature class from a table with a text field of strings.

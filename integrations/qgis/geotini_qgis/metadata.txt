@@ -12,6 +12,7 @@ repository=https://github.com/Duoquote/geotini
 tracker=https://github.com/Duoquote/geotini/issues
 tags=geotini,geojson,encoding,polyline,url,text,geometry,processing,expressions
 category=Vector
+icon=icon.png
 hasProcessingProvider=yes
 experimental=True
 deprecated=False

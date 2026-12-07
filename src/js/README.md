@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for JavaScript
 
 `@duoquote/geotini` encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. Points, lines, polygons with holes, the multi-geometries and collections all work, with optional Z and M values. It has no dependencies and runs on Node 22 and newer, Bun, Deno and in browsers. The format is described in [SPEC.md](https://github.com/Duoquote/geotini/blob/main/SPEC.md).

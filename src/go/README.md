@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for Go
 
 This module encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. It's the Go port of the JavaScript package in this repository: the same format ([SPEC.md](../../SPEC.md)), the same numbers out of every string, the same error codes, and byte for byte the same canonical strings. It needs Go 1.22 or newer and nothing outside the standard library.

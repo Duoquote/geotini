@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for DuckDB
 
 geotini encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. This folder is a native DuckDB extension for it, built from the [Rust crate](../rust), with the functions of the [PostgreSQL extension](../postgres): the same names, the same options with the same names and defaults, and the same error codes. Every function is vectorized: DuckDB hands it up to 2,048 rows at a time.

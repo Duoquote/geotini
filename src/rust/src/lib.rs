@@ -39,6 +39,10 @@
 //! [`encode_wkb`] and [`decode_wkb`] go between WKB and geotini strings
 //! without a [`Geometry`] in between, and the [`wkb`] module reads and
 //! writes WKB and EWKB on its own.
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png",
+    html_favicon_url = "https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-64.png"
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 // The encoder mirrors the JavaScript one function for function, so it keeps

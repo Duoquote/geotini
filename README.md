@@ -1,3 +1,5 @@
+<img src="assets/logo-256.png" width="96" align="right" alt="geotini logo">
+
 # geotini
 
 geotini turns a whole GeoJSON geometry into one short string you can put in a URL. A building footprint with holes, a multipolygon, a GPS track with elevation and timestamps, a collection of all of these: each becomes a plain base64url string, and decoding gives back exactly the coordinates you put in, rounded to the precision you picked.

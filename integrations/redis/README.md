@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini in Redis
 
 Redis has no geometry type, only GEO sets of points. So the geometry goes in as a geotini string, in a key or a hash field, and a point for it goes into a GEO set, where GEOSEARCH finds it. Both packages have a small store that does the two together, and a cache keyed by the canonical string:

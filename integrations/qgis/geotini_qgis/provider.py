@@ -12,6 +12,11 @@ class GeotiniProvider(QgsProcessingProvider):
     def name(self):
         return 'geotini'
 
+    def icon(self):
+        import os
+        from qgis.PyQt.QtGui import QIcon
+        return QIcon(os.path.join(os.path.dirname(__file__), 'icon.png'))
+
     def longName(self):  # noqa: N802
         from .loader import describe
         return 'geotini (%s)' % describe()

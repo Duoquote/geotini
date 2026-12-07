@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for QGIS
 
 A QGIS plugin for geotini strings: expression functions you can use anywhere QGIS takes an expression, two Processing algorithms that turn a layer's geometries into a text field and a text field into a layer, and menu items to copy features as strings and paste strings as features. It runs on QGIS 3.28 and newer, QGIS 4 included, and needs nothing but QGIS: the plugin carries the pure Python geotini package.

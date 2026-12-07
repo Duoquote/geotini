@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for GDAL/OGR
 
 An OGR driver for geotini strings, written in Python, for GDAL 3.8 and newer. It reads a `.geotini` file, one string per line, as a layer, and with the `GEOTINI:` prefix it reads a text field of any source GDAL opens (a CSV file, a GeoPackage, a PostGIS table) with the strings as the geometry. `ogrinfo`, `ogr2ogr`, QGIS and anything else on GDAL can then use them.

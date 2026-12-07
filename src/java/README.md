@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for Java
 
 This library encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. It's the Java port of the JavaScript package in this repository: the same format ([SPEC.md](../../SPEC.md), version 1 as a release candidate), the same canonical strings for the same input, and the same error codes. It's pure Java compiled for Java 8, with no dependencies, so it runs on any JVM from 8 on. It only uses Java 8 APIs, so it should work on Android too, but I haven't tried it on a device yet.

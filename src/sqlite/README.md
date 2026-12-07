@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini for SQLite
 
 geotini encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. This folder is a loadable SQLite extension for it, built from the [Rust crate](../rust), with the same functions as the [PostgreSQL extension](../postgres): the same names, the same options in the same order, and the same error codes. It also reads and writes the geometry blobs of GeoPackage and SpatiaLite, the two places SQLite databases usually keep geometries.

@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini in Snowflake
 
 Snowflake runs JavaScript and Python UDFs, and both can hold the geotini codec: decode a column of strings to GEOGRAPHY, or encode GEOGRAPHY to strings. `integrations/udf/build.mjs` builds the functions and writes the SQL that creates them.

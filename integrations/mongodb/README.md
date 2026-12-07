@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+
 # geotini in MongoDB
 
 MongoDB's 2dsphere index only reads GeoJSON, so a geotini string can't take the place of an indexed geometry field. What works is a document with two fields: the string, which holds the geometry exactly, and a small GeoJSON geometry next to it for the index.
