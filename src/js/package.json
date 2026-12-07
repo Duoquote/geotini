@@ -119,7 +119,7 @@
     "@maplibre/maplibre-gl-style-spec": "^27.0.0",
     "@turf/turf": "^7.5.1",
     "esbuild": "^0.28.2",
-    "jsdom": "^29.1.1",
+    "jsdom": "^31.0.1",
     "leaflet": "^1.9.4",
     "leaflet-2": "npm:leaflet@^2.0.0-beta.5",
     "ol": "^10.11.0",
