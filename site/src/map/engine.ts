@@ -126,7 +126,7 @@ const lone = (zoom: number): number =>
 // apart at its own zoom and 4 px apart at the end. Packed points are sized
 // by that, so a dense patch stays covered and doesn't pulse on the way in.
 // From THIN_ZOOM on a tile has every point, and they are all full size.
-const PACKED_RADIUS = 1.25;
+const PACKED_RADIUS = 1.05;
 const THIN_ZOOM = 16;
 const MAX_MAP_ZOOM = 24;
 
@@ -164,9 +164,9 @@ const THINNED_OPACITY: Expression = [
   10,
   0.6,
   PACKED,
-  0.55,
+  0.6,
   16,
-  0.62,
+  0.66,
   20,
   0.8,
   24,

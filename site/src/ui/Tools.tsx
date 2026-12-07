@@ -4,7 +4,7 @@
 // of it.
 
 import { signal, useSignal, useSignalEffect } from '@preact/signals';
-import type { JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import * as data from '../data/client.ts';
 import {
@@ -72,16 +72,67 @@ interface Pages {
   asked: Set<number>;
 }
 
+/** Has the browser lay the element out now, in this task. */
+function layOut(el: HTMLElement | null): void {
+  el?.getBoundingClientRect();
+}
+
+/**
+ * How many frames have been drawn since the component was first there, up
+ * to `most`. The panel of a new document comes a part per frame: summary,
+ * the facts of a file, list, options, sizes, binary form. Drawn in one frame it was a task of
+ * 117 ms on the phone profile for a 10 MB file, and nothing may hold the
+ * main thread for 50. Most of that was style and layout: text laid out for
+ * the first time costs about ten times what it costs after.
+ *
+ * With `settle`, each part is laid out in the task that made it, not in
+ * the frame that follows. A frame also has the map's drawing in it, 15 to
+ * 19 ms of it on that profile while tiles arrive, and the two together
+ * were over 50.
+ */
+function useFrames(most: number, settle = false): number {
+  const drawn = useSignal(0);
+  const at = drawn.value;
+  useLayoutEffect(() => {
+    if (settle && at > 0) layOut(document.body);
+  }, [at, settle]);
+  useEffect(() => {
+    if (at >= most) return;
+    let timer = 0;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => drawn.value++, 0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [at, most]);
+  return at;
+}
+
 /**
  * One row per feature: its number, type, string and length. Only the rows
  * on screen are in the page, and only they are asked of the data worker.
  */
 export function StringList(): JSX.Element | null {
+  // After the summary and the facts of a file: see useFrames.
+  return useFrames(2) < 2 ? null : <Rows />;
+}
+
+/** Its children, a number of frames after it is first there: see useFrames. */
+export function Later(props: { after: number; children: ComponentChildren }): JSX.Element | null {
+  return useFrames(props.after) < props.after ? null : <>{props.children}</>;
+}
+
+function Rows(): JSX.Element | null {
   const d = doc.value;
   const scroller = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
-  const viewHeight = useSignal(0);
-  const rowHeight = useSignal(36);
+  // What tokens.css and the height set below make them. Reading them from
+  // the page when the list is first there would lay the whole panel out in
+  // that task, and the observer says it when they turn out different.
+  const rowHeight = useSignal(matchMedia('(pointer: coarse)').matches ? 44 : 36);
+  const viewHeight = useSignal(Math.min(doc.peek()?.features ?? 0, ROWS_SHOWN) * rowHeight.peek());
   // Goes up when rows arrive, so the list draws them.
   const arrived = useSignal(0);
   // The row whose string is shown whole, and how much taller that makes it.
@@ -133,7 +184,6 @@ export function StringList(): JSX.Element | null {
       viewHeight.value = el.clientHeight;
       rowHeight.value = parseFloat(getComputedStyle(el).getPropertyValue('--row-h')) || 36;
     };
-    measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
@@ -161,6 +211,14 @@ export function StringList(): JSX.Element | null {
       });
     }
   });
+
+  // Rows that arrive are laid out in the task that brought them, not in
+  // the frame after it: see useFrames. They are in a box of their own
+  // (contain: strict), so this is their layout and little else.
+  const have = arrived.value;
+  useLayoutEffect(() => {
+    if (have > 0) layOut(scroller.current);
+  }, [have]);
 
   // How tall the open string is, once it is drawn.
   useLayoutEffect(() => {
@@ -774,6 +832,8 @@ function Binary({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Eleme
  */
 export function Below(): JSX.Element | null {
   const d = doc.value;
+  // After the summary and the list, a part per frame: see useFrames.
+  const frames = useFrames(5, true);
   // One feature looked at closely: the selected one for the binary view,
   // the only one for the note about a pasted string.
   const seen = useSignal<Inspection | null>(null);
@@ -790,7 +850,7 @@ export function Below(): JSX.Element | null {
       stale = true;
     };
   }, [wanted, row, stamp]);
-  if (!d) return null;
+  if (!d || frames < 3) return null;
   // What was fetched is about these strings and this row, or it isn't shown.
   const current = seen.value?.stamp === stamp && seen.value.row === row ? seen.value : null;
   const s = d.sizes;
@@ -812,8 +872,8 @@ export function Below(): JSX.Element | null {
       )}
       <OptionsForm d={d} />
       <div class="folds">
-        <Sizes d={d} />
-        <Binary d={d} seen={current} />
+        {frames > 3 && <Sizes d={d} />}
+        {frames > 4 && <Binary d={d} seen={current} />}
       </div>
     </>
   );

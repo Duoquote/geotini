@@ -10,6 +10,9 @@
 //   memory    the most memory the tab's process had (the operating
 //             system's peak working set), and the most JavaScript heap of
 //             the page and its workers together, sampled ten times a second
+//   again     from an option changing until every string is written and
+//             counted again at it, with the longest main-thread task in
+//             that time: the precision goes from 6 to 5
 //   frames    time between frames while the map is zoomed and panned over
 //             the loaded file
 //
@@ -110,6 +113,13 @@ function watch() {
         state.slow.push({
           ms: Math.round(entry.duration),
           at: Math.round(entry.startTime - state.t0),
+          // How much of it was the frame itself: style, layout and paint.
+          render: entry.renderStart
+            ? Math.round(entry.startTime + entry.duration - entry.renderStart)
+            : 0,
+          layout: entry.styleAndLayoutStart
+            ? Math.round(entry.startTime + entry.duration - entry.styleAndLayoutStart)
+            : 0,
           scripts: entry.scripts.map(
             (x) =>
               `${Math.round(x.duration)} ms ${x.invoker} ${x.sourceFunctionName} ${x.sourceURL.split('/').pop()}`,
@@ -298,6 +308,26 @@ async function run(file, profile, withFrames) {
     sampling = false;
     await sampler;
 
+    // An option changes: the data worker writes every string again, and
+    // the page only hears how far it is.
+    await page.evaluate(() => {
+      window.__bench.longest = 0;
+      window.__bench.gap = 0;
+      window.__bench.last = performance.now();
+    });
+    await page.selectOption('#opt-precision', '5');
+    await page.waitForFunction(() => window.__timings.reencode !== undefined, null, {
+      timeout: 600_000,
+      polling: 100,
+    });
+    const again = await page.evaluate(() => ({
+      ms: window.__timings.reencode,
+      work: window.__timings.sizes,
+      reports: window.__timings.sizingSteps,
+      longest: window.__bench.longest,
+      gap: window.__bench.gap,
+    }));
+
     // The renderer of our page is the one process of that type with the
     // most memory: the others are spares.
     const browserCdp = await browser.newBrowserCDPSession();
@@ -345,6 +375,7 @@ async function run(file, profile, withFrames) {
       gap: result.gap,
       peak,
       peakHeap,
+      again,
       frames: frameTimes,
       gpu,
     };
@@ -383,6 +414,15 @@ try {
         gap: pick('gap'),
         peak: pick('peak'),
         peakHeap: pick('peakHeap'),
+        // Written again at another precision: the time, the worker's share
+        // of it, and the longest main-thread task of any run.
+        again: {
+          ms: median(all.map((r) => r.again.ms)),
+          work: median(all.map((r) => r.again.work)),
+          reports: median(all.map((r) => r.again.reports)),
+          longest: Math.max(...all.map((r) => r.again.longest)),
+          gap: Math.max(...all.map((r) => r.again.gap)),
+        },
         frames: all[0].frames,
         gpu: all[0].gpu,
       };
@@ -393,6 +433,9 @@ try {
       );
       console.log(
         `  in the workers: read ${s(row.work.read)}, tiles ${s(row.work.tiler)}, sizes ${s(row.work.sizes)}`,
+      );
+      console.log(
+        `  an option changed: written again in ${s(row.again.ms)} (${s(row.again.work)} of it in the worker), ${row.again.reports} reports of progress, longest task ${Math.round(row.again.longest)} ms, longest frame gap ${Math.round(row.again.gap)} ms`,
       );
       if (profile.cpu > 1) {
         // Chromium slows the main thread only ("Operation is only

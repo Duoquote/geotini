@@ -37,6 +37,9 @@
 
 .list__rows {
   position: relative;
+  /* Its height is set, so nothing in it depends on what is around it, and
+     what comes under the list in a later frame leaves the rows alone. */
+  contain: strict;
   overflow-x: hidden;
   overflow-y: auto;
   /* A long list is scrolled in jumps of many rows. Nothing to animate. */

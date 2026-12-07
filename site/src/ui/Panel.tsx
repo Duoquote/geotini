@@ -507,6 +507,7 @@ export function Panel(): JSX.Element {
   // picked from far down the body, and the result is at the top of it.
   const open = tab.value;
   const loaded = loads.value;
+  const Tools = tools.value;
   const failed = loadError.value;
   // Writing scrollTop makes the browser lay the panel out on the spot, which
   // is 12 ms with a new document in it, and 50 on a phone. So it is only
@@ -560,7 +561,16 @@ export function Panel(): JSX.Element {
         onScroll={() => (scrolled.current = true)}
       >
         <LoadError />
-        {d && opened.value && <Facts d={d} />}
+        {d &&
+          opened.value &&
+          // A frame after the summary, when the tools are there to count it.
+          (Tools ? (
+            <Tools.Later key={loaded} after={1}>
+              <Facts d={d} />
+            </Tools.Later>
+          ) : (
+            <Facts d={d} />
+          ))}
         <Field key={tab.value} format={tab.value} />
       </div>
     </section>
