@@ -36,6 +36,8 @@ cp -R "$here/../../../vectors" "$work/repo/"
 chmod -R a+rX "$work"
 t=$work/repo/src/postgres/test
 bindir=/usr/lib/postgresql/$pg/bin
+# A container has no locale set, and initdb would make an SQL_ASCII cluster.
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 runuser -u postgres -- sh "$t/with-cluster.sh" "$bindir" sh -c "
   set -e
   psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION geotini'
