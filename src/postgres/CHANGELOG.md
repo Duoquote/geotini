@@ -2,7 +2,7 @@
 
 ## 0.1.1 (2026-12-07)
 
-The native extension now runs on PostgreSQL 13 to 19, where 0.1.0 needed 15 or newer. It's built on pgrx 0.19.5 instead of 0.20.1, because pgrx 0.20 dropped 13 and 14. Nothing else changed: the functions, their arguments and attributes, the strings and values they write and the errors they raise are the same as in 0.1.0, and the SQL pgrx generates on 15 to 19 is the same too.
+The native extension now runs on PostgreSQL 13 to 19, where 0.1.0 needed 15 or newer. It's built on pgrx 0.19.5 instead of 0.20.1, because pgrx 0.20 dropped 13 and 14. Nothing else changed: the functions, their arguments and attributes, the strings and values they write and the errors they raise are the same as in 0.1.0, and the SQL pgrx generates on 15 to 19 has the same statements as before, in another order.
 
 - Prebuilt packages for PostgreSQL 13 and 14 on Linux x86_64 and arm64, next to 15 to 19, tested like the others on Debian 12 and Ubuntu 24.04.
 - Upgrade scripts from 0.1.0: after installing the new files, `ALTER EXTENSION geotini UPDATE` and `ALTER EXTENSION geotini_postgis UPDATE` move a database to 0.1.1. Both scripts are empty, since the SQL didn't change. CI installs the 0.1.0 package, updates to 0.1.1 and checks that the functions are the same as in a fresh install.

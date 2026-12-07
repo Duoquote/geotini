@@ -1,7 +1,7 @@
 -- geotini 0.1.0 to 0.1.1: ALTER EXTENSION geotini UPDATE.
 --
 -- 0.1.1 is built on pgrx 0.19.5 instead of 0.20.1, so that it also runs on
--- PostgreSQL 13 and 14. The SQL pgrx generates is the same as 0.1.0's on 15
--- to 19: the same functions, arguments, types and attributes, with the same
--- C symbols. The new geotini.so serves them as they are, so there's nothing
--- to change here.
+-- PostgreSQL 13 and 14. The SQL pgrx generates on 15 to 19 has the same
+-- statements as 0.1.0's, in another order: the same functions, arguments,
+-- types and attributes, with the same C symbols. The new geotini.so serves
+-- them as they are, so there's nothing to change here.
