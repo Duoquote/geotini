@@ -11,6 +11,7 @@ geotini is a text format for whole GeoJSON geometries. The repository holds the 
 - `reimpl/`: a Python decoder written from the spec alone (`decode.py`, and `decode_bin.py` for the binary form, written from section 23), and `check.py`, which runs both against the vectors. It's how we know the spec is complete.
 - `src/<language>/`: one implementation each, self-contained: its own manifest, README, CHANGELOG, tests and release notes. Each reads `../../vectors/` in its tests.
 - `.github/workflows/<language>.yml`: one CI workflow per implementation, filtered to its folder, `vectors/` and `SPEC.md`. `release-<language>.yml` publishes it.
+- `site/`: the playground, a web app with its own package.json that imports the codec from `src/js/src`. It's in no package. `site/DESIGN.md` is its spec and `site/README.md` has its commands; `.github/workflows/site.yml` checks it.
 
 ## Commands
 
