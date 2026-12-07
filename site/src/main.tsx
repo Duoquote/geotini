@@ -8,3 +8,18 @@ import { App } from './ui/App.tsx';
 
 const root = document.getElementById('app');
 if (root) render(<App />, root);
+
+// The first text in the monospace font costs a phone's main thread about
+// 10 ms of font lookup at 4 times slowdown. Paid here, when the page first
+// has nothing to do, it isn't paid in the frame that shows a new document.
+const warm = (): void => {
+  const span = document.createElement('span');
+  span.className = 'sr-only';
+  span.setAttribute('aria-hidden', 'true');
+  span.style.cssText = 'top: 0; left: 0; font-family: var(--font-mono)';
+  span.textContent = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  document.body.append(span);
+};
+// Safari has no requestIdleCallback.
+if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 2000 });
+else setTimeout(warm, 500);

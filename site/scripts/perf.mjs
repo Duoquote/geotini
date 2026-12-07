@@ -9,9 +9,12 @@
 //            (so the codec chunk is in and ran)
 //   map      until the map exists and takes gestures
 //   drawn    until the basemap has finished drawing
-//   typing   one keystroke in a text of that size, until the panel has
-//            its new numbers laid out. The map redraws in a later frame
-//            and isn't in this number.
+//   typing   one keystroke in a text of that size. The text goes to the
+//            data worker and the answer comes back, so there are three
+//            numbers: how long the keystroke holds the main thread, how
+//            long until the panel has the answer, and how much of that the
+//            worker spent converting. The map redraws in a later frame and
+//            isn't in these.
 //
 //   node scripts/perf.mjs            the table
 //   node scripts/perf.mjs --runs 9   more runs per profile (default 5)
@@ -100,7 +103,7 @@ function milestones() {
   });
 }
 
-// Runs in the page: the time of one keystroke at the end of `text`.
+// Runs in the page: the times of one keystroke at the end of `text`.
 async function keystrokes({ tabName, text, edits }) {
   document.getElementById(`tab-${tabName}`).click();
   await new Promise((r) => setTimeout(r, 50));
@@ -109,15 +112,40 @@ async function keystrokes({ tabName, text, edits }) {
   const rendered = async () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
   };
+  // The answer is in the panel when the document's revision has changed.
+  const view = document.querySelector('.mapview');
+  const answered = () =>
+    new Promise((resolve) => {
+      const before = view.dataset.revision;
+      const observer = new MutationObserver(() => {
+        if (view.dataset.revision === before) return;
+        observer.disconnect();
+        void document.body.offsetHeight;
+        resolve(performance.now());
+      });
+      observer.observe(view, { attributes: true, attributeFilter: ['data-revision'] });
+    });
   const times = [];
   for (const edit of [text, ...edits]) {
     const box = document.querySelector('.field__input');
+    const answer = answered();
     const t0 = performance.now();
     set.call(box, edit);
     box.dispatchEvent(new InputEvent('input', { bubbles: true }));
     await rendered();
     void document.body.offsetHeight;
-    times.push(performance.now() - t0);
+    const held = performance.now() - t0;
+    const round = (await answer) - t0;
+    times.push({ held, round, worker: window.__timings.convert });
+    // Let the map finish with this edit, so that the next one is timed on
+    // a main thread that has nothing else to do.
+    const canvas = document.querySelector('.mapview__canvas');
+    const settled = () =>
+      canvas.dataset.idle === 'true' && canvas.dataset.drawn === view.dataset.revision;
+    for (let i = 0; i < 300 && !settled(); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   }
   return times.slice(1);
 }
@@ -170,15 +198,34 @@ try {
     const { context, page } = await open(browser, { ...profile, net: undefined });
     await page.goto(url);
     await page.waitForSelector('.mapview__canvas[data-idle="true"]');
+    const report = (typed, label) => {
+      const of = (key) => ms(median(typed.map((t) => t[key])));
+      console.log(
+        `  typing  held ${of('held')}  answered ${of('round')}  worker ${of('worker')}  in ${label}`,
+      );
+    };
+    // A string of 22 characters with its last one changed: 12 other
+    // strings of the same building, each valid.
+    const building = 'U6-EgwypdYOSOLEubRTJXU';
+    const strings = ['U6-EgwypdYOSOLEubRTJXU', 'U6-EgwypdYOSOLEubRTJXQ'];
+    report(
+      await page.evaluate(keystrokes, {
+        tabName: 'geotini',
+        text: building,
+        edits: Array.from({ length: 12 }, (_, k) => strings[(k + 1) % 2]),
+      }),
+      'a string of 22 characters',
+    );
     for (const bytes of [1_000, 100_000]) {
       const json = JSON.stringify(collection(bytes));
       // The same text with its last coordinate changed, 12 times over.
       const edits = Array.from({ length: 12 }, (_, k) =>
         json.replace(/(\d)\]\]\]\}\}\]\}$/, `${k % 10}]]]}}]}`),
       );
-      const typed = await page.evaluate(keystrokes, { tabName: 'geojson', text: json, edits });
-      const label = `${(json.length / 1000).toFixed(0)} kB of GeoJSON`;
-      console.log(`  typing  ${ms(median(typed))}  in ${label}`);
+      report(
+        await page.evaluate(keystrokes, { tabName: 'geojson', text: json, edits }),
+        `${(json.length / 1000).toFixed(0)} kB of GeoJSON`,
+      );
     }
     await context.close();
   }

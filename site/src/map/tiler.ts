@@ -4,8 +4,8 @@
 // per zoom level. Points don't: geojson-vt never drops a point, so its
 // world-level tile of a million points holds all million. Here the points
 // stay in two typed arrays with a grid over them, and a tile takes the ones
-// inside it, at most one per 2 by 2 pixels below zoom 16. A circle is 10 px
-// wide, so a tile looks the same with the rest left out.
+// inside it, at most one per 2 by 2 pixels below zoom 16. A circle is 5 to
+// 10 px wide, so a tile looks the same with the rest left out.
 //
 // A tile has two layers: `shape` (what geojson-vt made) and `point`. Every
 // feature's id is its row in the model.

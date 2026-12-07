@@ -42,6 +42,10 @@ jobs:
         run: npm run lint
       - name: Format
         run: npm run format:check
+      # The model, the importers and the tiler, in Node, which runs the
+      # TypeScript as it is.
+      - name: Unit tests
+        run: npm run test:unit
       - name: Build
         run: npm run build
       # The budgets are in site/budgets.json, and site/DESIGN.md says why

@@ -10,7 +10,7 @@
 import { batch, signal } from '@preact/signals';
 import * as data from '../data/client.ts';
 import { pretty } from '../data/pretty.ts';
-import type { Bounds, Problem, Summary, TextFormat, Texts } from '../data/types.ts';
+import type { Bounds, Problem, Summary, TabText, TextFormat, Texts } from '../data/types.ts';
 import { ensureTiler } from '../map/tiles.ts';
 import { timings } from './timings.ts';
 
@@ -96,6 +96,16 @@ export function detect(text: string): Format | 'empty' | 'unknown' {
 // write over.
 let typed: Format | null = null;
 
+// How many times each tab's text was written, so that a text put in late
+// knows whether something newer got there first.
+const writes = { geotini: 0, geojson: 0 };
+
+function write(format: Format, t: TabText): void {
+  writes[format]++;
+  texts[format].value = t.text;
+  partial[format].value = t.complete ? null : t.rows;
+}
+
 function show(summary: Summary | null, written: Texts, keep: Format | null, fit: boolean): void {
   const before = doc.peek();
   doc.value = summary;
@@ -103,8 +113,20 @@ function show(summary: Summary | null, written: Texts, keep: Format | null, fit:
   for (const format of ['geotini', 'geojson'] as const) {
     const t = written[format];
     if (!t || format === keep) continue;
-    texts[format].value = t.text;
-    partial[format].value = t.complete ? null : t.rows;
+    if (t.complete) {
+      write(format, t);
+      continue;
+    }
+    // The start of a long text goes in one frame after the counts. Laying
+    // out its 20 kB takes a phone's main thread about 40 ms, and so does
+    // everything else a new document changes in the panel: in one frame
+    // the two were a task of 80 ms.
+    const stamp = ++writes[format];
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        if (writes[format] === stamp) write(format, t);
+      }, 0),
+    );
   }
   sizing.value = summary && !summary.sizes ? 0 : null;
   if (!summary) return;
@@ -129,10 +151,7 @@ data.listeners.sizes = (revision, sizes, written, ms) => {
     doc.value = { ...d, sizes };
     sizing.value = null;
     const t = written.geotini;
-    if (t && typed !== 'geotini') {
-      texts.geotini.value = t.text;
-      partial.geotini.value = t.complete ? null : t.rows;
-    }
+    if (t && typed !== 'geotini') write('geotini', t);
   });
 };
 
@@ -175,6 +194,7 @@ async function pump(): Promise<void> {
         if (job.format !== job.typedIn) tab.value = job.format;
         return;
       }
+      timings.convert = result.ms;
       opened.value = false;
       show(result.summary, result.texts, job.format, false);
       problem.value = null;
@@ -203,6 +223,8 @@ function run(job: Job): void {
 
 function clear(): void {
   batch(() => {
+    writes.geotini++;
+    writes.geojson++;
     texts.geotini.value = '';
     texts.geojson.value = '';
     partial.geotini.value = null;
@@ -231,6 +253,7 @@ export function edit(format: Format, value: string): void {
   const looks = detect(value);
   const target = wasEmpty && looks === other(format) ? looks : format;
   batch(() => {
+    writes[target]++;
     texts[target].value = value;
     partial[target].value = null;
     loadError.value = null;
@@ -246,6 +269,7 @@ export function edit(format: Format, value: string): void {
 export function load(geojson: unknown): void {
   batch(() => {
     loads.value++;
+    writes.geojson++;
     texts.geojson.value = pretty(geojson);
     partial.geojson.value = null;
     problem.value = null;
@@ -378,6 +402,7 @@ export function replaceWith(text: string): void {
   const looks = detect(text);
   if (looks !== 'geotini' && looks !== 'geojson') return;
   batch(() => {
+    writes[looks]++;
     texts[looks].value = text;
     partial[looks].value = null;
     loadError.value = null;
