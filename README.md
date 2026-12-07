@@ -20,7 +20,7 @@ That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJS
 | Go | [`github.com/duoquote/geotini/src/go`](src/go) | `go get github.com/duoquote/geotini/src/go` | [pkg.go.dev](https://pkg.go.dev/github.com/duoquote/geotini/src/go) |
 | Java and Kotlin | [`io.github.duoquote:geotini`](src/java) | `io.github.duoquote:geotini:0.1.0` in Maven or Gradle | [Maven Central](https://central.sonatype.com/artifact/io.github.duoquote/geotini) |
 | C and C++ | [libgeotini](src/c) | download a build, or build it with CMake from `src/c` | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/c-v0.1.0) |
-| PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | download a package for PostgreSQL 15 to 19, or run `geotini.sql` | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) |
+| PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | download a package for PostgreSQL 13 to 19, or run `geotini.sql` | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.1) |
 | SQLite | [loadable extension](src/sqlite) | download a build, then `.load ./geotini` | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/sqlite-v0.1.0) |
 | DuckDB | [native extension](src/duckdb) | download a build for DuckDB 2.0.1 | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/duckdb-v0.1.0) |
 
@@ -36,7 +36,7 @@ libgeotini is the Rust crate behind a C interface, as a shared and a static libr
 
 The Java library is pure Java compiled for Java 8, with no dependencies, so it runs on any JVM and should run on Android. A separate `geotini-jts` artifact converts to and from JTS geometries, which is also what GeoTools uses.
 
-For PostgreSQL there's a native extension over the Rust crate, for 15 to 19, and the same functions in plain PL/pgSQL for 12 and newer, which also installs on managed services like RDS, Cloud SQL and Supabase. Both have optional PostGIS functions.
+For PostgreSQL there's a native extension over the Rust crate, for 13 to 19, and the same functions in plain PL/pgSQL for 12 and newer, which also installs on managed services like RDS, Cloud SQL and Supabase. Both have optional PostGIS functions.
 
 SQLite and DuckDB get the same SQL functions as PostgreSQL, as extensions over the Rust crate. The SQLite one loads into any SQLite from 3.8.3 on and reads and writes GeoPackage and SpatiaLite geometry blobs. The DuckDB one is vectorized, takes and gives DuckDB's GEOMETRY, and is built for one DuckDB release at a time, 2.0.1 for now.
 

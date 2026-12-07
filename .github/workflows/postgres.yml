@@ -21,19 +21,21 @@ defaults:
 
 env:
   RUST_VERSION: '1.100.1'
-  PGRX_VERSION: '0.20.1'
+  PGRX_VERSION: '0.19.5'
+  # The release that upgrade.sh updates from with ALTER EXTENSION.
+  UPGRADE_FROM: '0.1.0'
 
 jobs:
-  # The native extension on every PostgreSQL version pgrx 0.20 supports:
+  # The native extension on every PostgreSQL version pgrx 0.19 supports:
   # its #[pg_test]s, every vector through SQL, limits.sql, the PostGIS
   # round trips with geotini_postgis, and on one version the differential
-  # tests against the PL/pgSQL implementation and the comparison with
-  # JavaScript.
+  # tests against the PL/pgSQL implementation, the comparison with
+  # JavaScript, and ALTER EXTENSION UPDATE from the last release's package.
   native:
     strategy:
       fail-fast: false
       matrix:
-        pg: [15, 16, 17, 18, 19]
+        pg: [13, 14, 15, 16, 17, 18, 19]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,6 +93,9 @@ jobs:
           sh src/postgres/test/with-cluster.sh /usr/lib/postgresql/18/bin sh -c '
             psql -X -q -v ON_ERROR_STOP=1 -c "CREATE EXTENSION geotini"
             GEOMETRIES=3000 sh src/postgres/test/jsdiff.sh'
+      - name: ALTER EXTENSION UPDATE from ${{ env.UPGRADE_FROM }}
+        if: matrix.pg == 18
+        run: sh src/postgres/test/upgrade.sh "$UPGRADE_FROM" 18
 
   # The PL/pgSQL implementation on every PostgreSQL from 12, its floor, in
   # the official images, and with PostGIS on the oldest and newest

@@ -288,12 +288,12 @@ python3 src/duckdb/test/run.py --ext src/duckdb/build/release/geotini.duckdb_ext
 
 ## PostgreSQL
 
-Releases go out from GitHub Actions, from `src/postgres/`, as a GitHub Release and a PGXN upload. The release has a prebuilt package of the native extension for each of PostgreSQL 15 to 19 on Linux x86_64 and arm64, the PL/pgSQL files (`geotini.sql`, `geotini_postgis.sql`, `geotini_uninstall.sql`), the PGXN zip and `SHA256SUMS`. A Docker image, if wanted, is still built and pushed by hand (below).
+Releases go out from GitHub Actions, from `src/postgres/`, as a GitHub Release and a PGXN upload. The release has a prebuilt package of the native extension for each of PostgreSQL 13 to 19 on Linux x86_64 and arm64, the PL/pgSQL files (`geotini.sql`, `geotini_postgis.sql`, `geotini_uninstall.sql`), the PGXN zip and `SHA256SUMS`. A Docker image, if wanted, is still built and pushed by hand (below).
 
 ### Every release
 
 1. Bump the version in `src/postgres/pgrx/Cargo.toml` (then `cargo update -p geotini-postgres` in `src/postgres/pgrx`), in `src/postgres/META.json` (three places), in `default_version` of `src/postgres/pgrx/postgis/geotini_postgis.control`, and in `geotini._version()` in `src/postgres/plpgsql/geotini.sql`. Move the "Unreleased" notes in `src/postgres/CHANGELOG.md` under the new version, with the date: `## 0.1.0 (2026-12-07)`. `python3 src/postgres/release/check-version.py 0.1.0` checks all of that the way the workflow does.
-2. For an upgrade path from the previous version, add `src/postgres/pgrx/sql/geotini--<old>--<new>.sql` with the changes (written by hand; comparing `cargo pgrx schema` output for both versions shows what changed), and the same for `geotini_postgis` if its SQL changed. Without one, users drop and recreate the extension. The PL/pgSQL version upgrades by running the new `geotini.sql`, as long as no function's arguments changed; if one did, say so in the changelog, since the old one stays until `geotini_uninstall.sql` removes it.
+2. For an upgrade path from the previous version, add `src/postgres/pgrx/sql/geotini--<old>--<new>.sql` with the changes (written by hand; comparing `cargo pgrx schema` output for both versions shows what changed), and `src/postgres/pgrx/postgis/geotini_postgis--<old>--<new>.sql`, since its version moves with geotini's. Either one is only a comment when its SQL didn't change, as in 0.1.1. Without them, users drop and recreate the extension. `cargo pgrx package` takes the first from `pgrx/sql/` and `pgrx/postgis/install.sh` the second, and `package.sh` checks that each package has every upgrade script in those folders. Then set `UPGRADE_FROM` in `.github/workflows/postgres.yml` to the previous version, so CI updates a database made with that release's package (`src/postgres/test/upgrade.sh`). The PL/pgSQL version upgrades by running the new `geotini.sql`, as long as no function's arguments changed; if one did, say so in the changelog, since the old one stays until `geotini_uninstall.sql` removes it.
 3. Commit, then push the tag:
 
    ```sh
@@ -301,9 +301,9 @@ Releases go out from GitHub Actions, from `src/postgres/`, as a GitHub Release a
    git push origin postgres-v0.1.0
    ```
 
-The workflow checks the versions against the tag and runs `postgres.yml`. Next to that it builds the packages, ten in all, with `make` (which runs `cargo pgrx package`) in an `ubuntu:22.04` container. That's the oldest system apt.postgresql.org still has PostgreSQL 15 to 19 for, so the packages need glibc 2.35 and load on Debian 12, Ubuntu 22.04 and newer. `src/postgres/release/package.sh` refuses a library that needs a newer glibc. Each package is then installed with its `install.sh` into a fresh PostgreSQL from apt.postgresql.org on `debian:bookworm` and on `ubuntu:24.04`, and passes the vectors, `limits.sql` and the PostGIS round trips there.
+The workflow checks the versions against the tag and runs `postgres.yml`. Next to that it builds the packages, fourteen in all, with `make` (which runs `cargo pgrx package`) in an `ubuntu:22.04` container. That's the oldest system apt.postgresql.org still has PostgreSQL 13 to 19 for, so the packages need glibc 2.35 and load on Debian 12, Ubuntu 22.04 and newer. `src/postgres/release/package.sh` refuses a library that needs a newer glibc. Each package is then installed with its `install.sh` into a fresh PostgreSQL from apt.postgresql.org on `debian:bookworm` and on `ubuntu:24.04`, and passes the vectors, `limits.sql` and the PostGIS round trips there.
 
-It also builds the PGXN zip (below), checks its `META.json` with PGXN's validator in the `pgxn/pgxn-tools` image, and installs it with `pgxn install` on PostgreSQL 15 and 19 the way a user would: Rust and cargo-pgrx installed, no `cargo pgrx init`, `make` as the user and `make install` under sudo. The same tests run against that.
+It also builds the PGXN zip (below), checks its `META.json` with PGXN's validator in the `pgxn/pgxn-tools` image, and installs it with `pgxn install` on PostgreSQL 13 and 19 the way a user would: Rust and cargo-pgrx installed, no `cargo pgrx init`, `make` as the user and `make install` under sudo. The same tests run against that.
 
 When everything passes, the `release` job creates the GitHub Release `postgres-v0.1.0` with the files and notes made of the CHANGELOG section and `src/postgres/release/notes.md` (install instructions). Then the `pgxn` job, in the `pgxn` environment, waits for approval and uploads the zip to PGXN. It skips with a notice if the environment has no credentials or PGXN already has the version, so a rerun is safe. A rerun of `release` replaces the files of a release that exists.
 
@@ -319,14 +319,15 @@ GitHub: create an environment `pgxn` (Settings > Environments), add yourself as 
 
 PGXN takes a zip with `META.json` at its top, and the extension builds from the crate in `src/rust` by path, so the zip needs both. `python3 src/postgres/release/pgxn-bundle.py --out dist` writes `dist/geotini-0.1.0.zip` from the files git tracks: `src/postgres` as `geotini-0.1.0/` without `docker/`, `test/` and `release/`, and `src/rust` as `geotini-0.1.0/rust/`, with the crate's path in `pgrx/Cargo.toml` changed to `../rust`. `META.json` has `release_status` `stable`, so a plain `pgxn install geotini` picks it.
 
-`pgxn install geotini` runs the `Makefile`: `make`, which needs Rust and cargo-pgrx 0.20.1 on the user's machine, then `make install`, which only copies files. To try the zip locally: `pgxn install --sudo --pg_config /usr/lib/postgresql/18/bin/pg_config ./dist/geotini-0.1.0.zip`.
+`pgxn install geotini` runs the `Makefile`: `make`, which needs Rust and cargo-pgrx 0.19.5 on the user's machine, then `make install`, which only copies files. To try the zip locally: `pgxn install --sudo --pg_config /usr/lib/postgresql/18/bin/pg_config ./dist/geotini-0.1.0.zip`.
 
 ### Docker image
 
 ```sh
-for pg in 15 16 17 18 19; do
-  docker build -t duoquote/geotini-postgis:$pg-0.1.0 --build-arg PG_MAJOR=$pg -f src/postgres/docker/Dockerfile .
+for pg in 14 15 16 17 18 19; do
+  docker build -t duoquote/geotini-postgis:$pg-0.1.1 --build-arg PG_MAJOR=$pg -f src/postgres/docker/Dockerfile .
 done
+docker build -t duoquote/geotini-postgis:13-0.1.1 --build-arg PG_MAJOR=13 --build-arg POSTGIS=3.5 -f src/postgres/docker/Dockerfile .
 ```
 
-Use a PostGIS version that has an image for each PostgreSQL version (`POSTGIS`, default 3.7). Run `test/postgis.sql` against each image before pushing it to the registry.
+Use a PostGIS version that has an image for each PostgreSQL version (`POSTGIS`, default 3.7). For 13 that's 3.5 at most. Run `test/postgis.sql` against each image before pushing it to the registry.

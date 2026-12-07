@@ -2,7 +2,7 @@
   "name": "geotini",
   "abstract": "Compact base64url text for GeoJSON geometries, with PostGIS support",
   "description": "geotini encodes whole GeoJSON geometries (points, lines, polygons with holes, multi-geometries and collections, with optional Z and M) as short URL-safe strings and decodes them back exactly. This distribution is the native extension, written in Rust with pgrx, and geotini_postgis, which adds geometry overloads. A plain PL/pgSQL version with the same SQL API is in plpgsql/ for servers that don't allow extensions.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "maintainer": ["Duoquote"],
   "license": "mit",
   "provides": {
@@ -10,24 +10,24 @@
       "abstract": "Encode and decode geotini strings: GeoJSON, WKB and float8[] in, GeoJSON, WKB and float8[] out",
       "file": "pgrx/geotini.control",
       "docfile": "README.md",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "geotini_postgis": {
       "abstract": "geotini_encode(geometry) and geotini_decode_geometry(text, srid) for PostGIS",
       "file": "plpgsql/geotini_postgis.sql",
       "docfile": "README.md",
-      "version": "0.1.0"
+      "version": "0.1.1"
     }
   },
   "prereqs": {
     "build": {
       "requires": {
-        "cargo-pgrx": "0.20.1"
+        "cargo-pgrx": "0.19.5"
       }
     },
     "runtime": {
       "requires": {
-        "PostgreSQL": "15.0.0"
+        "PostgreSQL": "13.0.0"
       },
       "recommends": {
         "PostGIS": "3.0.0"

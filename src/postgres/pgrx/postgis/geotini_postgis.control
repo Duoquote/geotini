@@ -1,5 +1,5 @@
 comment = 'geotini: geometry overloads for PostGIS'
-default_version = '0.1.0'
+default_version = '0.1.1'
 requires = 'geotini, postgis'
 schema = geotini
 relocatable = false

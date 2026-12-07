@@ -19,7 +19,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 \
- && cargo install cargo-pgrx --version 0.20.1 --locked
+ && cargo install cargo-pgrx --version 0.19.5 --locked
 COPY src/rust /src/rust
 COPY src/postgres /src/postgres
 WORKDIR /src/postgres/pgrx

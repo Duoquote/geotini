@@ -2,7 +2,7 @@
 
 geotini encodes GeoJSON geometries as short, URL-safe strings and decodes them back exactly. This folder has it for PostgreSQL, in two forms with the same SQL API:
 
-- A native extension, `geotini`, written in Rust with [pgrx](https://github.com/pgcentralfoundation/pgrx) over the [Rust crate](../rust). It's the fast one. It runs on PostgreSQL 15 to 19.
+- A native extension, `geotini`, written in Rust with [pgrx](https://github.com/pgcentralfoundation/pgrx) over the [Rust crate](../rust). It's the fast one. It runs on PostgreSQL 13 to 19.
 - `plpgsql/geotini.sql`, the same functions in plain PL/pgSQL. It runs on PostgreSQL 12 and newer, including managed services that don't let you install extensions: Amazon RDS and Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Supabase, Neon. You run one SQL file and that's it. I haven't tried it on each of those services, but it uses nothing beyond plain SQL and PL/pgSQL, which they all allow.
 
 Both write the canonical string of SPEC.md section 16.4 byte for byte, the same one as the JavaScript package's `favor: 'size'`, and refuse the same broken strings with the same error codes (SPEC.md section 14). Both pass every case in [`vectors/`](../../vectors). Both also have the binary form, the same bits 8 to a byte in a `bytea`, through functions ending in `_value` ([below](#binary-values)). There's an optional PostGIS part for each, which adds `geotini_encode(geometry)` and `geotini_decode_geometry(text)`, and the same for values.
@@ -16,7 +16,7 @@ SELECT geotini.geotini_decode('TKxjLqBqz8AWAhCAYVzz5RyEHA');
 --   [[0.0002, 0.0002], [0.0004, 0.0002], [0.0004, 0.0004], [0.0002, 0.0002]]]}
 ```
 
-Both come with each release on GitHub, tagged `postgres-v<version>`: [0.1.0](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) is the first. The native extension is also on [PGXN](https://pgxn.org/dist/geotini/).
+Both come with each release on GitHub, tagged `postgres-v<version>`: [0.1.1](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.1) is the latest. The native extension is also on [PGXN](https://pgxn.org/dist/geotini/).
 
 ## Installing the native extension
 
@@ -29,26 +29,26 @@ CREATE EXTENSION geotini_postgis;   -- optional, needs PostGIS
 
 The extension is marked trusted, so a user with CREATE on the database can install it without being a superuser. Everything goes into the schema `geotini`.
 
-Later versions will ship upgrade scripts (`geotini--0.1.0--0.2.0.sql` and so on), so after installing the new files, `ALTER EXTENSION geotini UPDATE` moves a database to it. 0.1.0 is the first version, so there are none yet. Run the same for `geotini_postgis`.
+From 0.1.1 on, each version ships an upgrade script from the one before it, such as `geotini--0.1.0--0.1.1.sql`, and PostgreSQL chains them. So after installing the new files, `ALTER EXTENSION geotini UPDATE` moves a database to the new version from any earlier one. Run the same for `geotini_postgis`. CI updates a database made with the last release's package this way and checks that it ends up with the same functions as a fresh install.
 
 ### Prebuilt packages
 
-The [release](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) has a tarball for each of PostgreSQL 15 to 19 on Linux x86_64 and arm64, named like `geotini-postgres-0.1.0-pg17-linux-x86_64.tar.gz`. They're built on Ubuntu 22.04, so they need glibc 2.35 or newer: Debian 12, Ubuntu 22.04 and anything newer. Each one is tested on Debian 12 and Ubuntu 24.04 with PostgreSQL and PostGIS from apt.postgresql.org. I haven't tried them on other distributions.
+The [release](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.1) has a tarball for each of PostgreSQL 13 to 19 on Linux x86_64 and arm64, named like `geotini-postgres-0.1.1-pg17-linux-x86_64.tar.gz`. They're built on Ubuntu 22.04, so they need glibc 2.35 or newer: Debian 12, Ubuntu 22.04 and anything newer. Each one is tested on Debian 12 and Ubuntu 24.04 with PostgreSQL and PostGIS from apt.postgresql.org. I haven't tried them on other distributions.
 
 ```sh
-curl -LO https://github.com/Duoquote/geotini/releases/download/postgres-v0.1.0/geotini-postgres-0.1.0-pg17-linux-x86_64.tar.gz
-tar -xzf geotini-postgres-0.1.0-pg17-linux-x86_64.tar.gz
-sudo sh geotini-postgres-0.1.0-pg17-linux-x86_64/install.sh
+curl -LO https://github.com/Duoquote/geotini/releases/download/postgres-v0.1.1/geotini-postgres-0.1.1-pg17-linux-x86_64.tar.gz
+tar -xzf geotini-postgres-0.1.1-pg17-linux-x86_64.tar.gz
+sudo sh geotini-postgres-0.1.1-pg17-linux-x86_64/install.sh
 ```
 
 `install.sh` copies `geotini.so` into `pg_config --pkglibdir` and the control and SQL files of both extensions into the `extension` folder under `pg_config --sharedir`. It looks for `pg_config` of the package's PostgreSQL version in `/usr/lib/postgresql/17/bin`, then `/usr/pgsql-17/bin`, then on `PATH`, and refuses one of another version. You can also give it the path: `sudo sh install.sh /path/to/pg_config`. `SHA256SUMS` in the release has the checksums.
 
 ### From PGXN
 
-`pgxn install` downloads the source and builds it on your machine, so it needs Rust 1.99.1 or newer, `cargo-pgrx` 0.20.1, clang and the server headers for your PostgreSQL (`postgresql-server-dev-17` on Debian and Ubuntu):
+`pgxn install` downloads the source and builds it on your machine, so it needs Rust 1.96 or newer, `cargo-pgrx` 0.19.5, clang and the server headers for your PostgreSQL (`postgresql-server-dev-17` on Debian and Ubuntu):
 
 ```sh
-cargo install cargo-pgrx --version 0.20.1 --locked
+cargo install cargo-pgrx --version 0.19.5 --locked
 pgxn install --sudo -- geotini
 ```
 
@@ -59,13 +59,13 @@ It runs `make` as you and `make install` under sudo. `make install` only copies 
 The same as PGXN does, from a clone, with the same requirements. pgrx builds on Linux and macOS, not on Windows. We test on Linux only.
 
 ```sh
-cargo install cargo-pgrx --version 0.20.1 --locked
+cargo install cargo-pgrx --version 0.19.5 --locked
 cd src/postgres
 make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
 sudo make install PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
 ```
 
-`make` runs `cargo pgrx package` and adds `geotini_postgis`, whose SQL is `plpgsql/geotini_postgis.sql`. It leaves the files in `build/pg18/`, in the same paths they take on the server: `usr/lib/postgresql/18/lib/geotini.so`, and the control and SQL files of both extensions in `usr/share/postgresql/18/extension/`. pgrx generates `geotini--0.1.0.sql` from the Rust code, so it isn't in the repository. `make install` copies them, `DESTDIR` works as usual, and `make uninstall` removes them. Run without `make` first, `make install` builds too, which is handy when PostgreSQL's folders are yours and you don't need sudo.
+`make` runs `cargo pgrx package` and adds `geotini_postgis`, whose SQL is `plpgsql/geotini_postgis.sql`. It leaves the files in `build/pg18/`, in the same paths they take on the server: `usr/lib/postgresql/18/lib/geotini.so`, and the control and SQL files of both extensions in `usr/share/postgresql/18/extension/`. pgrx generates `geotini--0.1.1.sql` from the Rust code, so it isn't in the repository. The upgrade scripts are in `pgrx/sql/` and `pgrx/postgis/`. `make install` copies them, `DESTDIR` works as usual, and `make uninstall` removes them. Run without `make` first, `make install` builds too, which is handy when PostgreSQL's folders are yours and you don't need sudo.
 
 There's also a Dockerfile for an image with PostgreSQL, PostGIS and both extensions already created in the default database:
 
@@ -75,11 +75,11 @@ docker build -t geotini-postgis:17 --build-arg PG_MAJOR=17 --build-arg POSTGIS=3
 docker run -e POSTGRES_PASSWORD=secret -p 5432:5432 geotini-postgis
 ```
 
-It builds on the official `postgis/postgis` image, so it takes the same environment variables.
+It builds on the official `postgis/postgis` image, so it takes the same environment variables. For PostgreSQL 13 the newest of those images has PostGIS 3.5, so add `--build-arg POSTGIS=3.5` there.
 
 ## Installing the PL/pgSQL version
 
-The files are `geotini.sql`, `geotini_postgis.sql` and `geotini_uninstall.sql` in `plpgsql/`, and each [release](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) has them too.
+The files are `geotini.sql`, `geotini_postgis.sql` and `geotini_uninstall.sql` in `plpgsql/`, and each [release](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.1) has them too.
 
 ```sh
 psql -f src/postgres/plpgsql/geotini.sql
@@ -92,7 +92,7 @@ To upgrade, run the newer `geotini.sql` again; it replaces the functions. `geoti
 
 12 is the oldest version it supports for two reasons. The GeoJSON reader uses jsonpath, new in 12. And 12 is the first version that prints a float8 as the shortest decimal that reads back as the same double, which is how decoded numbers stay exact in jsonb.
 
-The native extension and the PL/pgSQL version use the same schema and function names, so a database has one or the other. `geotini.sql` refuses to install over the extension. `SELECT geotini.geotini_version()` says which one you have, for example `0.1.0 native` or `0.1.0 plpgsql`.
+The native extension and the PL/pgSQL version use the same schema and function names, so a database has one or the other. `geotini.sql` refuses to install over the extension. `SELECT geotini.geotini_version()` says which one you have, for example `0.1.1 native` or `0.1.1 plpgsql`.
 
 ## Usage
 
@@ -335,9 +335,10 @@ Everything runs in Docker; no local PostgreSQL is needed. The scripts in `test/`
 - `differential.sh` installs the PL/pgSQL version as a second schema next to the native extension and compares the two on random geometries, damaged strings and damaged values. The canonical strings and values must match byte for byte. With `favor` `'default'` or `'speed'` each may write another string, as long as its canonical string is the same, and its value must be that string's value. Every decoder runs with random options.
 - `plpgsql-docker.sh` runs the vectors, `limits.sql`, `jsdiff.sh` when Node is installed, and the PostGIS round trips when the image has PostGIS, on `postgres:12` to `postgres:19` or the images you give it.
 - `pgrx-test.sh` builds the extension for each PostgreSQL version and runs the vectors, `limits.sql` and the PostGIS round trips.
+- `upgrade.sh 0.1.0 18` installs that release's package for PostgreSQL 18, creates both extensions at 0.1.0, installs this checkout over it and runs `ALTER EXTENSION ... UPDATE`. The functions, their comments and the members of both extensions must then be the same as in a fresh install, rows written with 0.1.0 must read the same, and the vectors, `limits.sql` and the PostGIS round trips run again.
 - `bench.sh` gives the numbers above.
 
-`docker/dev.Dockerfile` is an image with PostgreSQL 15 to 19, PostGIS and cargo-pgrx set up for each:
+`docker/dev.Dockerfile` is an image with PostgreSQL 13 to 19, PostGIS and cargo-pgrx set up for each:
 
 ```sh
 docker build -t geotini-pgrx-dev -f src/postgres/docker/dev.Dockerfile src/postgres/docker
@@ -346,7 +347,7 @@ docker run --rm -v "$PWD:/repo" -e PG_VERSIONS="15 18" geotini-pgrx-dev sh /repo
 sh src/postgres/test/plpgsql-docker.sh
 ```
 
-CI (`.github/workflows/postgres.yml`) runs the `#[pg_test]`s, the vectors, `limits.sql` and the PostGIS round trips for the extension on PostgreSQL 15 to 19, and the differential test and the comparison with JavaScript on 18. The PL/pgSQL version runs on 12 to 19 and three PostGIS images, with `limits.sql` and the comparison with JavaScript on each.
+CI (`.github/workflows/postgres.yml`) runs the `#[pg_test]`s, the vectors, `limits.sql` and the PostGIS round trips for the extension on PostgreSQL 13 to 19, and the differential test, the comparison with JavaScript and `upgrade.sh` on 18. The PL/pgSQL version runs on 12 to 19 and three PostGIS images, with `limits.sql` and the comparison with JavaScript on each.
 
 ## License
 

@@ -83,7 +83,7 @@ $upgrade$;
 -- ---------------------------------------------------------------- constants and inline helpers
 
 CREATE OR REPLACE FUNCTION geotini._version() RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT '0.1.0'::text $$;
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT '0.1.1'::text $$;
 
 CREATE OR REPLACE FUNCTION geotini._alpha() RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS

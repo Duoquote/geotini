@@ -1,0 +1,4 @@
+-- geotini_postgis 0.1.0 to 0.1.1: ALTER EXTENSION geotini_postgis UPDATE.
+--
+-- plpgsql/geotini_postgis.sql didn't change in 0.1.1, so there's nothing to
+-- do here. The version moves with geotini's.

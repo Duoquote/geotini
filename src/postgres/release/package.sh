@@ -3,11 +3,11 @@
 # version, with `make` (cargo pgrx package), and writes it to OUTDIR as
 # geotini-postgres-<version>-pg<major>-linux-<arch>.tar.gz:
 #
-#   geotini-postgres-0.1.0-pg17-linux-x86_64/
+#   geotini-postgres-0.1.1-pg17-linux-x86_64/
 #     install.sh   LICENSE
 #     lib/geotini.so
-#     extension/geotini.control  geotini--0.1.0.sql
-#     extension/geotini_postgis.control  geotini_postgis--0.1.0.sql
+#     extension/geotini.control  geotini--0.1.1.sql  geotini--0.1.0--0.1.1.sql
+#     extension/geotini_postgis.control  geotini_postgis--0.1.1.sql  geotini_postgis--0.1.0--0.1.1.sql
 #
 # It refuses a library that needs a glibc newer than MAX_GLIBC (default
 # 2.35, Ubuntu 22.04's; Debian 12 has 2.36), so build it on the oldest
@@ -43,14 +43,22 @@ cp "$work/root$("$pg_config" --sharedir)/extension/"* "$pkg/extension/"
 sed -e "s/@VERSION@/$version/g" -e "s/@PG_MAJOR@/$major/g" "$here/install.sh" > "$pkg/install.sh"
 cp "$pgdir/LICENSE" "$pkg/"
 
-# Exactly these files, and the control file names the version.
-expect="geotini--$version.sql geotini.control geotini_postgis--$version.sql geotini_postgis.control"
+# Exactly these files: the scripts of both extensions for this version,
+# their upgrade scripts from earlier versions, and the control files, which
+# name the version.
+expect=$({
+  echo "geotini--$version.sql"; echo geotini.control
+  echo "geotini_postgis--$version.sql"; echo geotini_postgis.control
+  (cd "$pgdir/pgrx/sql" && ls geotini--*--*.sql 2>/dev/null) || true
+  (cd "$pgdir/pgrx/postgis" && ls geotini_postgis--*--*.sql 2>/dev/null) || true
+} | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
 got=$(LC_ALL=C ls "$pkg/extension" | tr '\n' ' ' | sed 's/ $//')
 if [ "$got" != "$expect" ]; then
   echo "extension files: got '$got', expected '$expect'" >&2
   exit 1
 fi
 grep -q "^default_version = '$version'" "$pkg/extension/geotini.control"
+grep -q "^default_version = '$version'" "$pkg/extension/geotini_postgis.control"
 
 so=$pkg/lib/geotini.so
 echo "== $name"

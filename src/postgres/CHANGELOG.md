@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1 (2026-12-07)
+
+The native extension now runs on PostgreSQL 13 to 19, where 0.1.0 needed 15 or newer. It's built on pgrx 0.19.5 instead of 0.20.1, because pgrx 0.20 dropped 13 and 14. Nothing else changed: the functions, their arguments and attributes, the strings and values they write and the errors they raise are the same as in 0.1.0, and the SQL pgrx generates on 15 to 19 is the same too.
+
+- Prebuilt packages for PostgreSQL 13 and 14 on Linux x86_64 and arm64, next to 15 to 19, tested like the others on Debian 12 and Ubuntu 24.04.
+- Upgrade scripts from 0.1.0: after installing the new files, `ALTER EXTENSION geotini UPDATE` and `ALTER EXTENSION geotini_postgis UPDATE` move a database to 0.1.1. Both scripts are empty, since the SQL didn't change. CI installs the 0.1.0 package, updates to 0.1.1 and checks that the functions are the same as in a fresh install.
+- Building from source, and `pgxn install`, need `cargo-pgrx` 0.19.5 and Rust 1.96 or newer. `make` still needs no `cargo pgrx init`.
+- The PL/pgSQL version only changes its version number: `geotini_version()` says `0.1.1 plpgsql`.
+
+The native extension passes every case in `vectors/`, `limits.sql` and the PostGIS round trips on PostgreSQL 13, 14, 15, 16, 17, 18 and 19.
+
 ## 0.1.0 (2026-12-07)
 
 The first release of geotini for PostgreSQL, in two forms with the same SQL API in the schema `geotini`: the native extension `geotini`, written in Rust with pgrx 0.20.1 over the Rust crate, for PostgreSQL 15 to 19, and `plpgsql/geotini.sql`, plain PL/pgSQL for PostgreSQL 12 and newer, managed services included. Both read and write the geotini format, version 1, as SPEC.md has it in the release candidate. Strings from earlier drafts may decode differently or be refused: the extended header ends in a check field with a short check of 2 characters next to the full one, the first position has short codes at every precision from 0 to 7, the split modes work in wide strings, a count the rest of the string can't hold is `TRUNCATED`, and every second spelling of a string is refused with `NON_CANONICAL`.

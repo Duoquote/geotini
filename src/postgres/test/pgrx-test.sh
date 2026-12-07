@@ -9,7 +9,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../pgrx"
-for v in ${PG_VERSIONS:-15 16 17 18 19}; do
+for v in ${PG_VERSIONS:-13 14 15 16 17 18 19}; do
   bindir=$(/usr/lib/postgresql/"$v"/bin/pg_config --bindir)
   echo "== PostgreSQL $v"
   cargo pgrx install --release --pg-config "$bindir/pg_config" >/dev/null

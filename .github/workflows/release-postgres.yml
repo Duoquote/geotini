@@ -1,5 +1,5 @@
 # Releases src/postgres when a postgres-v* tag is pushed: a GitHub Release
-# with prebuilt packages of the native extension (PostgreSQL 15 to 19, Linux
+# with prebuilt packages of the native extension (PostgreSQL 13 to 19, Linux
 # x86_64 and arm64), the PL/pgSQL files and the PGXN zip, then the zip on
 # PGXN. Everything is built and tested here first, and postgres.yml runs on
 # the same commit. Run by hand (workflow_dispatch) it's a dry run: it builds
@@ -30,7 +30,7 @@ defaults:
 
 env:
   RUST_VERSION: '1.100.1'
-  PGRX_VERSION: '0.20.1'
+  PGRX_VERSION: '0.19.5'
 
 jobs:
   version:
@@ -68,14 +68,14 @@ jobs:
 
   # One package per PostgreSQL version and machine. They're built on Ubuntu
   # 22.04, whose glibc (2.35) is the oldest that apt.postgresql.org still
-  # has PostgreSQL 15 to 19 for (Debian 12 has 2.36), so they load on Debian
+  # has PostgreSQL 13 to 19 for (Debian 12 has 2.36), so they load on Debian
   # 12, Ubuntu 22.04 and newer. package.sh checks the glibc symbols.
   package:
     needs: version
     strategy:
       fail-fast: false
       matrix:
-        pg: [15, 16, 17, 18, 19]
+        pg: [13, 14, 15, 16, 17, 18, 19]
         arch: [x86_64, arm64]
         include:
           - arch: x86_64
@@ -131,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [15, 16, 17, 18, 19]
+        pg: [13, 14, 15, 16, 17, 18, 19]
         arch: [x86_64, arm64]
         image: ['debian:bookworm', 'ubuntu:24.04']
         include:
@@ -185,7 +185,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [15, 19]
+        pg: [13, 19]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -257,13 +257,13 @@ jobs:
         run: |
           cp src/postgres/plpgsql/geotini.sql src/postgres/plpgsql/geotini_postgis.sql src/postgres/plpgsql/geotini_uninstall.sql out/assets/
           cd out/assets
-          for pg in 15 16 17 18 19; do
+          for pg in 13 14 15 16 17 18 19; do
             for arch in x86_64 arm64; do
               test -f "geotini-postgres-$VERSION-pg$pg-linux-$arch.tar.gz"
             done
           done
           test -f "geotini-$VERSION.zip"
-          test "$(ls | wc -l)" = 14
+          test "$(ls | wc -l)" = 18
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           ls -l

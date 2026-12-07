@@ -1,17 +1,18 @@
 # Builds and installs the native extension and geotini_postgis for the
 # PostgreSQL that PG_CONFIG names. This is what `pgxn install geotini` runs:
 # `make` as you, then `make install`, under sudo when the PostgreSQL folders
-# aren't yours. Building needs Rust and cargo-pgrx 0.20.1. Installing only
+# aren't yours. Building needs Rust and cargo-pgrx 0.19.5. Installing only
 # copies what `make` built, so root needs neither.
 #
-#   cargo install cargo-pgrx --version 0.20.1 --locked
+#   cargo install cargo-pgrx --version 0.19.5 --locked
 #   make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
 #   sudo make install PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
 #
-# `cargo pgrx init` isn't needed: cargo-pgrx 0.20 reads everything from
-# PG_CONFIG. `make install` alone builds first if nothing is built yet for
-# that PostgreSQL. The PL/pgSQL version needs none of this:
-# psql -f plpgsql/geotini.sql.
+# `cargo pgrx init` isn't needed: PGRX_PG_CONFIG_PATH tells cargo-pgrx and
+# the build of pgrx-pg-sys to take everything from PG_CONFIG, where they'd
+# otherwise read ~/.pgrx/config.toml. `make install` alone builds first if
+# nothing is built yet for that PostgreSQL. The PL/pgSQL version needs none
+# of this: psql -f plpgsql/geotini.sql.
 
 PG_CONFIG ?= pg_config
 PG_CONFIG_PATH = $(shell command -v "$(PG_CONFIG)")
@@ -24,7 +25,7 @@ STAGE = $(CURDIR)/build/pg$(PG_MAJOR)
 all:
 	@test -n "$(PG_CONFIG_PATH)" || { echo "pg_config not found: make PG_CONFIG=/path/to/pg_config" >&2; exit 1; }
 	rm -rf "$(STAGE)"
-	cd pgrx && cargo pgrx package --pg-config "$(PG_CONFIG_PATH)" --out-dir "$(STAGE)"
+	cd pgrx && PGRX_PG_CONFIG_PATH="$(PG_CONFIG_PATH)" cargo pgrx package --pg-config "$(PG_CONFIG_PATH)" --out-dir "$(STAGE)"
 	DESTDIR="$(STAGE)" sh pgrx/postgis/install.sh "$(PG_CONFIG_PATH)"
 
 install:
