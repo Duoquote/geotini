@@ -25,6 +25,9 @@ setWorkerUrl(workerUrl);
 
 export type Theme = 'light' | 'dark';
 
+/** A point of the map in pixels, or the two corners of a box. */
+export type Area = [number, number] | [[number, number], [number, number]];
+
 export type TileLoader = (
   z: number,
   x: number,
@@ -44,8 +47,8 @@ export interface MapEngine {
   setTheme(theme: Theme, color: string): void;
   /** Keep this many pixels at the bottom of the map out of the view's center. */
   setCover(bottom: number): void;
-  /** The rows of the features drawn at a point of the map, or anywhere on it. */
-  rowsAt(point?: [number, number]): number[];
+  /** The rows of the features drawn at a point or in a box of the map, or anywhere on it. */
+  rowsAt(area?: Area): number[];
   destroy(): void;
 }
 
@@ -96,11 +99,15 @@ function dataLayers(color: string, halo: string): LayerSpecification[] {
       source: SOURCE,
       'source-layer': 'point',
       filter: ['==', '$type', 'Point'],
+      // Zoomed out, a point is small and has no halo: a hundred thousand
+      // of them with halos were a field of halo with no point showing.
+      // Zoomed in, it is the size a finger can find, with a halo that
+      // sets it off from the streets under it.
       paint: {
-        'circle-radius': 5,
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 2.5, 9, 3.5, 13, 5],
         'circle-color': color,
         'circle-stroke-color': halo,
-        'circle-stroke-width': 2,
+        'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 7, 0, 10, 1, 13, 2],
       },
     },
   ];
@@ -255,6 +262,8 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
       const lat = (v: number): number => Math.max(-85.05, Math.min(85.05, v));
       const lng = (v: number): number => Math.max(-180, Math.min(180, v));
       const [w, s, e, n] = [lng(bounds[0]), lat(bounds[1]), lng(bounds[2]), lat(bounds[3])];
+      // All of it beyond the edge of the world: there is nowhere to go.
+      if (w === e && s === n && (w !== bounds[0] || s !== bounds[1])) return;
       const duration = still ? 0 : 450;
       if (w === e && s === n) {
         map.easeTo({ center: [w, s], zoom: Math.max(map.getZoom(), 13), duration });
@@ -277,10 +286,10 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
         duration: still ? 0 : 260,
       });
     },
-    rowsAt(point) {
+    rowsAt(area) {
       const layers = LAYERS.filter((id) => map.getLayer(id));
-      const found = point
-        ? map.queryRenderedFeatures(point, { layers })
+      const found = area
+        ? map.queryRenderedFeatures(area, { layers })
         : map.queryRenderedFeatures({ layers });
       return [...new Set(found.map((f) => Number(f.id)))].sort((a, b) => a - b);
     },

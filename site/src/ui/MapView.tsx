@@ -45,8 +45,8 @@ export function MapView(): JSX.Element {
       const map = engine;
       state.value = 'ready';
       // The tests ask the map what it has drawn through this.
-      (container as HTMLElement & { rowsAt?: MapEngine['rowsAt'] }).rowsAt = (point) =>
-        map.rowsAt(point);
+      (container as HTMLElement & { rowsAt?: MapEngine['rowsAt'] }).rowsAt = (area) =>
+        map.rowsAt(area);
 
       let first = true;
       stops.push(
@@ -91,7 +91,7 @@ export function MapView(): JSX.Element {
   const drawing = state.value === 'ready' && d !== null && tilesRevision.value < d.revision;
 
   return (
-    <main class="mapview" aria-label="Map" data-state={state.value}>
+    <main class="mapview" aria-label="Map" data-state={state.value} data-revision={d?.revision}>
       <div class="mapview__canvas" ref={el} />
       {state.value !== 'ready' && (
         <p class="mapview__state" role="status">

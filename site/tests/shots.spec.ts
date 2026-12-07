@@ -4,7 +4,8 @@
 // about pixels; the smoke tests hold the behavior.
 
 import { expect, test, type Page } from '@playwright/test';
-import { SIZES, mapSettled } from './helpers.ts';
+import { collection } from '../scripts/gen.mjs';
+import { SIZES, drawn, drop, fixture, mapSettled, pick } from './helpers.ts';
 
 const THEMES = ['light', 'dark'] as const;
 
@@ -89,6 +90,116 @@ for (const [size, viewport] of Object.entries(SIZES)) {
           await rest(page);
           await page.getByRole('tab', { name: 'GeoJSON' }).tap();
           await shot(page, `${size}-${theme}-7-full`);
+        });
+      }
+
+      test('a big file: while it is read, and once it is open', async ({ page }) => {
+        test.slow();
+        // The data worker's answer is kept back, and its progress reports
+        // stop past the middle, so the picture is of a file half read.
+        await page.addInitScript(() => {
+          const Native = window.Worker;
+          const hold = { on: true, release: (): void => undefined };
+          (window as unknown as { __hold: typeof hold }).__hold = hold;
+          window.Worker = class extends Native {
+            override set onmessage(handler: ((e: MessageEvent) => void) | null) {
+              // What arrived after the answer waits behind it, in order.
+              const kept: MessageEvent[] = [];
+              hold.release = () => {
+                // Each in a task of its own, as the worker's messages are.
+                for (const e of kept.splice(0)) setTimeout(() => handler?.(e), 0);
+              };
+              super.onmessage = (e: MessageEvent<{ t: string; done: number; total: number }>) => {
+                if (!hold.on) handler?.(e);
+                else if (kept.length > 0 || e.data.t === 'done') kept.push(e);
+                else if (e.data.t !== 'progress' || e.data.done / e.data.total <= 0.7) handler?.(e);
+              };
+            }
+          };
+        });
+        await page.goto('./');
+        await settled(page);
+        await pick(page, 'europe-30mb.geojson', collection({ bytes: 30e6 }));
+        await expect(page.locator('.summary__progress-bar')).toHaveAttribute(
+          'style',
+          /scaleX\(0\.[4-7]/,
+          { timeout: 60_000 },
+        );
+        await rest(page);
+        await shot(page, `${size}-${theme}-8-loading`);
+        await page.evaluate(() => {
+          const hold = (window as unknown as { __hold: { on: boolean; release: () => void } })
+            .__hold;
+          hold.on = false;
+          hold.release();
+        });
+        await expect(page.locator('.summary__big')).toContainText('characters', {
+          timeout: 120_000,
+        });
+        await drawn(page, 120_000);
+        await rest(page);
+        await shot(page, `${size}-${theme}-9-big-file`);
+        await page.getByRole('tab', { name: 'GeoJSON' }).click();
+        await shot(page, `${size}-${theme}-9-big-file-geojson`);
+        if (phone) {
+          await page.locator('.panel__handle').tap();
+          await settled(page);
+          await shot(page, `${size}-${theme}-9-big-file-peek`);
+        }
+      });
+
+      test('a file that did not open, and one with notes', async ({ page }) => {
+        await page.goto('./');
+        await page.getByRole('button', { name: 'Building' }).click();
+        await settled(page);
+        await pick(page, 'cut-off.kml', (await fixture('KML_Samples.kml')).subarray(0, 3000));
+        await expect(page.getByRole('alert')).toBeVisible();
+        await shot(page, `${size}-${theme}-10-import-error`);
+        // A Shapefile's worth of facts, and a note about its coordinates.
+        await pick(page, 'poly00.fgb', await fixture('poly00.fgb'));
+        await expect(page.locator('.facts')).toBeVisible();
+        await settled(page);
+        await shot(page, `${size}-${theme}-11-notes`);
+        await pick(page, 'ne_110m_lakes.zip', await fixture('ne_110m_lakes.zip'));
+        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await drawn(page, 60_000);
+        await rest(page);
+        await shot(page, `${size}-${theme}-12-shapefile`);
+      });
+
+      if (!phone) {
+        test('a file dragged over the page', async ({ page }) => {
+          await page.goto('./');
+          await settled(page);
+          await drop(page, [{ name: 'lakes.wkt', content: 'POINT (1 2)' }], { hover: true });
+          await expect(page.locator('.drop')).toBeVisible();
+          await shot(page, `${size}-${theme}-13-drop`);
+        });
+      }
+
+      if (phone) {
+        test('a file too big to open without asking', async ({ page }) => {
+          await page.goto('./');
+          await settled(page);
+          const data = await page.evaluateHandle(() => {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([new Uint8Array(104_300_000)], 'planet-extract.geojson'));
+            return transfer;
+          });
+          await page.dispatchEvent('.app', 'drop', { dataTransfer: data });
+          await expect(page.locator('.summary__actions')).toBeVisible();
+          await shot(page, `${size}-${theme}-14-ask`);
+        });
+
+        test('the attribution, shown and folded', async ({ page }) => {
+          await page.goto('./');
+          await settled(page);
+          await shot(page, `${size}-${theme}-15-attribution`);
+          await expect(page.locator('.maplibregl-ctrl-attrib')).not.toHaveClass(
+            /maplibregl-compact-show/,
+            { timeout: 10_000 },
+          );
+          await shot(page, `${size}-${theme}-15-attribution-folded`);
         });
       }
     });

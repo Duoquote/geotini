@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 // Two projects against the built site, served like GitHub Pages serves it:
 //   smoke  the tests in tests/*.spec.ts. No network: the basemap is stubbed.
+//          (tests/unit/ is not Playwright's: `npm run test:unit` runs it in Node.)
 //   shots  screenshots into shots/ at three sizes and both themes, with the
 //          real basemap. For looking at, not for asserting.
 const port = Number(process.env.PORT ?? 4173);
@@ -30,7 +31,7 @@ export default defineConfig({
     env: { PORT: String(port), SITE_BASE: base },
   },
   projects: [
-    { name: 'smoke', testMatch: /(smoke|sheet)\.spec\.ts/, use: { browserName: 'chromium' } },
+    { name: 'smoke', testMatch: /(smoke|sheet|files)\.spec\.ts/, use: { browserName: 'chromium' } },
     { name: 'shots', testMatch: /shots\.spec\.ts/, use: { browserName: 'chromium' } },
   ],
 });

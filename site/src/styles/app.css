@@ -18,8 +18,9 @@
   grid-row: 1;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-width: 0;
+  container-type: inline-size;
   padding: 0 var(--space-2) 0 var(--space-4);
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
@@ -47,9 +48,19 @@
 .brand__what {
   font-size: var(--text-sm);
   color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* The word gives way when the bar is short of room: the tablet's panel,
+   and phones narrower than most. */
+@container (max-width: 359px) {
+  .brand__what {
+    display: none;
+  }
 }
 
 .icon-button {
+  flex: none;
   display: inline-grid;
   place-items: center;
   width: var(--hit);
@@ -69,11 +80,12 @@
 /* The one action in the bar that has a word on it. */
 .bar-button {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-2);
   height: var(--control-h);
-  padding: 0 var(--space-3);
-  margin-right: var(--space-1);
+  padding: 0 var(--space-3) 0 var(--space-2);
+  margin: 0 var(--space-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
@@ -311,6 +323,15 @@
   color: var(--text);
 }
 
+/* The one to press, next to one that backs out. */
+.text-button--go {
+  color: var(--accent);
+}
+
+.text-button--go:hover {
+  color: var(--accent-hover);
+}
+
 .text-button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -476,6 +497,14 @@
   margin: -2px calc(-1 * var(--space-1)) -2px auto;
   border-radius: var(--radius-sm);
   color: inherit;
+}
+
+@media (pointer: coarse) {
+  .message__close {
+    width: 32px;
+    height: 32px;
+    margin: -6px calc(-1 * var(--space-2)) -6px auto;
+  }
 }
 
 .message__close:hover {

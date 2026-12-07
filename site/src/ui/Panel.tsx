@@ -88,7 +88,7 @@ function Summary(): JSX.Element {
           {a.name} is {bytes(a.blob.size)}
         </p>
         <p class="summary__actions" data-no-drag>
-          <button class="text-button" type="button" onClick={() => answer(true)}>
+          <button class="text-button text-button--go" type="button" onClick={() => answer(true)}>
             Open it
           </button>
           <button class="text-button" type="button" onClick={() => answer(false)}>

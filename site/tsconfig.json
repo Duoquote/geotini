@@ -13,6 +13,8 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": false,
     "erasableSyntaxOnly": true,
 
     "strict": true,

@@ -232,7 +232,9 @@ export class Host {
       );
     }
     const b = model.stats.bounds;
-    if (b && (b[0] < -180 || b[2] > 180 || b[1] < -90 || b[3] > 90)) {
+    // Said once: a reader that knew the coordinate system has said it better.
+    const said = meta.notes.some((note) => note.includes('WGS84'));
+    if (!said && b && (b[0] < -180 || b[2] > 180 || b[1] < -90 || b[3] > 90)) {
       meta.notes.push(
         'Some coordinates are outside -180 to 180 or -90 to 90. The playground expects WGS84 longitude and latitude and does not reproject, so these may be in another coordinate system.',
       );

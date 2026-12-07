@@ -143,7 +143,10 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
     else snap.value = best;
   };
 
-  // A tap on the grab area, or Enter on the handle, opens and closes.
+  // A tap on the grab area, or Enter on the handle, opens and closes. It
+  // listens on the way down to the target: a button in the grab area may
+  // be gone from the page once its own handler has run, and then nothing
+  // could tell that the tap was on it.
   let suppressClick = false;
   const onClick = (e: MouseEvent): void => {
     if (!isPhone.value || suppressClick || onControl(e)) return;
@@ -168,7 +171,7 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
   grab.addEventListener('pointermove', onMove);
   grab.addEventListener('pointerup', onUp);
   grab.addEventListener('pointercancel', onUp);
-  grab.addEventListener('click', onClick);
+  grab.addEventListener('click', onClick, true);
   grab.addEventListener('keydown', onKey);
   panel.addEventListener('focusin', onFocus);
 
@@ -180,7 +183,7 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
     grab.removeEventListener('pointermove', onMove);
     grab.removeEventListener('pointerup', onUp);
     grab.removeEventListener('pointercancel', onUp);
-    grab.removeEventListener('click', onClick);
+    grab.removeEventListener('click', onClick, true);
     grab.removeEventListener('keydown', onKey);
     panel.removeEventListener('focusin', onFocus);
   };

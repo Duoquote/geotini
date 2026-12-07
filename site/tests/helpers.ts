@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page } from '@playwright/test';
 
 export const SIZES = {
@@ -24,16 +25,34 @@ export const BUILDING = {
 export const BUILDING_STRING = 'U6-EgwypdYOSOLEubRTJXU';
 
 /**
- * Answers every request to the tile server with an empty style, so a test
- * needs no network and the map still starts, takes our layers and settles.
+ * Answers every request to the tile server, so a test needs no network and
+ * the map still starts, takes our layers and settles. The style has one
+ * source with the basemap's attribution, as the real ones do, and one layer
+ * that draws from it, since the map credits only sources it uses. Its tiles
+ * are empty.
  */
 export async function stubBasemap(page: Page): Promise<void> {
-  await page.route('https://tiles.openfreemap.org/**', (route) =>
-    route.fulfill({
+  await page.route('https://tiles.openfreemap.org/**', (route) => {
+    // A tile of the basemap: an empty one.
+    if (route.request().url().endsWith('.pbf')) {
+      return route.fulfill({ contentType: 'application/x-protobuf', body: Buffer.alloc(0) });
+    }
+    return route.fulfill({
       contentType: 'application/json',
-      body: JSON.stringify({ version: 8, sources: {}, layers: [] }),
-    }),
-  );
+      body: JSON.stringify({
+        version: 8,
+        sources: {
+          openmaptiles: {
+            type: 'vector',
+            tiles: ['https://tiles.openfreemap.org/planet/{z}/{x}/{y}.pbf'],
+            attribution:
+              '<a href="https://openfreemap.org">OpenFreeMap</a> <a href="https://www.openmaptiles.org/">&copy; OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+          },
+        },
+        layers: [{ id: 'water', type: 'fill', source: 'openmaptiles', 'source-layer': 'water' }],
+      }),
+    });
+  });
 }
 
 /** Fails the test on any console error or uncaught exception from here on. */
@@ -56,3 +75,81 @@ export async function mapSettled(page: Page, timeout = 30_000): Promise<void> {
 
 export const sheetHeight = (page: Page): Promise<number> =>
   page.locator('.panel').evaluate((el) => Math.round(el.getBoundingClientRect().height));
+
+/** A file from tests/fixtures. */
+export const fixture = (name: string): Promise<Buffer> =>
+  readFile(new URL(`./fixtures/${name}`, import.meta.url));
+
+/** Picks a file in the Open button's file picker. */
+export async function pick(page: Page, name: string, content: Buffer | string): Promise<void> {
+  await page.locator('input[type=file]').setInputFiles({
+    name,
+    mimeType: 'application/octet-stream',
+    buffer: typeof content === 'string' ? Buffer.from(content) : content,
+  });
+}
+
+/** Drags files over the page, and drops them unless told to stop over it. */
+export async function drop(
+  page: Page,
+  files: { name: string; content: Buffer | string }[],
+  { hover = false } = {},
+): Promise<void> {
+  const data = await page.evaluateHandle(
+    (list) => {
+      const transfer = new DataTransfer();
+      for (const f of list) {
+        const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0));
+        transfer.items.add(new File([bytes], f.name));
+      }
+      return transfer;
+    },
+    files.map((f) => ({ name: f.name, base64: Buffer.from(f.content).toString('base64') })),
+  );
+  await page.dispatchEvent('.app', 'dragenter', { dataTransfer: data });
+  await page.dispatchEvent('.app', 'dragover', { dataTransfer: data });
+  if (!hover) await page.dispatchEvent('.app', 'drop', { dataTransfer: data });
+}
+
+/** Pastes text into the box that has the focus, the way Ctrl+V does. */
+export async function paste(page: Page, selector: string, text: string): Promise<void> {
+  await page.locator(selector).evaluate((el, value) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', value);
+    const event = new ClipboardEvent('paste', {
+      clipboardData: data,
+      bubbles: true,
+      cancelable: true,
+    });
+    // What the browser does itself when nobody stopped the paste.
+    if (el.dispatchEvent(event) && el instanceof HTMLTextAreaElement && !el.readOnly) {
+      el.setRangeText(value, el.selectionStart, el.selectionEnd, 'end');
+      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    }
+  }, text);
+}
+
+/** The value of a row of the facts about an opened file. */
+export const fact = (page: Page, label: string): Locator =>
+  page.locator('.facts dt', { hasText: new RegExp(`^${label}$`) }).locator('+ dd');
+
+/** Waits until the map has drawn the document the panel shows, and returns its rows on the map. */
+export async function drawn(page: Page, timeout = 30_000): Promise<number[]> {
+  await mapSettled(page, timeout);
+  // The map says which revision of the document it has drawn, and the
+  // panel which one it shows.
+  await expect
+    .poll(
+      () =>
+        page.locator('.mapview').evaluate((el) => {
+          const canvas = el.querySelector<HTMLElement>('.mapview__canvas');
+          return el.dataset.revision !== undefined && canvas?.dataset.drawn === el.dataset.revision;
+        }),
+      { timeout },
+    )
+    .toBe(true);
+  await mapSettled(page, timeout);
+  return mapCanvas(page).evaluate((el) =>
+    (el as HTMLElement & { rowsAt: () => number[] }).rowsAt(),
+  );
+}
