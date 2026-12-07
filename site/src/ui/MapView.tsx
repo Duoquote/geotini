@@ -19,6 +19,11 @@ function colors(): Colors {
   return { data: token('--data'), selected: token('--data-selected'), halo: token('--bg') };
 }
 
+// The types that have points to draw, and the most positions a selected
+// feature may have for the map to draw them again.
+const WITH_POINTS = new Set(['Point', 'MultiPoint', 'GeometryCollection']);
+const MARKED = 5000;
+
 /** What the tests ask the map through its element. */
 type Hooks = Pick<MapEngine, 'rowsAt' | 'project'>;
 
@@ -84,11 +89,13 @@ export function MapView(): JSX.Element {
           const row = selected.value;
           map.select(row);
           if (row === null) return;
-          // A feature of one position gets a marker, wherever it was picked.
-          void data.bounds(row).then((b) => {
-            if (b && b[0] === b[2] && b[1] === b[3] && selected.peek() === row) {
-              map.select(row, [b[0], b[1]]);
-            }
+          // The map draws the points of the selected feature from its
+          // geometry, which is asked for here. Not for one with thousands
+          // of them: its bounds on the map say enough.
+          void data.rows(row, row + 1).then(async ([r]) => {
+            if (!r?.type || !WITH_POINTS.has(r.type) || r.positions > MARKED) return;
+            const feature = (await data.feature(row)) as { geometry?: GeoJSON.Geometry } | null;
+            if (feature?.geometry && selected.peek() === row) map.select(row, feature.geometry);
           });
         }),
       );

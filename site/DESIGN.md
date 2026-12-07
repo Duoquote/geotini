@@ -1,8 +1,8 @@
 # geotini playground: design
 
-This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Steps 3 to 6 read this before they start, and change it in the same commit when they change a decision in it. Where step 2 left step 1's plan, the section says what changed and why.
+This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Steps 4 to 6 read this before they start, and change it in the same commit when they change a decision in it. Where a step left the plan of the one before, the section says what changed and why.
 
-The numbers here were measured on 2026-12-07, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
+The numbers here were measured on 2026-12-07 and 2026-12-08, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
 
 ## What it is
 
@@ -16,25 +16,27 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 - The panel shows one text box, "Paste a geotini string here. GeoJSON works too.", then a row of examples and one line: "Everything runs in your browser. Nothing is uploaded."
 - The box takes either format. The text goes to the tab it belongs to, and the tab you're on shows the result.
 - A file dropped anywhere on the window opens, and so does one picked with Open in the bar or pasted as text. From step 4 you can draw on the map. None of it needs anything opened first.
-- Everything else (options, sizes, binary, table, export) is one tap away in a tab or a menu, and nothing covers the map until it's asked for.
+- Everything else (options, sizes, binary, table, export) is one tap away in a tab or a menu, and nothing covers the map until it's asked for. The empty panel has none of it: the options and the folds come with the first document, under its string.
 
 ## Feature map
 
 | Feature | Step | Now |
 |---|---|---|
 | Shell: bar, panel, map, bottom sheet, themes, empty states | 1 | built |
-| Paste box: GeoJSON to string and back, several strings, error code shown | 1 | built. Since step 2 it goes through the data worker, and a box holds up to 200 kB |
+| Paste box: GeoJSON to string and back, several strings, error code shown | 1 | built. Since step 2 it goes through the data worker, and a box holds up to 200,000 characters |
 | Screenshot harness, smoke tests, size check, CI | 1 | built |
 | Worker pipeline and the in-memory model | 2 | built: `src/data/`, with unit tests in `tests/unit/` |
 | Open, drop and paste files: GeoJSON of any size (a geometry, a Feature, a collection, one per line), lists of strings, binary values as hex or base64 | 2 | built, with progress, cancel and a summary |
 | Other formats: WKT, WKB (hex or bytes), KML and KMZ, GPX, TopoJSON, CSV and TSV with lat/lon or a WKT column, FlatGeobuf, Shapefile (zipped or its files dropped together) | 2 | built, each one a lazy chunk in the data worker, 0.7 to 2.3 kB gzipped |
 | Map fed by our own tiler worker, fast at 1M features | 2 | built, see "The map at a million features" |
 | Big-file benchmarks against the budgets below | 2 | built: `npm run bench` |
-| Options: precision, Z and M precision, check, encoder (default, speed, size) | 3 | precision is fixed at 6 for now |
-| One string per feature in a virtual list, sizes against GeoJSON raw and gzipped | 3 | the summary shows characters against GeoJSON, and a long document shows its first 100 strings |
-| Error codes explained in place, live decode while typing | 3 | one line per code, in `data/list.ts` |
-| Binary form: hex and base64, sizes, `toValue` and `fromValue` | 3 | |
-| Canonical string, and a mark when the string shown isn't the canonical one | 3 | |
+| Options: precision, Z and M precision, check, encoder (default, speed, size) | 3 | built. Precision 0 to 15, 6 to start with. Kept in `localStorage`. The decoder's limits and "require a check" are in a fold under them |
+| One string per feature in a virtual list, sizes against GeoJSON raw and gzipped | 3 | built. The list and the map select each other's features. Sizes by geometry type too |
+| Error codes explained in place, live decode while typing | 3 | built: the code, where in the text, the characters marked, one sentence |
+| Binary form: hex and base64, sizes, `toValue` and `fromValue` | 3 | built, for the document's one string or the selected feature's |
+| Canonical string, and a mark when the string shown isn't the canonical one | 3 | built, with one press to replace it, and `canonical(str, { to })` behind the size encoder |
+| Dense points drawn as density | 3 | built, see "The map at a million features" |
+| The logo, and a theme from its colors | 3 | built, see "Visual system" |
 | Drawing and vertex editing on the map (terra-draw), touch included | 4 | |
 | GeoJSON editor (CodeMirror, lazy) with two-way sync | 4 | a plain textarea |
 | Feature table, virtual, with property editing | 4 | |
@@ -85,17 +87,43 @@ Top to bottom, the same on every size:
 
 What each tab holds:
 
-- geotini: the string, or one string per geometry. Above about 200 strings it becomes a virtual list of rows (index, type, string, characters) and stops being one text box. Under it, from step 3: the options in one compact row group, the size breakdown, the binary form. Then the examples.
+- geotini: the string, or one string per geometry, in a text box or as a list of rows. Under it: the options in one row, the sizes, the binary form. Then the examples. "The geotini tab" below has the details.
 - GeoJSON: the text, as an editor that fills the body. From step 4 it's CodeMirror, loaded when the tab is first opened.
 - Table: one row per feature, properties as columns. Selecting a row selects the feature on the map and in the string list.
 
 A document that came from a file or from pasted text in another format starts its tab with a box of facts: the file's name, format and size, the features, the geometry types with their counts, the positions and the bounds. Notes from the reader follow it, for example that a file's coordinates aren't WGS84. A document typed into a box has no such box; the summary says enough.
 
-A text over 200,000 characters doesn't go into a text box. Each tab then shows the start of it (the first 100 strings, or the first features that fit in about 20 kB of GeoJSON), read-only, with a note under it that the map and the numbers are for all of it. Step 3's virtual list replaces the strings preview.
+A text over 200,000 characters doesn't go into a text box. The geotini tab shows the strings as the list, and the GeoJSON tab shows the start of its text (the first features that fit in about 20 kB), read-only, with a note under it that the map and the numbers are for all of it.
 
-A message about the text in a tab sits right under that text: a refusal with its code in monospace and one plain sentence, or a note. One message at a time. A text that doesn't parse leaves the document and the map as they were.
+A message about the text in a tab sits right under that text: a refusal or a note. One message at a time. A text that doesn't parse leaves the document and the map as they were.
 
 A file that doesn't open leaves them as they were too. Its message goes above the tab's text, in the refusal's colors, with a button to dismiss it: the file's name, then what was wrong and where, as far as the reader knows ("cut-off.kml didn't open. XML, line 117: a tag is never closed.", "Feature 2: a coordinate is "north", not a number."). A CSV without coordinate columns lists the columns it does have.
+
+### The geotini tab
+
+Top to bottom: the strings, a note when they were pasted, the options, and two folds, Sizes and Binary value. Only the strings are there before a document is. The rest is `ui/Tools.tsx`, a chunk of its own that's asked for when the data worker has answered once, or with the first document.
+
+The strings are a text box or a list. One geometry is always the box. More than one can be either, and a switch above them (Text, List) picks. A file with more than 200 features opens as the list, and a text over 200,000 characters has only the list, with Clear where the switch would be. A feature picked on the map turns the box into the list, since that's where its row is.
+
+The list is one row per feature: its number, its type in two letters (Pt, Ln, Pg, MPt, MLn, MPg, GC), the string on one line with an ellipsis, its length, a button that shows the whole string under the row and a button that copies it. Ten rows show, and only they and four above and below are in the page. They come from the data worker through `rows(start, end)`, 50 at a time. A row is 36 px, and 44 with a coarse pointer (`--row-h`). Browsers stop laying an element out somewhere past ten million px of height, and a million rows are 36 million. So a list is at most 8 million px tall, and past that it scrolls in proportion and the rows are placed by arithmetic. Up, Down, Page Up, Page Down, Home and End move the selection. A feature without a geometry has "no geometry" where the string would be, and one the encoder refuses has "no string at these options".
+
+Selection is one row number in the store (`selected`). A press on a row selects it and takes the map to it: the feature's bounds are fitted, and a point is gone to at zoom 15 or closer. A press on a feature on the map selects it and brings its row into view, and the map stays where it is. A press on nothing clears it. Step 4's table should use the same signal.
+
+The options are three selects in one row: Precision (0 to 15, the format's range), Check (none, short, full, the spec's names) and Encoder (default, speed, size). Z precision and M precision appear next to them when the document has Z or M, each with "same" for the main precision. A line under them says what the choice means: how much ground a decimal is, what a check adds, what an encoder costs. Under that a fold, "Decoder limits": the most characters and the most positions a pasted string may have (`maxLength`, `maxPositions`, empty for the format's defaults) and "Require a check". A change of the first kind writes every string again. A change of the second reads the pasted text again.
+
+Which strings are shown depends on where they came from:
+
+- From GeoJSON or any other format: written at the options.
+- Pasted as strings: as they were pasted, each at its own settings. A note says what those are ("precision 6, no check"), and whether the string is the canonical one for its geometry at them. If it isn't, the note shows the canonical string and "Use the canonical string" replaces it. For several strings it says how many aren't and which is the first, and one button replaces them all. "Write it at the options" writes them at the options instead, and so does any change of an option.
+- With the size encoder, strings that were pasted are converted with `canonical(str, { to })`, which gives the same string as decoding and encoding again and never goes through floating point.
+
+When the encoder refuses a geometry at the options (a coordinate too large for 15 decimals, say), the panel says how many features have no string and gives the encoder's own sentence.
+
+Sizes is open by default: a table of geotini against GeoJSON, in characters and gzipped, with the share of each. GeoJSON here means the same geometries, minified, with the numbers the strings hold, so both sides are at the same precision and properties are in neither. Gzipped means that text through gzip, one string or one geometry per line. The binary size is in the sentence under the table. For more than one feature a second table has the same by geometry type. The summary at the top of the panel keeps its one comparison, characters against GeoJSON.
+
+A refusal has four parts: the code from SPEC.md section 14, where it is ("Line 3, character 9 of 22"), the string around that place with the characters marked, and one sentence. A press on the marked string selects those characters in the box. "Where a refusal is" under Architecture says how the place is found, since the library gives only the code.
+
+Binary value is closed by default. It says in one line what the form is for, then shows the value of the document's string, or of the selected feature's, as hex and base64 with its size against the string. Each has a copy button. A value pasted into the box as hex or base64 has been read since step 2, and comes out as the same string.
 
 ## Visual system
 
@@ -113,29 +141,55 @@ All of it is custom properties in `styles/tokens.css`. Components use the tokens
 
 Colors, light and dark. The theme is `data-theme` on `<html>`, set before the first paint from the stored choice or the system setting.
 
+The colors come from the logo's palette (`assets/README.md` at the repository's root): coral `#FD8562`, navy `#2C385A`, mint `#5FDFA7`, deep mint `#47BA8E` and cream `#FAF0DA`. Step 1's violet accent is gone. Navy is the text on light and the surface on dark, cream is the text on dark and tints the light surfaces, mint is the accent and coral is the data on the map.
+
 | Token | Light | Dark | Used for |
 |---|---|---|---|
-| `--bg` | `#ffffff` | `#16181d` | panel, bar, controls |
-| `--bg-sunken` | `#f5f6f8` | `#0f1115` | text boxes, notes |
-| `--bg-hover` | `#eceef2` | `#23262e` | hover |
-| `--border` | `#e2e5ea` | `#2a2e38` | dividers, box borders |
-| `--border-strong` | `#c5cad3` | `#3d4350` | chips, hovered boxes, the handle |
-| `--text` | `#15171c` | `#e9ebef` | text |
-| `--text-muted` | `#5a6170` | `#a2a9b7` | labels, secondary text (6.2:1 and 7.5:1 on `--bg`) |
-| `--accent` | `#5647d8` | `#a59bff` | the selected tab, focus, the size number, the data on the map |
-| `--accent-soft` | `#eeecfd` | `#262245` | pressed chips, selection backgrounds |
-| `--danger` | `#c0271f` | `#ff8a80` | refusals |
-| `--danger-soft` | `#fdecea` | `#3a1b1a` | the background of a refusal |
-| `--ok` | `#177a45` | `#5fd08f` | confirmations |
+| `--bg` | `#fffdf8` | `#1b2238` | panel, bar, controls |
+| `--bg-sunken` | `#f8f2e4` | `#141a2c` | text boxes, notes, the list |
+| `--bg-hover` | `#f3ead6` | `#28314f` | hover |
+| `--border` | `#e9dfc9` | `#313b5c` | dividers, box borders |
+| `--border-strong` | `#948a72` | `#6a779f` | the edge of a control, chips, the handle |
+| `--text` | `#2c385a` | `#faf0da` | text |
+| `--text-muted` | `#5b6584` | `#b4bace` | labels, secondary text |
+| `--accent` | `#13704f` | `#5fdfa7` | the selected tab, focus, the size number, links that act |
+| `--accent-hover` | `#0e5c40` | `#7fe8ba` | the same, hovered |
+| `--accent-soft` | `#e3f6ec` | `#1f3d3f` | pressed chips, the selected row |
+| `--on-accent` | `#ffffff` | `#14261f` | text on the accent |
+| `--danger` | `#b4321a` | `#ff9d86` | refusals, and the mark in a refused string |
+| `--danger-soft` | `#fde8e0` | `#47262a` | the background of a refusal |
+| `--ok` | `#13704f` | `#5fdfa7` | confirmations |
+| `--data` | `#e2552d` | `#fd8562` | the document on the map |
+| `--data-selected` | `#2c385a` | `#faf0da` | the selected feature on the map |
 | `--map-bg` | `#f2f3f0` | `#0c0c0c` | the map's place before it loads, matched to the basemap |
 
-The accent is violet because a basemap has no violet in it: water is blue, parks are green, roads are yellow or white. The same color draws the data, read from `--accent` at run time, so there's one place to change it.
+Navy, cream, mint and coral are in there as they are. The rest are shades of them, because the palette is light: mint on white is 1.7:1 and coral is 2.4:1, and neither can be text or the edge of a control there. So on light the accent is mint taken down to `#13704f`, past deep mint, which is still only 2.4:1, and the data is coral taken down to `#e2552d`. On dark, mint and coral are used as they are. The light surfaces are cream thinned towards white: the panel is nearly white, and the sunken boxes are close to cream itself. Danger is a red next to coral, darker on light and lighter on dark, and never the only sign of a refusal: the code and the icon are there too.
+
+Contrast, computed with the WCAG formula. Text needs 4.5:1 (AA), and the edge of a control or a shape on the map needs 3:1.
+
+| Pair | Light | Dark |
+|---|--:|--:|
+| `--text` on `--bg` | 11.4 | 13.9 |
+| `--text-muted` on `--bg` | 5.7 | 8.2 |
+| `--text-muted` on `--bg-sunken` | 5.2 | 8.9 |
+| `--accent` on `--bg` | 6.0 | 9.5 |
+| `--accent` on `--bg-sunken` | 5.4 | 10.4 |
+| `--accent` on `--accent-soft` | 5.4 | 7.0 |
+| `--danger` on `--danger-soft` | 5.2 | 6.6 |
+| `--border-strong` on `--bg` | 3.4 | 3.6 |
+| `--on-accent` on `--accent` | 6.1 | 9.5 |
+| `--data` on `--map-bg` | 3.4 | 8.1 |
+| `--data-selected` on `--map-bg` | 10.4 | 17.3 |
+
+`--border` is under 3:1 on purpose. It draws dividers and the outline of a box of text, which say nothing by themselves. What a person has to find to use, a select or an input, has `--border-strong`.
+
+Coral draws the data because the basemaps have nothing like it: water is blue or grey, parks are green, roads are white or yellow. The selected feature is drawn in the text color, navy on light and cream on dark, 2 px wider, so it stands out from coral and from the basemap by lightness and not by hue. The map reads all three colors from the tokens at run time (`--data`, `--data-selected`, `--bg`), so there's one place to change them.
 
 The basemaps are OpenFreeMap's `positron` (light) and `dark`. They're quiet on purpose, so the data is the loudest thing on the map.
 
-Icons are inline SVG in `ui/Icon.tsx`: a 24 px grid, 1.75 px round strokes, drawn at 14 to 18 px. The stroke icons are Lucide's (ISC), copied in one by one. No icon font, no image files, no icon package.
+Icons are inline SVG in `ui/Icon.tsx`: a 24 px grid, 1.75 px round strokes, drawn at 14 to 18 px. The stroke icons are Lucide's (ISC), copied in one by one. No icon font and no icon package.
 
-The brand mark is a martini glass that also reads as a map pin. I made it up for the playground; replace it if geotini gets a real logo.
+The logo is the one in `assets/`. Step 1's martini glass is gone. `public/favicon.ico` and `public/apple-touch-icon.png` are copies of the files there, and the bar has `public/logo.webp`: the logo at 72 px for a 24 px mark, 3.6 kB, made from `assets/logo-128.png` with Chromium's WebP encoder at quality 0.8. The 64 px PNG was 8.6 kB, and on the phone profile the picture shares the connection with the data worker. There's no web manifest, so there's no manifest icon. Step 6 should add both if the playground is to be installable.
 
 ## Architecture
 
@@ -143,14 +197,16 @@ The brand mark is a martini glass that also reads as a map pin. I made it up for
 
 State lives in signals (`@preact/signals`) in `src/state/`, outside the components. Components read signals, the map subscribes with `effect`, and nobody keeps a copy.
 
-- `store.ts`: the document's summary (`doc`), each tab's text and whether it's all of it (`partial`), the open tab, the problem and the note of the last edit, the file being read (`loading`), the question before a big file (`asking`), the file that didn't open (`loadError`), the options.
+- `store.ts`: the document's summary (`doc`), each tab's text and whether it's all of it (`partial`), the open tab, the problem and the note of the last edit, the file being read (`loading`), the question before a big file (`asking`), the file that didn't open (`loadError`), the options (`options`, kept in `localStorage` under `geotini:options`), the selected feature (`selected`) and whether the strings are a box or a list (`view`).
 - `ui.ts`: theme, phone or not, how much of the map the sheet covers.
 - `ui/sheet.ts`: the sheet's resting height.
 - `map/tiles.ts`: the revision of the document the tiles are cut from.
 
-The main thread holds a summary only: counts by geometry type, positions, bounds, sizes, the source's name, format and bytes, the reader's notes, a revision number. The features stay in the data worker, and the UI asks for what's on screen through `data/client.ts`: `rows(start, end)` for a list (type, positions, properties and id as JSON text, the string), `feature(row)` for one GeoJSON feature, `text(format, start, end)` for a range of either text. Nothing in step 2's UI calls those three yet. They're there, with unit tests, for step 3's list and step 4's table.
+The main thread holds a summary only: counts by geometry type, positions, bounds, sizes, the source's name, format and bytes, the reader's notes, a revision number. The features stay in the data worker, and the UI asks for what's on screen through `data/client.ts`: `rows(start, end)` for a list (type, positions, properties and id as JSON text, the string), `feature(row)` for one GeoJSON feature, `text(format, start, end)` for a range of either text. Step 3's list uses `rows`, and added `bounds(row)` for going to a feature, `inspect(row)` for one string looked at closely (its settings, its value as hex and base64, its canonical string when it isn't that) and `form(row, which)` for a whole value to copy. `feature` and `text` still wait for step 4's table and step 5's export.
 
 Every change of the document gets a new revision. The store sends one request at a time and keeps only the newest one waiting, so typing fast never queues up conversions.
+
+The strings have a number of their own, the `stamp`. An option that changes gives the same document other strings: the stamp goes up and the revision doesn't, so the map has nothing to draw again. The list throws its rows away when the stamp changes and asks for the ones on screen again. Sizes and inspections carry the stamp they were made for, and one for an older stamp is dropped.
 
 ### Workers
 
@@ -188,6 +244,41 @@ A main-thread path for small text would save those few milliseconds. It would al
 
 The first load didn't get lighter for it, though. The data worker is 40.7 kB with the codec, the model and the GeoJSON reader in it, where the codec alone was 30.4 kB, and the entry grew by the Open UI. First load is 63.4 kB against 49.8 kB after step 1, inside its 70 kB budget.
 
+### Options, and writing the strings again
+
+`data/options.ts` has the options and what they mean to the codec: `encodeOptions` for `encode`, `decodeOptions` for `decode`, `target` for `canonical(str, { to })`. The data worker keeps the current ones, and every request that makes a document brings them along.
+
+The worker knows three ways to show a document's strings (`Mode` in `data/text.ts`): `given` (as pasted), `canonical` (each pasted string's canonical spelling at its own settings) and `options` (written at the options). A document that didn't come from strings is always `options`. "The geotini tab" above says when each applies.
+
+A change of an encoding option is one message, `options`. The worker doesn't touch the model. It bumps the stamp, and then the same thing happens as after a file is read: a document of up to 30,000 positions is counted before the answer goes back, and a bigger one is counted in slices of 30 ms, with `sizing` messages that the summary shows as a percentage, a `sizes` message when the counts are done and a `gzip` message after the second pass. The page asks for the rows on screen again when the stamp changes. Nothing is written on the main thread, and no string is kept: the 100 MB file's 414,500 strings are written again and counted in under a second, with 20 to 30 reports of progress, and no main-thread task in that time is over 50 ms. Their gzipped sizes follow about two seconds later. A newer change stops the count of an older one.
+
+A change of a decoding option (the limits, or "Require a check") matters only for text that was pasted as strings. The store sends that text through `convert` again.
+
+What Sizes counts, for the features that have a string:
+
+- `chars`: the characters of the strings.
+- `bytes`: the bytes of their binary values, `toValue(str).length` each.
+- `jsonChars`: `JSON.stringify(decode(str))` of each, so the GeoJSON has exactly the numbers the string holds.
+- `byType`: the same three by geometry type.
+- `gzip`: both texts through `CompressionStream('gzip')` in the worker, one string or one geometry per line, fed in pieces of 512 kB so that neither text exists whole. They always come in a message of their own, `gzip`, after the counts. For a small document that is because compressing is asynchronous and the first answer shouldn't wait. For a big one it is a second pass over the strings, because gzip is about 70% of the work ("Budgets"). A browser without `CompressionStream` shows a dash.
+- For pasted strings, how many aren't canonical and which is the first.
+
+A feature the encoder refuses is in none of these. It's counted in `skipped`, and the panel says so.
+
+### Where a refusal is
+
+`GeotiniError` has a code and no position. The panel wants to mark the place, so `data/inspect.ts` finds it by asking the decoder more questions. It's a chunk of 2.1 kB that the worker loads with the first refusal, or the first string looked at closely.
+
+- `BAD_CHARACTER`: the first character outside the alphabet.
+- `TRUNCATED`: the end of the string.
+- `CHECKSUM`: the check's characters at the end, 2 or 6 by the header's bits. When a check is required and the string has none, the header.
+- `TRAILING_DATA`: everything after the geometry. The geometry ends at the shortest prefix that isn't refused as truncated, found by bisection. If that prefix is refused too, its last character has bits set where the padding is, and that character is marked.
+- Every other code: the shortest prefix that the decoder refuses with the same code. The message says "refused by here", because the decoder may have read the cause earlier. When that prefix is the whole string, nothing is marked, and the panel says that the decoder read all of it before refusing.
+
+The last rule rests on something the decoder does and the spec doesn't promise as such: a prefix of a refused string is refused as `TRUNCATED` up to some length and with the final code from there on. `tests/unit/panel.test.ts` checks that on every vector of `vectors/invalid.json`. An earlier try, changing characters at random to see which ones mattered, was wrong for the rules that are judged at the end of a geometry (SPEC.md section 13).
+
+The settings of a string (precision, Z and M precision, kind of check) are read from its header bits in the same file, from SPEC.md section 3. The fast codec doesn't expose them.
+
 ### The model
 
 `data/model.ts`. One document is:
@@ -208,10 +299,12 @@ A feature whose geometry isn't valid GeoJSON stops the import with its number ("
 1. A drop, the file picker or a paste gives a `File` or a `Blob`. The main thread never calls `text()` or `arrayBuffer()` on it. It posts it to the data worker.
 2. The worker reads the first 64 kB and decides what it is from the content first and the extension second (`data/detect.ts`), then loads that format's reader, a chunk of 0.7 to 2.3 kB.
 3. The reader fills a `Builder` and reports progress. Between chunks the worker lets its messages in, which is how Cancel gets through. The document being replaced stays until the new one is complete, so a cancelled or failed file changes nothing.
-4. The worker posts the summary without sizes and both tabs' texts (whole if short, the start if not), sends the arrays to the tiler, and then counts the strings in slices of 30 ms. The summary's right side says "Counting" until that's done.
+4. The worker posts the summary without sizes and both tabs' texts (whole if short, the start if not), sends the arrays to the tiler, and then counts the strings in slices of 30 ms. The summary's right side says "Counting" and how far it is until that's done. The two sizes through gzip come after that, in a second pass over the strings.
 5. The tiler says which revision it's ready for. The map refetches its tiles, keeping the old ones on screen until the new ones are in, and fits the bounds.
 
-A document of up to 30,000 positions skips the last two waits: its sizes are counted before the answer goes back, about a microsecond per position, so a keystroke gets one complete answer.
+A document of up to 30,000 positions skips the last two waits: its sizes are counted before the answer goes back, about a microsecond per position, so a keystroke gets one complete answer. Only its gzipped sizes come in a message of their own, a moment later.
+
+The page draws the panel of a new document a part per frame: the summary, the facts, the list, the options, Sizes, Binary value (`useFrames` in `ui/Tools.tsx`). "Budgets" says why.
 
 GeoJSON isn't parsed in one `JSON.parse`. A scanner over the bytes (`Scanner` in `data/geojson.ts`) finds where each feature of the root `features` array starts and ends, or each top-level value of a newline-delimited file, 8 MB of the file at a time. Each batch of features is parsed with one `JSON.parse`, added to the model and dropped. So the worker holds one 8 MB slice and its tree, never the tree of the whole file. Measured on the 100 MB file (414,500 features) and the 144 MB one (1M points), desktop:
 
@@ -228,7 +321,7 @@ Members a reader can't keep are said, not dropped in silence: a `crs` member oth
 
 A pasted text is already a string on the main thread, and that can't be helped. Over 200,000 characters, or in a format the boxes don't take (WKT, KML and the rest), it's wrapped in a `Blob` and takes the file path.
 
-Text views degrade by size. Up to 200,000 characters: full two-way editing in the box. Above: the start of each text, read-only (see "The panel"). Step 1 planned 1 MB for editing and read-only views up to 20 MB. A plain textarea with 100 kB in it holds the main thread 20 to 25 ms a keystroke at 4 times slowdown, before any conversion, and that grows with the text. So the box stops at 200,000 characters until step 4 measures CodeMirror, and the read-only tier waits for step 3's virtual list.
+Text views degrade by size. Up to 200,000 characters: full two-way editing in the box. Above: the strings as the list, and the start of the GeoJSON, read-only (see "The panel"). Step 1 planned 1 MB for editing and read-only views up to 20 MB. A plain textarea with 100 kB in it holds the main thread 20 to 25 ms a keystroke at 4 times slowdown, before any conversion, and that grows with the text. So the box stops at 200,000 characters until step 4 measures CodeMirror. The list has no such limit: it's the same ten rows for a million strings.
 
 ### The formats
 
@@ -272,15 +365,33 @@ How step 2 answered what the spike left open:
 - Points. geojson-vt never drops a point, so its world-level tile of a million points holds all million. The tiler keeps points out of it: their mercator positions sit in two typed arrays with a grid index over them, and a tile takes the points inside it, at most one per 16 tile units (2 px) below zoom 16. From zoom 16 on, every point is in its tile. The point layer of a tile is written by hand as MVT, so no feature object is ever made for a point. Getting the tiler ready for a million points takes 0.08 s.
 - What thinning means for a reader of the map. Below zoom 16 a point can be missing from a tile when another one is within 2 px of it. It comes back on zooming in. `queryRenderedFeatures` sees only what's drawn, so "the features under the pointer" is right for what's visible and a count of features in view isn't. Lines and polygons have the same property from geojson-vt: one that is under a pixel at a zoom level is left out of its tile, so a building is not on a map that shows two cities. Counts come from the model, never from the map.
 - Lines and polygons go through geojson-vt (max zoom 18, extent 4096, buffer 64), which clips and simplifies per zoom. It wants GeoJSON features, so it gets a `Proxy` that looks like an array and builds each feature from the typed arrays when geojson-vt reads it. For the lines and polygons of the 100 MB file that takes 0.62 s.
-- A tile has two layers, `shape` and `point`. The map's layers are `doc-fill` and `doc-line` on `shape`, filtered by `$type`, and `doc-point` on `point`. A GeometryCollection is split into its members, all with the same id.
-- Feature ids are the model's rows, in both layers. Hover and selection can use `feature-state` without re-tiling. `tests/files.spec.ts` checks that the ids on the map are the rows of the document.
+- A tile has `shape` and its points, in `point0` when the tile's zoom is even and `point1` when it's odd ("Dense points" below says why). The map's layers are `doc-fill` and `doc-line` on `shape`, filtered by `$type`, and `doc-point-0` and `doc-point-1` on the points. A GeometryCollection is split into its members, all with the same id.
+- Feature ids are the model's rows, in every layer. Selecting never re-tiles ("Selecting on the map" below). `tests/files.spec.ts` checks that the ids on the map are the rows of the document.
 - One path. Every document is drawn through the tiler, a single typed Point included. The shell's GeoJSON source is gone.
 - A new document. The tiler says which revision it has, and the map calls `refreshTiles`, which keeps the old tiles on screen until the new ones arrive. A pill on the map says "Drawing" while the two revisions differ.
 - Edits are not solved. geojson-vt's `updateable` mode isn't used: the tiler rebuilds from the arrays on every change, 0.6 s for the 100 MB file. That's fine for replacing a document and too slow for dragging a vertex in a big one. Step 4 needs either diffs for the `shape` index or a separate small source for the feature being edited. I'd do the second.
 
-Points are drawn small when zoomed out and bigger when zoomed in: 2.5 px radius at zoom 3, 5 px from zoom 13, with a halo only from zoom 7 up. With a fixed 5 px and a halo, 75,000 points over Europe were a field of white halos with almost no color showing.
+The theme switch passes the document's layers through `transformStyle`, so they ride along with each basemap and nothing is added twice. On the light basemap they go in under its names, so a country's name stays readable over the data. On the dark one they go on top: its names are dark grey, and under coral they were lost either way.
 
-The theme switch passes the document's layers through `transformStyle`, so they ride along with each basemap and nothing is added twice.
+#### Dense points
+
+Step 2 drew every point at 2.5 px when zoomed out. 125,000 points spread over Europe were then a flat square of the data color, since the points a thinned tile keeps are 2 px apart and each was 5 px wide. Step 3 draws a point by how crowded it is.
+
+- The tiler counts the points of a tile in blocks of 16 by 16 px, all of them, before thinning. The blocks line up across tile edges, because the tile's 64-unit margin is half a block. Each kept point gets a density class `d`: twice the binary logarithm of the count around it, read between the centers of the four nearest blocks, from 0 to 24. 1 is a point alone, 12 is one point in every 2 by 2 px, which is all a thinned tile can keep, and more than 12 means the tile left points out.
+- A lone point is 3 px in radius zoomed out and 5 px from zoom 13, solid, with a ring from zoom 7. A packed one is about 1 px in radius at its tile's zoom, with no ring, at 60% of the color. Between the two the radius and the opacity are interpolated on `d`. Above 12 the opacity goes up again, to 95% at 24, so a place with a hundred times the points is darker than one that is just full.
+- A thinned tile is shown from its own zoom to the next, and its points drift apart from 2 px to 4 px on the way. So a packed point's radius doubles over that zoom level too, and a dense patch stays covered and doesn't pulse while zooming.
+- That last rule is why the points are in two layers. MapLibre works out a size that depends on both the zoom and the feature at the tile's zoom and at the next one, and draws what's between. A tile of zoom 4 needs "small at 4, double at 5" and a tile of zoom 5 needs "small at 5". One expression can't say both, and a style can't ask a tile for its zoom. With the even and the odd zooms in a layer each, every layer has one answer per whole zoom.
+- From zoom 16 a tile has every point, at full size, and points on top of each other add up by themselves: there the opacity only goes from 95% down to 50% with `d`.
+
+What it looks like, checked on the 125,000 points, the million points, the 30 MB mixed file, 237,728 GeoNames places and a month of USGS earthquakes (10,167): the uniform files are an even grain with the basemap showing through, and its names on top in the light theme. The real ones read as density: Europe and India are close to solid, Siberia is single dots, and every quake in the Pacific is a dot that can be seen. On the dark theme the dense files are still mostly coral, with the black of the map between the points. I'd call it a texture and not a slab, but it's the weaker of the two.
+
+#### Selecting on the map
+
+A press on the map asks `queryRenderedFeatures` for a small box around the pointer, 4 px each way with a mouse and 10 px with a finger, and takes the topmost feature in it. The pointer is a hand over a feature. The selected feature is drawn in the text color: a line 4 px wide instead of 2, a fill at 40% instead of 16%, a point bigger and with a ring.
+
+Lines and polygons know that they're selected through `feature-state` on the `shape` layer. `setStyle` drops feature state, so the engine sets it again after every theme switch.
+
+Points don't. The points of the selected feature are drawn again, from its geometry, in a one-feature GeoJSON source of their own (`doc-selected`). There are two reasons. Below zoom 16 the tiles may have left the point out, and `feature-state` can't draw what isn't in a tile. And a paint that asks for a feature's state costs every point of every tile: with it in the point layers, the frame that first showed the million points was 35 ms of main thread on desktop and 45 to 54 ms with the CPU slowed 4 times, and without it that frame is 11 to 38 ms. The page asks the data worker for the geometry when a Point, a MultiPoint or a GeometryCollection of up to 5,000 positions is selected.
 
 ### What loads when
 
@@ -290,6 +401,8 @@ The theme switch passes the document's layers through `transformStyle`, so they 
 | data worker | started by the entry's first lines, in parallel | the codec (`src/js/src/geotini.js`), the model, the GeoJSON and string-list readers, sizes |
 | map | after the first frame | MapLibre, its CSS, its worker file |
 | tiler worker | with the first document | geojson-vt, vt-pbf, the point tiler |
+| tools | when the data worker has answered once, or with the first document | `ui/Tools.tsx` and its stylesheet: the list, the options, Sizes, Binary value, the note about pasted strings |
+| inspect | inside the data worker, with the first refusal or the first string looked at closely | `data/inspect.ts`: where a refusal is, a string's settings, its canonical string, its value |
 | a format's reader | inside the data worker, when a file of that format first comes | `data/formats/*.ts`, one chunk each, plus one for XML and one for zip |
 | draw | step 4, when a drawing tool is first picked | terra-draw and its MapLibre adapter |
 | editor | step 4, when the GeoJSON tab first opens | CodeMirror |
@@ -364,20 +477,25 @@ Sizes of what later steps will add, bundled alone, so the budgets below aren't g
 
 ## Budgets
 
-Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `budgets.json`. The budgets of the entry, the stylesheet, the totals and the map are for the finished playground, not for today. The budgets of the workers and the readers were set from what step 2 measured.
+Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `budgets.json`. The budgets of the entry, the stylesheet, the totals and the map are for the finished playground, not for today. The budgets of the workers and the readers were set from what step 2 measured, and those of `tools`, `tools-css` and `inspect` from what step 3 measured.
 
-| Group | Budget | Step 1 | Step 2 | What it is |
-|---|--:|--:|--:|---|
-| entry | 30,000 B | 16,277 B | 19,142 B | the shell: everything in the first script |
-| data-worker | 43,000 B | | 40,674 B | the codec, the model, the GeoJSON and string readers, sizes |
-| css | 8,000 B | 3,068 B | 3,608 B | the first stylesheet |
-| first load, total | 70,000 B | 49,765 B | 63,424 B | entry, data worker and css: what the panel needs to convert a string |
-| tiler-worker | 17,000 B | | 16,108 B | geojson-vt, vt-pbf and the point tiler |
-| ten format readers, total | 16,000 B | | 13,835 B | each has its own group too, 1,000 to 3,000 B |
-| map | 305,000 B | 294,179 B | 294,839 B | MapLibre and `map/engine.ts` |
-| map-worker | 156,000 B | 151,589 B | 151,589 B | MapLibre's worker file |
-| map-css | 11,000 B | 10,064 B | 10,064 B | MapLibre's stylesheet |
-| map, total | 470,000 B | 455,832 B | 456,492 B | |
+| Group | Budget | Step 1 | Step 2 | Step 3 | What it is |
+|---|--:|--:|--:|--:|---|
+| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | the shell: everything in the first script |
+| data-worker | 43,000 B | | 40,674 B | 42,137 B | the codec, the model, the GeoJSON and string readers, options, sizes |
+| css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | the first stylesheet |
+| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | entry, data worker and css: what the panel needs to convert a string |
+| tools | 5,750 B | | | 5,489 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
+| tools-css | 1,850 B | | | 1,737 B | their stylesheet |
+| inspect | 2,250 B | | | 2,145 B | `data/inspect.ts`, in the data worker |
+| tiler-worker | 17,000 B | | 16,108 B | 16,397 B | geojson-vt, vt-pbf and the point tiler |
+| ten format readers, total | 16,000 B | | 13,835 B | 13,836 B | each has its own group too, 1,000 to 3,000 B |
+| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | MapLibre and `map/engine.ts` |
+| map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
+| map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | MapLibre's stylesheet |
+| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | |
+
+The first load has 2.6 kB left of its 70 kB, and steps 4 to 6 still add to it: a Table tab, a Share button, the drawing tools' buttons. Step 3 put 4.0 kB into it. 2.3 kB is in the entry: the options and the selection in the store, the Text and List switch, the refusal with its marked place, the requests of the worker's client. 1.5 kB is in the worker: the options, the three ways to write a document's strings, the sizes by type and through gzip. Everything else it built is in the three lazy chunks. If the next step runs out, the refusal's view (`Refusal` in `ui/Panel.tsx`, with its CSS) can move into `tools`, and the data worker is at 98% of its own budget, so new worker code should be a chunk like `inspect`. Raising the 70 kB is the maintainer's call.
 
 Step 1 had a `codec` group of 33,000 B for geotini.js as a chunk of the page. The codec is inside the data worker now, so that group is gone and the first-load total counts the worker instead. Each reader measured:
 
@@ -400,42 +518,58 @@ For chunks that don't exist yet, the step that adds one sets its budget in `budg
 
 Times, as medians from `npm run perf`:
 
-| What | Budget | Step 1 | Step 2 |
-|---|--:|--:|--:|
-| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s |
-| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s |
-| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s |
-| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s |
-| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms |
-| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms |
+| What | Budget | Step 1 | Step 2 | Step 3 |
+|---|--:|--:|--:|--:|
+| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s | 0.70 s |
+| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s | 0.95 s |
+| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s | 2.73 s |
+| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s | 7.5 s |
+| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms | 45 ms |
+| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms | 101 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms | 5 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms | 21 ms |
 
 The basemap time is mostly OpenFreeMap's tiles, fonts and sprite on a slow connection, so it's there to notice a regression, not as something we fully control.
+
+Step 3's first try had the string's result at 1.10 s on the phone profile, 0.18 s later than step 2. The line was shared: the tools' chunk was asked for when the page was first idle, which is while the data worker is still coming down, and the logo was an 8.6 kB PNG. Now the tools wait for the worker's first answer and the logo is 3.6 kB, and it's 0.95 s.
 
 Typing: no keystroke holds the main thread for more than 50 ms at any size. The conversion runs in the data worker, and the box stays live while it runs. Step 1's keystroke numbers had the conversion in them; step 2's are the box alone, and the answer follows as "Workers" above says.
 
 Big files, from `npm run bench` (median of 3 runs each). The files come from `scripts/gen.mjs`: `mixed-10mb` (41,795 features) and `mixed-100mb` (414,500) are points, lines and polygons with holes over Europe, with three properties each, and `points-1m` is a million points in 144 MB.
 
-| What | Budget | Measured |
-|---|--:|--:|
-| 10 MB of GeoJSON: on the map | 1.5 s | 0.32 s |
-| 10 MB of GeoJSON: on the map, CPU slowed 4 times | 6 s | 0.37 s, or about 1.0 s if the workers were slowed too |
-| 100 MB: on the map | 8 s | 2.01 s |
-| 1M points: on the map | 8 s | 2.13 s |
-| 100 MB: counts complete, then sizes | 20 s | 1.26 s, 1.89 s |
-| 1M points: counts complete, then sizes | 20 s | 1.88 s, 2.28 s |
-| Main-thread tasks over 50 ms while any file loads | 0 | 0, also with the CPU slowed 4 times |
-| Frame time while zooming and panning the 100 MB file, 95th percentile | 33 ms | 17.8 ms (18.1 ms with the CPU slowed) |
-| Frame time while zooming and panning 1M points, 95th percentile | 33 ms | 17.7 ms (18.1 ms with the CPU slowed) |
-| Peak memory of the tab for the 100 MB file | 1.5 GB | 597 MB |
-| Peak memory of the tab for 1M points | 1.5 GB | 613 MB |
+| What | Budget | Step 2 | Step 3 |
+|---|--:|--:|--:|
+| 10 MB of GeoJSON: on the map | 1.5 s | 0.32 s | 0.35 s |
+| 10 MB of GeoJSON: on the map, CPU slowed 4 times | 6 s | 0.37 s, or about 1.0 s if the workers were slowed too | 0.58 s, or about 1.3 s |
+| 100 MB: on the map | 8 s | 2.01 s | 2.27 s |
+| 1M points: on the map | 8 s | 2.13 s | 2.43 s |
+| 100 MB: counts complete, then sizes | 20 s | 1.26 s, 1.89 s | 1.39 s, 2.17 s |
+| 1M points: counts complete, then sizes | 20 s | 1.88 s, 2.28 s | 2.12 s, 2.73 s |
+| 100 MB: the sizes through gzip too | | | 4.45 s |
+| 100 MB: an option changes, until every string is written again and counted | | | 0.63 s to 0.93 s over three runs of the benchmark, with 20 to 30 reports of progress |
+| 1M points: the same | | | 0.51 s to 0.71 s |
+| Main-thread tasks over 50 ms while an option's change is written | 0 | | 0, also with the CPU slowed 4 times |
+| Main-thread tasks over 50 ms while any file loads | 0 | 0, also with the CPU slowed 4 times | 0 on desktop. With the CPU slowed 4 times, 0 in about three runs of four, and one task of 50 to 70 ms in the others |
+| Frame time while zooming and panning the 100 MB file, 95th percentile | 33 ms | 17.8 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.6 ms) |
+| Frame time while zooming and panning 1M points, 95th percentile | 33 ms | 17.7 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.4 ms) |
+| Peak memory of the tab for the 100 MB file | 1.5 GB | 597 MB | 742 MB |
+| Peak memory of the tab for 1M points | 1.5 GB | 613 MB | 503 MB |
 
-"On the map" is from the moment the file is given to the page until the map has drawn that document and is idle. Memory is the most the tab's process ever had, asked from the operating system, so it has the page, both workers, MapLibre's workers and the GPU buffers the renderer holds in it.
+"On the map" is from the moment the file is given to the page until the map has drawn that document and is idle. Memory is the most the tab's process ever had, asked from the operating system, so it has the page, both workers, MapLibre's workers and the GPU buffers the renderer holds in it. Step 3's memory is measured until the gzipped sizes are in, which is later than step 2 stopped looking, and the two columns are a day apart on a machine that was doing other things: differences of a tenth between them are noise.
 
-The CPU-slowed row needs its caveat: Chromium slows only the main thread, and nearly all of this work is in workers. With the workers' share multiplied by 4, the phone profile would have the 100 MB file on the map in about 7.8 s and the million points in about 8.4 s. That's arithmetic, not a measurement, and a phone's memory is the more likely limit than its speed.
+The CPU-slowed row needs its caveat: Chromium slows only the main thread, and nearly all of this work is in workers. With the workers' share multiplied by 4, the phone profile would have the 100 MB file on the map in about 9.5 s and the million points in about 9.5 s too. Step 2 had 7.8 s and 8.4 s. That's arithmetic, not a measurement, and a phone's memory is the more likely limit than its speed.
 
-The main-thread row took three fixes to reach 0 with the CPU slowed. The frame that showed a new document was one task of 70 to 81 ms: formatting the numbers with `toLocaleString` (now one cached `Intl.NumberFormat`), then laying out the facts and the 100-string preview together (the preview now goes in one frame later), and the first use of the monospace font (now warmed up when the page is first idle).
+What step 3 made slower when a file opens, and why:
+
+- The map is 0.3 s later for the big files. Part of that is the day: the read of the million points took 2.08 s against 1.88 s, and step 3 didn't change it. The rest is the density. A point carries its class, the tiler counts points per block for it, and the point layers' size and opacity are worked out per point.
+- The counting takes about 0.2 s longer (0.82 s against 0.63 s for the 100 MB file). The sizes now have the bytes of the binary values, which is one more pass of the decoder over each string, and the counts by type.
+- Gzip is about 70% of all the counting, so it's a second pass: the counts don't wait for it. In one pass the 100 MB file had its numbers 3.8 s after the drop and an option's change took 2.6 s. In two it's 2.2 s and under a second, and the gzipped sizes follow 2.3 s after the counts.
+
+The main-thread row took three fixes to reach 0 with the CPU slowed in step 2. The frame that showed a new document was one task of 70 to 81 ms: formatting the numbers with `toLocaleString` (now one cached `Intl.NumberFormat`), then laying out the facts and the 100-string preview together (the preview now goes in one frame later), and the first use of the monospace font (now warmed up when the page is first idle).
+
+Step 3 put a list, a form and two folds into that frame, and it was one task of 117 ms on the phone profile for the 10 MB file. Most of it was layout. A part of the panel that is laid out for the first time costs about ten times what it costs after: the list 49 ms against 7, Sizes 25 against 3, the facts 14 against 1, with the CPU slowed. I didn't find a way to make that cheaper, so the parts come a frame apart: summary, facts, list, the first six rows' strings, the other rows', the selects, their hint and the limits, Sizes, Binary value. That's nine frames, about 150 ms, until the last fold is there. Each part is laid out in the task that made it and not in the frame after it, because a frame also has the map's drawing in it. Every one of those tasks is about 40 ms or less on the phone profile now.
+
+The task that still goes over is the map's own: the frame in which MapLibre first draws the new tiles. It's 33 to 36 ms on the phone profile for the 10 MB file, and in about one run of four something else lands on it and it's 50 to 70 ms. Taking `feature-state` out of the point layers brought it down from 45 to 54 ms for the million points (see "Selecting on the map"). Taking it out of the lines and polygons too changed nothing. Step 2 measured 0 here, and I can't say whether its runs were as noisy as mine.
 
 On a phone a 100 MB file isn't promised. Above 50 MB on a coarse-pointer device the summary asks first: "name is 104 MB. That may be more than a phone can hold.", with "Open it" and "Cancel".
 
@@ -457,10 +591,12 @@ npm run bench      # the big-file numbers above; writes its files into .bench/
 For the steps that follow:
 
 - Look at every screenshot `npm run shots` writes before calling something done. Add a shot for each new state of the UI.
-- The smoke tests stub the basemap and need no network. The map marks itself for them: `data-state` on `.mapview` (`loading`, `ready`, `failed`) and `data-revision` (the document's), and `data-idle`, `data-view` (lng, lat, zoom) and `data-drawn` (the revision the map has drawn) on `.mapview__canvas`. The canvas element also has `rowsAt(area?)`, the rows of the features drawn at a point, in a box or anywhere. `drawn(page)` in `tests/helpers.ts` waits until the map has drawn the current document and returns them.
+- The smoke tests stub the basemap and need no network. The map marks itself for them: `data-state` on `.mapview` (`loading`, `ready`, `failed`) and `data-revision` (the document's), and `data-idle`, `data-view` (lng, lat, zoom) and `data-drawn` (the revision the map has drawn) on `.mapview__canvas`. The canvas element also has `rowsAt(area?)`, the rows of the features drawn at a point, in a box or anywhere. `drawn(page)` in `tests/helpers.ts` waits until the map has drawn the current document and returns them. For selection the canvas has `data-selected` (the row), `data-marked` (the type of the geometry whose points are drawn again) and `project(lng, lat)`, the pixel to press for a place. The panel has `data-row` and `data-selected` on a row of the list, `data-fold` on each fold (`limits`, `sizes`, `binary`), `data-form` on each form of a value, `data-given` on the note about pasted strings and `data-refused` on the encoder's refusal.
 - The unit tests run the worker's code in Node without a worker: `Host` in `data/host.ts` takes the codec, a `post` function and a `pause` function, and `tests/unit/helpers.ts` gives it those. A new importer gets a small hand-made case for each thing it reads and refuses, and one real file from somewhere else, listed in `tests/fixtures/SOURCES.md`.
 - Node runs the TypeScript in `src/data` and `src/map` as it is, so that code has no enums, no parameter properties and no namespaces (`erasableSyntaxOnly` in `tsconfig.json`), and imports end in `.ts`.
-- `window.__timings` has how long the workers took over the last document (`read`, `tiler`, `sizes`, `convert`, in ms). Only the two scripts read it.
+- `window.__timings` has how long the workers took over the last document (`read`, `tiler`, `sizes`, `convert`, in ms), and for the last change of an option on a big document `reencode` (from the change until the new sizes are in the page) and `sizingSteps` (how many reports of progress came). The two scripts and `tests/panel.spec.ts` read it.
+- A part of the panel that is new to the page costs about ten times its later layouts, most of it the first shaping of its text. Anything that appears with a new document goes through `useFrames` in `ui/Tools.tsx`, a part per frame, or the phone profile gets a long task. `npm run bench -- --only mixed-10mb --why` prints every frame over 50 ms with the scripts in it and how much of it was layout.
+- A paint property that reads `feature-state` is paid for by every feature of the layer. Fine for the `shape` layer, not for the points (see "Selecting on the map").
 - Chromium's CPU throttling slows the page's main thread and not its workers ("Operation is only supported for pages, not workers"). So a "CPU slowed 4 times" number is honest for typing, rendering and long tasks, and flatters everything a worker does. `npm run bench` prints a second line for the phone profile with the workers' share multiplied by 4. It's an estimate, not a measurement.
 - MapLibre's stylesheet loads after ours. A rule that restyles something of MapLibre's starts with `.app .mapview` to outweigh it. The map once had zero height because of exactly this, and every test still passed.
 - A new dependency in the entry chunk needs a size measurement in the commit message. Prefer a lazy chunk.
@@ -469,11 +605,14 @@ For the steps that follow:
 
 ## Open questions
 
-- Precision. The playground encodes at 6 decimals, since most GeoJSON has 6 or 7 and the README's first example uses 6. The library's default is 5. Step 3 adds the control; the default is the maintainer's call.
+- Precision. The control is there since step 3, and it starts at 6 decimals, since most GeoJSON has 6 or 7 and the README's first example uses 6. The library's default is 5. Which one the playground starts with is the maintainer's call: it's `DEFAULTS` in `data/options.ts`.
 - Feature properties. geotini holds geometry only. The model keeps properties for the table and for GeoJSON export, and the string list ignores them. A permalink of strings loses them, and the share dialog has to say so.
-- What the size comparison counts. Today it's the characters of the string against the geometry as minified GeoJSON at the string's precision, the way the README measures. Step 3 adds gzip and should say which is which.
+- What the size comparison counts. Settled in step 3: characters of the strings against the same geometries as minified GeoJSON with the numbers the strings hold, the way the README measures, and both through gzip. Sizes says so under its table. What it doesn't have is the file's own size next to it. A file's GeoJSON has properties and often more decimals, so that comparison would flatter geotini, and I left it out.
+- The position of a refusal. The playground works it out by decoding prefixes ("Where a refusal is"), which is exact for where the decoder stops and says nothing about which field was wrong. An index on `GeotiniError`, or the reference codec's `inspect` in the playground, would do better. Both are the library's to give.
+- Strings that look like base64. A pasted token with `+`, `/` or `=` in it is read as a binary value in base64, since step 2. So a string with one of those typed into it by mistake is reported as a bad value and not as `BAD_CHARACTER` at that character.
 - Several strings in a URL. The alphabet has no `.` or `,`, so either can separate strings in a fragment. Step 5 decides, and sets a length above which it offers a GeometryCollection or a file instead.
 - A real phone. Everything about phones here is Chromium's emulation. iOS Safari with the keyboard open is the part I trust least. Since step 2, also: how much memory a phone's tab really gets. The question before a file over 50 MB is a guess at that.
 - Reprojection. Files that aren't WGS84 are read as numbers and get a note. Reprojecting properly means proj4 and a table of EPSG definitions, which is far more than every reader together. I'd leave it out unless people ask.
 - Shared worker memory. The tiler gets a copy of the coordinates (16 MB for a million points). `SharedArrayBuffer` would save the copy but needs cross-origin isolation headers, which GitHub Pages can't set.
-- Out-of-range coordinates. A coordinate beyond 180 or 90 degrees gets a note and lands nowhere useful on the map. The codec still encodes it. Step 3 should decide whether the summary's size counts such features.
+- Out-of-range coordinates. A coordinate beyond 180 or 90 degrees gets a note and lands nowhere useful on the map. The codec still encodes it, so step 3 counts it: the sizes are of every feature that has a string. Only a feature the encoder refuses is left out, on both sides of the comparison, and the panel says how many.
+- The dark theme with dense points. It reads as a texture, and the light one reads better (see "Dense points"). A heatmap layer below some zoom would be the next thing to try, at the cost of a second way to draw the same points.

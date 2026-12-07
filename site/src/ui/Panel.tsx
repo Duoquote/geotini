@@ -47,7 +47,7 @@ const TABS: { id: Format; label: string }[] = [
 const FIELD: Record<Format, { label: string; many: string; placeholder: string }> = {
   geotini: {
     label: 'geotini string',
-    many: 'geotini strings, one per line',
+    many: 'One string per line',
     placeholder: 'Paste a geotini string here. GeoJSON works too.',
   },
   geojson: {

@@ -363,37 +363,50 @@ export class Host {
     this.post({ t: 'gzip', stamp, gzip });
   }
 
-  /** Counts the strings of a big document a slice at a time. */
+  /**
+   * Counts the strings of a big document a slice at a time, in two passes:
+   * the counts, which the summary waits for, and then the two sizes
+   * through gzip (see Sizer). Either stops when the strings change.
+   */
   private async measure(): Promise<void> {
     const { model, stamp } = this;
     const t0 = now();
-    const sizer = new Sizer(model, this.writing);
-    let last = now();
-    for (let row = 0; row < model.count;) {
-      const to = Math.min(model.count, row + 256);
-      sizer.run(row, to);
-      row = to;
-      if (sizer.full) {
-        await sizer.flush();
-        if (stamp !== this.stamp) return;
+    const pass = async (part: 'count' | 'gzip'): Promise<Sizer | null> => {
+      const sizer = new Sizer(model, this.writing, part);
+      let last = now();
+      for (let row = 0; row < model.count;) {
+        const to = Math.min(model.count, row + 256);
+        sizer.run(row, to);
+        row = to;
+        if (sizer.full) {
+          await sizer.flush();
+          if (stamp !== this.stamp) return null;
+        }
+        if (now() - last >= SLICE_MS) {
+          if (part === 'count') this.post({ t: 'sizing', stamp, done: row, total: model.count });
+          await this.pause();
+          if (stamp !== this.stamp) return null;
+          last = now();
+        }
       }
-      if (now() - last >= SLICE_MS) {
-        this.post({ t: 'sizing', stamp, done: row, total: model.count });
-        await this.pause();
-        if (stamp !== this.stamp) return;
-        last = now();
-      }
-    }
-    const gzip = await sizer.gzip();
-    if (stamp !== this.stamp) return;
-    this.sizes = { ...sizer.sizes, gzip };
+      return sizer;
+    };
+    const counted = await pass('count');
+    if (!counted) return;
+    this.sizes = counted.sizes;
     this.post({
       t: 'sizes',
       stamp,
       sizes: this.sizes,
-      texts: { geotini: sizer.text() },
+      texts: { geotini: counted.text() },
       ms: now() - t0,
     });
+    if (typeof CompressionStream !== 'function') return;
+    const zipped = await pass('gzip');
+    const gzip = zipped && (await zipped.gzip());
+    if (!gzip || stamp !== this.stamp) return;
+    this.sizes = { ...this.sizes, gzip };
+    this.post({ t: 'gzip', stamp, gzip });
   }
 
   private feedTiler(): void {

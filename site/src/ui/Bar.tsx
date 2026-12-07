@@ -12,13 +12,18 @@ export function Bar(): JSX.Element {
   return (
     <header class="bar">
       <a class="brand" href={REPO} aria-label="geotini on GitHub">
-        {/* The logo at 64 px, for screens that draw 24 px with two or three device pixels each. */}
+        {/* The logo at 72 px, for screens that draw 24 px with two or three
+            device pixels each. As WebP it is 3.6 kB where the 64 px PNG was
+            8.6, and on the phone profile it shares the line with the data
+            worker, so it is asked for last. */}
         <img
           class="brand__mark"
-          src={`${import.meta.env.BASE_URL}logo.png`}
+          src={`${import.meta.env.BASE_URL}logo.webp`}
           width={24}
           height={24}
           alt=""
+          fetchpriority="low"
+          decoding="async"
         />
         <span class="brand__name">geotini</span>
         <span class="brand__what">playground</span>

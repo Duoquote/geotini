@@ -173,6 +173,8 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         if (!phone) return;
         await page.locator('.panel__handle').focus();
         await page.keyboard.press('ArrowUp');
+        // The handle's focus ring isn't what the picture is of.
+        await page.locator('.panel__handle').blur();
         await rest(page);
       };
 

@@ -66,7 +66,7 @@ export interface MapEngine {
    * when it is a single position: it gets a marker of its own, since a tile
    * may have left the point out for a neighbour 2 px away.
    */
-  select(row: number | null, at?: [lng: number, lat: number] | null): void;
+  select(row: number | null, points?: GeoJSON.Geometry | null): void;
   /** Where a longitude and latitude is on the map, in pixels. */
   project(lng: number, lat: number): [number, number];
   /** Keep this many pixels at the bottom of the map out of the view's center. */
@@ -87,7 +87,8 @@ const MARKER = 'doc-selected';
 const PROTOCOL = 'geotini-doc';
 // The points of a tile are in one of two layers, by its zoom: see pointRadius.
 const LAYERS = ['doc-fill', 'doc-line', 'doc-point-0', 'doc-point-1'];
-const SOURCE_LAYERS = ['shape', 'point0', 'point1'];
+// The layer of the tiles whose features know that they are selected.
+const STATE_LAYER = 'shape';
 
 // One loader for the page: MapLibre keeps protocols in one place for all
 // maps, and there is one map.
@@ -143,16 +144,18 @@ function pointRadius(odd: boolean): Expression {
     const packed = zoom >= THIN_ZOOM ? lone(zoom) : own ? PACKED_RADIUS : 2 * PACKED_RADIUS;
     // The last thinned tile, at the zoom where the next one has every point.
     const end = zoom === THIN_ZOOM && !own ? 2 * PACKED_RADIUS : packed;
-    stops.push(zoom, ['+', byDensity(lone(zoom), end), ['case', SELECTED, 2.5, 0]]);
+    stops.push(zoom, byDensity(lone(zoom), end));
   }
   return ['interpolate', ['linear'], ['zoom'], ...stops] as Expression;
 }
 
 // How much of its color a point has. Lone points are solid. Packed points
 // cover the ground between them, so there the opacity is what carries the
-// density: about a third of the color where every other pixel pair has a
-// point, and more with every doubling. The numbers are picked so that the
-// ink on a patch of the map only ever grows with the points on it.
+// density: 60% of the color where a thinned tile has kept every point it
+// can, down from 95% for a point on its own, and up again to 95% where
+// there are many times more points than that. The radius shrinks faster
+// than the opacity falls, so the ink on a patch of the map only ever
+// grows with the points on it.
 const THINNED_OPACITY: Expression = [
   'interpolate',
   ['linear'],
@@ -175,12 +178,13 @@ const THINNED_OPACITY: Expression = [
 // With every point drawn, points on top of each other add up by themselves.
 const FULL_OPACITY: Expression = ['interpolate', ['linear'], DENSITY, ALONE, 0.95, 16, 0.5];
 
-// The tiler's two layers: lines and polygons in `shape`, points in `point`.
+// The layers of the tiler: lines and polygons in `shape`, points in `point0`
+// and `point1`.
 function dataLayers(colors: Colors): LayerSpecification[] {
   const { data, selected, halo } = colors;
   // The ring around a point: none zoomed out or among many, where a
   // hundred thousand rings were a field of ring with no point showing.
-  const ring = (width: number): Expression => ['case', SELECTED, 2.5, byDensity(width, 0)];
+  const ring = (width: number): Expression => byDensity(width, 0);
   return [
     {
       id: 'doc-fill',
@@ -211,14 +215,13 @@ function dataLayers(colors: Colors): LayerSpecification[] {
       paint: {
         'circle-radius': pointRadius(odd === 1),
         'circle-color': data,
-        'circle-opacity': [
-          'step',
-          ['zoom'],
-          ['case', SELECTED, 1, THINNED_OPACITY],
-          THIN_ZOOM,
-          ['case', SELECTED, 1, FULL_OPACITY],
-        ],
-        'circle-stroke-color': ['case', SELECTED, selected, halo],
+        // Nothing here asks whether the point is selected. With that in
+        // the paint, the frame that first showed a million points was 35 ms
+        // of the main thread on desktop and 45 to 54 ms with the CPU slowed
+        // 4 times, and it is 11 to 38 ms without. The selected point is
+        // drawn by the layer after this one.
+        'circle-opacity': ['step', ['zoom'], THINNED_OPACITY, THIN_ZOOM, FULL_OPACITY],
+        'circle-stroke-color': halo,
         'circle-stroke-width': [
           'interpolate',
           ['linear'],
@@ -233,10 +236,11 @@ function dataLayers(colors: Colors): LayerSpecification[] {
       },
     })),
     {
-      // The selected point, drawn whatever the tiles kept.
+      // The points of the selected feature, drawn whatever the tiles kept.
       id: 'doc-selected-point',
       type: 'circle',
       source: MARKER,
+      filter: ['==', '$type', 'Point'],
       paint: {
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 5.5, 9, 6, 13, 7.5],
         'circle-color': data,
@@ -370,21 +374,20 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     awaited = 0;
   });
 
-  // The selection: a row, and where it is when it is one position.
+  // The selection: a row, and its geometry when it has points. Lines and
+  // polygons are told through feature state, and points are drawn again
+  // from a source of their own.
   let selectedRow: number | null = null;
-  let selectedAt: [number, number] | null = null;
+  let selectedPoints: GeoJSON.Geometry | null = null;
   const marker = (): GeoJSON.FeatureCollection => ({
     type: 'FeatureCollection',
-    features: selectedAt
-      ? [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: selectedAt } }]
-      : [],
+    features: selectedPoints ? [{ type: 'Feature', properties: {}, geometry: selectedPoints }] : [],
   });
   const flag = (row: number | null, on: boolean): void => {
     if (row === null || !map.getSource(SOURCE)) return;
-    for (const sourceLayer of SOURCE_LAYERS) {
-      if (on) map.setFeatureState({ source: SOURCE, sourceLayer, id: row }, { selected: true });
-      else map.removeFeatureState({ source: SOURCE, sourceLayer, id: row });
-    }
+    const feature = { source: SOURCE, sourceLayer: STATE_LAYER, id: row };
+    if (on) map.setFeatureState(feature, { selected: true });
+    else map.removeFeatureState(feature);
   };
 
   // Our source and layers ride along with every basemap, so a theme switch
@@ -482,14 +485,17 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     setTheme(theme, colors) {
       applyStyle(theme, colors);
     },
-    select(row, at = null) {
+    select(row, points = null) {
       flag(selectedRow, false);
       selectedRow = row;
-      selectedAt = row === null ? null : at;
+      selectedPoints = row === null ? null : points;
       flag(row, true);
       void map.getSource<GeoJSONSource>(MARKER)?.setData(marker());
       if (row === null) delete container.dataset.selected;
       else container.dataset.selected = String(row);
+      // For the tests: whether the selected feature's points are drawn again.
+      if (selectedPoints) container.dataset.marked = selectedPoints.type;
+      else delete container.dataset.marked;
     },
     project(lng, lat) {
       const p = map.project([lng, lat]);

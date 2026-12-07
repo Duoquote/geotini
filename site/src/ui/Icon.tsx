@@ -1,7 +1,7 @@
 // The icon set: inline SVG on a 24 px grid, drawn with a 1.75 px round
 // stroke. The stroke icons are from Lucide (ISC license); the GitHub mark is
 // from Simple Icons (CC0). Add an icon here, not as an image or a font.
-// The logo is not here: it is a picture, public/logo.png.
+// The logo is not here: it is a picture, public/logo.webp.
 
 import type { JSX } from 'preact';
 

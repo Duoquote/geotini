@@ -406,8 +406,22 @@ test('a big document: options write it again with progress, and an older count s
   assert.equal(sizes.sizes.chars, chars);
   assert.deepEqual(Object.keys(sizes.sizes.byType), ['Point']);
   assert.equal(sizes.sizes.byType.Point?.features, 40_000);
-  assert.ok((sizes.sizes.gzip?.strings ?? 0) > 0);
-  assert.ok((sizes.sizes.gzip?.json ?? 0) > 0);
+  // The counts don't wait for gzip: its two sizes are a pass of their own,
+  // and follow for the same strings.
+  assert.equal(sizes.sizes.gzip, null);
+  await until(() => replies.some((r) => r.t === 'gzip'));
+  const zipped = replies.filter((r) => r.t === 'gzip');
+  assert.equal(zipped.length, 1);
+  assert.ok(zipped[0]?.t === 'gzip');
+  assert.equal(zipped[0].stamp, sizes.stamp);
+  const lines = features.map((f) =>
+    codec.encode(f.geometry as Geometry, { precision: 3, checksum: 'short' }),
+  );
+  assert.equal(zipped[0].gzip.strings, gzipSync(lines.join('\n') + '\n').length);
+  assert.equal(
+    zipped[0].gzip.json,
+    gzipSync(lines.map((s) => JSON.stringify(codec.decode(s))).join('\n') + '\n').length,
+  );
   // Reports of how far it is came before it, for these strings.
   const progress = replies.filter((r) => r.t === 'sizing' && r.stamp === sizes.stamp);
   assert.ok(progress.length > 0);

@@ -1,5 +1,5 @@
 {
-  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
+  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, and tools, tools-css and inspect from what step 3 measured. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
   "groups": {
     "entry": {
       "match": "^assets/index-[^/]+\\.js$",
@@ -11,11 +11,11 @@
     },
     "tools": {
       "match": "^assets/Tools-[^/]+\\.js$",
-      "budget": 5600
+      "budget": 5750
     },
     "tools-css": {
       "match": "^assets/Tools-[^/]+\\.css$",
-      "budget": 1900
+      "budget": 1850
     },
     "data-worker": {
       "match": "^assets/data\\.worker-[^/]+\\.js$",
@@ -23,7 +23,7 @@
     },
     "inspect": {
       "match": "^assets/inspect-[^/]+\\.js$",
-      "budget": 2300
+      "budget": 2250
     },
     "tiler-worker": {
       "match": "^assets/tiler\\.worker-[^/]+\\.js$",

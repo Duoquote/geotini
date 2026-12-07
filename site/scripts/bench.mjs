@@ -10,6 +10,8 @@
 //   memory    the most memory the tab's process had (the operating
 //             system's peak working set), and the most JavaScript heap of
 //             the page and its workers together, sampled ten times a second
+//   gzip      until the two sizes through gzip are there too, which is a
+//             second pass over the strings
 //   again     from an option changing until every string is written and
 //             counted again at it, with the longest main-thread task in
 //             that time: the precision goes from 6 to 5
@@ -160,6 +162,12 @@ function watch() {
       ) {
         m.sizes = now - state.t0;
       }
+      // The two sizes through gzip come after the counts, in a pass of
+      // their own. The Sizes table has them when its last cell is a number.
+      if (m.sizes !== undefined && m.zipped === undefined) {
+        const cell = document.querySelector('.sizes tbody td:last-child');
+        if (cell && /\d/.test(cell.textContent)) m.zipped = now - state.t0;
+      }
       if (document.querySelector('[data-load-error]'))
         m.error = document.querySelector('[data-load-error]').textContent;
     }
@@ -299,6 +307,14 @@ async function run(file, profile, withFrames) {
         polling: 250,
       },
     );
+    await page.waitForFunction(
+      () => window.__bench.marks.zipped !== undefined || window.__bench.marks.error,
+      null,
+      {
+        timeout: 600_000,
+        polling: 250,
+      },
+    );
     const result = await page.evaluate(() => ({
       ...window.__bench,
       work: { ...window.__timings },
@@ -408,6 +424,7 @@ try {
         summary: pick('summary'),
         drawn: pick('drawn'),
         sizes: pick('sizes'),
+        zipped: pick('zipped'),
         // The workers' share of those: reading, cutting tiles, counting.
         work: { read: work('read'), tiler: work('tiler'), sizes: work('sizes') },
         longest: pick('longest'),
@@ -432,7 +449,7 @@ try {
         `${file.name.padEnd(12)}${mb(file.bytes)}  ${s(row.summary)}  ${s(row.drawn)}  ${s(row.sizes)}  ${`${Math.round(row.longest)} ms`.padStart(12)}  ${`${Math.round(row.gap)} ms`.padStart(9)}  ${mb(row.peak)} ${mb(row.peakHeap)}   ${f ? `${f.median.toFixed(1)}, ${f.p95.toFixed(1)}, ${f.max.toFixed(0)} ms over ${f.count} frames` : '-'}`,
       );
       console.log(
-        `  in the workers: read ${s(row.work.read)}, tiles ${s(row.work.tiler)}, sizes ${s(row.work.sizes)}`,
+        `  in the workers: read ${s(row.work.read)}, tiles ${s(row.work.tiler)}, sizes ${s(row.work.sizes)}. The sizes through gzip were there after ${s(row.zipped)}`,
       );
       console.log(
         `  an option changed: written again in ${s(row.again.ms)} (${s(row.again.work)} of it in the worker), ${row.again.reports} reports of progress, longest task ${Math.round(row.again.longest)} ms, longest frame gap ${Math.round(row.again.gap)} ms`,

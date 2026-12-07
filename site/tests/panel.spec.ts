@@ -197,7 +197,22 @@ test('a big file is written again with progress, and the page stays free', async
   });
   await option(page, 'Precision').selectOption('4');
   await option(page, 'Check').selectOption('full');
-  await expect(page.locator('.summary__big')).toContainText('characters', { timeout: 60_000 });
+  // A row of the list is at the new options as soon as the worker has them.
+  const first = (JSON.parse(text) as { features: { geometry: unknown }[] }).features[0];
+  await expect(page.locator('[data-row="0"] .row__string')).toHaveText(
+    codec.encode(first?.geometry as Parameters<typeof codec.encode>[0], {
+      precision: 4,
+      checksum: true,
+    }),
+  );
+  // The count of those strings is over when its time is there: the first
+  // change's count may have ended or been stopped, and either is fine.
+  await page.waitForFunction(
+    () => (window as unknown as { __timings: { reencode?: number } }).__timings.reencode,
+    null,
+    { timeout: 60_000 },
+  );
+  await expect(page.locator('.summary__big')).toContainText('characters');
   await expect(page.locator('.summary__big')).not.toHaveText(before ?? '');
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
@@ -217,14 +232,6 @@ test('a big file is written again with progress, and the page stays free', async
   // The geometry didn't change, so nothing was cut into tiles again.
   await expect(page.locator('.mapview')).toHaveAttribute('data-revision', revision ?? '');
   await expect(page.locator('.mapview__busy')).toHaveCount(0);
-  // A row of the list is at the new options.
-  const first = (JSON.parse(text) as { features: { geometry: unknown }[] }).features[0];
-  await expect(page.locator('[data-row="0"] .row__string')).toHaveText(
-    codec.encode(first?.geometry as Parameters<typeof codec.encode>[0], {
-      precision: 4,
-      checksum: true,
-    }),
-  );
   await expect(page.locator('#list-label')).toHaveText(
     `${features.toLocaleString('en-US')} strings`,
   );
@@ -337,6 +344,12 @@ test('a row picked in the list is selected on the map, and the map goes to it', 
   expect(at?.[1]).toBeCloseTo(40, 2);
   // A point is gone to at a zoom that shows it.
   expect(at?.[2]).toBeGreaterThanOrEqual(15);
+  // Its place is drawn from its geometry, whatever the tiles kept of it.
+  await expect(mapCanvas(page)).toHaveAttribute('data-marked', 'Point');
+  // A polygon is marked in the tiles themselves.
+  await page.keyboard.press('End');
+  await expect(mapCanvas(page)).toHaveAttribute('data-selected', '3');
+  await expect(mapCanvas(page)).not.toHaveAttribute('data-marked');
 });
 
 test('a feature picked on the map is selected in the list', async ({ page }) => {

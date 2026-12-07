@@ -50,6 +50,8 @@ import { Icon } from './Icon.tsx';
 // are drawn, so a scroll has something to show before the next ones arrive.
 const PAGE = 50;
 const OVERSCAN = 4;
+// How many rows of a new list get their strings in its first frame.
+const FIRST_HALF = 6;
 // A list is at most this tall, in rows.
 const ROWS_SHOWN = 10;
 // Browsers stop laying out somewhere past ten million pixels. A list taller
@@ -214,11 +216,18 @@ function Rows(): JSX.Element | null {
 
   // Rows that arrive are laid out in the task that brought them, not in
   // the frame after it: see useFrames. They are in a box of their own
-  // (contain: strict), so this is their layout and little else.
+  // (contain: strict), so this is their layout and little else. The first
+  // ones a list ever gets are the costly ones, so those come in two
+  // halves, a frame apart.
   const have = arrived.value;
+  const half = useSignal(true);
+  const halved = half.value;
   useLayoutEffect(() => {
     if (have > 0) layOut(scroller.current);
-  }, [have]);
+    if (have === 0 || !halved) return;
+    const frame = requestAnimationFrame(() => setTimeout(() => (half.value = false), 0));
+    return () => cancelAnimationFrame(frame);
+  }, [have, halved]);
 
   // How tall the open string is, once it is drawn.
   useLayoutEffect(() => {
@@ -279,7 +288,10 @@ function Rows(): JSX.Element | null {
 
   const rows: JSX.Element[] = [];
   for (let row = first; row < last; row++) {
-    const r = pages.current.rows.get(Math.floor(row / PAGE))?.[row % PAGE];
+    const r =
+      halved && row - first >= FIRST_HALF
+        ? undefined
+        : pages.current.rows.get(Math.floor(row / PAGE))?.[row % PAGE];
     const isOpen = opened === row;
     const chosen = current === row;
     const string = r?.string ?? null;
@@ -402,7 +414,9 @@ function meaning(o: Options): string {
     parts.push('The full check adds 6 characters and catches every single wrong character.');
   }
   if (o.encoder === 'speed') {
-    parts.push('The speed encoder skips the costly predictors: faster, and a little larger.');
+    parts.push(
+      'The speed encoder skips the costly predictors: faster, and 0 to 23% larger by the kind of data.',
+    );
   }
   if (o.encoder === 'size') {
     parts.push(
@@ -485,7 +499,8 @@ function Limit(props: {
   );
 }
 
-function OptionsForm({ d }: { d: Summary }): JSX.Element {
+/** `all` is false for the frame in which only the selects are drawn: see useFrames. */
+function OptionsForm({ d, all }: { d: Summary; all: boolean }): JSX.Element {
   const o = options.value;
   return (
     <section class="options" aria-label="Options">
@@ -535,48 +550,55 @@ function OptionsForm({ d }: { d: Summary }): JSX.Element {
       <p class="hint" id="options-hint">
         {meaning(o)}
       </p>
-      <details
-        class="fold fold--inner"
-        data-fold="limits"
-        open={limitsOpen.value}
-        onToggle={(e) => (limitsOpen.value = e.currentTarget.open)}
-      >
-        <summary>
-          <Icon name="chevron" size={14} />
-          Decoder limits
-        </summary>
-        <div class="fold__body">
-          <p class="hint">
-            What the decoder is told when it reads a string you paste. A string over a limit is
-            refused with LIMIT_EXCEEDED before the work is done. Empty is the default of the format.
-          </p>
-          <div class="options__row options__row--two">
-            <Limit
-              id="opt-max-length"
-              label="Most characters"
-              value={o.maxLength}
-              standard={DEFAULT_MAX_LENGTH}
-              onSet={(v) => setOptions({ maxLength: v })}
-            />
-            <Limit
-              id="opt-max-positions"
-              label="Most positions"
-              value={o.maxPositions}
-              standard={DEFAULT_MAX_POSITIONS}
-              onSet={(v) => setOptions({ maxPositions: v })}
-            />
-          </div>
-          <label class="tick">
-            <input
-              type="checkbox"
-              checked={o.requireCheck}
-              onChange={(e) => setOptions({ requireCheck: e.currentTarget.checked })}
-            />
-            <span>Require a check: refuse a string that has none</span>
-          </label>
-        </div>
-      </details>
+      {all && <Limits />}
     </section>
+  );
+}
+
+function Limits(): JSX.Element {
+  const o = options.value;
+  return (
+    <details
+      class="fold fold--inner"
+      data-fold="limits"
+      open={limitsOpen.value}
+      onToggle={(e) => (limitsOpen.value = e.currentTarget.open)}
+    >
+      <summary>
+        <Icon name="chevron" size={14} />
+        Decoder limits
+      </summary>
+      <div class="fold__body">
+        <p class="hint">
+          What the decoder is told when it reads a string you paste. A string over a limit is
+          refused with LIMIT_EXCEEDED before the work is done. Empty is the default of the format.
+        </p>
+        <div class="options__row options__row--two">
+          <Limit
+            id="opt-max-length"
+            label="Most characters"
+            value={o.maxLength}
+            standard={DEFAULT_MAX_LENGTH}
+            onSet={(v) => setOptions({ maxLength: v })}
+          />
+          <Limit
+            id="opt-max-positions"
+            label="Most positions"
+            value={o.maxPositions}
+            standard={DEFAULT_MAX_POSITIONS}
+            onSet={(v) => setOptions({ maxPositions: v })}
+          />
+        </div>
+        <label class="tick">
+          <input
+            type="checkbox"
+            checked={o.requireCheck}
+            onChange={(e) => setOptions({ requireCheck: e.currentTarget.checked })}
+          />
+          <span>Require a check: refuse a string that has none</span>
+        </label>
+      </div>
+    </details>
   );
 }
 
@@ -833,7 +855,7 @@ function Binary({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Eleme
 export function Below(): JSX.Element | null {
   const d = doc.value;
   // After the summary and the list, a part per frame: see useFrames.
-  const frames = useFrames(5, true);
+  const frames = useFrames(6, true);
   // One feature looked at closely: the selected one for the binary view,
   // the only one for the note about a pasted string.
   const seen = useSignal<Inspection | null>(null);
@@ -870,10 +892,10 @@ export function Below(): JSX.Element | null {
           </span>
         </p>
       )}
-      <OptionsForm d={d} />
+      <OptionsForm d={d} all={frames > 3} />
       <div class="folds">
-        {frames > 3 && <Sizes d={d} />}
-        {frames > 4 && <Binary d={d} seen={current} />}
+        {frames > 4 && <Sizes d={d} />}
+        {frames > 5 && <Binary d={d} seen={current} />}
       </div>
     </>
   );
