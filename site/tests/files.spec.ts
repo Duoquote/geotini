@@ -127,6 +127,97 @@ for (const f of FORMATS) {
   });
 }
 
+// A zip with nothing compressed in it, as small as a zip gets.
+function storedZip(files: Record<string, string>): Buffer {
+  const parts: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const data = Buffer.from(text);
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.write(name, 30);
+    const entry = Buffer.alloc(46 + name.length);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(data.length, 24);
+    entry.writeUInt16LE(name.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    entry.write(name, 46);
+    parts.push(local, data);
+    central.push(entry);
+    offset += local.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(central.length, 8);
+  end.writeUInt16LE(central.length, 10);
+  end.writeUInt32LE(
+    central.reduce((sum, c) => sum + c.length, 0),
+    12,
+  );
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, ...central, end]);
+}
+
+test('strings, binary values, GeoJSON by the line and a KMZ open as files', async ({ page }) => {
+  // The Point [13.40495, 52.52001] as a string, and its binary value.
+  const point = 'HAZGCilk6W';
+  const input = page.locator('.field__input');
+
+  await pick(page, 'two.txt', `${BUILDING_STRING}\n${point}\n`);
+  await expect(page.locator(title)).toHaveText('2 geometries');
+  await expect(fact(page, 'File')).toContainText('geotini strings,');
+  await expect(fact(page, 'Geometry')).toHaveText('1 Point, 1 Polygon');
+  await expect(input).toHaveValue(`${BUILDING_STRING}\n${point}`);
+  // Prague and Berlin on one screen: the point is there. The building is
+  // 30 m wide and under a pixel at that zoom, and the tiler leaves out
+  // what is too small to see.
+  expect(await drawn(page)).toEqual([1]);
+
+  await pick(page, 'value.hex', '1c06460a2964e960\n');
+  await expect(fact(page, 'File')).toContainText(/binary values? in hex,/);
+  await expect(page.locator(title)).toHaveText('Point');
+  await expect(input).toHaveValue(point);
+
+  await drop(page, [{ name: 'value.txt', content: 'HAZGCilk6WA=' }]);
+  await expect(fact(page, 'File')).toContainText(/binary values? in base64,/);
+  await expect(input).toHaveValue(point);
+  await page.getByRole('tab', { name: 'GeoJSON' }).click();
+  await expect(input).toHaveValue(/13\.40495,\s*52\.52001/);
+  await page.getByRole('tab', { name: 'geotini' }).click();
+
+  const lines = [0, 1, 2]
+    .map((n) =>
+      JSON.stringify({
+        type: 'Feature',
+        properties: { n },
+        geometry: { type: 'Point', coordinates: [n, n] },
+      }),
+    )
+    .join('\n');
+  await pick(page, 'points.ndjson', lines);
+  await expect(page.locator(title)).toHaveText('3 features');
+  await expect(fact(page, 'File')).toContainText('newline-delimited GeoJSON,');
+  expect(await drawn(page)).toEqual([0, 1, 2]);
+
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+<Placemark><name>Berlin</name><Point><coordinates>13.40495,52.52001</coordinates></Point></Placemark>
+<Placemark><name>A walk</name><LineString><coordinates>13.4,52.5 13.5,52.6</coordinates></LineString></Placemark>
+</Document></kml>`;
+  await drop(page, [{ name: 'places.kmz', content: storedZip({ 'doc.kml': kml }) }]);
+  await expect(page.locator(title)).toHaveText('2 features');
+  await expect(fact(page, 'File')).toContainText('KMZ,');
+  await expect(fact(page, 'Geometry')).toHaveText('1 Point, 1 LineString');
+  await page.getByRole('tab', { name: 'GeoJSON' }).click();
+  await expect(input).toHaveValue(/"name": "Berlin"/);
+});
+
 test('the rows on the map are the rows of the document', async ({ page }) => {
   // Three features far apart, and a feature without a geometry between them.
   const far = {
