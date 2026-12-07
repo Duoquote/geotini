@@ -1,6 +1,20 @@
-<img src="assets/logo-256.png" width="96" align="right" alt="geotini logo">
+<p align="center">
+  <img src="assets/logo-256.png" width="160" alt="geotini logo: a smiling globe">
+</p>
 
-# geotini
+<h1 align="center">geotini</h1>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@duoquote/geotini"><img alt="npm" src="https://img.shields.io/npm/v/@duoquote/geotini?label=npm&style=flat&labelColor=2C385A&color=47BA8E"></a>
+  <a href="https://jsr.io/@duoquote/geotini"><img alt="JSR" src="https://img.shields.io/jsr/v/@duoquote/geotini?label=jsr&style=flat&labelColor=2C385A&color=47BA8E"></a>
+  <a href="https://pypi.org/project/geotini/"><img alt="PyPI" src="https://img.shields.io/pypi/v/geotini?label=pypi&style=flat&labelColor=2C385A&color=47BA8E"></a>
+  <a href="https://crates.io/crates/geotini"><img alt="crates.io" src="https://img.shields.io/crates/v/geotini?label=crates.io&style=flat&labelColor=2C385A&color=47BA8E"></a>
+  <a href="https://pkg.go.dev/github.com/duoquote/geotini/src/go"><img alt="Go" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fproxy.golang.org%2Fgithub.com%2Fduoquote%2Fgeotini%2Fsrc%2Fgo%2F%40latest&query=%24.Version&label=go&style=flat&labelColor=2C385A&color=47BA8E"></a>
+  <a href="https://central.sonatype.com/artifact/io.github.duoquote/geotini"><img alt="Maven Central" src="https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Frepo1.maven.org%2Fmaven2%2Fio%2Fgithub%2Fduoquote%2Fgeotini%2Fmaven-metadata.xml&label=maven%20central&style=flat&labelColor=2C385A&color=47BA8E"></a>
+  <a href="https://pgxn.org/dist/geotini/"><img alt="PGXN" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.pgxn.org%2Fdist%2Fgeotini.json&query=%24.releases.stable%5B0%5D.version&label=pgxn&prefix=v&style=flat&labelColor=2C385A&color=47BA8E"></a>
+  <a href="https://github.com/Duoquote/geotini/releases"><img alt="GitHub releases: libgeotini, SQLite, DuckDB and PostgreSQL builds" src="https://img.shields.io/badge/builds-C%20%C2%B7%20SQLite%20%C2%B7%20DuckDB%20%C2%B7%20PostgreSQL-FD8562?style=flat&labelColor=2C385A"></a>
+  <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/github/license/Duoquote/geotini?style=flat&labelColor=2C385A&color=47BA8E"></a>
+</p>
 
 geotini turns a whole GeoJSON geometry into one short string you can put in a URL. A building footprint with holes, a multipolygon, a GPS track with elevation and timestamps, a collection of all of these: each becomes a plain base64url string, and decoding gives back exactly the coordinates you put in, rounded to the precision you picked.
 

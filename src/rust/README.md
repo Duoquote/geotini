@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-256.png" width="80" align="right" alt="geotini logo">
+<img src="https://raw.githubusercontent.com/Duoquote/geotini/main/assets/logo-128.png" width="64" alt="geotini logo">
 
 # geotini for Rust
 
