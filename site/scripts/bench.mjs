@@ -1,0 +1,419 @@
+// Loads big files into the built site and measures what DESIGN.md has
+// budgets for. `npm run bench` builds first. It makes its files with
+// scripts/gen.mjs into .bench/ the first time, about 250 MB.
+//
+//   summary   from the file being picked until the panel has its counts
+//   drawn     until the map has drawn a frame with every tile of the file
+//   sizes     until the strings are counted too
+//   longest   the longest task on the main thread in that time, and the
+//             longest gap between two frames
+//   memory    the most memory the tab's process had (the operating
+//             system's peak working set), and the most JavaScript heap of
+//             the page and its workers together, sampled ten times a second
+//   frames    time between frames while the map is zoomed and panned over
+//             the loaded file
+//
+// The basemap is stubbed, as in the smoke tests, so the numbers are ours
+// and not the tile server's. Every run is a fresh browser, so a peak is one
+// file's peak.
+//
+//   node scripts/bench.mjs                    every file, both profiles
+//   node scripts/bench.mjs --only mixed-10mb  one file
+//   node scripts/bench.mjs --whole            GeoJSON read with one JSON.parse
+//   node scripts/bench.mjs --runs 3           more runs each (default 1), median reported
+//   node scripts/bench.mjs --headed           with a window, on the real GPU
+
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
+import { write } from './gen.mjs';
+
+const args = process.argv.slice(2);
+const flag = (name) => args.includes(`--${name}`);
+const value = (name) =>
+  args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined;
+
+const runs = Number(value('runs')) || 1;
+const only = value('only');
+const whole = flag('whole');
+const port = 4175;
+const base = process.env.SITE_BASE ?? '/geotini/';
+const url = `http://localhost:${port}${base}${whole ? '?parse=whole' : ''}`;
+const dir = fileURLToPath(new URL('../.bench/', import.meta.url));
+
+const FILES = [
+  { name: 'mixed-10mb', make: { kind: 'mixed', bytes: 10e6 } },
+  { name: 'mixed-100mb', make: { kind: 'mixed', bytes: 100e6 } },
+  { name: 'points-1m', make: { kind: 'points', count: 1e6 } },
+].filter((f) => !only || f.name === only);
+
+const PROFILES = {
+  desktop: { viewport: { width: 1440, height: 900 }, mobile: false, cpu: 1 },
+  'phone, CPU 4x': { viewport: { width: 390, height: 844 }, mobile: true, cpu: 4 },
+};
+
+mkdirSync(dir, { recursive: true });
+for (const file of FILES) {
+  file.path = `${dir}${file.name}.geojson`;
+  if (!existsSync(file.path)) {
+    process.stdout.write(`making ${file.name}.geojson ... `);
+    const made = write(file.path, file.make);
+    console.log(`${made.features.toLocaleString('en-US')} features`);
+  }
+  file.bytes = statSync(file.path).size;
+}
+
+const server = spawn(process.execPath, [fileURLToPath(new URL('./serve.mjs', import.meta.url))], {
+  env: { ...process.env, PORT: String(port), SITE_BASE: base },
+  stdio: ['ignore', 'pipe', 'inherit'],
+});
+await new Promise((resolve) => server.stdout.once('data', resolve));
+
+const median = (values) => [...values].sort((a, b) => a - b)[values.length >> 1];
+
+// The most memory a process has had, from the operating system.
+function peakBytes(pid) {
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).PeakWorkingSet64`],
+        { encoding: 'utf8' },
+      );
+      return Number(out.trim());
+    }
+    const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+    return Number(/VmHWM:\s+(\d+) kB/.exec(status)?.[1] ?? NaN) * 1024;
+  } catch {
+    return NaN;
+  }
+}
+
+// Runs in the page: watches for the milestones and the stalls.
+function watch() {
+  const state = { t0: 0, marks: {}, longest: 0, gap: 0, tasks: 0 };
+  window.__bench = state;
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (state.t0 === 0 || entry.startTime < state.t0) continue;
+      state.tasks++;
+      if (entry.duration > state.longest) state.longest = entry.duration;
+    }
+  }).observe({ type: 'longtask' });
+  // Which script a slow frame was spent in, for --why.
+  state.slow = [];
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (state.t0 === 0 || entry.startTime < state.t0) continue;
+        state.slow.push({
+          ms: Math.round(entry.duration),
+          at: Math.round(entry.startTime - state.t0),
+          scripts: entry.scripts.map(
+            (x) =>
+              `${Math.round(x.duration)} ms ${x.invoker} ${x.sourceFunctionName} ${x.sourceURL.split('/').pop()}`,
+          ),
+        });
+      }
+    }).observe({ type: 'long-animation-frame' });
+  } catch {
+    // An older Chromium: no attribution.
+  }
+  document.querySelector('input[type=file]').addEventListener(
+    'change',
+    () => {
+      state.t0 = performance.now();
+      state.last = state.t0;
+    },
+    true,
+  );
+  const before = document.querySelector('.mapview__canvas').dataset.drawn;
+  const tick = () => {
+    const now = performance.now();
+    if (state.t0 > 0) {
+      if (now - state.last > state.gap) state.gap = now - state.last;
+      state.last = now;
+      const m = state.marks;
+      const summary = document.querySelector('.summary');
+      const loaded =
+        summary && !summary.hasAttribute('data-loading') && document.querySelector('.facts');
+      if (loaded && m.summary === undefined) m.summary = now - state.t0;
+      const drawn = document.querySelector('.mapview__canvas').dataset.drawn;
+      if (loaded && drawn !== undefined && drawn !== before && m.drawn === undefined) {
+        m.drawn = now - state.t0;
+      }
+      if (
+        loaded &&
+        m.sizes === undefined &&
+        document.querySelector('.summary__big:not(.summary__big--wait)')
+      ) {
+        m.sizes = now - state.t0;
+      }
+      if (document.querySelector('[data-load-error]'))
+        m.error = document.querySelector('[data-load-error]').textContent;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// Runs in the page: frame times while something moves the map.
+function frames(ms) {
+  return new Promise((resolve) => {
+    const times = [];
+    let last = performance.now();
+    const end = last + ms;
+    const tick = () => {
+      const now = performance.now();
+      times.push(now - last);
+      last = now;
+      if (now < end) requestAnimationFrame(tick);
+      else resolve(times);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function run(file, profile, withFrames) {
+  const browser = await chromium.launch({
+    headless: !flag('headed'),
+    // A GPU if there is one: the frame times are about drawing.
+    args: [
+      '--enable-gpu',
+      '--ignore-gpu-blocklist',
+      '--use-angle=default',
+      '--enable-precise-memory-info',
+    ],
+  });
+  try {
+    const context = await browser.newContext({
+      viewport: profile.viewport,
+      isMobile: profile.mobile,
+      hasTouch: profile.mobile,
+      deviceScaleFactor: profile.mobile ? 2 : 1,
+      reducedMotion: 'reduce',
+    });
+    const page = await context.newPage();
+    await page.route('https://tiles.openfreemap.org/**', (route) =>
+      route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ version: 8, sources: {}, layers: [] }),
+      }),
+    );
+    const cdp = await context.newCDPSession(page);
+    if (profile.cpu > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: profile.cpu });
+
+    // The workers are other targets. Their heaps are asked for through the
+    // page's session.
+    const workers = new Map();
+    const waiting = new Map();
+    let nextId = 1;
+    cdp.on('Target.attachedToTarget', (e) => {
+      workers.set(e.sessionId, e.targetInfo.url);
+    });
+    cdp.on('Target.detachedFromTarget', (e) => workers.delete(e.sessionId));
+    cdp.on('Target.receivedMessageFromTarget', (e) => {
+      const message = JSON.parse(e.message);
+      if (message.error && process.env.BENCH_DEBUG) console.log('worker says', message.error);
+      waiting.get(message.id)?.(message.result);
+      waiting.delete(message.id);
+    });
+    await cdp.send('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: false,
+    });
+    const heapOf = (sessionId) =>
+      new Promise((resolve) => {
+        const id = nextId++;
+        waiting.set(id, resolve);
+        cdp
+          .send('Target.sendMessageToTarget', {
+            sessionId,
+            message: JSON.stringify({ id, method: 'Runtime.getHeapUsage' }),
+          })
+          .catch(() => resolve(undefined));
+        setTimeout(() => resolve(undefined), 80);
+      });
+
+    await page.goto(url);
+    await page.waitForSelector('.mapview__canvas[data-idle="true"]');
+    const gpu = await page.evaluate(() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      const info = gl?.getExtension('WEBGL_debug_renderer_info');
+      return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unknown';
+    });
+    await page.evaluate(watch);
+
+    // A worker that is in the middle of a long task answers late, so this
+    // sees the heaps between tasks, not inside them.
+    let peakHeap = 0;
+    let sampling = true;
+    const sampler = (async () => {
+      while (sampling) {
+        const main = await cdp.send('Runtime.getHeapUsage').catch(() => undefined);
+        const others = await Promise.all([...workers.keys()].map(heapOf));
+        let sum = 0;
+        for (const h of [main, ...others]) if (h) sum += h.usedSize + (h.backingStorageSize ?? 0);
+        if (sum > peakHeap) peakHeap = sum;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    })();
+
+    await page.setInputFiles('input[type=file]', file.path);
+    // A phone asks before it reads a file over 50 MB. The clock starts
+    // with the yes.
+    if (profile.mobile && file.bytes > 50e6) {
+      const yes = page.getByRole('button', { name: 'Open it' });
+      await yes.waitFor();
+      await page.evaluate(() => {
+        window.__bench.t0 = performance.now();
+        window.__bench.last = window.__bench.t0;
+      });
+      await yes.click();
+    }
+    await page.waitForFunction(
+      () => window.__bench.marks.sizes !== undefined || window.__bench.marks.error,
+      null,
+      {
+        timeout: 600_000,
+        polling: 250,
+      },
+    );
+    await page.waitForFunction(
+      () => window.__bench.marks.drawn !== undefined || window.__bench.marks.error,
+      null,
+      {
+        timeout: 600_000,
+        polling: 250,
+      },
+    );
+    const result = await page.evaluate(() => ({
+      ...window.__bench,
+      work: { ...window.__timings },
+    }));
+    if (result.marks.error) throw new Error(result.marks.error);
+    if (flag('why')) console.log(JSON.stringify(result.slow, null, 1));
+    sampling = false;
+    await sampler;
+
+    // The renderer of our page is the one process of that type with the
+    // most memory: the others are spares.
+    const browserCdp = await browser.newBrowserCDPSession();
+    const { processInfo } = await browserCdp.send('SystemInfo.getProcessInfo');
+    const peak = Math.max(
+      ...processInfo.filter((p) => p.type === 'renderer').map((p) => peakBytes(p.id)),
+    );
+
+    let frameTimes = null;
+    if (withFrames) {
+      // Zoom in on the middle of the map and back out, then drag it
+      // around, the way a person looks at a file.
+      await page.waitForSelector('.mapview__canvas[data-idle="true"]', { timeout: 120_000 });
+      const box = await page.locator('.mapview__canvas').boundingBox();
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height * (profile.mobile ? 0.25 : 0.5);
+      await page.mouse.move(cx, cy);
+      const collecting = page.evaluate(frames, 9000);
+      for (let i = 0; i < 24; i++) {
+        await page.mouse.wheel(0, i < 16 ? -240 : 240);
+        await page.waitForTimeout(110);
+      }
+      await page.mouse.down();
+      for (let i = 0; i < 60; i++) {
+        await page.mouse.move(cx + Math.sin(i / 6) * 220, cy + Math.cos(i / 9) * 160);
+        await page.waitForTimeout(40);
+      }
+      await page.mouse.up();
+      for (let i = 0; i < 16; i++) {
+        await page.mouse.wheel(0, i < 8 ? 300 : -300);
+        await page.waitForTimeout(110);
+      }
+      const times = (await collecting).slice(1).sort((a, b) => a - b);
+      frameTimes = {
+        median: times[times.length >> 1],
+        p95: times[Math.floor(times.length * 0.95)],
+        max: times[times.length - 1],
+        count: times.length,
+      };
+    }
+    return {
+      ...result.marks,
+      work: result.work,
+      longest: result.longest,
+      gap: result.gap,
+      peak,
+      peakHeap,
+      frames: frameTimes,
+      gpu,
+    };
+  } finally {
+    await browser.close();
+  }
+}
+
+const s = (ms) => (ms === undefined ? '      -' : `${(ms / 1000).toFixed(2)} s`.padStart(7));
+const mb = (bytes) => `${Math.round(bytes / 1e6).toLocaleString('en-US')} MB`.padStart(8);
+const results = [];
+try {
+  for (const [profileName, profile] of Object.entries(PROFILES)) {
+    console.log(`\n${profileName}${whole ? ', one JSON.parse' : ''}`);
+    console.log(
+      'file            size  summary    drawn    sizes  longest task  frame gap    memory  JS heap   frames (median, 95th, max)',
+    );
+    for (const file of FILES) {
+      const all = [];
+      for (let i = 0; i < runs; i++) {
+        all.push(await run(file, profile, i === 0 && file.name !== 'mixed-10mb'));
+      }
+      const pick = (key) => median(all.map((r) => r[key]));
+      const work = (key) => median(all.map((r) => r.work[key] ?? 0));
+      const row = {
+        profile: profileName,
+        file: file.name,
+        bytes: file.bytes,
+        whole,
+        summary: pick('summary'),
+        drawn: pick('drawn'),
+        sizes: pick('sizes'),
+        // The workers' share of those: reading, cutting tiles, counting.
+        work: { read: work('read'), tiler: work('tiler'), sizes: work('sizes') },
+        longest: pick('longest'),
+        gap: pick('gap'),
+        peak: pick('peak'),
+        peakHeap: pick('peakHeap'),
+        frames: all[0].frames,
+        gpu: all[0].gpu,
+      };
+      results.push(row);
+      const f = row.frames;
+      console.log(
+        `${file.name.padEnd(12)}${mb(file.bytes)}  ${s(row.summary)}  ${s(row.drawn)}  ${s(row.sizes)}  ${`${Math.round(row.longest)} ms`.padStart(12)}  ${`${Math.round(row.gap)} ms`.padStart(9)}  ${mb(row.peak)} ${mb(row.peakHeap)}   ${f ? `${f.median.toFixed(1)}, ${f.p95.toFixed(1)}, ${f.max.toFixed(0)} ms over ${f.count} frames` : '-'}`,
+      );
+      console.log(
+        `  in the workers: read ${s(row.work.read)}, tiles ${s(row.work.tiler)}, sizes ${s(row.work.sizes)}`,
+      );
+      if (profile.cpu > 1) {
+        // Chromium slows the main thread only ("Operation is only
+        // supported for pages, not workers"). A phone's workers are slow
+        // too: this is what the times would be with their share
+        // multiplied as well.
+        const more = profile.cpu - 1;
+        const { read, tiler, sizes } = row.work;
+        row.estimate = {
+          summary: row.summary + more * read,
+          drawn: row.drawn + more * (read + tiler),
+          sizes: row.sizes + more * (read + sizes),
+        };
+        console.log(
+          `  with the workers ${profile.cpu}x slower too, about:  ${s(row.estimate.summary)}  ${s(row.estimate.drawn)}  ${s(row.estimate.sizes)}`,
+        );
+      }
+    }
+  }
+  console.log(`\nWebGL renderer: ${results[0]?.gpu}`);
+  writeFileSync(`${dir}results${whole ? '-whole' : ''}.json`, JSON.stringify(results, null, 2));
+} finally {
+  server.kill();
+}

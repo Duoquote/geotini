@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { Bar } from './Bar.tsx';
+import { Drop } from './Drop.tsx';
 import { MapView } from './MapView.tsx';
 import { Panel } from './Panel.tsx';
 
@@ -11,6 +12,7 @@ export function App(): JSX.Element {
       <Bar />
       <Panel />
       <MapView />
+      <Drop />
     </div>
   );
 }

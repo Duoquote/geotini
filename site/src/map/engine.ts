@@ -3,12 +3,18 @@
 // of its own that the panel never waits for.
 //
 // This file knows nothing about the app's state: MapView feeds it.
+//
+// The document is drawn from a vector source whose tiles come from our own
+// tiler worker, through a protocol registered here. MapLibre's GeoJSON
+// source would hand a copy of the parsed data back to the main thread;
+// with this, a tile's bytes pass through it and nothing else does.
 
 import {
+  AttributionControl,
   Map as MapLibreMap,
   NavigationControl,
+  addProtocol,
   setWorkerUrl,
-  type GeoJSONSource,
   type LayerSpecification,
   type StyleSpecification,
 } from 'maplibre-gl';
@@ -19,20 +25,27 @@ setWorkerUrl(workerUrl);
 
 export type Theme = 'light' | 'dark';
 
-export interface FeatureCollection {
-  type: 'FeatureCollection';
-  features: { type: 'Feature'; properties: Record<string, unknown>; geometry: unknown }[];
-}
+export type TileLoader = (
+  z: number,
+  x: number,
+  y: number,
+  signal?: AbortSignal,
+) => Promise<ArrayBuffer>;
 
 export interface MapEngine {
-  /** Replace what is drawn. */
-  setData(data: FeatureCollection): void;
+  /**
+   * The tiler has a new document: draw it. `revision` is written to the
+   * container's `data-drawn` once the map has drawn it.
+   */
+  refresh(revision: number): void;
   /** Move the view to west, south, east, north. */
   fit(bounds: [number, number, number, number]): void;
   /** Switch the basemap and the data color. */
   setTheme(theme: Theme, color: string): void;
   /** Keep this many pixels at the bottom of the map out of the view's center. */
   setCover(bottom: number): void;
+  /** The rows of the features drawn at a point of the map, or anywhere on it. */
+  rowsAt(point?: [number, number]): number[];
   destroy(): void;
 }
 
@@ -43,14 +56,28 @@ const STYLES: Record<Theme, string> = {
 };
 
 const SOURCE = 'doc';
-const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
+const PROTOCOL = 'geotini-doc';
+const LAYERS = ['doc-fill', 'doc-line', 'doc-point'];
 
+// One loader for the page: MapLibre keeps protocols in one place for all
+// maps, and there is one map.
+let loader: TileLoader | null = null;
+addProtocol(PROTOCOL, async (request, abort) => {
+  const [z = 0, x = 0, y = 0] = request.url
+    .slice(PROTOCOL.length + 3)
+    .split('/')
+    .map(Number);
+  return { data: loader ? await loader(z, x, y, abort.signal) : new ArrayBuffer(0) };
+});
+
+// The tiler's two layers: lines and polygons in `shape`, points in `point`.
 function dataLayers(color: string, halo: string): LayerSpecification[] {
   return [
     {
       id: 'doc-fill',
       type: 'fill',
       source: SOURCE,
+      'source-layer': 'shape',
       filter: ['==', '$type', 'Polygon'],
       paint: { 'fill-color': color, 'fill-opacity': 0.16 },
     },
@@ -58,6 +85,7 @@ function dataLayers(color: string, halo: string): LayerSpecification[] {
       id: 'doc-line',
       type: 'line',
       source: SOURCE,
+      'source-layer': 'shape',
       filter: ['in', '$type', 'Polygon', 'LineString'],
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': color, 'line-width': 2 },
@@ -66,6 +94,7 @@ function dataLayers(color: string, halo: string): LayerSpecification[] {
       id: 'doc-point',
       type: 'circle',
       source: SOURCE,
+      'source-layer': 'point',
       filter: ['==', '$type', 'Point'],
       paint: {
         'circle-radius': 5,
@@ -80,14 +109,62 @@ function dataLayers(color: string, halo: string): LayerSpecification[] {
 export interface MapOptions {
   theme: Theme;
   color: string;
-  data: FeatureCollection | null;
   cover: number;
+  /** Where the document's tiles come from. */
+  tile: TileLoader;
+  /** The deepest zoom the tiler cuts tiles for. */
+  maxZoom: number;
+}
+
+/**
+ * On a narrow map the attribution is MapLibre's compact one: shown when the
+ * map appears, then folded into its (i) button. MapLibre folds it when the
+ * map is dragged; this also folds it after five seconds and on any other
+ * use of the map, which is what OpenStreetMap's attribution guidelines
+ * allow. Opening it with the button keeps it open.
+ */
+function foldAttribution(map: MapLibreMap, container: HTMLElement): () => void {
+  let timer = 0;
+  let byUser = false;
+  const shown = (el: Element): boolean => el.classList.contains('maplibregl-compact-show');
+  const fold = (): void => {
+    const el = container.querySelector('.maplibregl-ctrl-attrib');
+    if (el && shown(el) && !byUser) el.classList.remove('maplibregl-compact-show');
+  };
+  const onClick = (e: Event): void => {
+    if (e.target instanceof Element && e.target.closest('.maplibregl-ctrl-attrib-button')) {
+      byUser = true;
+    }
+  };
+  // The control gets its class when the style's attribution arrives, and
+  // again when the map becomes narrow.
+  const observer = new MutationObserver(() => {
+    const el = container.querySelector('.maplibregl-ctrl-attrib');
+    if (!el) return;
+    if (!shown(el)) {
+      byUser = false;
+      window.clearTimeout(timer);
+      timer = 0;
+    } else if (timer === 0 && !byUser) timer = window.setTimeout(fold, 5000);
+  });
+  observer.observe(container, { subtree: true, attributes: true, attributeFilter: ['class'] });
+  container.addEventListener('click', onClick, true);
+  map.on('click', fold);
+  map.on('zoomstart', (e) => {
+    if ('originalEvent' in e && e.originalEvent) fold();
+  });
+  return () => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    container.removeEventListener('click', onClick, true);
+  };
 }
 
 /** Starts the map. Throws when the browser has no WebGL. */
 export function createMap(container: HTMLElement, options: MapOptions): MapEngine {
-  let data = options.data ?? EMPTY;
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const narrow = matchMedia('(max-width: 719px)').matches;
+  loader = options.tile;
 
   const map = new MapLibreMap({
     container,
@@ -99,13 +176,22 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     pitchWithRotate: false,
     touchPitch: false,
     maxPitch: 0,
-    // No `compact` here means the full text on a wide map and the small
-    // button on a narrow one.
-    attributionControl: { customAttribution: '<a href="https://maplibre.org/">MapLibre</a>' },
+    attributionControl: false,
   });
   map.touchZoomRotate.disableRotation();
   map.keyboard.disableRotation();
   map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
+  // No `compact` means the full text on a wide map and the compact form on
+  // one up to 640 px wide. The link to MapLibre is a courtesy and not a
+  // licence term, so a phone, where it would make a second line, goes
+  // without it. The basemap's own attribution is always there.
+  map.addControl(
+    new AttributionControl(
+      narrow ? {} : { customAttribution: '<a href="https://maplibre.org/">MapLibre</a>' },
+    ),
+    'bottom-right',
+  );
+  const unfold = foldAttribution(map, container);
 
   // What the tests and the screenshots wait on: whether the map has
   // finished drawing, and where it is looking.
@@ -121,13 +207,30 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
   map.on('movestart', () => mark(false));
   map.on('dataloading', () => mark(false));
 
+  // The revision asked for with refresh(), until a frame has been drawn
+  // with all of its tiles in.
+  let awaited = 0;
+  map.on('render', () => {
+    if (awaited === 0 || !map.getSource(SOURCE) || !map.isSourceLoaded(SOURCE)) return;
+    container.dataset.drawn = String(awaited);
+    awaited = 0;
+  });
+
   // Our source and layers ride along with every basemap, so a theme switch
   // doesn't have to add them again after the new style has loaded.
   const applyStyle = (theme: Theme, color: string): void => {
     map.setStyle(STYLES[theme], {
       transformStyle: (_previous, next): StyleSpecification => ({
         ...next,
-        sources: { ...next.sources, [SOURCE]: { type: 'geojson', data: data as never } },
+        sources: {
+          ...next.sources,
+          [SOURCE]: {
+            type: 'vector',
+            tiles: [`${PROTOCOL}://{z}/{x}/{y}`],
+            minzoom: 0,
+            maxzoom: options.maxZoom,
+          },
+        },
         layers: [...next.layers, ...dataLayers(color, theme === 'dark' ? '#16181d' : '#ffffff')],
       }),
     });
@@ -138,14 +241,20 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
   // The map can be used as soon as it exists. Waiting for the basemap's
   // tiles here would hold the data back on a slow connection.
   return {
-    setData(next) {
-      data = next;
-      // Before the first style is in, the source doesn't exist yet;
-      // transformStyle picks `data` up when it does.
-      const source = map.getSource<GeoJSONSource>(SOURCE);
-      if (source) void source.setData(next);
+    refresh(revision) {
+      awaited = revision;
+      // Before the first style is in there is no source yet, and its tiles
+      // will be asked for when there is. After that the tiles on screen
+      // are asked for again, and stay up until the new ones are in.
+      if (map.getSource(SOURCE)) map.refreshTiles(SOURCE);
+      map.triggerRepaint();
     },
-    fit([w, s, e, n]) {
+    fit(bounds) {
+      // Web mercator ends at 85.05 degrees, and numbers that aren't degrees
+      // at all (a projected file) must not throw here.
+      const lat = (v: number): number => Math.max(-85.05, Math.min(85.05, v));
+      const lng = (v: number): number => Math.max(-180, Math.min(180, v));
+      const [w, s, e, n] = [lng(bounds[0]), lat(bounds[1]), lng(bounds[2]), lat(bounds[3])];
       const duration = still ? 0 : 450;
       if (w === e && s === n) {
         map.easeTo({ center: [w, s], zoom: Math.max(map.getZoom(), 13), duration });
@@ -168,7 +277,16 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
         duration: still ? 0 : 260,
       });
     },
+    rowsAt(point) {
+      const layers = LAYERS.filter((id) => map.getLayer(id));
+      const found = point
+        ? map.queryRenderedFeatures(point, { layers })
+        : map.queryRenderedFeatures({ layers });
+      return [...new Set(found.map((f) => Number(f.id)))].sort((a, b) => a - b);
+    },
     destroy() {
+      unfold();
+      loader = null;
       map.remove();
     },
   };

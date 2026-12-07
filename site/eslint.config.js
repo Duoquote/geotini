@@ -3,7 +3,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist', 'shots', 'test-results', 'playwright-report'] },
+  { ignores: ['dist', 'shots', 'test-results', 'playwright-report', '.scratch', '.bench'] },
   js.configs.recommended,
   {
     files: ['**/*.{ts,tsx}'],
@@ -24,6 +24,23 @@ export default tseslint.config(
     },
   },
   {
+    // The model, the readers and the tiler index typed arrays and bytes
+    // by offsets they have just computed. With noUncheckedIndexedAccess
+    // every such read is `number | undefined`, and a `!` is the honest way
+    // to say the index is in range.
+    files: ['src/data/**/*.ts', 'src/map/tiler.ts', 'tests/unit/**/*.ts'],
+    rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
+  },
+  {
+    // node:test's test() returns a promise that the runner waits for, and
+    // what a test reads back is typed more loosely than it is.
+    files: ['tests/unit/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-floating-promises': 'off',
+      '@typescript-eslint/no-unnecessary-condition': 'off',
+    },
+  },
+  {
     files: ['src/**/*.{ts,tsx}'],
     languageOptions: { globals: globals.browser },
   },
@@ -33,7 +50,7 @@ export default tseslint.config(
   },
   {
     // It has functions that run in the page.
-    files: ['scripts/perf.mjs'],
+    files: ['scripts/perf.mjs', 'scripts/bench.mjs'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 );

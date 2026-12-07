@@ -4,20 +4,11 @@
 import { effect, useSignal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import type { FeatureCollection, MapEngine } from '../map/engine.ts';
-import { doc, fitRequest, type Doc } from '../state/store.ts';
+import { MAX_ZOOM } from '../map/constants.ts';
+import type { MapEngine } from '../map/engine.ts';
+import { requestTile, tilesRevision } from '../map/tiles.ts';
+import { doc, fitRequest } from '../state/store.ts';
 import { mapCover, theme } from '../state/ui.ts';
-
-function toCollection(d: Doc | null): FeatureCollection {
-  return {
-    type: 'FeatureCollection',
-    features: (d?.geometries ?? []).map((geometry) => ({
-      type: 'Feature',
-      properties: {},
-      geometry,
-    })),
-  };
-}
 
 // The data on the map has the accent color of the theme, read from the
 // tokens so there is one place to change it.
@@ -42,8 +33,9 @@ export function MapView(): JSX.Element {
         engine = createMap(container, {
           theme: theme.peek(),
           color: accent(),
-          data: toCollection(doc.peek()),
           cover: mapCover.peek(),
+          tile: requestTile,
+          maxZoom: MAX_ZOOM,
         });
       } catch (e) {
         console.error(e);
@@ -52,11 +44,16 @@ export function MapView(): JSX.Element {
       }
       const map = engine;
       state.value = 'ready';
+      // The tests ask the map what it has drawn through this.
+      (container as HTMLElement & { rowsAt?: MapEngine['rowsAt'] }).rowsAt = (point) =>
+        map.rowsAt(point);
 
       let first = true;
       stops.push(
         effect(() => {
-          map.setData(toCollection(doc.value));
+          // Runs once for a document that was there before the map, too.
+          const revision = tilesRevision.value;
+          if (revision > 0) map.refresh(revision);
         }),
         effect(() => {
           const t = theme.value;
@@ -68,7 +65,6 @@ export function MapView(): JSX.Element {
           if (!first) map.setCover(cover);
         }),
         effect(() => {
-          // Runs for a document that was there before the map, too.
           const bounds = fitRequest.value;
           if (bounds) map.fit(bounds);
         }),
@@ -90,6 +86,10 @@ export function MapView(): JSX.Element {
     };
   }, []);
 
+  // The tiler is still cutting the document that the panel already shows.
+  const d = doc.value;
+  const drawing = state.value === 'ready' && d !== null && tilesRevision.value < d.revision;
+
   return (
     <main class="mapview" aria-label="Map" data-state={state.value}>
       <div class="mapview__canvas" ref={el} />
@@ -98,6 +98,11 @@ export function MapView(): JSX.Element {
           {state.value === 'loading'
             ? 'Loading the map'
             : "The map couldn't start. It needs WebGL and a connection. The panel works without it."}
+        </p>
+      )}
+      {drawing && (
+        <p class="mapview__busy" role="status">
+          Drawing
         </p>
       )}
     </main>

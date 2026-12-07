@@ -31,6 +31,16 @@ const stroke = {
       <path d="M12 16v-4M12 8h.01" />
     </>
   ),
+  open: (
+    <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+  ),
+  file: (
+    <>
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4M12 12v6M15 15l-3-3-3 3" />
+    </>
+  ),
+  close: <path d="M18 6 6 18M6 6l12 12" />,
 } satisfies Record<string, JSX.Element>;
 
 export type IconName = keyof typeof stroke | 'github' | 'mark';

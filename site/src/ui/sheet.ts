@@ -79,8 +79,13 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
   let frame = 0;
   let pending = 0;
 
+  // A button inside the grab area (Cancel, while a file is read) is pressed,
+  // not dragged, and a tap on it doesn't open or close the sheet.
+  const onControl = (e: Event): boolean =>
+    e.target instanceof Element && e.target.closest('[data-no-drag]') !== null;
+
   const onDown = (e: PointerEvent): void => {
-    if (!isPhone.value || e.button !== 0) return;
+    if (!isPhone.value || e.button !== 0 || onControl(e)) return;
     measure();
     drag = { id: e.pointerId, y: e.clientY, height: current, moved: false };
     samples = [{ t: e.timeStamp, y: e.clientY }];
@@ -140,8 +145,8 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
 
   // A tap on the grab area, or Enter on the handle, opens and closes.
   let suppressClick = false;
-  const onClick = (): void => {
-    if (!isPhone.value || suppressClick) return;
+  const onClick = (e: MouseEvent): void => {
+    if (!isPhone.value || suppressClick || onControl(e)) return;
     snap.value = snap.value === 'peek' ? 'half' : 'peek';
   };
 

@@ -2,6 +2,8 @@ dist
 shots
 test-results
 playwright-report
+.scratch
+.bench
 package-lock.json
 # Prose is written by hand, tables included.
 *.md

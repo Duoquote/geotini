@@ -1,8 +1,8 @@
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/app.css';
-// Starts the request for the codec chunk; nothing here waits for it.
-import './codec/load.ts';
+// Starts the data worker, which has the codec; nothing here waits for it.
+import './data/client.ts';
 import { render } from 'preact';
 import { App } from './ui/App.tsx';
 

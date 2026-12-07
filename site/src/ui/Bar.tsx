@@ -1,4 +1,6 @@
 import type { JSX } from 'preact';
+import { useRef } from 'preact/hooks';
+import { openFiles } from '../state/store.ts';
 import { theme, toggleTheme } from '../state/ui.ts';
 import { Icon } from './Icon.tsx';
 
@@ -6,6 +8,7 @@ const REPO = 'https://github.com/Duoquote/geotini';
 
 export function Bar(): JSX.Element {
   const dark = theme.value === 'dark';
+  const picker = useRef<HTMLInputElement>(null);
   return (
     <header class="bar">
       <a class="brand" href={REPO} aria-label="geotini on GitHub">
@@ -15,6 +18,30 @@ export function Bar(): JSX.Element {
         <span class="brand__name">geotini</span>
         <span class="brand__what">playground</span>
       </a>
+      {/* No `accept`: the format is told from the content, and a phone's
+          picker greys out files whose extension it doesn't know. */}
+      <input
+        ref={picker}
+        class="sr-only"
+        type="file"
+        multiple
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          openFiles([...(e.currentTarget.files ?? [])]);
+          // So that picking the same file again is a change, too.
+          e.currentTarget.value = '';
+        }}
+      />
+      <button
+        class="bar-button"
+        type="button"
+        title="Open a file. You can also drop one anywhere on the page."
+        onClick={() => picker.current?.click()}
+      >
+        <Icon name="open" size={16} />
+        Open
+      </button>
       <a class="icon-button" href={REPO} aria-label="Source on GitHub" title="Source on GitHub">
         <Icon name="github" size={18} />
       </a>

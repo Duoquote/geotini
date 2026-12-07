@@ -17,6 +17,11 @@ export default defineConfig({
   oxc: {
     jsx: { runtime: 'automatic', importSource: 'preact' },
   },
+  worker: {
+    // Module workers, so that each format's reader can be a chunk of its
+    // own that the data worker imports when a file of that format arrives.
+    format: 'es',
+  },
   server: {
     // The alias above points outside site/.
     fs: { allow: ['..'] },

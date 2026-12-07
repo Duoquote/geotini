@@ -5,18 +5,30 @@
 import { useSignal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { describe } from '../codec/convert.ts';
+import { TYPE_NAMES } from '../data/types.ts';
 import { examples } from '../state/examples.ts';
 import {
+  answer,
+  asking,
+  cancelLoad,
   doc,
   edit,
   load,
+  loadError,
+  loading,
   loads,
   notice,
+  openFiles,
+  opened,
+  partial,
+  paste,
   problem,
+  replaceWith,
+  sizing,
   tab,
   texts,
   type Format,
+  type Summary as Doc,
 } from '../state/store.ts';
 import { Icon } from './Icon.tsx';
 import { attachSheet, snap } from './sheet.ts';
@@ -39,31 +51,112 @@ const FIELD: Record<Format, { label: string; many: string; placeholder: string }
   },
 };
 
-const count = (n: number, one: string): string =>
-  `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`;
+// One formatter for every number in the panel. Number.toLocaleString makes a
+// new one on each call, and while a file loads the summary is drawn again
+// with every progress report: that was 9 ms of a load, 36 on a phone.
+const numbers = new Intl.NumberFormat('en-US');
+const n = (v: number): string => numbers.format(v);
+
+const count = (v: number, one: string, many = `${one}s`): string =>
+  `${n(v)} ${v === 1 ? one : many}`;
+
+/** A count that may be in the millions, short enough for the summary. */
+const short = (v: number): string => (v < 1e6 ? n(v) : `${(v / 1e6).toFixed(1)} million`);
+
+function bytes(v: number): string {
+  if (v < 1000) return `${v} B`;
+  if (v < 1e6) return `${(v / 1000).toFixed(v < 1e4 ? 1 : 0)} kB`;
+  return `${(v / 1e6).toFixed(v < 1e8 ? 1 : 0)} MB`;
+}
+
+/** A short name for what a document holds, like "Polygon" or "3 features". */
+function describe(d: Doc): string {
+  if (d.features === 1) return TYPE_NAMES.find((t) => d.types[t]) ?? 'A feature with no geometry';
+  return d.root === 'geometries'
+    ? count(d.features, 'geometry', 'geometries')
+    : count(d.features, 'feature');
+}
 
 function Summary(): JSX.Element {
+  const a = asking.value;
+  const l = loading.value;
   const d = doc.value;
+  if (a) {
+    return (
+      <div class="summary">
+        <p class="summary__title">
+          {a.name} is {bytes(a.blob.size)}
+        </p>
+        <p class="summary__actions" data-no-drag>
+          <button class="text-button" type="button" onClick={() => answer(true)}>
+            Open it
+          </button>
+          <button class="text-button" type="button" onClick={() => answer(false)}>
+            Cancel
+          </button>
+        </p>
+        <p class="summary__sub summary__sub--wide">That may be more than a phone can hold.</p>
+      </div>
+    );
+  }
+  if (l) {
+    const share = l.total > 0 ? Math.min(1, l.done / l.total) : 0;
+    return (
+      <div class="summary" data-loading>
+        <p class="summary__title" role="status">
+          {l.cancelling ? 'Stopping' : `Reading ${l.name || 'the pasted text'}`}
+        </p>
+        <p class="summary__actions" data-no-drag>
+          <button class="text-button" type="button" disabled={l.cancelling} onClick={cancelLoad}>
+            Cancel
+          </button>
+        </p>
+        <p class="summary__sub summary__sub--wide">
+          {bytes(l.done)} of {bytes(l.total)}
+          {l.features > 0 && `, ${count(l.features, 'feature')} so far`}
+        </p>
+        <div
+          class="summary__progress"
+          role="progressbar"
+          aria-label="Reading the file"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(share * 100)}
+        >
+          <div class="summary__progress-bar" style={{ transform: `scaleX(${share})` }} />
+        </div>
+      </div>
+    );
+  }
   if (!d) {
     return (
       <div class="summary">
         <p class="summary__title">Nothing here yet</p>
-        <p class="summary__sub summary__sub--wide">Paste GeoJSON or a geotini string.</p>
+        <p class="summary__sub summary__sub--wide">
+          Paste GeoJSON or a geotini string, or open a file.
+        </p>
       </div>
     );
   }
-  const percent = (d.chars / d.jsonChars) * 100;
+  const s = d.sizes;
+  const percent = s && s.jsonChars > 0 ? (s.chars / s.jsonChars) * 100 : null;
   // In reading order: the first row, then the second.
   return (
     <div class="summary">
       <p class="summary__title">{describe(d)}</p>
-      <p class="summary__big">
-        {d.chars.toLocaleString('en-US')} <span class="summary__unit">characters</span>
-      </p>
+      {s ? (
+        <p class="summary__big">
+          {short(s.chars)} <span class="summary__unit">characters</span>
+        </p>
+      ) : (
+        <p class="summary__big summary__big--wait">Counting</p>
+      )}
       <p class="summary__sub">{count(d.positions, 'position')}</p>
       <p class="summary__sub summary__sub--stat">
-        {percent < 1 ? 'under 1' : Math.round(percent)}% of {d.jsonChars.toLocaleString('en-US')} as
-        GeoJSON
+        {s
+          ? percent !== null &&
+            `${percent < 1 ? 'under 1' : Math.round(percent)}% of ${short(s.jsonChars)} as GeoJSON`
+          : `${Math.round((sizing.value ?? 0) * 100)}% of the strings`}
       </p>
     </div>
   );
@@ -98,14 +191,82 @@ function Tabs(): JSX.Element {
   );
 }
 
+const degrees = (v: number): string => v.toFixed(5);
+
+/** What a file held, once it is open. */
+function Facts({ d }: { d: Doc }): JSX.Element {
+  const types = TYPE_NAMES.filter((t) => d.types[t]).map((t) => `${n(d.types[t] ?? 0)} ${t}`);
+  const s = d.sizes;
+  // Features the encoder refused, as opposed to ones with nothing to encode.
+  const refused = s ? s.skipped - d.empty : 0;
+  return (
+    <>
+      <dl class="facts">
+        <dt>{d.name === null ? 'Source' : 'File'}</dt>
+        <dd>
+          {d.name ?? 'Pasted text'}
+          <span class="facts__more">
+            {d.format}, {bytes(d.bytes)}
+          </span>
+        </dd>
+        <dt>Features</dt>
+        <dd>
+          {n(d.features)}
+          {d.empty > 0 && <span class="facts__more">{n(d.empty)} without a geometry</span>}
+        </dd>
+        {types.length > 0 && (
+          <>
+            <dt>Geometry</dt>
+            <dd>{types.join(', ')}</dd>
+          </>
+        )}
+        <dt>Positions</dt>
+        <dd>
+          {n(d.positions)}
+          {d.hasZ && (
+            <span class="facts__more">{d.hasM ? 'some with Z and M' : 'some with Z'}</span>
+          )}
+        </dd>
+        {d.bounds && (
+          <>
+            <dt>Bounds</dt>
+            <dd class="facts__bounds">
+              {degrees(d.bounds[0])}, {degrees(d.bounds[1])}
+              <br />
+              {degrees(d.bounds[2])}, {degrees(d.bounds[3])}
+            </dd>
+          </>
+        )}
+      </dl>
+      {d.notes.map((note) => (
+        <p class="message" key={note}>
+          <Icon name="info" />
+          <span class="message__text">{note}</span>
+        </p>
+      ))}
+      {refused > 0 && (
+        <p class="message">
+          <Icon name="info" />
+          <span class="message__text">
+            {count(refused, 'feature has', 'features have')} no geotini string. The encoder said:{' '}
+            {s?.refused}.
+          </span>
+        </p>
+      )}
+    </>
+  );
+}
+
 function Field({ format }: { format: Format }): JSX.Element {
   const input = useRef<HTMLTextAreaElement>(null);
   const copied = useSignal(false);
   const text = texts[format].value;
+  const d = doc.value;
+  const shown = partial[format].value;
   const p = problem.value?.format === format ? problem.value : null;
-  const n = notice.value?.format === format ? notice.value : null;
+  const note = notice.value?.format === format ? notice.value : null;
   const field = FIELD[format];
-  const empty = doc.value === null && text === '';
+  const empty = d === null && text === '';
 
   // Typing the first character of the other format moves the text to its
   // tab. The caret goes with it, before the next key can arrive: a layout
@@ -129,17 +290,48 @@ function Field({ format }: { format: Format }): JSX.Element {
     }
   };
 
+  const onPaste = (e: ClipboardEvent): void => {
+    const el = input.current;
+    if (!el || !e.clipboardData) return;
+    const files = [...e.clipboardData.files];
+    if (files.length > 0) {
+      e.preventDefault();
+      openFiles(files);
+      return;
+    }
+    const pasted = e.clipboardData.getData('text/plain');
+    if (el.readOnly) {
+      // The box shows the start of a big document. A paste replaces it.
+      e.preventDefault();
+      replaceWith(pasted);
+    } else if (el.selectionStart === 0 && el.selectionEnd === el.value.length && paste(pasted)) {
+      // It was too long for the box, or not one of the box's two formats,
+      // and has gone the way a file goes.
+      e.preventDefault();
+    }
+  };
+
+  let label = (d?.features ?? 0) > 1 ? field.many : field.label;
+  if (shown !== null && d) {
+    label =
+      format === 'geotini'
+        ? `The first ${n(shown)} of ${count(d.features, 'string')}`
+        : `The first ${n(shown)} of ${count(d.features, 'feature')}`;
+  }
+
   return (
     <>
       <div class={empty || format === 'geotini' ? 'field field--fit' : 'field'}>
         <div class="field__head">
           <label class="field__label" for={`input-${format}`}>
-            {(doc.value?.strings.length ?? 0) > 1 ? field.many : field.label}
+            {label}
           </label>
-          <button class="text-button" type="button" disabled={text === ''} onClick={copy}>
-            <Icon name={copied.value ? 'check' : 'copy'} size={14} />
-            {copied.value ? 'Copied' : 'Copy'}
-          </button>
+          {shown === null && (
+            <button class="text-button" type="button" disabled={text === ''} onClick={copy}>
+              <Icon name={copied.value ? 'check' : 'copy'} size={14} />
+              {copied.value ? 'Copied' : 'Copy'}
+            </button>
+          )}
         </div>
         <textarea
           ref={input}
@@ -150,11 +342,22 @@ function Field({ format }: { format: Format }): JSX.Element {
           spellcheck={false}
           autocomplete="off"
           autocapitalize="off"
+          readOnly={shown !== null}
           aria-invalid={p !== null}
-          aria-describedby={p ? 'problem' : undefined}
+          aria-describedby={p ? 'problem' : shown !== null ? 'partial' : undefined}
           onInput={(e) => edit(format, e.currentTarget.value)}
+          onPaste={onPaste}
         />
       </div>
+      {shown !== null && (
+        <p class="message" id="partial">
+          <Icon name="info" />
+          <span class="message__text">
+            The whole text is too long for a text box, so this is only its start. The map and the
+            numbers are for all of it.
+          </span>
+        </p>
+      )}
       {p && (
         <p class="message message--error" id="problem" role="alert">
           <Icon name="alert" />
@@ -165,10 +368,10 @@ function Field({ format }: { format: Format }): JSX.Element {
           </span>
         </p>
       )}
-      {n && !p && (
+      {note && !p && (
         <p class="message" role="status">
           <Icon name="info" />
-          <span class="message__text">{n.message}</span>
+          <span class="message__text">{note.message}</span>
         </p>
       )}
       {(empty || format === 'geotini') && (
@@ -187,10 +390,43 @@ function Field({ format }: { format: Format }): JSX.Element {
               ))}
             </ul>
           </div>
-          {empty && <p class="fineprint">Everything runs in your browser. Nothing is uploaded.</p>}
+          {empty && (
+            <p class="fineprint">
+              Everything runs in your browser. Nothing is uploaded.
+              <span class="fineprint__drop"> To open a file, drop it anywhere on the page.</span>
+            </p>
+          )}
         </>
       )}
     </>
+  );
+}
+
+/** Why a file didn't open. The document that was there is still there. */
+function LoadError(): JSX.Element | null {
+  const e = loadError.value;
+  if (!e) return null;
+  const p = e.problem;
+  return (
+    <p class="message message--error" role="alert" data-load-error>
+      <Icon name="alert" />
+      <span class="message__text">
+        <strong class="message__title">
+          {e.name ? `${e.name} didn't open.` : "The pasted text didn't open."}
+        </strong>{' '}
+        {p.line !== undefined && `Line ${p.line}: `}
+        {p.code && <span class="message__code">{p.code} </span>}
+        {p.message}
+      </span>
+      <button
+        class="message__close"
+        type="button"
+        aria-label="Dismiss"
+        onClick={() => (loadError.value = null)}
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </p>
   );
 }
 
@@ -203,9 +439,21 @@ export function Panel(): JSX.Element {
   // picked from far down the body, and the result is at the top of it.
   const open = tab.value;
   const loaded = loads.value;
+  const failed = loadError.value;
+  // Writing scrollTop makes the browser lay the panel out on the spot, which
+  // is 12 ms with a new document in it, and 50 on a phone. So it is only
+  // written when the body has been scrolled.
+  const scrolled = useRef(false);
   useLayoutEffect(() => {
-    if (body.current) body.current.scrollTop = 0;
-  }, [open, loaded]);
+    if (body.current && scrolled.current) body.current.scrollTop = 0;
+    scrolled.current = false;
+  }, [open, loaded, failed]);
+
+  // A file that didn't open says why in the body. On a phone the sheet may
+  // be down at its peek, where the body can't be seen.
+  useEffect(() => {
+    if (failed && snap.peek() === 'peek') snap.value = 'half';
+  }, [failed]);
 
   useEffect(() => {
     const p = panel.current;
@@ -214,6 +462,8 @@ export function Panel(): JSX.Element {
     if (!p || !g || !app) return;
     return attachSheet(app, p, g);
   }, []);
+
+  const d = doc.value;
 
   return (
     <section class="panel" ref={panel} aria-label="Geometry">
@@ -234,7 +484,10 @@ export function Panel(): JSX.Element {
         role="tabpanel"
         aria-labelledby={`tab-${tab.value}`}
         tabIndex={-1}
+        onScroll={() => (scrolled.current = true)}
       >
+        <LoadError />
+        {d && opened.value && <Facts d={d} />}
         <Field key={tab.value} format={tab.value} />
       </div>
     </section>

@@ -1,0 +1,25 @@
+time,latitude,longitude,depth,mag,magType,nst,gap,dmin,rms,net,id,updated,place,type,horizontalError,depthError,magError,magNst,status,locationSource,magSource
+2026-12-04T22:15:57.515Z,-21.8333,-179.6413,571,6.4,mww,106,20,4.611,0.98,us,us6000ufsm,2026-12-05T22:24:48.571Z,"Fiji region",earthquake,9.89,1.96,0.037,71,reviewed,us,us
+2026-12-03T20:05:50.510Z,33.84967,-118.47667,12.7,4.01,mw,178,52,0.1018,0.25,ci,ci41584824,2026-12-06T21:55:15.551Z,"7 km WSW of Manhattan Beach, CA",earthquake,0.21,0.37,,8,reviewed,ci,ci
+2026-12-02T05:09:15.116Z,61.414,-150.122,38.1,4.8,ml,156,33,0.2,1,ak,aka2026xvdqji,2026-12-06T06:08:48.653Z,"9 km NW of Point MacKenzie, Alaska",earthquake,2.2,1.4857,0.1,116,reviewed,ak,ak
+2026-12-02T02:57:25.806Z,59.243,-152.47,69.7,5.2,ml,92,80,0.5,0.6,ak,aka2026xuzgkh,2026-12-07T03:07:33.576Z,"33 km WSW of Nanwalek, Alaska",earthquake,3.2,2.4207,0.2,66,reviewed,ak,ak
+2026-11-30T18:01:30.621Z,39.2964,-119.07,6,4.44,mwr,22,91,0.051,0.1301,nn,nn00927657,2026-12-04T13:11:39.313Z,"18 km SE of Silver Springs, Nevada",earthquake,,1.2183,,,reviewed,nn,nn
+2026-11-30T13:36:01.024Z,16.475,-93.598,138.61,6.8,mww,214,34,1.415,0.77,us,us6000uei4,2026-12-06T02:24:53.374Z,"4 km ESE of Nueva Palestina, Mexico",earthquake,6.44,3.659,0.033,88,reviewed,us,us
+2026-11-30T03:07:41.480Z,51.7693,177.1494,10,7.4,mww,82,37,0.901,1.42,us,us6000uee5,2026-12-07T03:17:52.445Z,"295 km ESE of Attu Station, Alaska",earthquake,7.63,1.841,0.048,42,reviewed,us,us
+2026-11-29T04:08:59.750Z,33.84833,-118.45117,13.58,3.95,mw,162,111,0.09533,0.25,ci,ci41582168,2026-12-07T01:54:20.888Z,"5 km WSW of Hermosa Beach, CA",earthquake,0.2,0.34,,10,reviewed,ci,ci
+2026-11-28T22:08:11.390Z,33.851,-118.47683,11.89,4.02,mw,158,52,0.1007,0.25,ci,ci41581824,2026-12-05T07:53:31.376Z,"7 km WSW of Manhattan Beach, CA",earthquake,0.19,0.26,,16,reviewed,ci,ci
+2026-11-28T19:41:21.010Z,33.852,-118.47033,12.75,4.5,mw,198,61,0.09743,0.25,ci,ci41581512,2026-12-07T17:41:16.023Z,"7 km WSW of Manhattan Beach, CA",earthquake,0.19,0.36,,10,reviewed,ci,ci
+2026-11-28T17:30:29.730Z,33.85717,-118.45983,12.82,5.01,mw,155,111,0.08924,0.22,ci,ci41581136,2026-12-07T17:40:39.270Z,"5 km SW of Manhattan Beach, CA",earthquake,0.2,0.39,,10,reviewed,ci,ci
+2026-11-28T13:15:07.475Z,53.7048,157.9928,191,6.7,mww,317,10,0.623,0.53,us,us6000ue3p,2026-11-29T13:21:54.425Z,"62 km NNW of Yelizovo, Russia",earthquake,8.37,1.84,0.025,151,reviewed,us,us
+2026-11-28T06:11:42.401Z,61.333,-150.163,39.5,4,ml,160,20,0.2,0.9,ak,aka2026xnvqjt,2026-12-02T18:40:05.520Z,"10 km WSW of Point MacKenzie, Alaska",earthquake,1.9,1.6638,0.1,118,reviewed,ak,ak
+2026-11-24T16:37:31.591Z,61.32,-150.154,44.6,4.2,ml,191,26,0.2,1.1,ak,aka2026xhgksb,2026-12-03T22:28:03.788Z,"10 km WSW of Point MacKenzie, Alaska",earthquake,1.9,1.1247,0.1,139,reviewed,ak,ak
+2026-11-24T11:06:14.036Z,-17.7049,65.6995,10,6.4,mww,63,47,3.006,0.42,us,us6000ud6h,2026-11-25T11:14:23.434Z,"Mauritius - Reunion region",earthquake,8.79,1.842,0.065,23,reviewed,us,us
+2026-11-23T02:40:58.052Z,-13.5846,172.2672,598,6.5,mww,194,14,6.937,0.91,us,us6000ucvm,2026-11-24T02:50:11.314Z,"Vanuatu region",earthquake,5.56,1.897,0.068,21,reviewed,us,us
+2026-11-21T10:45:33.230Z,37.1958,96.6398,10,5.9,mb,99,36,5.815,0.63,us,us6000ucly,2026-11-22T10:52:49.837Z,"238 km SW of Yanglong, China",earthquake,5.29,1.73,0.043,196,reviewed,us,us
+2026-11-21T09:42:09.120Z,-7.7324,127.5407,132.055,6.8,mww,106,21,6.186,1.13,us,us6000ucij,2026-11-22T10:46:43.086Z,"105 km NE of Lospalos, Timor Leste",earthquake,7.26,5.297,0.033,87,reviewed,us,us
+2026-11-21T00:09:21.812Z,-10.8924,-75.9648,125,6.7,mww,181,48,1.387,0.72,us,us6000ucfm,2026-12-07T16:30:52.729Z,"7 km ENE of Carhuamayo, Peru",earthquake,8.63,1.893,0.028,124,reviewed,us,us
+2026-11-20T11:25:35.140Z,34.00633,-118.1665,15.45,3.94,mw,185,22,0.03212,0.23,ci,ci41364111,2026-12-05T07:19:03.649Z,"1 km NW of Commerce, CA",earthquake,0.12,0.2,,8,reviewed,ci,ci
+2026-11-20T06:49:16.340Z,36.607166666667,-121.20833333333,6.44,4.98,mw,91,55,0.03992,0.13,nc,nc75468702,2026-12-07T16:32:56.269Z,"10 km NW of Pinnacles, CA",earthquake,0.13,0.32,,47,reviewed,nc,nc
+2026-11-18T00:48:55.603Z,45.6902,26.4453,126.154,5.3,mww,104,39,0.404,0.67,us,us7000tyw8,2026-11-30T06:20:36.040Z,"16 km ESE of Comandău, Romania",earthquake,8.09,4.485,0.04,60,reviewed,us,us
+2026-11-16T21:11:20.489Z,-6.0196,131.4829,68,6.6,mww,142,14,5.121,0.65,us,us7000tymu,2026-11-24T22:16:27.969Z,"147 km WSW of Tual, Indonesia",earthquake,7.91,1.854,0.045,47,reviewed,us,us
+2026-11-09T03:34:58.676Z,-10.8479,165.6834,17,6.4,mww,243,16,5.816,0.54,us,us7000tx16,2026-12-01T02:31:34.213Z,"18 km SW of Lata, Solomon Islands",earthquake,8.89,1.72,0.038,67,reviewed,us,us
