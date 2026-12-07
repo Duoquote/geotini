@@ -1,0 +1,108 @@
+/* The visual system, as DESIGN.md has it. Components use these and nothing
+   else: no raw pixel values for spacing, type or radius, no raw colors. */
+
+:root {
+  /* Spacing: a 4 px grid. */
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* Type: one scale, three weights. */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --leading-tight: 1.25;
+  --leading: 1.45;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-bold: 600;
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono:
+    ui-monospace, 'SF Mono', 'Cascadia Mono', 'Segoe UI Mono', 'Roboto Mono', Menlo, Consolas,
+    monospace;
+
+  /* Shape. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-full: 999px;
+
+  /* Sizes of fixed things. */
+  --control-h: 32px;
+  --bar-h: 48px;
+  --panel-w: 400px;
+  --hit: 32px;
+
+  /* Motion. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fast: 120ms;
+  --slow: 260ms;
+
+  /* Light colors. */
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sunken: #f5f6f8;
+  --bg-hover: #eceef2;
+  --border: #e2e5ea;
+  --border-strong: #c5cad3;
+  --text: #15171c;
+  --text-muted: #5a6170;
+  --accent: #5647d8;
+  --accent-hover: #4a3bc7;
+  --accent-soft: #eeecfd;
+  --on-accent: #ffffff;
+  --danger: #c0271f;
+  --danger-soft: #fdecea;
+  --ok: #177a45;
+  --map-bg: #f2f3f0;
+  --shadow: 0 1px 2px rgb(16 18 24 / 8%), 0 8px 24px rgb(16 18 24 / 12%);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #16181d;
+  --bg-sunken: #0f1115;
+  --bg-hover: #23262e;
+  --border: #2a2e38;
+  --border-strong: #3d4350;
+  --text: #e9ebef;
+  --text-muted: #a2a9b7;
+  --accent: #a59bff;
+  --accent-hover: #b6adff;
+  --accent-soft: #262245;
+  --on-accent: #15131f;
+  --danger: #ff8a80;
+  --danger-soft: #3a1b1a;
+  --ok: #5fd08f;
+  --map-bg: #0c0c0c;
+  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 50%);
+}
+
+/* Tablets get a narrower panel. Phones get the bottom sheet (app.css). */
+@media (max-width: 1023px) {
+  :root {
+    --panel-w: 340px;
+  }
+}
+
+/* Fingers need bigger targets than a mouse does. */
+@media (pointer: coarse) {
+  :root {
+    --control-h: 40px;
+    --hit: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 0ms;
+    --slow: 0ms;
+  }
+}

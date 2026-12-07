@@ -1,0 +1,597 @@
+/* The shell: the bar, the panel and the map, on every screen size.
+   One DOM for all of them. On phones the panel becomes a bottom sheet. */
+
+.app {
+  display: grid;
+  grid-template-columns: var(--panel-w) minmax(0, 1fr);
+  grid-template-rows: var(--bar-h) minmax(0, 1fr);
+  /* --vvh follows the visual viewport, so an on-screen keyboard shrinks the
+     app instead of covering the sheet. */
+  height: var(--vvh, 100dvh);
+  background: var(--bg);
+}
+
+/* Bar */
+
+.bar {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-2) 0 var(--space-4);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin-right: auto;
+  text-decoration: none;
+}
+
+.brand__mark {
+  color: var(--accent);
+}
+
+.brand__name {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.01em;
+}
+
+.brand__what {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+
+.icon-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* Panel */
+
+.panel {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+}
+
+.panel__handle {
+  display: none;
+}
+
+/* Two rows of two: what it is and how big, then the detail of each. The
+   rows sit on shared baselines, and the height is fixed so that the tabs
+   don't move when a document arrives. */
+.summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: baseline;
+  column-gap: var(--space-4);
+  row-gap: var(--space-0);
+  height: 72px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.summary__title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-tight);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary__sub {
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary__sub--wide {
+  grid-column: 1 / -1;
+}
+
+.summary__big,
+.summary__sub--stat {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary__big {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-tight);
+  color: var(--accent);
+}
+
+.summary__unit {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.tabs {
+  display: flex;
+  flex: none;
+  gap: var(--space-5);
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  position: relative;
+  height: 40px;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  transition: color var(--fast);
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab[aria-selected='true'] {
+  color: var(--text);
+}
+
+.tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--accent);
+  border-radius: var(--radius-full);
+}
+
+.tab:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.panel__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The text field of a tab */
+
+.field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 160px;
+}
+
+/* A field takes the room the panel has, like an editor. A fitted field is
+   as tall as its text: a string is short, and what comes after it should
+   sit right under it. Browsers without field-sizing get a fixed height. */
+.field--fit {
+  flex: none;
+  min-height: 0;
+}
+
+.field--fit .field__input {
+  flex: none;
+  height: 132px;
+  max-height: min(480px, 50vh);
+}
+
+@supports (field-sizing: content) {
+  .field--fit .field__input {
+    height: auto;
+    field-sizing: content;
+  }
+}
+
+.field__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+}
+
+.field__label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 28px;
+  padding: 0 var(--space-2);
+  margin-right: calc(-1 * var(--space-2));
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+
+.text-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.text-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.text-button:disabled:hover {
+  background: none;
+  color: var(--text-muted);
+}
+
+.field__input {
+  flex: 1;
+  width: 100%;
+  min-height: 96px;
+  padding: var(--space-3);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  resize: none;
+  word-break: break-all;
+  tab-size: 2;
+}
+
+.field__input--json {
+  word-break: normal;
+  white-space: pre;
+  overflow: auto;
+}
+
+.field__input::placeholder {
+  font-family: var(--font-ui);
+  color: var(--text-muted);
+  word-break: normal;
+  white-space: pre-wrap;
+}
+
+.field__input:hover {
+  border-color: var(--border-strong);
+}
+
+.field__input:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.field__input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.field__input[aria-invalid='true']:focus-visible {
+  outline-color: var(--danger);
+}
+
+/* iOS zooms the page when a focused field's text is under 16 px. */
+@media (pointer: coarse) {
+  .field__input {
+    font-size: var(--text-lg);
+    line-height: 1.4;
+  }
+}
+
+.message {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+}
+
+.message svg {
+  margin-top: 1px;
+}
+
+.message--error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.message__code {
+  font-family: var(--font-mono);
+  font-weight: var(--weight-bold);
+}
+
+.message__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.examples {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.examples__label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+.examples__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  list-style: none;
+}
+
+.chip {
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background var(--fast),
+    border-color var(--fast);
+}
+
+.chip:hover {
+  background: var(--bg-hover);
+}
+
+.chip:active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.fineprint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+/* Map */
+
+.mapview {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: var(--map-bg);
+}
+
+/* MapLibre's stylesheet sets position: relative on this element, and it
+   loads after ours. The parent in the selector keeps this rule on top. */
+.mapview > .mapview__canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.mapview__state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-5);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  text-align: center;
+  pointer-events: none;
+}
+
+/* MapLibre's controls, in our colors. Its stylesheet arrives with the map
+   chunk, after this one, so these selectors carry .app and .mapview to
+   outweigh its own. */
+
+.app .mapview .maplibregl-map {
+  font: inherit;
+}
+
+.app .mapview .maplibregl-ctrl-group {
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+
+.app .mapview .maplibregl-ctrl-group button {
+  width: var(--hit);
+  height: var(--hit);
+}
+
+.app .mapview .maplibregl-ctrl-group button + button {
+  border-top-color: var(--border);
+}
+
+.app .mapview .maplibregl-ctrl-group button:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+
+:root[data-theme='dark'] .app .mapview .maplibregl-ctrl-icon {
+  filter: invert(1);
+}
+
+.app .mapview .maplibregl-ctrl-top-right .maplibregl-ctrl {
+  margin: var(--space-3) var(--space-3) 0 0;
+}
+
+.app .mapview .maplibregl-ctrl-attrib {
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading);
+}
+
+.app .mapview .maplibregl-ctrl-attrib a {
+  color: inherit;
+}
+
+.app .mapview .maplibregl-ctrl-attrib.maplibregl-compact {
+  margin: 0 var(--space-2) var(--space-2) 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+:root[data-theme='dark'] .app .mapview .maplibregl-ctrl-attrib-button {
+  filter: invert(1);
+}
+
+/* Phones: the bar on top, the map under it, the panel as a bottom sheet. */
+
+@media (max-width: 719px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: calc(var(--bar-h) + env(safe-area-inset-top)) minmax(0, 1fr);
+  }
+
+  .bar {
+    padding-top: env(safe-area-inset-top);
+    padding-right: max(var(--space-2), env(safe-area-inset-right));
+    padding-left: max(var(--space-4), env(safe-area-inset-left));
+    border-right: 0;
+  }
+
+  .mapview {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .panel {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 10;
+    height: var(--sheet-h, 50%);
+    padding-bottom: env(safe-area-inset-bottom);
+    border-right: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    transition: height var(--slow) var(--ease);
+  }
+
+  .app--dragging .panel {
+    transition: none;
+  }
+
+  /* The grab area takes the drag, so the browser must not scroll, zoom or
+     pull-to-refresh from a touch that starts here. */
+  .panel__grab {
+    flex: none;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .app--dragging .panel__grab {
+    cursor: grabbing;
+  }
+
+  .panel__handle {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 20px;
+    cursor: inherit;
+  }
+
+  .panel__handle::before {
+    content: '';
+    width: 36px;
+    height: 4px;
+    margin-top: var(--space-1);
+    background: var(--border-strong);
+    border-radius: var(--radius-full);
+  }
+
+  .panel__handle:focus-visible {
+    outline-offset: -4px;
+    border-radius: var(--radius-lg);
+  }
+
+  .summary {
+    height: 64px;
+    padding-bottom: var(--space-1);
+  }
+
+  .panel__body {
+    touch-action: pan-y;
+  }
+
+  /* The loading and failure text is centered in the part of the map that
+     shows, not behind the sheet. */
+  .mapview__state {
+    bottom: var(--sheet-cover, 0px);
+  }
+
+  /* Two fingers zoom a map on a phone. The buttons would only cover it. */
+  .app .mapview .maplibregl-ctrl-top-right {
+    display: none;
+  }
+
+  .app .mapview .maplibregl-ctrl-attrib.maplibregl-compact {
+    margin: 0 var(--space-2) var(--space-2);
+  }
+
+  /* The attribution and the controls stay above the sheet while it is at
+     its peek or half height. */
+  .app .mapview .maplibregl-ctrl-bottom-right,
+  .app .mapview .maplibregl-ctrl-bottom-left {
+    bottom: var(--sheet-cover, 0px);
+    transition: bottom var(--slow) var(--ease);
+  }
+
+  .app.app--dragging .mapview .maplibregl-ctrl-bottom-right,
+  .app.app--dragging .mapview .maplibregl-ctrl-bottom-left {
+    transition: none;
+  }
+}

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>geotini playground</title>
+    <meta
+      name="description"
+      content="Paste GeoJSON and get a geotini string, or paste a string and see the geometry on a map. Everything runs in your browser."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <!-- The basemap comes from here a moment later, with the map chunk. -->
+    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin />
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <script>
+      // Set the theme before the first paint, so a dark page never flashes
+      // white. The stored choice wins over the system setting.
+      (function () {
+        var t = null;
+        try {
+          t = localStorage.getItem('geotini:theme');
+        } catch (e) {}
+        if (t !== 'light' && t !== 'dark')
+          t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+        document
+          .querySelector('meta[name="theme-color"]')
+          .setAttribute('content', t === 'dark' ? '#16181d' : '#ffffff');
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <noscript>The geotini playground needs JavaScript.</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,41 @@
+{
+  "name": "geotini-playground",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The geotini playground: a map and a panel that turn GeoJSON into geotini strings and back. Not published to npm.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "node scripts/serve.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "size": "node scripts/size.mjs",
+    "test": "npm run build && playwright test --project=smoke",
+    "shots": "npm run build && playwright test --project=shots",
+    "perf": "npm run build && node scripts/perf.mjs",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run size"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.11.4",
+    "maplibre-gl": "^6.21.0",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.0.0",
+    "prettier": "^3.10.2",
+    "typescript": "~6.0.2",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.1"
+  }
+}

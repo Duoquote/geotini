@@ -1,0 +1,63 @@
+# CI for the playground in site/. It runs when the playground changes, or the
+# JavaScript codec it imports from src/js/src. Nothing here deploys: the
+# Pages workflow comes later, and the first deploy is the maintainer's.
+name: site
+
+on:
+  push:
+    # The playground is built in steps, each on a branch named playground-*
+    # that is pushed before it has a pull request.
+    branches: [main, 'playground-*']
+    paths: ['site/**', 'src/js/src/**', '.github/workflows/site.yml']
+  pull_request:
+    paths: ['site/**', 'src/js/src/**', '.github/workflows/site.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: site
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - name: Types
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Format
+        run: npm run format:check
+      - name: Build
+        run: npm run build
+      # The budgets are in site/budgets.json, and site/DESIGN.md says why
+      # each one is what it is.
+      - name: Bundle sizes against the budgets
+        run: npm run size
+      - name: Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      # The smoke tests stub the basemap, so they need no network.
+      - name: Smoke tests
+        run: npx playwright test --project=smoke
+      - name: Keep the traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-test-results
+          path: site/test-results
+          if-no-files-found: ignore
+          retention-days: 7
