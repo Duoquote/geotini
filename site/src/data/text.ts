@@ -219,7 +219,7 @@ export class Sizer {
       gzip: null,
     };
     if (this.refused !== undefined) sizes.refused = this.refused;
-    if (this.w.mode === 'given' && this.model.strings) {
+    if (this.w.mode !== 'options' && this.model.strings) {
       sizes.nonCanonical = this.nonCanonical;
       if (this.nonCanonical > 0) sizes.firstNonCanonical = this.firstNonCanonical;
     }

@@ -102,7 +102,11 @@ export interface Summary {
    * options they are written at. An answer about an older one is stale.
    */
   stamp: number;
-  /** True when the strings are the ones that were given, not written from the options. */
+  /**
+   * True when the strings have the settings they were given with: as they
+   * were given, or in their canonical spelling. False when they are
+   * written from the options.
+   */
   given: boolean;
   root: Root;
   /** What it was read from, in words: "GeoJSON", "KML", "geotini strings". */

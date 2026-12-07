@@ -11,8 +11,12 @@
 // `d`: the map draws crowded points small and faint and lone ones big, so a
 // hundred thousand points read as more and less dense, not as one slab.
 //
-// A tile has two layers: `shape` (what geojson-vt made) and `point`. Every
-// feature's id is its row in the model.
+// A tile has two layers: `shape` (what geojson-vt made) and its points, in
+// `point0` for a tile of an even zoom and `point1` for one of an odd zoom.
+// The points a thinned tile kept are 2 px apart at the tile's zoom and 4 px
+// apart just before the next one, and the map sizes them by how far in it
+// is from there. A style can't ask a tile its zoom, so the two kinds get a
+// layer each (map/engine.ts). Every feature's id is its row in the model.
 
 import { GeoJSONVT } from '@maplibre/geojson-vt';
 import { fromGeojsonVt } from '@maplibre/vt-pbf';
@@ -75,7 +79,8 @@ class PointLayer {
       v = Math.floor(v / 128);
     }
     b[n++] = v;
-    // tags: field 2, the key "d" and the value at index d.
+    // tags: field 2, the index of the key "d" and of its value. The values
+    // are the numbers from 0 up, so a number is its own index.
     b[n++] = 0x12;
     b[n++] = 2;
     b[n++] = 0;
@@ -105,9 +110,9 @@ class PointLayer {
     this.count++;
   }
 
-  /** The layer as a tile's bytes: a Tile message with this one layer. */
-  finish(): Uint8Array {
-    const name = [0x70, 0x6f, 0x69, 0x6e, 0x74]; // "point"
+  /** The layer as a tile's bytes: a Tile message with this one layer, `point0` or `point1`. */
+  finish(odd: boolean): Uint8Array {
+    const name = [0x70, 0x6f, 0x69, 0x6e, 0x74, odd ? 0x31 : 0x30];
     const head = [0x78, 0x02, 0x0a, name.length, ...name];
     // keys: field 3, the one key. values: field 4, the numbers 0 to
     // DENSITY_MAX, each a Value with its uint_value (field 5) set.
@@ -386,7 +391,7 @@ export class Tiler {
       const ty = kept[k + 2]!;
       layer.add(kept[k]!, tx, ty, density(blocks, tx, ty));
     }
-    return layer.count > 0 ? layer.finish() : null;
+    return layer.count > 0 ? layer.finish(z % 2 === 1) : null;
   }
 
   /** A tile as the bytes of a Mapbox Vector Tile, or null when it is empty. */

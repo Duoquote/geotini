@@ -85,8 +85,9 @@ const STYLES: Record<Theme, string> = {
 const SOURCE = 'doc';
 const MARKER = 'doc-selected';
 const PROTOCOL = 'geotini-doc';
-const LAYERS = ['doc-fill', 'doc-line', 'doc-point'];
-const SOURCE_LAYERS = ['shape', 'point'];
+// The points of a tile are in one of two layers, by its zoom: see pointRadius.
+const LAYERS = ['doc-fill', 'doc-line', 'doc-point-0', 'doc-point-1'];
+const SOURCE_LAYERS = ['shape', 'point0', 'point1'];
 
 // One loader for the page: MapLibre keeps protocols in one place for all
 // maps, and there is one map.
@@ -120,31 +121,38 @@ const byDensity = (alone: number, packed: number): Expression =>
 const lone = (zoom: number): number =>
   zoom <= 5 ? 3 : zoom <= 9 ? 3 + (zoom - 5) / 8 : zoom >= 13 ? 5 : 3.5 + ((zoom - 9) * 3) / 8;
 
-// A tile is drawn up to twice its size before the next zoom level takes
-// over, and the points a thinned tile kept spread out with it: 2 px apart
-// at a whole zoom level, 4 px just before the next one. Packed points grow
-// along, so a dense patch stays evenly covered and doesn't pulse on the way
-// in. From THIN_ZOOM on a tile has every point, and they are all full size.
+// A thinned tile keeps one point per 2 by 2 px, and it is drawn up to twice
+// its size before the tiles of the next zoom take over: its points are 2 px
+// apart at its own zoom and 4 px apart at the end. Packed points are sized
+// by that, so a dense patch stays covered and doesn't pulse on the way in.
+// From THIN_ZOOM on a tile has every point, and they are all full size.
+const PACKED_RADIUS = 1.25;
 const THIN_ZOOM = 16;
-const PACKED_RADIUS = 1.15;
+const MAX_MAP_ZOOM = 24;
 
-function pointRadius(): Expression {
+// MapLibre works a size that depends on both the zoom and the feature out
+// at the tile's own zoom and at the next one, and draws what is between.
+// A tile of zoom 4 wants its packed points small at 4 and twice that at 5,
+// and a tile of zoom 5 wants them small at 5: one expression can't say
+// both. So the tiler puts the points of even and odd zooms in two layers,
+// and `odd` says which of them this is the size for.
+function pointRadius(odd: boolean): Expression {
   const stops: (number | Expression)[] = [];
-  const stop = (zoom: number, packed: number): void => {
-    stops.push(zoom, ['+', byDensity(lone(zoom), packed), ['case', SELECTED, 2.5, 0]]);
-  };
-  for (let z = 0; z < THIN_ZOOM; z++) {
-    stop(z, PACKED_RADIUS);
-    stop(z + 0.999, PACKED_RADIUS * 2);
+  for (let zoom = 0; zoom <= MAX_MAP_ZOOM; zoom++) {
+    const own = (zoom % 2 === 1) === odd;
+    const packed = zoom >= THIN_ZOOM ? lone(zoom) : own ? PACKED_RADIUS : 2 * PACKED_RADIUS;
+    // The last thinned tile, at the zoom where the next one has every point.
+    const end = zoom === THIN_ZOOM && !own ? 2 * PACKED_RADIUS : packed;
+    stops.push(zoom, ['+', byDensity(lone(zoom), end), ['case', SELECTED, 2.5, 0]]);
   }
-  stop(THIN_ZOOM, lone(THIN_ZOOM));
   return ['interpolate', ['linear'], ['zoom'], ...stops] as Expression;
 }
 
-// How much of its color a point has. Lone points are solid. Where points
-// are packed, each covers little and many together cover everything, so
-// the opacity carries the density: a third for one point in every pixel
-// pair, rising with every doubling beyond that.
+// How much of its color a point has. Lone points are solid. Packed points
+// cover the ground between them, so there the opacity is what carries the
+// density: about a third of the color where every other pixel pair has a
+// point, and more with every doubling. The numbers are picked so that the
+// ink on a patch of the map only ever grows with the points on it.
 const THINNED_OPACITY: Expression = [
   'interpolate',
   ['linear'],
@@ -152,9 +160,11 @@ const THINNED_OPACITY: Expression = [
   ALONE,
   0.95,
   6,
-  0.8,
+  0.7,
+  10,
+  0.6,
   PACKED,
-  0.45,
+  0.55,
   16,
   0.62,
   20,
@@ -192,14 +202,14 @@ function dataLayers(colors: Colors): LayerSpecification[] {
         'line-width': ['case', SELECTED, 4, 2],
       },
     },
-    {
-      id: 'doc-point',
+    ...[0, 1].map((odd): LayerSpecification => ({
+      id: `doc-point-${odd}`,
       type: 'circle',
       source: SOURCE,
-      'source-layer': 'point',
+      'source-layer': `point${odd}`,
       filter: ['==', '$type', 'Point'],
       paint: {
-        'circle-radius': pointRadius(),
+        'circle-radius': pointRadius(odd === 1),
         'circle-color': data,
         'circle-opacity': [
           'step',
@@ -221,7 +231,7 @@ function dataLayers(colors: Colors): LayerSpecification[] {
           ring(2),
         ],
       },
-    },
+    })),
     {
       // The selected point, drawn whatever the tiles kept.
       id: 'doc-selected-point',
@@ -235,6 +245,17 @@ function dataLayers(colors: Colors): LayerSpecification[] {
       },
     },
   ];
+}
+
+/**
+ * The basemap's layers with ours among them: over its land, water and
+ * roads, and under its names. A dense document then still shows where it
+ * is, because the names of the places are written across it.
+ */
+function underLabels(base: LayerSpecification[], ours: LayerSpecification[]): LayerSpecification[] {
+  const first = base.findIndex((layer) => layer.type === 'symbol');
+  if (first < 0) return [...base, ...ours];
+  return [...base.slice(0, first), ...ours, ...base.slice(first)];
 }
 
 export interface MapOptions {
@@ -384,7 +405,12 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
           },
           [MARKER]: { type: 'geojson', data: marker() },
         },
-        layers: [...next.layers, ...dataLayers(colors)],
+        // The dark basemap writes its names in dark grey, which is lost on the
+        // data. There the data goes on top of everything.
+        layers:
+          theme === 'light'
+            ? underLabels(next.layers, dataLayers(colors))
+            : [...next.layers, ...dataLayers(colors)],
       }),
     });
   };

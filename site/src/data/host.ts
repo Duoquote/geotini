@@ -415,7 +415,9 @@ export class Host {
     return {
       revision: this.revision,
       stamp: this.stamp,
-      given: model.strings !== null && this.mode === 'given',
+      // Also after the canonical spelling was asked for: the settings
+      // are still each string's own.
+      given: model.strings !== null && this.mode !== 'options',
       root: model.root,
       format: meta.format,
       name: meta.name,

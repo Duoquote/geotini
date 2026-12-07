@@ -32,7 +32,8 @@ function layers(bytes: Uint8Array | null): Record<string, Read[]> {
       if (typeof f.properties.d === 'number') read.d = f.properties.d;
       features.push(read);
     }
-    out[name] = features;
+    // The points of a tile are in `point0` or `point1`, by the tile's zoom.
+    out[name.startsWith('point') ? 'point' : name] = features;
   }
   return out;
 }
@@ -151,7 +152,8 @@ test('a world of points makes a small world tile', () => {
   const world = layers(bytes).point ?? [];
   // 264 by 264 cells at most, whatever the document holds.
   assert.ok(world.length <= 264 * 264 && world.length > 30_000, `${world.length} points`);
-  assert.ok(bytes.length < 1_000_000, `${bytes.length} bytes`);
+  // 15 bytes a point: its id, its place and its density class.
+  assert.ok(bytes.length < 1_100_000, `${bytes.length} bytes`);
   // The ids are real rows, each at most once per place.
   assert.ok(world.every((f) => f.id >= 0 && f.id < 300_000));
 });

@@ -314,7 +314,7 @@ export function inspect(m: Model, w: Writing, row: number, stamp: number): Inspe
     base64: base64Of(shown),
     cut: s.length > FORM_TEXT || value.length * 2 > FORM_TEXT,
   };
-  if (w.mode === 'given' && m.strings && m.strings.get(row) !== '') {
+  if (w.mode !== 'options' && m.strings && m.strings.get(row) !== '') {
     const canonical = codec.canonical(s, OWN);
     if (canonical !== s) out.canonical = canonical.slice(0, FORM_TEXT);
     try {

@@ -479,6 +479,7 @@ function OptionsForm({ d }: { d: Summary }): JSX.Element {
       </p>
       <details
         class="fold fold--inner"
+        data-fold="limits"
         open={limitsOpen.value}
         onToggle={(e) => (limitsOpen.value = e.currentTarget.open)}
       >
@@ -547,10 +548,10 @@ function Given({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Elemen
         <Icon name="info" />
         <div class="message__text">
           <p>
-            As pasted: {settingsText(seen.settings)}.{' '}
+            This string is at its own settings: {settingsText(seen.settings)}.{' '}
             {seen.canonical === undefined
-              ? "It's the canonical string for this geometry at those settings."
-              : "It isn't the canonical string for this geometry at those settings. An encoder has a few choices to make, and the canonical one makes them this way:"}
+              ? "It's the canonical string for its geometry at those settings."
+              : "It isn't the canonical string for its geometry at those settings. An encoder has a few choices to make, and the canonical one makes them this way:"}
           </p>
           {seen.canonical !== undefined && (
             <Strip text={seen.canonical}>
@@ -583,7 +584,7 @@ function Given({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Elemen
       <Icon name="info" />
       <div class="message__text">
         <p>
-          {count(d.features, 'string')} as pasted.{' '}
+          {count(d.features, 'string')}, each at its own settings.{' '}
           {off === 0
             ? 'Each is the canonical string for its geometry at its own settings.'
             : `${off === 1 ? "1 isn't" : `${n(off)} aren't`} the canonical string for ${off === 1 ? 'its' : 'their'} geometry at ${off === 1 ? 'its' : 'their'} own settings: number ${n((s.firstNonCanonical ?? 0) + 1)}${off === 1 ? '' : ' is the first'}.`}
@@ -612,6 +613,7 @@ function Sizes({ d }: { d: Summary }): JSX.Element {
   return (
     <details
       class="fold"
+      data-fold="sizes"
       open={sizesOpen.value}
       onToggle={(e) => (sizesOpen.value = e.currentTarget.open)}
     >
@@ -712,6 +714,7 @@ function Binary({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Eleme
   return (
     <details
       class="fold"
+      data-fold="binary"
       open={binaryOpen.value}
       onToggle={(e) => (binaryOpen.value = e.currentTarget.open)}
     >
