@@ -7,8 +7,9 @@
 // written from the document. A text that doesn't parse leaves the document,
 // and the map, as they were.
 
-import { batch, signal } from '@preact/signals';
+import { batch, computed, signal } from '@preact/signals';
 import * as data from '../data/client.ts';
+import { DEFAULTS, normalize, sameDecoding, sameEncoding, type Options } from '../data/options.ts';
 import { pretty } from '../data/pretty.ts';
 import type { Bounds, Problem, Summary, TabText, TextFormat, Texts } from '../data/types.ts';
 import { ensureTiler } from '../map/tiles.ts';
@@ -47,8 +48,40 @@ export const problem = signal<(Problem & { format: Format }) | null>(null);
 /** A note about the last edit, shown in the tab it names. */
 export const notice = signal<{ format: Format; message: string } | null>(null);
 
-/** Decimals kept when GeoJSON is encoded. 6 is about 10 cm. */
-export const precision = signal(6);
+const OPTIONS_KEY = 'geotini:options';
+
+function storedOptions(): Options {
+  try {
+    return normalize(JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? 'null'));
+  } catch {
+    // No storage, or something in it that isn't JSON.
+    return DEFAULTS;
+  }
+}
+
+/**
+ * How strings are written and read: the precisions, the check, the
+ * encoder, and what the decoder is told. Kept between visits.
+ */
+export const options = signal<Options>(storedOptions());
+
+/** The row that is selected, in the list and on the map. Null for none. */
+export const selected = signal<number | null>(null);
+
+/** Goes up when the selection was made on the map, so the list brings its row into view. */
+export const revealed = signal(0);
+
+/** Set to a feature's bounds when the map should go to it. */
+export const focusRequest = signal<Bounds | null>(null);
+
+export type View = 'text' | 'list';
+
+// What the user picked for this document, or null while they haven't.
+const viewChoice = signal<View | null>(null);
+
+// Strings that were typed stay in their box however many they are. An
+// opened document with more than this many starts as a list.
+const LIST_ABOVE = 200;
 
 /** Set to a document's bounds when the map should bring it into view. */
 export const fitRequest = signal<Bounds | null>(null);
@@ -81,6 +114,27 @@ export const BOX_LIMIT = 200_000;
 // On a phone, ask before reading a file bigger than this.
 const ASK_ABOVE = 50_000_000;
 
+/**
+ * How the geotini tab shows the strings: as text in a box, or as a list of
+ * rows. A document too long for a box has only the list, and one geometry
+ * has only the box.
+ */
+export const view = computed<View>(() => {
+  const d = doc.value;
+  if (partial.geotini.value !== null) return 'list';
+  if (!d || d.features < 2) return 'text';
+  return viewChoice.value ?? (opened.value && d.features > LIST_ABOVE ? 'list' : 'text');
+});
+
+/** True when the strings can be shown either way. */
+export const viewable = computed(
+  () => partial.geotini.value === null && (doc.value?.features ?? 0) > 1,
+);
+
+export function setView(v: View): void {
+  viewChoice.value = v;
+}
+
 const other = (f: Format): Format => (f === 'geotini' ? 'geojson' : 'geotini');
 
 /** What a text looks like, without parsing it. */
@@ -110,10 +164,17 @@ function show(summary: Summary | null, written: Texts, keep: Format | null, fit:
   const before = doc.peek();
   doc.value = summary;
   typed = keep;
+  shownWith = options.peek();
+  if (summary?.revision !== before?.revision) {
+    selected.value = null;
+    focusRequest.value = null;
+  }
   for (const format of ['geotini', 'geojson'] as const) {
     const t = written[format];
     if (!t || format === keep) continue;
-    if (t.complete) {
+    // The strings of a long document are a list of rows with no text, so
+    // there is nothing to lay out.
+    if (t.complete || format === 'geotini') {
       write(format, t);
       continue;
     }
@@ -139,14 +200,20 @@ function show(summary: Summary | null, written: Texts, keep: Format | null, fit:
   }
 }
 
-data.listeners.sizing = (revision, done, total) => {
-  if (doc.peek()?.revision === revision) sizing.value = total > 0 ? done / total : 1;
+data.listeners.sizing = (stamp, done, total) => {
+  if (doc.peek()?.stamp !== stamp) return;
+  timings.sizingSteps = (timings.sizingSteps ?? 0) + 1;
+  sizing.value = total > 0 ? done / total : 1;
 };
 
-data.listeners.sizes = (revision, sizes, written, ms) => {
+data.listeners.sizes = (stamp, sizes, written, ms) => {
   const d = doc.peek();
-  if (d?.revision !== revision) return;
+  if (d?.stamp !== stamp) return;
   timings.sizes = ms;
+  if (reencodeStart > 0) {
+    timings.reencode = performance.now() - reencodeStart;
+    reencodeStart = 0;
+  }
   batch(() => {
     doc.value = { ...d, sizes };
     sizing.value = null;
@@ -155,10 +222,21 @@ data.listeners.sizes = (revision, sizes, written, ms) => {
   });
 };
 
+data.listeners.gzip = (stamp, gzip) => {
+  const d = doc.peek();
+  if (d?.stamp === stamp && d.sizes) doc.value = { ...d, sizes: { ...d.sizes, gzip } };
+};
+
+// The options the strings on screen were written at.
+let shownWith: Options = options.peek();
+// When the options last changed, for the timing of a big document.
+let reencodeStart = 0;
+
 // Conversions of typed text go to the worker one at a time. While one is
 // out, only the newest text waits: a slow conversion never builds a queue
 // of keystrokes behind it.
-type Job = { clear: true } | { clear?: false; format: Format; typedIn: Format };
+type Convert = { kind: 'convert'; format: Format; typedIn: Format };
+type Job = { kind: 'clear' } | Convert | { kind: 'options' } | { kind: 'canonical' };
 let next: Job | null = null;
 let busy = false;
 
@@ -171,17 +249,32 @@ async function pump(): Promise<void> {
   // An answer that arrived while newer text was waiting. It is applied
   // only if the newer text turns out not to parse, since the worker holds
   // that document by then.
-  let held: { result: data.Done & { ok: true }; job: Job & { clear?: false } } | null = null;
+  let held: { result: data.Done & { ok: true }; job: Convert } | null = null;
   while (next) {
     const job = next;
     next = null;
-    if (job.clear) {
+    if (job.kind === 'clear') {
       await data.clear();
       held = null;
       if (!newer()) show(null, {}, null, false);
       continue;
     }
-    const result = await data.convert(job.format, texts[job.format].peek(), precision.peek());
+    if (job.kind !== 'convert') {
+      // The same document, its strings written another way. The GeoJSON
+      // tab keeps what was typed in it; the geotini tab is written again.
+      const sent = options.peek();
+      const result = job.kind === 'options' ? await data.reencode(sent) : await data.canonicalize();
+      if (!newer() && result.ok) {
+        batch(() => {
+          show(result.summary, result.texts, typed === 'geojson' ? typed : null, false);
+          shownWith = sent;
+          problem.value = null;
+          notice.value = null;
+        });
+      }
+      continue;
+    }
+    const result = await data.convert(job.format, texts[job.format].peek(), options.peek());
     if (newer()) {
       if (result.ok) held = { result, job };
       continue;
@@ -210,15 +303,79 @@ async function pump(): Promise<void> {
             };
     });
     held = null;
+    // A text that didn't parse left the document as it was, and with the
+    // strings of the options before.
+    const d = doc.peek();
+    if (!newer() && d && !d.given && !sameEncoding(shownWith, options.peek())) {
+      next = { kind: 'options' };
+    }
   }
   busy = false;
 }
 
 function run(job: Job): void {
   // Typing replaces whatever was being read.
-  cancelLoad();
+  if (job.kind === 'convert' || job.kind === 'clear') cancelLoad();
+  // Text that waits to be converted is converted at the newest options
+  // anyway, and must not be dropped for a job that only writes again.
+  if (next && (next.kind === 'convert' || next.kind === 'clear') && job.kind !== next.kind) {
+    if (job.kind === 'options' || job.kind === 'canonical') return;
+  }
   next = job;
   if (!busy) void pump();
+}
+
+/**
+ * Changes options. The strings of the document are written again in the
+ * data worker, and a geotini text that was typed is read again when what
+ * the decoder is told has changed.
+ */
+export function setOptions(patch: Partial<Options>): void {
+  const before = options.peek();
+  const after = normalize({ ...before, ...patch });
+  options.value = after;
+  try {
+    localStorage.setItem(OPTIONS_KEY, JSON.stringify(after));
+  } catch {
+    // Private mode or storage turned off: the options last for this visit.
+  }
+  const text = texts.geotini.peek();
+  const failing = problem.peek()?.format === 'geotini';
+  if (!sameDecoding(before, after) && (typed === 'geotini' || failing) && text.trim() !== '') {
+    run({ kind: 'convert', format: 'geotini', typedIn: 'geotini' });
+    return;
+  }
+  if (!sameEncoding(before, after) && doc.peek()) writeAgain();
+}
+
+/** Writes the strings of the document again at the options, the given ones included. */
+export function writeAgain(): void {
+  reencodeStart = performance.now();
+  timings.sizingSteps = 0;
+  delete timings.reencode;
+  run({ kind: 'options' });
+}
+
+/** Replaces strings that were given by their canonical spelling, each at its own settings. */
+export function useCanonical(): void {
+  run({ kind: 'canonical' });
+}
+
+/**
+ * Selects a row, or nothing. A row picked on the map is brought into view
+ * in the list, and the map goes to a row picked in the list.
+ */
+export function select(row: number | null, from: 'map' | 'list'): void {
+  selected.value = row;
+  if (row === null) return;
+  if (from === 'map') {
+    if (viewable.peek()) viewChoice.value = 'list';
+    revealed.value++;
+    return;
+  }
+  void data.bounds(row).then((bounds) => {
+    if (bounds && selected.peek() === row) focusRequest.value = bounds;
+  });
 }
 
 function clear(): void {
@@ -235,9 +392,14 @@ function clear(): void {
     problem.value = null;
     notice.value = null;
     loadError.value = null;
+    selected.value = null;
+    viewChoice.value = null;
   });
-  run({ clear: true });
+  run({ kind: 'clear' });
 }
+
+/** Leaves no document: the empty box again. */
+export const reset = clear;
 
 /**
  * The user changed the text of a tab. An empty box takes either format: text
@@ -262,7 +424,11 @@ export function edit(format: Format, value: string): void {
       tab.value = target;
     }
   });
-  run({ format: target, typedIn: target !== format && value.length === 1 ? target : format });
+  run({
+    kind: 'convert',
+    format: target,
+    typedIn: target !== format && value.length === 1 ? target : format,
+  });
 }
 
 /** Replace the document with GeoJSON from an example. */
@@ -276,8 +442,9 @@ export function load(geojson: unknown): void {
     notice.value = null;
     loadError.value = null;
     tab.value = 'geotini';
+    viewChoice.value = null;
   });
-  run({ format: 'geojson', typedIn: 'geojson' });
+  run({ kind: 'convert', format: 'geojson', typedIn: 'geojson' });
 }
 
 /** Stops the file that is being read. The document stays what it was. */
@@ -303,20 +470,20 @@ function read(source: Source): void {
   const { blob, name } = source;
   cancelLoad();
   next = null;
-  const options: Parameters<typeof data.open>[4] = {};
-  if (source.parts) options.parts = source.parts;
+  const extra: Parameters<typeof data.open>[4] = {};
+  if (source.parts) extra.parts = source.parts;
   // For the benchmarks: ?parse=whole reads GeoJSON with one JSON.parse.
-  if (new URLSearchParams(location.search).get('parse') === 'whole') options.whole = true;
+  if (new URLSearchParams(location.search).get('parse') === 'whole') extra.whole = true;
   const { id, done } = data.open(
     blob,
     name,
-    precision.peek(),
+    options.peek(),
     (p) => {
       const l = loading.peek();
       if (l?.id === id)
         loading.value = { ...l, done: p.done, total: p.total, features: p.features };
     },
-    options,
+    extra,
   );
   batch(() => {
     loadError.value = null;
@@ -334,6 +501,7 @@ function read(source: Source): void {
       timings.read = result.ms;
       opened.value = true;
       loads.value++;
+      viewChoice.value = null;
       problem.value = null;
       notice.value = source.after ? { format: tab.peek(), message: source.after } : null;
       show(result.summary, result.texts, null, true);
@@ -408,5 +576,5 @@ export function replaceWith(text: string): void {
     loadError.value = null;
     tab.value = looks;
   });
-  run({ format: looks, typedIn: looks });
+  run({ kind: 'convert', format: looks, typedIn: looks });
 }

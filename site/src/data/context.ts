@@ -1,5 +1,6 @@
 // What an importer is given to work with.
 
+import type { DecodeOptions } from 'geotini';
 import type { Builder } from './model.ts';
 
 export type Codec = typeof import('geotini');
@@ -22,6 +23,8 @@ export interface ImportContext {
   tick: (done: number, total: number) => Promise<void> | undefined;
   /** Something worth telling the user about this import, one sentence. */
   note: (message: string) => void;
+  /** What the decoder is told when geotini strings are read: a required check, the limits. */
+  decode?: DecodeOptions;
   /** The other files of a Shapefile that was dropped in parts, by extension. */
   parts?: Record<string, Blob>;
   /** For the benchmarks: parse a GeoJSON file in one piece instead of in chunks. */

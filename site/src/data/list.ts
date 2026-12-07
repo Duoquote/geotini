@@ -1,12 +1,13 @@
 // Lists of geotini strings, and binary values written as hex or base64.
 // One per line, or separated by commas or any whitespace.
 
-import type { GeotiniErrorCode } from 'geotini';
+import type { DecodeOptions, GeotiniErrorCode } from 'geotini';
 import { ImportError, type Codec, type ImportContext } from './context.ts';
 import type { Problem } from './types.ts';
 
-// One line per code of SPEC.md section 14, in plain words.
-const EXPLAIN: Record<GeotiniErrorCode, string> = {
+// One line per code of SPEC.md section 14, in plain words. inspect.ts says
+// more for the codes that have more than one cause.
+export const EXPLAIN: Record<GeotiniErrorCode, string> = {
   TRUNCATED: 'The string ends before its geometry does. A part of it is probably missing.',
   BAD_CHARACTER: 'A character is not one of A-Z, a-z, 0-9, - and _.',
   UNSUPPORTED_VERSION: 'The string uses something reserved for a later version of the format.',
@@ -25,6 +26,11 @@ const EXPLAIN: Record<GeotiniErrorCode, string> = {
 /** A refused string: the code, what it means and which string it was. */
 export class Refused extends ImportError {
   readonly problem: Problem;
+  /** The refused text, and where it starts in the text it was read from. */
+  token = '';
+  offset = 0;
+  /** True when the text was read as a binary value, in hex or base64. */
+  value = false;
 
   constructor(problem: Problem) {
     super(problem.message);
@@ -41,12 +47,14 @@ function isCoded(e: unknown): e is { code: GeotiniErrorCode } {
   );
 }
 
-function refusal(e: unknown, line: number | undefined): Refused {
+function refusal(e: unknown, token: string, value: boolean): Refused {
   const problem: Problem = isCoded(e)
     ? { code: e.code, message: EXPLAIN[e.code] }
     : { message: e instanceof Error ? e.message : String(e) };
-  if (line !== undefined) problem.line = line;
-  return new Refused(problem);
+  const refused = new Refused(problem);
+  refused.token = token;
+  refused.value = value;
+  return refused;
 }
 
 function fromHex(text: string): Uint8Array {
@@ -100,26 +108,30 @@ type Read = [geometry: unknown, string: string, kind: Kind];
  * a token with +, / or = can be. A value in base64 is close to its string,
  * but it is padded to whole bytes, so the string decoder can refuse it.
  *
+ * A value becomes its string through `fromValue`, so the document holds
+ * strings whatever it was given.
+ *
  * When nothing works, what the string decoder said is what is reported.
  */
-function readToken(codec: Codec, token: string, line: number | undefined): Read {
+function readToken(codec: Codec, token: string, decode: DecodeOptions | undefined): Read {
   const prefixed = PREFIX.test(token);
   const body = prefixed ? token.slice(2) : token;
   const hex = body.length % 2 === 0 && HEX.test(body);
   let first: unknown;
+  let asValue = false;
   if (hex) {
     try {
       const bytes = fromHex(body);
-      return [codec.decodeValue(bytes), codec.fromValue(bytes), 'hex'];
+      return [codec.decodeValue(bytes, decode), codec.fromValue(bytes, decode), 'hex'];
     } catch (e) {
-      if (prefixed) throw refusal(e, line);
+      if (prefixed) throw refusal(e, token, true);
     }
   } else if (prefixed) {
-    throw refusal(new Error('A value in hex is an even number of hex digits.'), line);
+    throw refusal(new Error('A value in hex is an even number of hex digits.'), token, true);
   }
   if (STRING.test(token)) {
     try {
-      return [codec.decode(token), token, 'string'];
+      return [codec.decode(token, decode), token, 'string'];
     } catch (e) {
       first = e;
     }
@@ -127,12 +139,24 @@ function readToken(codec: Codec, token: string, line: number | undefined): Read 
   const bytes = BASE64.test(token) ? fromBase64(token) : null;
   if (bytes) {
     try {
-      return [codec.decodeValue(bytes), codec.fromValue(bytes), 'base64'];
+      return [codec.decodeValue(bytes, decode), codec.fromValue(bytes, decode), 'base64'];
     } catch (e) {
+      // With no refusal from the string decoder this had +, / or =, which
+      // only a value has: the refusal is about a value.
+      if (first === undefined) asValue = true;
       first ??= e;
     }
   }
-  throw refusal(first ?? { code: 'BAD_CHARACTER' }, line);
+  if (first === undefined) {
+    // Neither a string nor base64 by its characters. The decoder says so
+    // itself, or says that the text is over its limit, which it judges first.
+    try {
+      codec.decode(token, decode);
+    } catch (e) {
+      first = e;
+    }
+  }
+  throw refusal(first ?? { code: 'BAD_CHARACTER' }, token, asValue);
 }
 
 const LABEL: Record<Kind, string> = {
@@ -148,27 +172,40 @@ function label(kinds: Set<Kind>, count: number): string {
   return count === 1 ? LABEL[only].replace(/s\b/, '') : LABEL[only];
 }
 
+type ListContext = Pick<ImportContext, 'builder' | 'codec' | 'decode'>;
+
+/**
+ * Reads the token that starts at `at` of the text into the builder. When
+ * it is refused, the refusal says which token it was and where it starts.
+ */
+function readAt(ctx: ListContext, raw: string, at: number, line: number | undefined): Kind {
+  const token = unwrap(raw);
+  try {
+    const [geometry, string, kind] = readToken(ctx.codec, token, ctx.decode);
+    ctx.builder.add(geometry, undefined, undefined, string);
+    return kind;
+  } catch (e) {
+    if (e instanceof Refused) {
+      if (line !== undefined) e.problem.line = line;
+      // A quote taken off the front isn't part of the string.
+      e.offset = at + raw.indexOf(token);
+    }
+    throw e;
+  }
+}
+
 /**
  * Reads a list into the builder and returns what it was, in words. Each
  * feature keeps its string: the one given, or the string of the value given.
  */
-export function readListText(text: string, ctx: Pick<ImportContext, 'builder' | 'codec'>): string {
-  const tokens = text
-    .split(/[\s,;]+/)
-    .map(unwrap)
-    .filter((t) => t !== '');
-  if (tokens.length === 0) throw new ImportError('There is nothing in this.');
+export function readListText(text: string, ctx: ListContext): string {
+  const found = [...text.matchAll(/[^\s,;]+/g)].filter((m) => unwrap(m[0]) !== '');
+  if (found.length === 0) throw new ImportError('There is nothing in this.');
   const kinds = new Set<Kind>();
-  tokens.forEach((token, i) => {
-    const [geometry, string, kind] = readToken(
-      ctx.codec,
-      token,
-      tokens.length > 1 ? i + 1 : undefined,
-    );
-    kinds.add(kind);
-    ctx.builder.add(geometry, undefined, undefined, string);
+  found.forEach((m, i) => {
+    kinds.add(readAt(ctx, m[0], m.index, found.length > 1 ? i + 1 : undefined));
   });
-  return label(kinds, tokens.length);
+  return label(kinds, found.length);
 }
 
 /** The same for a file, with progress. */
@@ -184,13 +221,12 @@ export async function readList(blob: Blob, ctx: ImportContext): Promise<string> 
   while (at < text.length) {
     separator.lastIndex = at;
     const m = separator.exec(text);
-    const token = unwrap(text.slice(at, m ? m.index : text.length));
+    const from = at;
+    const raw = text.slice(at, m ? m.index : text.length);
     at = m ? separator.lastIndex : text.length;
-    if (token === '') continue;
+    if (unwrap(raw) === '') continue;
     line++;
-    const [geometry, string, kind] = readToken(ctx.codec, token, single ? undefined : line);
-    kinds.add(kind);
-    ctx.builder.add(geometry, undefined, undefined, string);
+    kinds.add(readAt(ctx, raw, from, single ? undefined : line));
     if ((line & 1023) === 0) {
       const wait = ctx.tick(at, text.length);
       if (wait) await wait;

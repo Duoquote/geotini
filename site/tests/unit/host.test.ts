@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Polygon } from 'geotini';
+import { DEFAULTS as OPTIONS } from '../../src/data/options.ts';
 import type { Reply, Row, Summary, TilerData } from '../../src/data/types.ts';
-import { codec, host } from './helpers.ts';
+import { codec, host, until } from './helpers.ts';
 
 const BUILDING: Polygon = {
   type: 'Polygon',
@@ -62,7 +63,7 @@ test('GeoJSON typed in a box: the summary, the sizes and the string come back at
       id: 1,
       format: 'geojson',
       text: JSON.stringify(BUILDING),
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   const s = reply.summary;
@@ -76,7 +77,16 @@ test('GeoJSON typed in a box: the summary, the sizes and the string come back at
   assert.equal(s.positions, 6);
   assert.deepEqual(s.bounds, [14.422621, 50.085635, 14.422729, 50.085719]);
   // The README's numbers: 22 characters against 165 of GeoJSON.
-  assert.deepEqual(s.sizes, { chars: 22, jsonChars: 165, skipped: 0 });
+  assert.deepEqual(s.sizes, {
+    chars: 22,
+    bytes: 17,
+    jsonChars: 165,
+    skipped: 0,
+    byType: { Polygon: { features: 1, chars: 22, jsonChars: 165 } },
+    gzip: null,
+  });
+  assert.equal(s.stamp, 1);
+  assert.equal(s.given, false);
   // The other tab's text is written; the typed one is left alone.
   assert.deepEqual(reply.texts, { geotini: { text: BUILDING_STRING, complete: true, rows: 1 } });
 });
@@ -91,7 +101,7 @@ test('a string typed in a box gives its GeoJSON, and keeps the string that was t
       id: 1,
       format: 'geotini',
       text: `${canonical}\n${BUILDING_STRING}`,
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.equal(reply.summary?.root, 'geometries');
@@ -112,7 +122,7 @@ test('a string typed in a box gives its GeoJSON, and keeps the string that was t
 test('text that does not parse says why and leaves the document alone', async () => {
   const { ask } = host();
   summaryOf(
-    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, precision: 6 }),
+    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, options: OPTIONS }),
   );
   const cut = failed(
     await ask({
@@ -120,7 +130,7 @@ test('text that does not parse says why and leaves the document alone', async ()
       id: 2,
       format: 'geotini',
       text: BUILDING_STRING.slice(0, 10),
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.equal(cut.problem.code, 'TRUNCATED');
@@ -130,7 +140,7 @@ test('text that does not parse says why and leaves the document alone', async ()
       id: 3,
       format: 'geotini',
       text: 'U6-Egwyp*YOSOLEubRTJXU',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.equal(bad.problem.code, 'BAD_CHARACTER');
@@ -140,7 +150,7 @@ test('text that does not parse says why and leaves the document alone', async ()
       id: 4,
       format: 'geojson',
       text: '{"type":"Point","coordinates":[1,',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.match(json.problem.message, /^Not valid JSON\./);
@@ -150,7 +160,7 @@ test('text that does not parse says why and leaves the document alone', async ()
       id: 5,
       format: 'geojson',
       text: '{"type":"Feature","geometry":{"type":"Point"}}',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.match(type.problem.message, /^Feature 1: /);
@@ -162,9 +172,17 @@ test('text that does not parse says why and leaves the document alone', async ()
 test('the precision of the request is the precision of the strings', async () => {
   const { ask } = host();
   const text = JSON.stringify(BUILDING);
-  const six = summaryOf(await ask({ t: 'convert', id: 1, format: 'geojson', text, precision: 6 }));
+  const six = summaryOf(
+    await ask({ t: 'convert', id: 1, format: 'geojson', text, options: OPTIONS }),
+  );
   const three = summaryOf(
-    await ask({ t: 'convert', id: 2, format: 'geojson', text, precision: 3 }),
+    await ask({
+      t: 'convert',
+      id: 2,
+      format: 'geojson',
+      text,
+      options: { ...OPTIONS, precision: 3 },
+    }),
   );
   assert.equal(three.revision, 2);
   assert.ok((three.sizes?.chars ?? 0) < (six.sizes?.chars ?? 0));
@@ -194,13 +212,18 @@ test('a geometry the encoder refuses is counted, and says why', async () => {
       { type: 'Feature', properties: {}, geometry: null },
     ],
   });
-  const s = summaryOf(await ask({ t: 'convert', id: 1, format: 'geojson', text, precision: 6 }));
+  const s = summaryOf(
+    await ask({ t: 'convert', id: 1, format: 'geojson', text, options: OPTIONS }),
+  );
   assert.equal(s.empty, 1);
   assert.deepEqual(s.sizes, {
     chars: 22,
+    bytes: 17,
     jsonChars: 165,
     skipped: 2,
     refused: 'Dimension mismatch',
+    byType: { Polygon: { features: 1, chars: 22, jsonChars: 165 } },
+    gzip: null,
   });
   const rows = (await ask({ t: 'rows', id: 2, start: 0, end: 3 })) as { value: Row[] };
   assert.deepEqual(
@@ -217,7 +240,13 @@ test('a file: progress while it is read, then the summary, then the sizes', asyn
   const { ask, replies } = host();
   const text = points(60_000);
   const s = summaryOf(
-    await ask({ t: 'open', id: 1, blob: new Blob([text]), name: 'points.geojson', precision: 6 }),
+    await ask({
+      t: 'open',
+      id: 1,
+      blob: new Blob([text]),
+      name: 'points.geojson',
+      options: OPTIONS,
+    }),
   );
   assert.equal(s.name, 'points.geojson');
   assert.equal(s.bytes, text.length);
@@ -228,17 +257,16 @@ test('a file: progress while it is read, then the summary, then the sizes', asyn
   // Too many positions to count before answering.
   assert.equal(s.sizes, null);
   const first = done(replies.find((r) => r.t === 'done')!);
-  assert.equal(first.texts.geotini?.complete, false);
-  assert.equal(first.texts.geotini?.rows, 100);
+  // Too long for a text box: the strings are asked for by range.
+  assert.deepEqual(first.texts.geotini, { text: '', complete: false, rows: 0 });
   assert.equal(first.texts.geojson?.complete, false);
   assert.ok((first.texts.geojson?.rows ?? 0) > 10);
 
   // The sizes arrive in a message of their own, after reports of how far.
-  for (let i = 0; i < 2000 && !replies.some((r) => r.t === 'sizes'); i++)
-    await new Promise((r) => setImmediate(r));
+  await until(() => replies.some((r) => r.t === 'sizes'));
   const sizes = replies.find((r) => r.t === 'sizes');
   assert.ok(sizes?.t === 'sizes');
-  assert.equal(sizes.revision, 1);
+  assert.equal(sizes.stamp, 1);
   assert.equal(sizes.sizes.skipped, 0);
   let chars = 0;
   for (let i = 0; i < 60_000; i++) {
@@ -261,7 +289,7 @@ test('a small file has its texts whole, and a big one by range', async () => {
       id: 1,
       blob: new Blob([points(50)]),
       name: 'small.geojson',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.equal(small.texts.geotini?.complete, true);
@@ -278,7 +306,7 @@ test('a small file has its texts whole, and a big one by range', async () => {
       id: 2,
       blob: new Blob([points(20_000)]),
       name: 'big.geojson',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   const strings = (await ask({
@@ -317,7 +345,7 @@ test('a small file has its texts whole, and a big one by range', async () => {
 test('a file that fails says why and leaves the document alone', async () => {
   const { ask } = host();
   summaryOf(
-    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, precision: 6 }),
+    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, options: OPTIONS }),
   );
   const bad = failed(
     await ask({
@@ -327,7 +355,7 @@ test('a file that fails says why and leaves the document alone', async () => {
         '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1]}}]}',
       ]),
       name: 'bad.geojson',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.match(bad.problem.message, /Feature 1: a position is not a list of two or more numbers/);
@@ -338,7 +366,13 @@ test('a file that fails says why and leaves the document alone', async () => {
 
 test('a cancelled file stops, says so, and leaves the document alone', async () => {
   const { host: h, replies } = host();
-  await h.handle({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, precision: 6 });
+  await h.handle({
+    t: 'convert',
+    id: 1,
+    format: 'geotini',
+    text: BUILDING_STRING,
+    options: OPTIONS,
+  });
   // Big enough to be read in several chunks, with a pause between them.
   const text = points(200_000);
   assert.ok(text.length > 16 << 20);
@@ -347,7 +381,7 @@ test('a cancelled file stops, says so, and leaves the document alone', async () 
     id: 2,
     blob: new Blob([text]),
     name: 'big.geojson',
-    precision: 6,
+    options: OPTIONS,
   });
   for (let i = 0; i < 100_000 && !replies.some((r) => r.t === 'progress'); i++)
     await new Promise((r) => setImmediate(r));
@@ -370,7 +404,7 @@ test('a cancelled file stops, says so, and leaves the document alone', async () 
 test('clearing leaves no document', async () => {
   const { ask } = host();
   summaryOf(
-    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, precision: 6 }),
+    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, options: OPTIONS }),
   );
   const cleared = done(await ask({ t: 'clear', id: 2 }));
   assert.equal(cleared.summary, null);
@@ -383,7 +417,7 @@ test('the tiler gets a copy of every document, the one it missed included', asyn
   const sent: TilerData[] = [];
   const port = { postMessage: (m: TilerData) => void sent.push(m) } as unknown as MessagePort;
   summaryOf(
-    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, precision: 6 }),
+    await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, options: OPTIONS }),
   );
   // The tiler connects after the first document: it is sent that one.
   await h.handle({ t: 'tiler', port });
@@ -397,7 +431,7 @@ test('the tiler gets a copy of every document, the one it missed included', asyn
       id: 2,
       format: 'geojson',
       text: '{"type":"Point","coordinates":[1,2]}',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.equal(sent.length, 2);
@@ -426,7 +460,7 @@ test('TopoJSON and other formats are told from GeoJSON after the text is parsed'
       id: 1,
       format: 'geojson',
       text: JSON.stringify(topology),
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.equal(s.format, 'TopoJSON');
@@ -436,7 +470,7 @@ test('TopoJSON and other formats are told from GeoJSON after the text is parsed'
       id: 2,
       blob: new Blob(['POINT (500000 4649776)']),
       name: '',
-      precision: 6,
+      options: OPTIONS,
     }),
   );
   assert.equal(wkt.format, 'WKT');

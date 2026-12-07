@@ -2,7 +2,20 @@
 // matched by that id. The worker starts with the first module of the page,
 // so it is up by the time anything is typed.
 
-import type { Problem, Reply, Request, Row, Sizes, Summary, TextFormat, Texts } from './types.ts';
+import type { Options } from './options.ts';
+import type {
+  Bounds,
+  Form,
+  Inspection,
+  Problem,
+  Reply,
+  Request,
+  Row,
+  Sizes,
+  Summary,
+  TextFormat,
+  Texts,
+} from './types.ts';
 
 export type Done =
   | { ok: true; summary: Summary | null; texts: Texts; ms: number }
@@ -17,15 +30,22 @@ export interface Progress {
 interface Waiting {
   resolve(value: never): void;
   progress?: (p: Progress) => void;
+  /** What the request resolves to when the worker is gone. */
+  gone: unknown;
 }
 
 const waiting = new Map<number, Waiting>();
 let nextId = 1;
 
-/** Called while the strings of a big document are counted, and when they are. */
+/**
+ * Called while the strings of a big document are counted, when they are,
+ * and when the sizes through gzip of a small one are in. `stamp` says which
+ * strings: the summary of the document has the same number.
+ */
 export const listeners: {
-  sizing?: (revision: number, done: number, total: number) => void;
-  sizes?: (revision: number, sizes: Sizes, texts: Texts, ms: number) => void;
+  sizing?: (stamp: number, done: number, total: number) => void;
+  sizes?: (stamp: number, sizes: Sizes, texts: Texts, ms: number) => void;
+  gzip?: (stamp: number, gzip: NonNullable<Sizes['gzip']>) => void;
 } = {};
 
 const DEAD: Done = {
@@ -45,10 +65,13 @@ function start(): Worker {
         waiting.get(m.id)?.progress?.(m);
         return;
       case 'sizing':
-        listeners.sizing?.(m.revision, m.done, m.total);
+        listeners.sizing?.(m.stamp, m.done, m.total);
         return;
       case 'sizes':
-        listeners.sizes?.(m.revision, m.sizes, m.texts, m.ms);
+        listeners.sizes?.(m.stamp, m.sizes, m.texts, m.ms);
+        return;
+      case 'gzip':
+        listeners.gzip?.(m.stamp, m.gzip);
         return;
       default: {
         const w = waiting.get(m.id);
@@ -60,12 +83,14 @@ function start(): Worker {
   };
   w.onerror = () => {
     // The script didn't load or threw at its top: nothing will be answered.
-    for (const [, w] of waiting) w.resolve(DEAD as never);
+    for (const [, w] of waiting) w.resolve(w.gone as never);
     waiting.clear();
     dead = true;
   };
   return w;
 }
+
+const ANSWERS = new Set(['feature', 'bounds', 'inspect', 'form']);
 
 let dead = false;
 const worker = start();
@@ -75,29 +100,33 @@ function ask<T>(
   progress?: (p: Progress) => void,
   transfer: Transferable[] = [],
 ): Promise<T> {
-  if (dead) return Promise.resolve(DEAD as T);
+  // The requests that change the document say why they couldn't. The ones
+  // that ask about it get nothing.
+  const gone =
+    request.t === 'rows' ? [] : request.t === 'text' ? '' : ANSWERS.has(request.t) ? null : DEAD;
+  if (dead) return Promise.resolve(gone as T);
   return new Promise<T>((resolve) => {
-    waiting.set(request.id, progress ? { resolve, progress } : { resolve });
+    waiting.set(request.id, progress ? { resolve, progress, gone } : { resolve, gone });
     worker.postMessage(request, transfer);
   });
 }
 
 /** Text from a tab's box becomes the document. */
-export const convert = (format: TextFormat, text: string, precision: number): Promise<Done> =>
-  ask({ t: 'convert', id: nextId++, format, text, precision });
+export const convert = (format: TextFormat, text: string, options: Options): Promise<Done> =>
+  ask({ t: 'convert', id: nextId++, format, text, options });
 
 /** A file becomes the document. The id is what `cancel` takes. */
 export function open(
   blob: Blob,
   name: string,
-  precision: number,
+  options: Options,
   progress: (p: Progress) => void,
-  options: { parts?: Record<string, Blob>; whole?: boolean } = {},
+  extra: { parts?: Record<string, Blob>; whole?: boolean } = {},
 ): { id: number; done: Promise<Done> } {
   const id = nextId++;
-  const request: Request & { id: number } = { t: 'open', id, blob, name, precision };
-  if (options.whole) request.whole = true;
-  if (options.parts) request.parts = options.parts;
+  const request: Request & { id: number } = { t: 'open', id, blob, name, options };
+  if (extra.whole) request.whole = true;
+  if (extra.parts) request.parts = extra.parts;
   return { id, done: ask(request, progress) };
 }
 
@@ -107,12 +136,31 @@ export const cancel = (id: number): void =>
 /** No document. */
 export const clear = (): Promise<Done> => ask({ t: 'clear', id: nextId++ });
 
+/** The strings of the document are written again, at these options. */
+export const reencode = (options: Options): Promise<Done> =>
+  ask({ t: 'options', id: nextId++, options });
+
+/** Strings shown as they were given are replaced by their canonical spelling. */
+export const canonicalize = (): Promise<Done> => ask({ t: 'canonical', id: nextId++ });
+
 /** Rows `start` to `end` of the document, for a list. */
 export const rows = (start: number, end: number): Promise<Row[]> =>
   ask({ t: 'rows', id: nextId++, start, end });
 
 /** One row as a GeoJSON Feature, or null when there is no such row. */
 export const feature = (row: number): Promise<unknown> => ask({ t: 'feature', id: nextId++, row });
+
+/** West, south, east and north of a row, or null when it has no position. */
+export const bounds = (row: number): Promise<Bounds | null> =>
+  ask({ t: 'bounds', id: nextId++, row });
+
+/** A row's string, settings, binary value and canonical spelling. Null when it has no string. */
+export const inspect = (row: number): Promise<Inspection | null> =>
+  ask({ t: 'inspect', id: nextId++, row });
+
+/** All of one form of a row, for copying. */
+export const form = (row: number, which: Form): Promise<string | null> =>
+  ask({ t: 'form', id: nextId++, row, form: which });
 
 /** Rows `start` to `end` as text: strings one per line, or a FeatureCollection. */
 export const text = (format: TextFormat, start: number, end: number): Promise<string> =>

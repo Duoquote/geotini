@@ -450,6 +450,27 @@ export function positionsAt(m: ModelArrays, row: number): number {
   return (m.start[row + 1]! - m.start[row]!) / m.stride[row]!;
 }
 
+/** West, south, east and north of a row, or null when it has no position. */
+export function boundsAt(m: ModelArrays, row: number): Bounds | null {
+  const from = m.start[row]!;
+  const to = m.start[row + 1]!;
+  if (to === from) return null;
+  const step = m.stride[row]!;
+  let w = Infinity;
+  let s = Infinity;
+  let e = -Infinity;
+  let n = -Infinity;
+  for (let i = from; i < to; i += step) {
+    const x = m.coords[i]!;
+    const y = m.coords[i + 1]!;
+    if (x < w) w = x;
+    if (x > e) e = x;
+    if (y < s) s = y;
+    if (y > n) n = y;
+  }
+  return [w, s, e, n];
+}
+
 export function typeAt(m: ModelArrays, row: number): TypeName | null {
   const code = m.type[row]!;
   return code === 0 ? null : TYPE_NAMES[code - 1]!;
