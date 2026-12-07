@@ -303,7 +303,7 @@ jobs:
             echo "::notice::$TAG already has a release; replacing its files"
             gh release upload "$TAG" out/assets/* --clobber
           else
-            gh release create "$TAG" --verify-tag --title "PostgreSQL $VERSION" --notes-file out/notes.md out/assets/*
+            gh release create "$TAG" --verify-tag --title "geotini for PostgreSQL $VERSION" --notes-file out/notes.md out/assets/*
           fi
 
   # PGXN takes an upload with the maintainer's account (manager.pgxn.org has
