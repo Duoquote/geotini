@@ -10,7 +10,6 @@ name: release-postgres
 on:
   push:
     tags: ['postgres-v*']
-    branches: [release-postgres] # temporary: dry runs before this file is on main
   workflow_dispatch:
     inputs:
       dry_run:
