@@ -20,6 +20,7 @@ import {
   EditorState,
   StateEffect,
   StateField,
+  Transaction,
   type Range,
 } from '@codemirror/state';
 import {
@@ -32,7 +33,7 @@ import {
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import type { JSX } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { edit, openFiles, paste, replaceWith } from '../state/store.ts';
 import '../styles/editor.css';
 
@@ -143,7 +144,10 @@ export function JsonEditor(props: Props): JSX.Element {
   const known = useRef(props.value);
   const timer = useRef(0);
 
-  useEffect(() => {
+  // In the commit that puts it in the page, not after it: a key that is
+  // on its way while the plain box gives way to the editor lands in one
+  // of the two, with the caret where it was.
+  useLayoutEffect(() => {
     const parent = holder.current;
     if (!parent) return;
     const flush = (): void => {
@@ -264,7 +268,8 @@ export function JsonEditor(props: Props): JSX.Element {
         to: old.length - tail,
         insert: value.slice(head, value.length - tail),
       },
-      annotations: given.of(true),
+      // Not a step of the editor's own undo, which is for what was typed.
+      annotations: [given.of(true), Transaction.addToHistory.of(false)],
     });
   }, [value]);
 

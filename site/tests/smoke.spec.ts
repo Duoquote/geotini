@@ -3,6 +3,8 @@ import {
   BUILDING,
   BUILDING_STRING,
   SIZES,
+  editorBox,
+  editorText,
   failOnErrors,
   mapCanvas,
   mapSettled,
@@ -43,12 +45,8 @@ test('GeoJSON pasted in becomes a geotini string, and back', async ({ page }) =>
 
   // The other tab has the GeoJSON, and editing it changes the string.
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  await expect(page.getByRole('textbox', { name: 'GeoJSON' })).toHaveValue(
-    JSON.stringify(BUILDING),
-  );
-  await page
-    .getByRole('textbox', { name: 'GeoJSON' })
-    .fill('{"type":"Point","coordinates":[13.40495,52.52001]}');
+  expect(await editorText(page)).toBe(JSON.stringify(BUILDING));
+  await editorBox(page).fill('{"type":"Point","coordinates":[13.40495,52.52001]}');
   await expect(page.locator('.summary__title')).toHaveText('Point');
   await page.getByRole('tab', { name: 'geotini' }).click();
   const point = await page.getByLabel('geotini string').inputValue();
@@ -57,9 +55,7 @@ test('GeoJSON pasted in becomes a geotini string, and back', async ({ page }) =>
   // A string decodes to the same GeoJSON it came from.
   await page.getByLabel('geotini string').fill(BUILDING_STRING);
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  expect(JSON.parse(await page.getByRole('textbox', { name: 'GeoJSON' }).inputValue())).toEqual(
-    BUILDING,
-  );
+  expect(JSON.parse(await editorText(page))).toEqual(BUILDING);
 
   await mapSettled(page);
   // The map went to the building in Prague.
@@ -100,10 +96,14 @@ test('GeoJSON typed into the string box carries on in its own tab', async ({ pag
   await page.getByLabel('geotini string').click();
   await page.keyboard.type('{"type":"Point","coordinates":[13.40495,52.52001]}');
   await expect(page.getByRole('tab', { name: 'GeoJSON' })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('textbox', { name: 'GeoJSON' })).toHaveValue(
-    '{"type":"Point","coordinates":[13.40495,52.52001]}',
-  );
+  // The tab's editor is a chunk that arrives while the keys are still
+  // coming: none of them is lost on the way from the plain box to it.
+  await expect
+    .poll(() => editorText(page))
+    .toBe('{"type":"Point","coordinates":[13.40495,52.52001]}');
   await expect(page.locator('.summary__title')).toHaveText('Point');
+  // The editor has the name the tab has.
+  await expect(page.getByRole('textbox', { name: 'GeoJSON' })).toBeVisible();
   // The keyboard reaches the tabs and moves between them.
   await page.getByRole('tab', { name: 'GeoJSON' }).focus();
   await page.keyboard.press('ArrowLeft');

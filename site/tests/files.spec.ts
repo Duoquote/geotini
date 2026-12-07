@@ -6,6 +6,7 @@ import { expect, test } from '@playwright/test';
 import { collection } from '../scripts/gen.mjs';
 import { listZip, readEntry } from '../src/data/formats/zip.ts';
 import {
+  editorText,
   BUILDING,
   BUILDING_STRING,
   SIZES,
@@ -215,7 +216,7 @@ test('strings, binary values, GeoJSON by the line and a KMZ open as files', asyn
   await expect(fact(page, 'File')).toContainText('KMZ,');
   await expect(fact(page, 'Geometry')).toHaveText('1 Point, 1 LineString');
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  await expect(input).toHaveValue(/"name": "Berlin"/);
+  expect(await editorText(page)).toMatch(/"name": "Berlin"/);
 });
 
 test('the rows on the map are the rows of the document', async ({ page }) => {
@@ -324,8 +325,12 @@ test('10 MB of GeoJSON: read, drawn and counted', async ({ page }) => {
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
   await expect(page.locator('#partial')).toContainText('too long for a text box');
   const json = page.getByLabel(new RegExp(`^The first \\d+ of ${n} features$`));
-  await expect(json).toHaveAttribute('readonly', '');
-  await expect(json).toHaveValue(/^\{\n {2}"type": "FeatureCollection"/);
+  await expect(json).toHaveAttribute('aria-readonly', 'true');
+  expect(await editorText(page)).toMatch(/^\{\n {2}"type": "FeatureCollection"/);
+  // It is the start of the text and no more: nothing typed goes in.
+  await json.click();
+  await page.keyboard.type('x');
+  expect(await editorText(page)).toMatch(/^\{\n {2}"type": "FeatureCollection"/);
 
   // Cleared, there is the empty box again, and what is typed is small.
   await page.getByRole('tab', { name: 'geotini' }).click();
@@ -425,9 +430,7 @@ test('text too long for the box, or in another format, is read like a file', asy
   }, JSON.stringify(BUILDING));
   await expect(page.locator(title)).toHaveText('Polygon');
   await expect(page.getByRole('tab', { name: 'GeoJSON' })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('textbox', { name: 'GeoJSON' })).toHaveValue(
-    JSON.stringify(BUILDING),
-  );
+  expect(await editorText(page)).toBe(JSON.stringify(BUILDING));
   await expect(page.locator('.facts')).toHaveCount(0);
 });
 
@@ -471,7 +474,7 @@ test('the files of a Shapefile dropped together are one document', async ({ page
   // With the .dbf there, nothing is said about missing attributes.
   await expect(page.locator('.message')).toHaveCount(0);
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  await expect(page.locator('.field__input')).toHaveValue(/"name": "Lake Baikal"/);
+  expect(await editorText(page)).toMatch(/"name": "Lake Baikal"/);
 });
 
 test.describe('on a phone', () => {

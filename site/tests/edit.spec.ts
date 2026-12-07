@@ -17,6 +17,8 @@ import {
   pick,
   placeOf,
   stubBasemap,
+  swipe,
+  type TestFeature,
 } from './helpers.ts';
 
 test.beforeEach(async ({ page }) => {
@@ -251,4 +253,621 @@ test('Escape gives up a shape, and undo takes back its last point while it is dr
   await expect(tool(page, 'Edit the selected feature')).toHaveAttribute('aria-pressed', 'true');
 });
 
-export { SIZES, collection, collectionOf, editorText, generated, load, pick, square };
+// The Edit tool on three features next to each other: a square, a line and
+// a point, small enough to stand on one screen.
+const SQUARE = square(14.42, 50.08);
+const LINE = {
+  type: 'LineString',
+  coordinates: [
+    [14.424, 50.08],
+    [14.425, 50.081],
+    [14.426, 50.08],
+  ],
+};
+const POINT = { type: 'Point', coordinates: [14.423, 50.083] };
+const THREE = collectionOf(SQUARE, LINE, POINT);
+
+/** Presses on a place of the map, moves to another and lets go. */
+async function drag(
+  page: Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): Promise<void> {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + (to.x - from.x) / 4, from.y + (to.y - from.y) / 4, { steps: 3 });
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up();
+}
+
+/** Picks the Edit tool and a feature, and waits until the tool has it. */
+async function editFeature(page: Page, row: number, lng: number, lat: number): Promise<void> {
+  if ((await tool(page, 'Edit the selected feature').getAttribute('aria-pressed')) !== 'true') {
+    await use(page, 'Edit the selected feature', 'select');
+  }
+  const at = await placeOf(page, lng, lat);
+  await page.mouse.click(at.x, at.y);
+  await expect(mapCanvas(page)).toHaveAttribute('data-hidden', String(row));
+}
+
+const near = (a: number[] | undefined, b: number[], by = 1e-9): boolean =>
+  a !== undefined &&
+  Math.abs((a[0] ?? 0) - (b[0] ?? 0)) < by &&
+  Math.abs((a[1] ?? 0) - (b[1] ?? 0)) < by;
+
+test('a polygon is reshaped: a position dragged, one put in, one taken out, and undo', async ({
+  page,
+}) => {
+  await page.goto('./');
+  await load(page, THREE);
+  await editFeature(page, 0, 14.421, 50.081);
+  // The feature is the tools' now, and not drawn from the tiles.
+  expect(await mapCanvas(page).evaluate((el) => (el as never as { rowsAt(): number[] }).rowsAt())).toEqual([1, 2]); // prettier-ignore
+  await expect(tool(page, 'Take out a position')).toBeVisible();
+
+  // Drag the second corner 40 px right and 30 px down.
+  const corner = await placeOf(page, 14.422, 50.08);
+  await drag(page, corner, { x: corner.x + 40, y: corner.y + 30 });
+  await expect.poll(async () => ringOf((await featuresOf(page))[0])[1]?.[0]).not.toBe(14.422);
+  let ring = ringOf((await featuresOf(page))[0]);
+  const moved = await placeOf(page, ring[1]?.[0] ?? 0, ring[1]?.[1] ?? 0);
+  expect(Math.abs(moved.x - (corner.x + 40))).toBeLessThan(1.5);
+  expect(Math.abs(moved.y - (corner.y + 30))).toBeLessThan(1.5);
+  // The positions that weren't touched have the numbers they had.
+  expect(ring[0]).toEqual([14.42, 50.08]);
+  expect(ring[2]).toEqual([14.422, 50.082]);
+  expect(ring[3]).toEqual([14.42, 50.082]);
+  expect(ring[4]).toEqual([14.42, 50.08]);
+  expect(ring.length).toBe(5);
+  // The other features, and this one's name, are as they were.
+  const all = await featuresOf(page);
+  expect(all[0]?.properties).toEqual({ name: 'f0' });
+  expect(all[1]?.geometry).toEqual(LINE);
+  expect(all[2]?.geometry).toEqual(POINT);
+
+  // The small handle in the middle of the top side puts a position in.
+  const middle = await placeOf(page, 14.421, 50.082);
+  await page.mouse.click(middle.x, middle.y);
+  await expect.poll(async () => ringOf((await featuresOf(page))[0]).length).toBe(6);
+  ring = ringOf((await featuresOf(page))[0]);
+  expect(ring.some((p) => near(p, [14.421, 50.082], 1e-6))).toBe(true);
+
+  // A right click on a position takes it out.
+  const out = await placeOf(page, 14.42, 50.082);
+  await page.mouse.click(out.x, out.y, { button: 'right' });
+  await expect.poll(async () => ringOf((await featuresOf(page))[0]).length).toBe(5);
+  expect(ringOf((await featuresOf(page))[0]).some((p) => near(p, [14.42, 50.082]))).toBe(false);
+
+  // So does the button, for a finger: the next press on a position.
+  await tool(page, 'Take out a position').click();
+  await expect(page.locator('.maptools__hint')).toContainText('position to take out');
+  const next = await placeOf(page, 14.422, 50.082);
+  await page.mouse.click(next.x, next.y);
+  await expect.poll(async () => ringOf((await featuresOf(page))[0]).length).toBe(4);
+  await expect(tool(page, 'Take out a position')).toHaveAttribute('aria-pressed', 'false');
+  // Three positions are the fewest a ring has.
+  await tool(page, 'Take out a position').click();
+  const last = await placeOf(page, 14.42, 50.08);
+  await page.mouse.click(last.x, last.y);
+  await expect(page.locator('.maptools__hint')).toContainText('A ring needs three positions');
+  expect(ringOf((await featuresOf(page))[0]).length).toBe(4);
+
+  // Four changes, undone one by one, back to the square as it was typed.
+  for (const length of [5, 6, 5]) {
+    await tool(page, 'Undo').click();
+    await expect.poll(async () => ringOf((await featuresOf(page))[0]).length).toBe(length);
+  }
+  await tool(page, 'Undo').click();
+  await expect.poll(async () => (await featuresOf(page))[0]?.geometry).toEqual(SQUARE);
+  // And the map draws it from its tiles again once the tool lets go.
+  await page.keyboard.press('Escape');
+  await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '');
+  expect(await drawn(page)).toEqual([0, 1, 2]);
+});
+
+test('a feature is moved whole, a line and a point are edited, and Delete deletes', async ({
+  page,
+}) => {
+  await page.goto('./');
+  await load(page, THREE);
+  await editFeature(page, 0, 14.421, 50.081);
+  // Dragged from its inside, all of it moves.
+  const inside = await placeOf(page, 14.421, 50.081);
+  await drag(page, inside, { x: inside.x + 60, y: inside.y - 40 });
+  await expect.poll(async () => ringOf((await featuresOf(page))[0])[0]?.[0]).not.toBe(14.42);
+  const ring = ringOf((await featuresOf(page))[0]);
+  // By what the pointer moved, less the few pixels it takes before a
+  // press counts as a drag, and every corner by the same.
+  const first = await placeOf(page, ring[0]?.[0] ?? 0, ring[0]?.[1] ?? 0);
+  const start = await placeOf(page, 14.42, 50.08);
+  const by = { x: first.x - start.x, y: first.y - start.y };
+  expect(Math.abs(by.x - 60)).toBeLessThan(8);
+  expect(Math.abs(by.y + 40)).toBeLessThan(8);
+  for (const [i, corner] of ringOf({ geometry: SQUARE }).entries()) {
+    const was = await placeOf(page, corner[0] ?? 0, corner[1] ?? 0);
+    const now = await placeOf(page, ring[i]?.[0] ?? 0, ring[i]?.[1] ?? 0);
+    expect(Math.abs(now.x - was.x - by.x)).toBeLessThan(1.5);
+    expect(Math.abs(now.y - was.y - by.y)).toBeLessThan(1.5);
+  }
+
+  // The line: its middle position, dragged.
+  await editFeature(page, 1, 14.4245, 50.0805);
+  const bend = await placeOf(page, 14.425, 50.081);
+  await drag(page, bend, { x: bend.x, y: bend.y + 50 });
+  await expect
+    .poll(async () => ((await featuresOf(page))[1]?.geometry?.coordinates as number[][])[1]?.[1])
+    .not.toBe(50.081);
+  const line = (await featuresOf(page))[1]?.geometry?.coordinates as number[][];
+  expect(line[0]).toEqual([14.424, 50.08]);
+  expect(line[2]).toEqual([14.426, 50.08]);
+  expect(line[1]?.[0]).toBe(14.425);
+
+  // The point.
+  await editFeature(page, 2, 14.423, 50.083);
+  const dot = await placeOf(page, 14.423, 50.083);
+  await drag(page, dot, { x: dot.x + 30, y: dot.y + 20 });
+  await expect
+    .poll(async () => ((await featuresOf(page))[2]?.geometry?.coordinates as number[])[0])
+    .not.toBe(14.423);
+  const point = (await featuresOf(page))[2]?.geometry?.coordinates as number[];
+  const where = await placeOf(page, point[0] ?? 0, point[1] ?? 0);
+  expect(Math.abs(where.x - dot.x - 30)).toBeLessThan(1.5);
+
+  // Delete takes the selected feature out, and the button does.
+  await page.keyboard.press('Delete');
+  await expect(page.locator(title)).toHaveText('2 features');
+  await editFeature(
+    page,
+    1,
+    ((line[0]?.[0] ?? 0) + (line[1]?.[0] ?? 0)) / 2,
+    ((line[0]?.[1] ?? 0) + (line[1]?.[1] ?? 0)) / 2,
+  );
+  await tool(page, 'Delete the feature').click();
+  await expect(page.locator(title)).toHaveText('Polygon');
+  expect(await drawn(page)).toEqual([0]);
+  // Both come back, each in its row, with the geometry it had.
+  await tool(page, 'Undo').click();
+  await tool(page, 'Undo').click();
+  await expect(page.locator(title)).toHaveText('3 features');
+  const back = await featuresOf(page);
+  expect(back[1]?.geometry?.coordinates).toEqual(line);
+  expect(back[2]?.geometry?.coordinates).toEqual(point);
+  // What undo put back is selected, so the Edit tool has it: the point.
+  await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '2');
+  expect(await drawn(page)).toEqual([0, 1]);
+  await page.keyboard.press('Escape');
+  await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '');
+  expect(await drawn(page)).toEqual([0, 1, 2]);
+});
+
+test('a hole is cut into a polygon, and a polygon with a hole moves as one', async ({ page }) => {
+  await page.goto('./');
+  await load(page, JSON.stringify(SQUARE));
+  await editFeature(page, 0, 14.4202, 50.0802);
+  await tool(page, 'Cut a hole').click();
+  await expect(mapCanvas(page)).toHaveAttribute('data-draw', 'polygon');
+  const corners = [[14.4206, 50.0806], [14.4214, 50.0806], [14.4214, 50.0814], [14.4206, 50.0814]]; // prettier-ignore
+  for (const [lng, lat] of corners) {
+    const at = await placeOf(page, lng ?? 0, lat ?? 0);
+    await page.mouse.click(at.x, at.y);
+  }
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(async () => ((await featuresOf(page))[0]?.geometry?.coordinates as number[][][]).length)
+    .toBe(2);
+  const rings = (await featuresOf(page))[0]?.geometry?.coordinates as number[][][];
+  expect(rings[0]).toEqual(SQUARE.coordinates[0]);
+  expect(rings[1]?.length).toBe(5);
+  // The tool is the Edit tool again, with both rings as its parts.
+  await expect(tool(page, 'Edit the selected feature')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '0');
+
+  // Dragging the outer ring takes the hole with it.
+  const edge = await placeOf(page, 14.4202, 50.0802);
+  await page.mouse.click(edge.x, edge.y);
+  await drag(page, edge, { x: edge.x + 50, y: edge.y });
+  await expect
+    .poll(
+      async () => ((await featuresOf(page))[0]?.geometry?.coordinates as number[][][])[0]?.[0]?.[0],
+    )
+    .not.toBe(14.42);
+  const after = (await featuresOf(page))[0]?.geometry?.coordinates as number[][][];
+  const shift = (after[0]?.[0]?.[0] ?? 0) - 14.42;
+  expect(shift).toBeGreaterThan(0);
+  expect(Math.abs((after[1]?.[0]?.[0] ?? 0) - (rings[1]?.[0]?.[0] ?? 0) - shift)).toBeLessThan(
+    2e-7,
+  );
+  // A hole started outside the polygon is not one.
+  await tool(page, 'Cut a hole').click();
+  const corner = await placeOf(page, after[0]?.[0]?.[0] ?? 0, after[0]?.[0]?.[1] ?? 0);
+  const far = { x: corner.x - 110, y: corner.y - 200 };
+  for (const [dx, dy] of [[0, 0], [30, 0], [30, 30]] as const) await page.mouse.click(far.x + dx, far.y + dy); // prettier-ignore
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.maptools__hint')).toContainText('A hole starts inside');
+  expect(((await featuresOf(page))[0]?.geometry?.coordinates as number[][][]).length).toBe(2);
+});
+
+test.describe('on a phone, with a finger', () => {
+  test.use({ viewport: SIZES.phone, hasTouch: true, isMobile: true });
+
+  test('each kind of geometry is drawn by tapping', async ({ page }) => {
+    await page.goto('./');
+    await mapSettled(page);
+    const p = await spot(page);
+    const tap = (dx: number, dy: number) => page.touchscreen.tap(p(dx, dy).x, p(dx, dy).y);
+    const pressed = async (name: string, mode: string): Promise<void> => {
+      await tool(page, name).tap();
+      await expect(mapCanvas(page)).toHaveAttribute('data-draw', mode);
+    };
+    // The tools are a row under the bar, all of them on the screen.
+    for (const name of ['Edit the selected feature', 'Draw a circle', 'Redo']) {
+      await expect(tool(page, name)).toBeInViewport({ ratio: 1 });
+    }
+
+    await pressed('Draw a point', 'point');
+    await expect(page.locator('.maptools__hint')).toHaveText('Tap the map to add a point.');
+    await tap(-120, -40);
+    await expect(page.locator(title)).toHaveText('Point');
+
+    await pressed('Draw a line', 'linestring');
+    await tap(-60, -40);
+    await tap(-20, 0);
+    await tap(20, -40);
+    // No Enter on a phone: the check finishes it.
+    await expect(page.locator('.maptools__hint')).toContainText('The check finishes the line');
+    await tool(page, 'Finish the shape').tap();
+    await expect(page.locator(title)).toHaveText('2 features');
+
+    await pressed('Draw a polygon', 'polygon');
+    await tap(60, -40);
+    await tap(140, -40);
+    await tap(140, 30);
+    await tap(60, 30);
+    await tool(page, 'Finish the shape').tap();
+    await expect(page.locator(title)).toHaveText('3 features');
+
+    await pressed('Draw a rectangle', 'rectangle');
+    await tap(-150, 40);
+    await tap(-90, 90);
+    await expect(page.locator(title)).toHaveText('4 features');
+
+    await pressed('Draw a circle', 'circle');
+    await tap(0, 70);
+    await tap(30, 70);
+    await expect(page.locator(title)).toHaveText('5 features');
+
+    const made = await featuresOf(page);
+    expect(made.map((f) => f.geometry?.type)).toEqual([
+      'Point',
+      'LineString',
+      'Polygon',
+      'Polygon',
+      'Polygon',
+    ]);
+    expect((made[1]?.geometry?.coordinates as number[][]).length).toBe(3);
+    expect(ringOf(made[2]).length).toBe(5);
+    expect(ringOf(made[3]).length).toBe(5);
+    // Dragging the map with a tool in hand still moves the map, and draws nothing.
+    await pressed('Draw a point', 'point');
+    const view = await mapCanvas(page).getAttribute('data-view');
+    const cdp = await page.context().newCDPSession(page);
+    await swipe(cdp, p(-100, 60), p(60, 20));
+    await expect(mapCanvas(page)).not.toHaveAttribute('data-view', view ?? '');
+    await expect(page.locator(title)).toHaveText('5 features');
+    // Undo, by its button.
+    await tool(page, 'Undo').tap();
+    await expect(page.locator(title)).toHaveText('4 features');
+  });
+
+  test('a position is dragged and one is taken out, by touch', async ({ page }) => {
+    await page.goto('./');
+    await load(page, JSON.stringify(SQUARE));
+    // The sheet out of the way: its summary still says what the document is.
+    await page.locator('.panel__handle').tap();
+    await drawn(page);
+    await tool(page, 'Edit the selected feature').tap();
+    await expect(mapCanvas(page)).toHaveAttribute('data-draw', 'select');
+    const inside = await placeOf(page, 14.421, 50.081);
+    await page.touchscreen.tap(inside.x, inside.y);
+    await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '0');
+    const cdp = await page.context().newCDPSession(page);
+    const corner = await placeOf(page, 14.422, 50.082);
+    await swipe(cdp, corner, { x: corner.x + 40, y: corner.y - 30 });
+    await expect.poll(async () => ringOf((await featuresOf(page))[0])[2]?.[0]).not.toBe(14.422);
+    const ring = ringOf((await featuresOf(page))[0]);
+    const now = await placeOf(page, ring[2]?.[0] ?? 0, ring[2]?.[1] ?? 0);
+    expect(Math.abs(now.x - corner.x - 40)).toBeLessThan(2.5);
+    expect(Math.abs(now.y - corner.y + 30)).toBeLessThan(2.5);
+    // The map didn't move under the finger.
+    expect(ring[0]).toEqual([14.42, 50.08]);
+    const at = await placeOf(page, 14.42, 50.08);
+    expect(Math.abs(at.x - (await placeOf(page, 14.42, 50.08)).x)).toBe(0);
+
+    await tool(page, 'Take out a position').tap();
+    await page.touchscreen.tap(now.x, now.y);
+    await expect.poll(async () => ringOf((await featuresOf(page))[0]).length).toBe(4);
+    await tool(page, 'Delete the feature').tap();
+    await expect(page.locator(title)).toHaveText('Nothing here yet');
+    await tool(page, 'Undo').tap();
+    await expect(page.locator(title)).toHaveText('Polygon');
+  });
+});
+
+test('the GeoJSON editor and the document follow each other', async ({ page }) => {
+  await page.goto('./');
+  await mapSettled(page);
+  await page.getByRole('tab', { name: 'GeoJSON' }).click();
+  // Typed text becomes the document, the map and the string.
+  await editorBox(page).fill(JSON.stringify(SQUARE));
+  await expect(page.locator(title)).toHaveText('Polygon');
+  expect(await drawn(page)).toEqual([0]);
+  const revision = await page.locator('.mapview').getAttribute('data-revision');
+
+  // Text that isn't JSON: the place is marked, and the map keeps what it had.
+  await editorBox(page).fill('{"type": "Point",\n  "coordinates": [14.42, 50.08}');
+  await expect(page.locator('#problem')).toContainText('Not valid JSON');
+  await expect(page.locator('.editor .cm-bad')).toHaveText('}');
+  await expect(page.locator('.editor .cm-bad-line')).toContainText('"coordinates"');
+  await expect(page.locator('.editor')).toHaveAttribute('data-invalid', 'true');
+  await expect(page.locator(title)).toHaveText('Polygon');
+  await expect(page.locator('.mapview')).toHaveAttribute('data-revision', revision ?? '');
+  expect(await drawn(page)).toEqual([0]);
+  // JSON that isn't GeoJSON says what is wrong with it, and marks nothing.
+  await editorBox(page).fill('{"type": "Point", "coordinates": ["north", 50.08]}');
+  await expect(page.locator('#problem')).toContainText('"north", not a number');
+  await expect(page.locator('.editor .cm-bad')).toHaveCount(0);
+  // Fixed: the problem goes, and the document is the new one.
+  await editorBox(page).fill('{"type": "Point", "coordinates": [14.42, 50.08]}');
+  await expect(page.locator(title)).toHaveText('Point');
+  await expect(page.locator('#problem')).toHaveCount(0);
+  await expect(page.locator('.editor')).not.toHaveAttribute('data-invalid', 'true');
+
+  // The other way: a feature drawn on the map is in the text.
+  const p = await spot(page);
+  await use(page, 'Draw a line', 'linestring');
+  await page.mouse.click(p(-100, -200).x, p(-100, -200).y);
+  await page.mouse.click(p(0, -150).x, p(0, -150).y);
+  await page.keyboard.press('Enter');
+  await expect(page.locator(title)).toHaveText('2 features');
+  await expect.poll(() => editorText(page)).toContain('"LineString"');
+  const text = JSON.parse(await editorText(page)) as { features: TestFeature[] };
+  expect(text.features.map((f) => f.geometry?.type)).toEqual(['Point', 'LineString']);
+  expect(text.features).toEqual(await featuresOf(page));
+  // Undo takes it out of the text again, and what is typed next is read.
+  await tool(page, 'Undo').click();
+  await expect
+    .poll(async () => JSON.parse(await editorText(page)) as unknown)
+    .toEqual({
+      type: 'Point',
+      coordinates: [14.42, 50.08],
+    });
+  await tool(page, 'Draw a line').click();
+  await editorBox(page).click();
+  await page.keyboard.press('Control+End');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace');
+  await page.keyboard.type('1]}');
+  await expect
+    .poll(async () => (await featuresOf(page))[0]?.geometry?.coordinates)
+    .toEqual([14.42, 50.081]);
+  // The editor's own undo is the text's: Ctrl+Z in it takes back what was
+  // just typed, and the document follows the text.
+  await page.keyboard.press('Control+z');
+  await expect
+    .poll(async () => (await featuresOf(page))[0]?.geometry?.coordinates)
+    .toEqual([14.42, 50.08]);
+});
+
+test('the table: rows, a cell edited, a property added, a feature deleted', async ({ page }) => {
+  await page.goto('./');
+  const text = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', properties: { name: 'square', floors: 3 }, geometry: SQUARE },
+      { type: 'Feature', properties: { name: 'line', open: true }, geometry: LINE },
+      { type: 'Feature', properties: { name: 'dot', tags: ['a', 'b'] }, geometry: POINT },
+    ],
+  });
+  await load(page, text);
+  await page.getByRole('tab', { name: 'Table' }).click();
+  const cell = (row: number, key: string): Locator =>
+    page.locator(`.trow[data-row="${row}"]`).getByRole('button', { name: new RegExp(`^${key} of feature ${row + 1}:`) }); // prettier-ignore
+  await expect(page.locator('#table-label')).toHaveText('3 features, 4 properties');
+  await expect(page.locator('.trow--head')).toContainText('name');
+  await expect(cell(0, 'name')).toHaveText('square');
+  await expect(cell(0, 'floors')).toHaveText('3');
+  await expect(cell(1, 'open')).toHaveText('true');
+  await expect(cell(2, 'tags')).toHaveText('["a","b"]');
+  await expect(cell(1, 'floors')).toHaveText('');
+
+  // A cell: what is typed says what it is.
+  await cell(0, 'name').click();
+  const input = page.locator('.tcell__input');
+  await expect(input).toHaveValue('square');
+  await input.fill('Old Town Hall');
+  await input.press('Enter');
+  await expect(cell(0, 'name')).toHaveText('Old Town Hall');
+  await cell(1, 'floors').click();
+  await input.fill('12.5');
+  await input.press('Enter');
+  await cell(2, 'open').click();
+  await input.fill('false');
+  await input.press('Tab');
+  await expect(cell(2, 'open')).toHaveText('false');
+  let features = await featuresOf(page);
+  expect(features[0]?.properties).toEqual({ name: 'Old Town Hall', floors: 3 });
+  expect(features[1]?.properties).toEqual({ name: 'line', open: true, floors: 12.5 });
+  expect(features[2]?.properties).toEqual({ name: 'dot', tags: ['a', 'b'], open: false });
+  // The row whose cell was edited is the selected feature, on the map too.
+  await expect(page.locator('.trow[data-row="2"]')).toHaveAttribute('data-selected', 'true');
+  await expect(mapCanvas(page)).toHaveAttribute('data-selected', '2');
+
+  // JSON that isn't: said under the table, and nothing changes.
+  await cell(2, 'tags').click();
+  await expect(input).toHaveValue('["a","b"]');
+  await input.fill('["a", ');
+  await input.press('Enter');
+  await expect(page.locator('[data-table-error]')).toContainText("starts like a list and isn't valid JSON"); // prettier-ignore
+  await input.press('Escape');
+  await expect(page.locator('[data-table-error]')).toHaveCount(0);
+  await expect(cell(2, 'tags')).toHaveText('["a","b"]');
+  // An empty cell takes the property off the feature.
+  await cell(0, 'floors').click();
+  await input.fill('');
+  await input.press('Enter');
+  await expect.poll(async () => (await featuresOf(page))[0]?.properties).toEqual({ name: 'Old Town Hall' }); // prettier-ignore
+
+  // A new property: its name, then straight into the selected feature's cell.
+  await page.getByRole('button', { name: 'Property' }).click();
+  await page.getByLabel('Name of the new property').fill('height');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(input).toBeFocused();
+  await input.fill('"21"');
+  await input.press('Enter');
+  await expect.poll(async () => (await featuresOf(page))[0]?.properties.height).toBe('21');
+  await expect(page.locator('#table-label')).toHaveText('3 features, 5 properties');
+  // Text that looks like a number shows its quotes when it is edited again.
+  await cell(0, 'height').click();
+  await expect(input).toHaveValue('"21"');
+  await input.press('Escape');
+
+  // The columns can be left out, and sorted by.
+  await page.locator('.picker summary').click();
+  await page.getByRole('checkbox', { name: /^tags/ }).uncheck();
+  await expect(page.locator('#table-label')).toHaveText('3 features, 5 properties, 4 shown');
+  await expect(page.locator('.trow--head')).not.toContainText('tags');
+  await page.locator('.picker summary').click();
+  await page.locator('.tcell--head', { hasText: 'name' }).click();
+  await expect(page.locator('.grid__space .trow').first()).toHaveAttribute('data-row', '2');
+  await page.locator('.tcell--head', { hasText: 'name' }).click();
+  await expect(page.locator('.grid__space .trow').first()).toHaveAttribute('data-row', '0');
+  await page.locator('.tcell--head', { hasText: 'name' }).click();
+  await expect(page.locator('.grid__space .trow').nth(1)).toHaveAttribute('data-row', '1');
+
+  // A feature picked on the map is the row picked here, and the other way:
+  // a row picked here takes the map to its feature.
+  const on = await placeOf(page, 14.4245, 50.0805);
+  await page.mouse.click(on.x, on.y);
+  await expect(page.locator('.trow[data-row="1"]')).toHaveAttribute('data-selected', 'true');
+  const view = await mapCanvas(page).getAttribute('data-view');
+  await page.getByRole('button', { name: 'Feature 1, Polygon' }).click();
+  await expect(mapCanvas(page)).toHaveAttribute('data-selected', '0');
+  await expect(mapCanvas(page)).not.toHaveAttribute('data-view', view ?? '');
+  await page.getByRole('button', { name: 'Feature 2, LineString' }).click();
+  await expect(mapCanvas(page)).toHaveAttribute('data-selected', '1');
+  // Delete takes the selected feature out, everywhere.
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.locator('#table-label')).toHaveText('2 features, 4 properties, 3 shown');
+  await expect(page.locator(title)).toHaveText('2 features');
+  features = await featuresOf(page);
+  expect(features.map((f) => f.properties.name)).toEqual(['Old Town Hall', 'dot']);
+  // The map went to the line when its row was picked: nothing is drawn there now.
+  expect(await drawn(page)).toEqual([]);
+  // Every one of those was a step of undo. The last two, back.
+  await page.locator('.summary').click();
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('#table-label')).toHaveText('3 features, 5 properties, 4 shown');
+  await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await featuresOf(page))[0]?.properties.height).toBeUndefined();
+  // The other tabs have what the table did.
+  await page.getByRole('tab', { name: 'GeoJSON' }).click();
+  expect(await editorText(page)).toContain('"name": "Old Town Hall"');
+});
+
+test('the table of a big document has only the rows on screen, and edits one in place', async ({
+  page,
+}) => {
+  test.slow();
+  await page.goto('./');
+  const text = collection({ bytes: 4e6 });
+  const features = text.split('\n').length - 3;
+  await pick(page, 'mixed-4mb.geojson', text);
+  await expect(page.locator('.summary__big')).toContainText('characters', { timeout: 60_000 });
+  await page.getByRole('tab', { name: 'Table' }).click();
+  await expect(page.locator('#table-label')).toHaveText(
+    `${features.toLocaleString('en-US')} features, 3 properties`,
+  );
+  await expect(page.locator('.trow[data-row="0"]')).toContainText('Aster 0');
+  expect(await page.locator('.grid__space .trow').count()).toBeLessThan(40);
+  // Far down, the rows are those of the place.
+  await page.locator('.grid').evaluate((el) => (el.scrollTop = el.scrollHeight / 2));
+  const middle = page.locator('.grid__space .trow').nth(6);
+  await expect(middle).toContainText(/[A-Z][a-z]+ \d+/);
+  const row = Number(await middle.getAttribute('data-row'));
+  expect(row).toBeGreaterThan(features / 3);
+  await middle.getByRole('button', { name: /^name of feature/ }).click();
+  await page.locator('.tcell__input').fill('renamed');
+  await page.locator('.tcell__input').press('Enter');
+  await expect(page.locator(`.trow[data-row="${row}"]`)).toContainText('renamed');
+  // A property is no news for the map: the tiles are not asked for again.
+  await expect(page.locator('.mapview__busy')).toHaveCount(0);
+  // Sorted by a number, largest first: the order is the worker's.
+  await page.locator('.grid').evaluate((el) => (el.scrollTop = 0));
+  await page.locator('.tcell--head', { hasText: 'value' }).click();
+  await page.locator('.tcell--head', { hasText: 'value' }).click();
+  await expect(page.locator('.tcell--head', { hasText: 'value' })).toHaveAttribute('data-sort', 'descending'); // prettier-ignore
+  await expect(page.locator('.grid__space .trow').first().locator('.tcell--number').last()).toHaveText('1000'); // prettier-ignore
+});
+
+test('an edit of a 10 MB document is on the map at once, and the tiler builds nothing again', async ({
+  page,
+}) => {
+  test.slow();
+  await page.goto('./');
+  const text = collection({ bytes: 10e6 });
+  await pick(page, 'mixed-10mb.geojson', text);
+  await expect(page.locator('.summary__big')).toContainText('characters', { timeout: 60_000 });
+  await drawn(page, 60_000);
+  // Feature 7 of the generated file is a line of twelve positions.
+  const made = [];
+  for (const f of generated('mixed', 1)) {
+    made.push(f);
+    if (made.length > 6) break;
+  }
+  const line = (made[6] as TestFeature).geometry?.coordinates as number[][];
+  await page.locator('[data-row="6"] .row__main').click();
+  await mapSettled(page);
+  await use(page, 'Edit the selected feature', 'select');
+  await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '6');
+  await mapSettled(page);
+  await page.evaluate(() => {
+    const seen = { longest: 0 };
+    (window as unknown as { __seen: typeof seen }).__seen = seen;
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) seen.longest = Math.max(seen.longest, entry.duration);
+    }).observe({ type: 'longtask' });
+  });
+  const from = await placeOf(page, line[5]?.[0] ?? 0, line[5]?.[1] ?? 0);
+  await drag(page, from, { x: from.x + 30, y: from.y - 24 });
+  await page.waitForFunction(
+    () => (window as unknown as { __timings: { editDrawn?: number } }).__timings.editDrawn,
+    null,
+    { timeout: 30_000 },
+  );
+  const seen = await page.evaluate(() => {
+    const w = window as unknown as {
+      __seen: { longest: number };
+      __timings: { edit?: number; editWorker?: number; editDrawn?: number; tiler?: number };
+    };
+    return { ...w.__seen, ...w.__timings };
+  });
+  console.log(
+    `10 MB: an edit in the panel after ${Math.round(seen.edit ?? 0)} ms (${(seen.editWorker ?? 0).toFixed(1)} ms in the data worker, ${(seen.tiler ?? 0).toFixed(1)} ms in the tiler), on the map from its tiles after ${Math.round(seen.editDrawn ?? 0)} ms, longest task ${Math.round(seen.longest)} ms`,
+  );
+  const now = ((await featuresOf(page))[6]?.geometry?.coordinates as number[][])[5];
+  expect(now).not.toEqual(line[5]);
+  expect(((await featuresOf(page))[6]?.geometry?.coordinates as number[][])[4]).toEqual(line[4]);
+  // The panel has it within the budget, and the tiler patched: building
+  // its index again for this file takes a good 50 ms.
+  expect(seen.edit ?? Infinity).toBeLessThan(300);
+  expect(seen.tiler ?? Infinity).toBeLessThan(20);
+  // A machine without a GPU draws a frame of tiles in software, which is
+  // a long task of its own. With one, nothing is over 50 ms.
+  expect(seen.longest).toBeLessThanOrEqual(process.env.CI ? 250 : 50);
+  // The sizes followed without a count of the whole document.
+  await expect(page.locator('.summary__big')).toContainText('characters');
+  await expect(page.locator('.summary__big--wait')).toHaveCount(0);
+  // Let go, and the feature is in the tiles as it is now.
+  await page.keyboard.press('Escape');
+  await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '');
+  await expect(mapCanvas(page)).toHaveAttribute('data-pending', '0');
+});

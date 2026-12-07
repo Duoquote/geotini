@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type CDPSession, type Locator, type Page } from '@playwright/test';
 
 export const SIZES = {
   phone: { width: 390, height: 844 },
@@ -193,4 +193,32 @@ export async function drawn(page: Page, timeout = 30_000): Promise<number[]> {
   return mapCanvas(page).evaluate((el) =>
     (el as HTMLElement & { rowsAt: () => number[] }).rowsAt(),
   );
+}
+
+/**
+ * A finger put down in one place, moved to another and lifted, through the
+ * DevTools protocol: touches become the pointer events the page listens
+ * to, the way they do on a phone.
+ */
+export async function swipe(
+  cdp: CDPSession,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  ms = 240,
+  steps = 12,
+): Promise<void> {
+  const point = (x: number, y: number) => [{ x: Math.round(x), y: Math.round(y) }];
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: point(from.x, from.y),
+  });
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t),
+    });
+    await new Promise((r) => setTimeout(r, ms / steps));
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }

@@ -94,7 +94,8 @@ export function Table(): JSX.Element {
   const viewHeight = useSignal(400);
   const arrived = useSignal(0);
   const keys = useSignal<[string, number][] | null>(null);
-  const ordered = useSignal<Uint32Array | null>(null);
+  // The rows in the order of a column, and which column and way that is.
+  const ordered = useSignal<{ by: string; rows: Uint32Array } | null>(null);
   const cell = useSignal<Editing | null>(null);
   // The name being typed for a new property, or null.
   const naming = useSignal<string | null>(null);
@@ -104,7 +105,9 @@ export function Table(): JSX.Element {
   const revision = d?.revision ?? 0;
   const stamp = d?.stamp ?? 0;
   const sorting = features <= SORT_LIMIT ? sort.value : null;
-  const order = sorting && ordered.value?.length === features ? ordered.value : null;
+  // While another order is on its way, the table stays in the one it has.
+  const had = sorting ? ordered.value : null;
+  const order = had?.rows.length === features ? had.rows : null;
 
   // On a phone the table takes the whole sheet: half a screen is three rows.
   useEffect(() => {
@@ -142,14 +145,14 @@ export function Table(): JSX.Element {
     }
     let stale = false;
     void askOrder(sorting.key, sorting.desc).then((rows) => {
-      if (!stale) ordered.value = rows;
+      if (!stale) ordered.value = rows && { by: sortKey, rows };
     });
     return () => {
       stale = true;
     };
   }, [sortKey, features]);
 
-  const inOrder = order ? sortKey : '';
+  const inOrder = order && had ? had.by : '';
   const of = `${stamp} ${inOrder}`;
   if (pages.current.of !== of) {
     // Other rows. After an edit the ones that are here stay until theirs

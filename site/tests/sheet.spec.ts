@@ -2,37 +2,22 @@
 // protocol: touches become the pointer events the sheet listens to, the way
 // they do on a phone.
 
-import { expect, test, type CDPSession, type Page } from '@playwright/test';
-import { SIZES, failOnErrors, mapCanvas, mapSettled, sheetHeight, stubBasemap } from './helpers.ts';
+import { expect, test, type Page } from '@playwright/test';
+import {
+  SIZES,
+  drawn,
+  failOnErrors,
+  mapCanvas,
+  sheetHeight,
+  stubBasemap,
+  swipe,
+} from './helpers.ts';
 
 test.use({ viewport: SIZES.phone, hasTouch: true, isMobile: true });
 
 const BAR = 48;
 const FULL = SIZES.phone.height - BAR;
 const HALF = FULL / 2;
-
-async function swipe(
-  cdp: CDPSession,
-  from: { x: number; y: number },
-  to: { x: number; y: number },
-  ms = 240,
-  steps = 12,
-): Promise<void> {
-  const point = (x: number, y: number) => [{ x: Math.round(x), y: Math.round(y) }];
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: point(from.x, from.y),
-  });
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t),
-    });
-    await new Promise((r) => setTimeout(r, ms / steps));
-  }
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-}
 
 async function handle(page: Page): Promise<{ x: number; y: number }> {
   const box = await page.locator('.panel__grab').boundingBox();
@@ -45,7 +30,9 @@ test.beforeEach(async ({ page }) => {
   await stubBasemap(page);
   await page.goto('./');
   await page.getByRole('button', { name: 'Building' }).click();
-  await mapSettled(page);
+  // Until the map has drawn the building and gone to it: a test that asks
+  // where the map is must not ask while it is on its way.
+  await drawn(page);
 });
 
 test('the sheet starts half open and snaps to its three heights', async ({ page }) => {

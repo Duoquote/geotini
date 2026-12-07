@@ -9,6 +9,7 @@ import {
   BUILDING_STRING,
   SIZES,
   drawn,
+  editorText,
   failOnErrors,
   mapCanvas,
   mapSettled,
@@ -162,7 +163,7 @@ test('Z has a precision of its own when the document has Z', async ({ page }) =>
   const track = JSON.parse(
     await (async () => {
       await page.getByRole('tab', { name: 'GeoJSON' }).click();
-      const text = await box(page).inputValue();
+      const text = await editorText(page);
       await page.getByRole('tab', { name: 'geotini' }).click();
       return text;
     })(),
@@ -541,7 +542,7 @@ test('the binary form: a value as hex and base64, and back in through the box', 
   await expect(shown('string')).toHaveText(BUILDING_STRING);
   await expect(shown('hex')).toHaveText(pasted);
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  expect(JSON.parse(await box(page).inputValue())).toEqual(BUILDING);
+  expect(JSON.parse(await editorText(page))).toEqual(BUILDING);
 });
 
 test('the binary view is of the selected feature', async ({ page }) => {
