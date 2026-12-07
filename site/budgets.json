@@ -1,0 +1,15 @@
+{
+  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. These are the budgets of the finished playground, from DESIGN.md, not the sizes today. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
+  "groups": {
+    "entry": { "match": "^assets/index-[^/]+\\.js$", "budget": 30000 },
+    "codec": { "match": "^assets/geotini-[^/]+\\.js$", "budget": 33000 },
+    "css": { "match": "^assets/index-[^/]+\\.css$", "budget": 8000 },
+    "map": { "match": "^assets/engine-[^/]+\\.js$", "budget": 305000 },
+    "map-worker": { "match": "^assets/maplibre-gl-worker-[^/]+\\.mjs$", "budget": 156000 },
+    "map-css": { "match": "^assets/engine-[^/]+\\.css$", "budget": 11000 }
+  },
+  "totals": {
+    "first-load": { "groups": ["entry", "codec", "css"], "budget": 70000 },
+    "map": { "groups": ["map", "map-worker", "map-css"], "budget": 470000 }
+  }
+}
