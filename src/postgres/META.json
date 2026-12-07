@@ -51,5 +51,5 @@
     "url": "https://pgxn.org/meta/spec.txt"
   },
   "tags": ["geojson", "postgis", "gis", "geometry", "encoding", "polyline", "base64url"],
-  "release_status": "unstable"
+  "release_status": "stable"
 }
