@@ -3,7 +3,7 @@
 // These use the real basemap, so they need the network. They assert nothing
 // about pixels; the smoke tests hold the behavior.
 
-import { test, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { SIZES, mapSettled } from './helpers.ts';
 
 const THEMES = ['light', 'dark'] as const;
@@ -36,6 +36,23 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await page.goto('./');
         await settled(page);
         await shot(page, `${size}-${theme}-1-empty`);
+      });
+
+      test('the map loading, and not loading', async ({ page }) => {
+        // Hold the map chunk for the first shot, then refuse it.
+        let refuse = (): void => undefined;
+        const held = new Promise<void>((resolve) => (refuse = resolve));
+        await page.route(/assets\/engine-.*\.js$/, async (route) => {
+          await held;
+          await route.abort();
+        });
+        await page.goto('./');
+        await expect(page.locator('.mapview')).toHaveAttribute('data-state', 'loading');
+        await rest(page);
+        await shot(page, `${size}-${theme}-0-map-loading`);
+        refuse();
+        await expect(page.locator('.mapview')).toHaveAttribute('data-state', 'failed');
+        await shot(page, `${size}-${theme}-0-map-failed`);
       });
 
       test('a geometry, both tabs', async ({ page }) => {

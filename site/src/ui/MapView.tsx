@@ -97,7 +97,7 @@ export function MapView(): JSX.Element {
         <p class="mapview__state" role="status">
           {state.value === 'loading'
             ? 'Loading the map'
-            : "The map couldn't start here. It needs WebGL. The panel still works."}
+            : "The map couldn't start. It needs WebGL and a connection. The panel works without it."}
         </p>
       )}
     </main>

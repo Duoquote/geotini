@@ -567,6 +567,12 @@
     touch-action: pan-y;
   }
 
+  /* The loading and failure text is centered in the part of the map that
+     shows, not behind the sheet. */
+  .mapview__state {
+    bottom: var(--sheet-cover, 0px);
+  }
+
   /* Two fingers zoom a map on a phone. The buttons would only cover it. */
   .app .mapview .maplibregl-ctrl-top-right {
     display: none;

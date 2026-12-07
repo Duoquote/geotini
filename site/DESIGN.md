@@ -276,10 +276,10 @@ Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `bu
 
 | Group | Budget | Step 1 | What it is |
 |---|--:|--:|---|
-| entry | 30,000 B | 16,175 B | the shell: everything in the first script |
+| entry | 30,000 B | 16,277 B | the shell: everything in the first script |
 | codec | 33,000 B | 30,420 B | geotini.js whole (the package's own budget for it is 32.8 kB) |
-| css | 8,000 B | 3,064 B | the first stylesheet |
-| first load, total | 70,000 B | 49,659 B | entry, codec and css: what the panel needs to convert a string |
+| css | 8,000 B | 3,068 B | the first stylesheet |
+| first load, total | 70,000 B | 49,765 B | entry, codec and css: what the panel needs to convert a string |
 | map | 305,000 B | 294,179 B | MapLibre and `map/engine.ts` |
 | map-worker | 156,000 B | 151,589 B | MapLibre's worker file |
 | map-css | 11,000 B | 10,064 B | MapLibre's stylesheet |

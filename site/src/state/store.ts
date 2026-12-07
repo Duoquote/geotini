@@ -61,7 +61,15 @@ function run(format: Format, typedIn: Format): void {
   const codec = codecNow();
   if (!codec) {
     // Typed before the codec chunk arrived: run when it has.
-    void codecReady.then(() => run(format, typedIn));
+    codecReady.then(
+      () => run(format, typedIn),
+      () => {
+        problem.value = {
+          format,
+          message: "The codec didn't load. Check the connection and reload the page.",
+        };
+      },
+    );
     return;
   }
   const text = texts[format].value;
