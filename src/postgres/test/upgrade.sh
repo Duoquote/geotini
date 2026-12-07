@@ -77,11 +77,15 @@ SELECT count(*) FROM kept WHERE
   OR geotini.geotini_encode_value(g, 6, checksum => 'full') <> v
   OR ST_AsEWKB(geotini.geotini_decode_geometry(s)) <> ST_AsEWKB(g)
   OR ST_AsEWKB(geotini.geotini_decode_geometry_value(v)) <> ST_AsEWKB(g)
-  OR geotini.geotini_from_value(v) <> geotini.geotini_canonical(s, 6, to_checksum => 'full')
+  OR geotini.geotini_from_value(v) <> geotini.geotini_encode(g, 6, checksum => 'full')
+  OR geotini.geotini_to_value(s) <> geotini.geotini_encode_value(g, 6)
   OR geotini.geotini_decode(z) <> '{"type":"LineString","coordinates":[[1,2,3.25],[4,5,6.5]]}'::jsonb;
 SQL
 )
-  test "$bad" = 0
+  if [ "$bad" != 0 ]; then
+    echo "$bad of the rows stored with $OLD read differently with $NEW" >&2
+    exit 1
+  fi
   echo "rows stored with $OLD read the same with $NEW"
   sh "$here/run-vectors.sh"
   q -f "$here/setup.sql" -f "$here/limits.sql"
