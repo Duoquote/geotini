@@ -18,8 +18,6 @@ name: release-c
 on:
   push:
     tags: ['c-v*']
-    # Temporary, to test this workflow before it's on main. Dry runs only.
-    branches: [release-native]
   workflow_dispatch:
     inputs:
       dry_run:

@@ -21,8 +21,6 @@ name: release-sqlite
 on:
   push:
     tags: ['sqlite-v*']
-    # Temporary, to test this workflow before it's on main. Dry runs only.
-    branches: [release-native]
   workflow_dispatch:
     inputs:
       dry_run:
