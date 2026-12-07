@@ -22,7 +22,7 @@ echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.d/no-m
 /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
 apt-get install -y -qq --no-install-recommends "postgresql-$pg" "postgresql-$pg-postgis-3" >/dev/null
 . /etc/os-release
-echo "== $name on $PRETTY_NAME, $(ldd --version | head -1), $(/usr/lib/postgresql/"$pg"/bin/postgres --version)"
+echo "== $name on $PRETTY_NAME, $(ldd --version | sed -n 1p), $(/usr/lib/postgresql/"$pg"/bin/postgres --version)"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

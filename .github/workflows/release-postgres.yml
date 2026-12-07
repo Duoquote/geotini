@@ -98,7 +98,7 @@ jobs:
           echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.d/no-main.conf
           /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           apt-get install -y -qq --no-install-recommends postgresql-${{ matrix.pg }} postgresql-server-dev-${{ matrix.pg }}
-          ldd --version | head -1
+          ldd --version | sed -n 1p
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust ${{ env.RUST_VERSION }}
         run: |
