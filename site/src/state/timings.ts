@@ -5,6 +5,15 @@
 // the main thread to imitate a phone, but not the workers, so the script
 // needs their share of the time to say what a phone would make of it.
 
-export const timings: { read?: number; tiler?: number; sizes?: number; convert?: number } = {};
+export const timings: {
+  read?: number;
+  tiler?: number;
+  sizes?: number;
+  convert?: number;
+  /** From an option changing until the strings of a big document are counted again. */
+  reencode?: number;
+  /** How many reports of progress the last count sent. */
+  sizingSteps?: number;
+} = {};
 
 (window as unknown as { __timings: typeof timings }).__timings = timings;

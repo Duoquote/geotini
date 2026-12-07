@@ -1,5 +1,10 @@
 /* The visual system, as DESIGN.md has it. Components use these and nothing
-   else: no raw pixel values for spacing, type or radius, no raw colors. */
+   else: no raw pixel values for spacing, type or radius, no raw colors.
+
+   The colors come from the logo (assets/README.md): coral #FD8562, navy
+   #2C385A, mint #5FDFA7, deep mint #47BA8E and cream #FAF0DA. Coral and
+   mint are too light to be text on a light background, so the light theme
+   uses darker shades of them, and DESIGN.md has the contrast of each pair. */
 
 :root {
   /* Spacing: a 4 px grid. */
@@ -39,48 +44,55 @@
   --bar-h: 48px;
   --panel-w: 400px;
   --hit: 32px;
+  --row-h: 36px;
 
   /* Motion. */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --fast: 120ms;
   --slow: 260ms;
 
-  /* Light colors. */
+  /* Light colors: cream surfaces, navy text, a dark mint accent. */
   color-scheme: light;
-  --bg: #ffffff;
-  --bg-sunken: #f5f6f8;
-  --bg-hover: #eceef2;
-  --border: #e2e5ea;
-  --border-strong: #c5cad3;
-  --text: #15171c;
-  --text-muted: #5a6170;
-  --accent: #5647d8;
-  --accent-hover: #4a3bc7;
-  --accent-soft: #eeecfd;
+  --bg: #fffdf8;
+  --bg-sunken: #f8f2e4;
+  --bg-hover: #f3ead6;
+  --border: #e9dfc9;
+  --border-strong: #948a72;
+  --text: #2c385a;
+  --text-muted: #5b6584;
+  --accent: #13704f;
+  --accent-hover: #0e5c40;
+  --accent-soft: #e3f6ec;
   --on-accent: #ffffff;
-  --danger: #c0271f;
-  --danger-soft: #fdecea;
-  --ok: #177a45;
+  --danger: #b4321a;
+  --danger-soft: #fde8e0;
+  --ok: #13704f;
+  /* The document on the map, and the feature that is selected on it. */
+  --data: #e2552d;
+  --data-selected: #2c385a;
   --map-bg: #f2f3f0;
-  --shadow: 0 1px 2px rgb(16 18 24 / 8%), 0 8px 24px rgb(16 18 24 / 12%);
+  --shadow: 0 1px 2px rgb(44 56 90 / 8%), 0 8px 24px rgb(44 56 90 / 14%);
 }
 
+/* Dark colors: navy surfaces, cream text, mint as it is in the logo. */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #16181d;
-  --bg-sunken: #0f1115;
-  --bg-hover: #23262e;
-  --border: #2a2e38;
-  --border-strong: #3d4350;
-  --text: #e9ebef;
-  --text-muted: #a2a9b7;
-  --accent: #a59bff;
-  --accent-hover: #b6adff;
-  --accent-soft: #262245;
-  --on-accent: #15131f;
-  --danger: #ff8a80;
-  --danger-soft: #3a1b1a;
-  --ok: #5fd08f;
+  --bg: #1b2238;
+  --bg-sunken: #141a2c;
+  --bg-hover: #28314f;
+  --border: #313b5c;
+  --border-strong: #6a779f;
+  --text: #faf0da;
+  --text-muted: #b4bace;
+  --accent: #5fdfa7;
+  --accent-hover: #7fe8ba;
+  --accent-soft: #1f3d3f;
+  --on-accent: #14261f;
+  --danger: #ff9d86;
+  --danger-soft: #47262a;
+  --ok: #5fdfa7;
+  --data: #fd8562;
+  --data-selected: #faf0da;
   --map-bg: #0c0c0c;
   --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 50%);
 }
@@ -97,6 +109,7 @@
   :root {
     --control-h: 40px;
     --hit: 44px;
+    --row-h: 44px;
   }
 }
 

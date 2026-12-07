@@ -4,7 +4,9 @@ import './styles/app.css';
 // Starts the data worker, which has the codec; nothing here waits for it.
 import './data/client.ts';
 import { render } from 'preact';
+import { bounds } from './data/client.ts';
 import { App } from './ui/App.tsx';
+import { loadTools } from './ui/lazy.ts';
 
 const root = document.getElementById('app');
 if (root) render(<App />, root);
@@ -19,6 +21,11 @@ const warm = (): void => {
   span.style.cssText = 'top: 0; left: 0; font-family: var(--font-mono)';
   span.textContent = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   document.body.append(span);
+  // The tools of the geotini tab come next, so that they are here before
+  // a document asks for them. Not before the data worker has answered,
+  // though: on a slow connection the two would share the line, and a string
+  // typed at once would wait for both. The question itself means nothing.
+  void bounds(0).then(loadTools);
 };
 // Safari has no requestIdleCallback.
 if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 2000 });

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import { Builder } from '../../src/data/model.ts';
-import { EXTENT, MAX_ZOOM } from '../../src/map/constants.ts';
+import { DENSITY_MAX, EXTENT, MAX_ZOOM } from '../../src/map/constants.ts';
 import { Tiler } from '../../src/map/tiler.ts';
 
 interface Read {
@@ -14,6 +14,8 @@ interface Read {
   type: number;
   /** Tile coordinates, one list per ring or line. */
   geometry: { x: number; y: number }[][];
+  /** A point's density class. */
+  d?: number;
 }
 
 function layers(bytes: Uint8Array | null): Record<string, Read[]> {
@@ -26,9 +28,12 @@ function layers(bytes: Uint8Array | null): Record<string, Read[]> {
     for (let i = 0; i < layer.length; i++) {
       const f = layer.feature(i);
       const geometry = f.loadGeometry().map((ring) => ring.map((p) => ({ x: p.x, y: p.y })));
-      features.push({ id: f.id ?? -1, type: f.type, geometry });
+      const read: Read = { id: f.id ?? -1, type: f.type, geometry };
+      if (typeof f.properties.d === 'number') read.d = f.properties.d;
+      features.push(read);
     }
-    out[name] = features;
+    // The points of a tile are in `point0` or `point1`, by the tile's zoom.
+    out[name.startsWith('point') ? 'point' : name] = features;
   }
   return out;
 }
@@ -147,7 +152,8 @@ test('a world of points makes a small world tile', () => {
   const world = layers(bytes).point ?? [];
   // 264 by 264 cells at most, whatever the document holds.
   assert.ok(world.length <= 264 * 264 && world.length > 30_000, `${world.length} points`);
-  assert.ok(bytes.length < 1_000_000, `${bytes.length} bytes`);
+  // 15 bytes a point: its id, its place and its density class.
+  assert.ok(bytes.length < 1_100_000, `${bytes.length} bytes`);
   // The ids are real rows, each at most once per place.
   assert.ok(world.every((f) => f.id >= 0 && f.id < 300_000));
 });
@@ -283,4 +289,69 @@ test('an empty document has no tiles', () => {
   const tiler = new Tiler(new Builder().finish('collection'));
   assert.equal(tiler.tile(0, 0, 0), null);
   assert.equal(tilerOf([null, { type: 'Point', coordinates: [] }]).tile(0, 0, 0), null);
+});
+
+test('a point says how crowded it is around it: 0 alone, more for each doubling', () => {
+  // One point far from any other, and a field of points around Berlin: a
+  // grid of 200 by 200 over 2 degrees, about 3 a pixel in the world tile.
+  const points: unknown[] = [{ type: 'Point', coordinates: [-100, 40] }];
+  for (let i = 0; i < 40_000; i++) {
+    points.push({
+      type: 'Point',
+      coordinates: [12.4 + (i % 200) * 0.01, 51.8 + Math.floor(i / 200) * 0.007],
+    });
+  }
+  const tiler = tilerOf(points);
+  const world = layers(tiler.tile(0, 0, 0)).point ?? [];
+  const alone = world.find((f) => f.id === 0);
+  assert.equal(alone?.d, 0);
+  const field = world.filter((f) => f.id !== 0);
+  // 2 degrees are under 3 px there: one block, and every point of it kept
+  // says the same of it, 2 * log2 of thousands.
+  assert.ok(field.length > 0 && field.length < 10);
+  for (const f of field) assert.ok((f.d ?? 0) >= 20 && (f.d ?? 0) <= DENSITY_MAX, String(f.d));
+  // The points of a tile that are well inside the field, away from its edges.
+  const inside = (z: number, x: number, y: number): number[] => {
+    const [x0, y0] = inTile(12.9, 52.9, z, x, y);
+    const [x1, y1] = inTile(13.9, 52.1, z, x, y);
+    return (layers(tiler.tile(z, x, y)).point ?? [])
+      .filter((f) => {
+        const p = f.geometry[0]?.[0];
+        return p && p.x > x0 && p.x < x1 && p.y > y0 && p.y < y1 && p.x >= 0 && p.x < EXTENT;
+      })
+      .map((f) => f.d ?? -1);
+  };
+  // At zoom 6 the field is 180 by 210 px, about 270 points a block: 2 * log2(270) is 16.
+  const z6 = inside(6, 34, 20);
+  assert.ok(z6.length > 20);
+  for (const d of z6) assert.ok(d >= 15 && d <= 17, String(d));
+  // Two levels in, the same ground is 16 times the pixels: 8 classes down.
+  const z8 = inside(8, 137, 83);
+  assert.ok(z8.length > 20);
+  for (const d of z8) assert.ok(d >= 7 && d <= 9, String(d));
+  // And at zoom 10 the points are 7 px apart, one or two a block.
+  const z10 = inside(10, 550, 335);
+  assert.ok(z10.length > 20);
+  for (const d of z10) assert.ok(d >= 0 && d <= 3, String(d));
+});
+
+test('two tiles say the same about the points on the edge between them', () => {
+  // A dense patch across the line between tiles 5/17/10 and 5/18/10, which
+  // is at 22.5 degrees east.
+  const points: unknown[] = [];
+  for (let i = 0; i < 20_000; i++) {
+    points.push({
+      type: 'Point',
+      coordinates: [22.3 + (i % 200) * 0.002, 52.0 + Math.floor(i / 200) * 0.002],
+    });
+  }
+  const tiler = tilerOf(points);
+  const west = layers(tiler.tile(5, 17, 10)).point ?? [];
+  const east = layers(tiler.tile(5, 18, 10)).point ?? [];
+  // The margin of each holds points of the other. A point that both have is
+  // in the same class in both: the blocks of the two tiles are the same ground.
+  const byId = new Map(west.map((f) => [f.id, f.d]));
+  const shared = east.filter((f) => byId.has(f.id));
+  assert.ok(shared.length > 10, String(shared.length));
+  for (const f of shared) assert.equal(f.d, byId.get(f.id), `row ${f.id}`);
 });

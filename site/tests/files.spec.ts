@@ -314,18 +314,23 @@ test('10 MB of GeoJSON: read, drawn and counted', async ({ page }) => {
   expect(rows.length).toBeGreaterThan(1000);
   expect(rows.every((row) => Number.isInteger(row) && row >= 0 && row < features)).toBe(true);
 
-  // The text is too long for a box: each tab shows its start, read-only.
-  const strings = page.getByLabel(`The first 100 of ${n} strings`);
-  await expect(strings).toHaveAttribute('readonly', '');
-  expect((await strings.inputValue()).split('\n')).toHaveLength(100);
-  await expect(page.locator('#partial')).toContainText('too long for a text box');
+  // The text is too long for a box. The strings are a list of rows, of
+  // which only the ones on screen are in the page, and the GeoJSON tab
+  // shows its start, read-only.
+  await expect(page.locator('#list-label')).toHaveText(`${n} strings`);
+  await expect(page.locator('[data-row="0"] .row__string')).toHaveText(/^[A-Za-z0-9_-]+$/);
+  expect(await page.locator('.list .row').count()).toBeLessThanOrEqual(20);
+  await expect(page.getByLabel('geotini string')).toBeHidden();
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  await expect(page.getByLabel(new RegExp(`^The first \\d+ of ${n} features$`))).toHaveValue(
-    /^\{\n {2}"type": "FeatureCollection"/,
-  );
+  await expect(page.locator('#partial')).toContainText('too long for a text box');
+  const json = page.getByLabel(new RegExp(`^The first \\d+ of ${n} features$`));
+  await expect(json).toHaveAttribute('readonly', '');
+  await expect(json).toHaveValue(/^\{\n {2}"type": "FeatureCollection"/);
 
-  // Typing replaces it with something small again.
+  // Cleared, there is the empty box again, and what is typed is small.
   await page.getByRole('tab', { name: 'geotini' }).click();
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await expect(page.locator(title)).toHaveText('Nothing here yet');
   await paste(page, '.field__input', BUILDING_STRING);
   await expect(page.locator(title)).toHaveText('Polygon');
   await expect(page.getByLabel('geotini string')).toHaveValue(BUILDING_STRING);

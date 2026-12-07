@@ -31,7 +31,11 @@ export default defineConfig({
     env: { PORT: String(port), SITE_BASE: base },
   },
   projects: [
-    { name: 'smoke', testMatch: /(smoke|sheet|files)\.spec\.ts/, use: { browserName: 'chromium' } },
+    {
+      name: 'smoke',
+      testMatch: /(smoke|sheet|files|panel)\.spec\.ts/,
+      use: { browserName: 'chromium' },
+    },
     { name: 'shots', testMatch: /shots\.spec\.ts/, use: { browserName: 'chromium' } },
   ],
 });

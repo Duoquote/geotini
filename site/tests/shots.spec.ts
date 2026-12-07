@@ -167,6 +167,98 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await shot(page, `${size}-${theme}-12-shapefile`);
       });
 
+      // The geotini panel. On a phone the sheet is opened all the way, so
+      // that the picture has the panel and not half of it.
+      const whole = async (page: Page): Promise<void> => {
+        if (!phone) return;
+        await page.locator('.panel__handle').focus();
+        await page.keyboard.press('ArrowUp');
+        // The handle's focus ring isn't what the picture is of.
+        await page.locator('.panel__handle').blur();
+        await rest(page);
+      };
+
+      test('the options, with the decoder limits open', async ({ page }) => {
+        await page.goto('./');
+        await page.getByRole('button', { name: 'Track with elevation' }).click();
+        await settled(page);
+        await page.getByLabel('Check', { exact: true }).selectOption('short');
+        await page.getByLabel('Encoder', { exact: true }).selectOption('size');
+        await page.getByLabel('Z precision', { exact: true }).selectOption('1');
+        await page.locator('[data-fold="limits"] summary').click();
+        await page.getByLabel('Most positions').fill('100000');
+        await whole(page);
+        await page.locator('[data-fold="limits"]').scrollIntoViewIfNeeded();
+        await shot(page, `${size}-${theme}-20-options`);
+      });
+
+      test('a list of strings with one selected and open', async ({ page }) => {
+        await page.goto('./');
+        await pick(page, 'ne_110m_lakes.geojson', await fixture('ne_110m_lakes.geojson'));
+        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await drawn(page, 60_000);
+        await page.getByRole('button', { name: 'List' }).click();
+        await page.locator('[data-row="3"] .row__main').click();
+        await page.getByRole('button', { name: 'Show all of string 4' }).click();
+        await settled(page);
+        await shot(page, `${size}-${theme}-21-list-selected`);
+        await whole(page);
+        await page.locator('.list').scrollIntoViewIfNeeded();
+        await shot(page, `${size}-${theme}-21-list`);
+      });
+
+      test('a refusal with its place marked', async ({ page }) => {
+        await page.goto('./');
+        await page
+          .getByLabel('geotini string')
+          .fill('U6-EgwypdYOSOLEubRTJXU\nDZqSC6hPP\nU6-Egwyp*YOSOLEubRTJXU');
+        await expect(page.locator('.excerpt__mark')).toBeVisible();
+        await settled(page);
+        await shot(page, `${size}-${theme}-22-refusal`);
+        // A string with extra characters after its geometry.
+        await page.getByLabel('geotini string').fill('U6-EgwypdYOSOLEubRTJXUAAAA');
+        await expect(page.locator('.excerpt__mark')).toHaveText('AAAA');
+        await shot(page, `${size}-${theme}-22-refusal-trailing`);
+      });
+
+      test('a pasted string that is not the canonical one', async ({ page }) => {
+        await page.goto('./');
+        await page.getByLabel('geotini string').fill('U6-EgwypdYOSOLEubRTJXU');
+        await expect(page.locator('[data-given]')).toBeVisible();
+        await settled(page);
+        await whole(page);
+        await shot(page, `${size}-${theme}-23-canonical`);
+      });
+
+      test('the binary view', async ({ page }) => {
+        await page.goto('./');
+        await page.getByRole('button', { name: 'Building' }).click();
+        await settled(page);
+        await page.locator('[data-fold="binary"] summary').click();
+        await expect(page.locator('[data-form="hex"]')).toBeVisible();
+        await whole(page);
+        await page.locator('[data-fold="binary"]').scrollIntoViewIfNeeded();
+        await page.locator('[data-form="string"]').scrollIntoViewIfNeeded();
+        await shot(page, `${size}-${theme}-24-binary`);
+      });
+
+      test('dense points at a low zoom', async ({ page }) => {
+        test.slow();
+        await page.goto('./');
+        await settled(page);
+        // The file of the review: 125,000 points spread evenly over Europe.
+        await pick(page, 'points-125k.geojson', collection({ count: 125_000, kind: 'points' }));
+        await expect(page.locator('.summary__big')).toContainText('characters', {
+          timeout: 120_000,
+        });
+        await drawn(page, 120_000);
+        if (phone) await page.locator('.panel__handle').tap();
+        await settled(page);
+        await drawn(page, 120_000);
+        await rest(page);
+        await shot(page, `${size}-${theme}-25-dense-points`);
+      });
+
       if (!phone) {
         test('a file dragged over the page', async ({ page }) => {
           await page.goto('./');

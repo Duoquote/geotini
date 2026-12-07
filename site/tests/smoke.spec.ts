@@ -90,8 +90,8 @@ test('several strings make several geometries', async ({ page }) => {
   await page.goto('./');
   await page.getByLabel('geotini string').fill(`${BUILDING_STRING}\nDZqSC6hPP`);
   await expect(page.locator('.summary__title')).toHaveText('2 geometries');
-  await expect(page.getByLabel('geotini strings, one per line')).toBeVisible();
-  await page.getByLabel('geotini strings, one per line').fill(`${BUILDING_STRING}\nDZqSC6hP`);
+  await expect(page.getByLabel('One string per line')).toBeVisible();
+  await page.getByLabel('One string per line').fill(`${BUILDING_STRING}\nDZqSC6hP`);
   await expect(page.getByRole('alert')).toContainText('Line 2');
 });
 

@@ -9,6 +9,7 @@ import { Refused, readListText } from './list.ts';
 import {
   Builder,
   ModelError,
+  boundsAt,
   copyArrays,
   emptyModel,
   featureAt,
@@ -17,24 +18,30 @@ import {
   type Model,
 } from './model.ts';
 import { open } from './open.ts';
+import { DEFAULTS, decodeOptions, type Options } from './options.ts';
 import {
   Sizer,
+  TOO_LONG,
   geojsonRange,
   geojsonText,
   stringAt,
-  stringsPreview,
   stringsRange,
+  writing,
+  type Mode,
+  type Writing,
 } from './text.ts';
-import type {
-  Problem,
-  Reply,
-  Request,
-  Root,
-  Row,
-  Sizes,
-  Summary,
-  Texts,
-  TilerData,
+import {
+  ROW_STRING,
+  type Problem,
+  type Reply,
+  type Request,
+  type Root,
+  type Row,
+  type Sizes,
+  type Summary,
+  type TabText,
+  type Texts,
+  type TilerData,
 } from './types.ts';
 
 // A document with up to this many positions has its strings counted before
@@ -69,11 +76,16 @@ export class Host {
   private meta: Meta = { format: '', name: null, bytes: 0, notes: [] };
   private sizes: Sizes | null = null;
   private revision = 0;
-  private precision = 6;
+  // Goes up whenever the strings change: a new document, new options. A
+  // count of older strings stops when it sees it has moved on.
+  private stamp = 0;
+  private options: Options = DEFAULTS;
+  // Where the strings of a document read from strings come from.
+  private mode: Mode = 'options';
+  // The count of a small document, kept until gzip has had its text.
+  private counted: Sizer | null = null;
   private tiler: { postMessage(message: TilerData, transfer: Transferable[]): void } | null = null;
   private cancelled = new Set<number>();
-  // Goes up when the document is replaced, so a count of the old one stops.
-  private generation = 0;
   private codec: Codec;
   private post: (reply: Reply) => void;
   private pause: () => Promise<void>;
@@ -83,6 +95,10 @@ export class Host {
     this.codec = codec;
     this.post = post;
     this.pause = pause;
+  }
+
+  private get writing(): Writing {
+    return writing(this.codec, this.options, this.mode);
   }
 
   /** Handles one request. The promise is for the tests; the worker ignores it. */
@@ -99,6 +115,14 @@ export class Host {
       case 'cancel':
         this.cancelled.add(m.id);
         return;
+      case 'options':
+        this.options = m.options;
+        // The strings that were given make way for ones at the options.
+        this.mode = 'options';
+        return this.rewrite(m.id);
+      case 'canonical':
+        if (this.model.strings && this.mode === 'given') this.mode = 'canonical';
+        return this.rewrite(m.id);
       case 'rows':
         this.post({ t: 'value', id: m.id, value: this.rows(m.start, m.end) });
         return;
@@ -109,19 +133,53 @@ export class Host {
           value: m.row >= 0 && m.row < this.model.count ? featureAt(this.model, m.row) : null,
         });
         return;
+      case 'bounds':
+        this.post({
+          t: 'value',
+          id: m.id,
+          value: m.row >= 0 && m.row < this.model.count ? boundsAt(this.model, m.row) : null,
+        });
+        return;
       case 'text':
         this.post({
           t: 'value',
           id: m.id,
           value:
             m.format === 'geotini'
-              ? stringsRange(this.model, this.codec, this.precision, m.start, m.end)
+              ? stringsRange(this.model, this.writing, m.start, m.end)
               : geojsonRange(this.model, m.start, m.end),
         });
         return;
+      case 'inspect': {
+        const { model, writing: w, stamp } = this;
+        const { inspect } = await import('./inspect.ts');
+        this.post({ t: 'value', id: m.id, value: inspect(model, w, m.row, stamp) });
+        return;
+      }
+      case 'form': {
+        const { model, writing: w } = this;
+        const { form } = await import('./inspect.ts');
+        this.post({ t: 'value', id: m.id, value: form(model, w, m.row, m.form) });
+        return;
+      }
       case 'tiler':
         this.tiler = m.port;
         this.feedTiler();
+    }
+  }
+
+  /**
+   * What a refusal says. For a refused string that is more than the code's
+   * line: the place in the string, where one can be found.
+   */
+  private async explain(e: unknown): Promise<Problem> {
+    if (!(e instanceof Refused) || !e.problem.code) return problemOf(e);
+    try {
+      const { explain } = await import('./inspect.ts');
+      return explain(this.codec, e, decodeOptions(this.options));
+    } catch {
+      // The chunk didn't load: the code and its line are still true.
+      return e.problem;
     }
   }
 
@@ -133,9 +191,14 @@ export class Host {
     const note = (message: string): void => void notes.push(message);
     let format: string;
     let root: Root;
+    this.options = m.options;
     try {
       if (m.format === 'geotini') {
-        format = readListText(m.text, { builder, codec: this.codec });
+        format = readListText(m.text, {
+          builder,
+          codec: this.codec,
+          decode: decodeOptions(m.options),
+        });
         root = builder.count === 1 ? 'geometry' : 'geometries';
       } else {
         try {
@@ -151,10 +214,9 @@ export class Host {
         }
       }
     } catch (e) {
-      this.post({ t: 'done', id: m.id, ok: false, problem: problemOf(e) });
+      this.post({ t: 'done', id: m.id, ok: false, problem: await this.explain(e) });
       return;
     }
-    this.precision = m.precision;
     const meta = { format, name: null, bytes: m.text.length, notes };
     const texts = this.install(builder.finish(root), meta);
     // The tab that was typed in keeps what was typed.
@@ -169,9 +231,11 @@ export class Host {
     const builder = new Builder();
     const notes: string[] = [];
     let last = now();
+    this.options = m.options;
     const ctx: ImportContext = {
       builder,
       codec: this.codec,
+      decode: decodeOptions(m.options),
       note: (message) => void notes.push(message),
       tick: (done, total) => {
         if (this.cancelled.has(m.id)) return Promise.reject(new Cancelled());
@@ -199,12 +263,11 @@ export class Host {
         t: 'done',
         id: m.id,
         ok: false,
-        problem: cancelled ? { message: 'Cancelled.' } : problemOf(e),
+        problem: cancelled ? { message: 'Cancelled.' } : await this.explain(e),
         ...(cancelled ? { cancelled } : {}),
       });
       return;
     }
-    this.precision = m.precision;
     const texts = this.install(model, {
       format,
       name: m.name || null,
@@ -222,9 +285,9 @@ export class Host {
   private install(model: Model, meta: Meta): Texts {
     this.model = model;
     this.meta = meta;
-    this.sizes = null;
     this.revision++;
-    this.generation++;
+    // Strings that were given are shown as they are, until an option changes.
+    this.mode = model.strings ? 'given' : 'options';
     this.feedTiler();
     if (model.stats.trimmed > 0) {
       meta.notes.push(
@@ -239,47 +302,111 @@ export class Host {
         'Some coordinates are outside -180 to 180 or -90 to 90. The playground expects WGS84 longitude and latitude and does not reproject, so these may be in another coordinate system.',
       );
     }
-    const texts: Texts = { geojson: geojsonText(model) };
-    if (model.stats.positions <= SYNC_POSITIONS) {
-      const sizer = new Sizer(model, this.codec, this.precision);
-      sizer.run(0, model.count);
-      this.sizes = sizer.sizes;
-      texts.geotini = sizer.text();
-    } else texts.geotini = stringsPreview(model, this.codec, this.precision);
-    return texts;
+    return { geojson: geojsonText(model), geotini: this.count() };
+  }
+
+  /**
+   * Starts a count of the strings as they are now. A small document is
+   * counted here and its text returned. A big one has no text, and
+   * `follow` counts it a slice at a time.
+   */
+  private count(): TabText {
+    this.stamp++;
+    this.sizes = null;
+    this.counted = null;
+    const { model } = this;
+    if (model.stats.positions > SYNC_POSITIONS) return TOO_LONG;
+    const sizer = new Sizer(model, this.writing);
+    sizer.run(0, model.count);
+    this.sizes = sizer.sizes;
+    this.counted = sizer;
+    return sizer.text();
+  }
+
+  /** The strings are written another way: new options, or the canonical spelling. */
+  private async rewrite(id: number): Promise<void> {
+    const t0 = now();
+    const empty = this.model.count === 0;
+    const texts: Texts = empty ? {} : { geotini: this.count() };
+    this.post({
+      t: 'done',
+      id,
+      ok: true,
+      summary: empty ? null : this.summary(),
+      texts,
+      ms: now() - t0,
+    });
+    return this.follow();
   }
 
   /** Sends the answer about a new document, then starts what follows it. */
   private installed(id: number, texts: Texts, t0: number): void {
     this.post({ t: 'done', id, ok: true, summary: this.summary(), texts, ms: now() - t0 });
-    if (this.sizes === null) void this.measure();
+    void this.follow();
   }
 
-  /** Counts the strings of a big document a slice at a time. */
-  private async measure(): Promise<void> {
-    const { model, revision, generation } = this;
-    const t0 = now();
-    const sizer = new Sizer(model, this.codec, this.precision);
-    let last = now();
-    for (let row = 0; row < model.count;) {
-      const to = Math.min(model.count, row + 256);
-      sizer.run(row, to);
-      row = to;
-      if (now() - last >= SLICE_MS) {
-        this.post({ t: 'sizing', revision, done: row, total: model.count });
-        await this.pause();
-        if (generation !== this.generation) return;
-        last = now();
-      }
+  /**
+   * What comes after the answer: for a small document the two sizes
+   * through gzip, which a stream can't give at once, and for a big one
+   * all of its sizes.
+   */
+  private async follow(): Promise<void> {
+    const { stamp, counted } = this;
+    if (!counted) {
+      if (this.sizes === null && this.model.count > 0) await this.measure();
+      return;
     }
-    this.sizes = sizer.sizes;
+    this.counted = null;
+    const gzip = await counted.gzip();
+    if (!gzip || stamp !== this.stamp || !this.sizes) return;
+    this.sizes = { ...this.sizes, gzip };
+    this.post({ t: 'gzip', stamp, gzip });
+  }
+
+  /**
+   * Counts the strings of a big document a slice at a time, in two passes:
+   * the counts, which the summary waits for, and then the two sizes
+   * through gzip (see Sizer). Either stops when the strings change.
+   */
+  private async measure(): Promise<void> {
+    const { model, stamp } = this;
+    const t0 = now();
+    const pass = async (part: 'count' | 'gzip'): Promise<Sizer | null> => {
+      const sizer = new Sizer(model, this.writing, part);
+      let last = now();
+      for (let row = 0; row < model.count;) {
+        const to = Math.min(model.count, row + 256);
+        sizer.run(row, to);
+        row = to;
+        if (sizer.full) {
+          await sizer.flush();
+          if (stamp !== this.stamp) return null;
+        }
+        if (now() - last >= SLICE_MS) {
+          if (part === 'count') this.post({ t: 'sizing', stamp, done: row, total: model.count });
+          await this.pause();
+          if (stamp !== this.stamp) return null;
+          last = now();
+        }
+      }
+      return sizer;
+    };
+    const counted = await pass('count');
+    if (!counted) return;
+    this.sizes = counted.sizes;
     this.post({
       t: 'sizes',
-      revision,
-      sizes: sizer.sizes,
-      texts: { geotini: sizer.text() },
+      stamp,
+      sizes: this.sizes,
+      texts: { geotini: counted.text() },
       ms: now() - t0,
     });
+    if (typeof CompressionStream !== 'function') return;
+    const zipped = await pass('gzip');
+    const gzip = zipped && (await zipped.gzip());
+    if (!gzip || stamp !== this.stamp) return;
+    this.sizes = { ...this.sizes, gzip };
+    this.post({ t: 'gzip', stamp, gzip });
   }
 
   private feedTiler(): void {
@@ -300,6 +427,10 @@ export class Host {
     const { stats } = model;
     return {
       revision: this.revision,
+      stamp: this.stamp,
+      // Also after the canonical spelling was asked for: the settings
+      // are still each string's own.
+      given: model.strings !== null && this.mode !== 'options',
       root: model.root,
       format: meta.format,
       name: meta.name,
@@ -317,12 +448,12 @@ export class Host {
   }
 
   private rows(start: number, end: number): Row[] {
-    const { model } = this;
+    const { model, writing: w } = this;
     const rows: Row[] = [];
     for (let row = Math.max(0, start); row < Math.min(end, model.count); row++) {
       let string: string | null = null;
       try {
-        string = stringAt(model, this.codec, this.precision, row);
+        string = stringAt(model, w, row);
       } catch {
         // The encoder refused this geometry: the row has no string.
       }
@@ -332,7 +463,10 @@ export class Host {
         positions: positionsAt(model, row),
         properties: model.props.get(row) || '{}',
         id: model.ids?.get(row) ? model.ids.get(row) : null,
-        string,
+        // A country's outline is a megabyte, and a list shows one line of it.
+        string:
+          string !== null && string.length > ROW_STRING ? string.slice(0, ROW_STRING) : string,
+        chars: string?.length ?? 0,
       });
     }
     return rows;

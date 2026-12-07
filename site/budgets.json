@@ -1,26 +1,92 @@
 {
-  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
+  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, and tools, tools-css and inspect from what step 3 measured. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
   "groups": {
-    "entry": { "match": "^assets/index-[^/]+\\.js$", "budget": 30000 },
-    "css": { "match": "^assets/index-[^/]+\\.css$", "budget": 8000 },
-    "data-worker": { "match": "^assets/data\\.worker-[^/]+\\.js$", "budget": 43000 },
-    "tiler-worker": { "match": "^assets/tiler\\.worker-[^/]+\\.js$", "budget": 17000 },
-    "format-wkt": { "match": "^assets/wkt-[^/]+\\.js$", "budget": 2000 },
-    "format-wkb": { "match": "^assets/wkb-[^/]+\\.js$", "budget": 2000 },
-    "format-xml": { "match": "^assets/xml-[^/]+\\.js$", "budget": 1500 },
-    "format-kml": { "match": "^assets/kml-[^/]+\\.js$", "budget": 1500 },
-    "format-gpx": { "match": "^assets/gpx-[^/]+\\.js$", "budget": 1000 },
-    "format-topojson": { "match": "^assets/topojson-[^/]+\\.js$", "budget": 1500 },
-    "format-csv": { "match": "^assets/csv-[^/]+\\.js$", "budget": 1500 },
-    "format-flatgeobuf": { "match": "^assets/flatgeobuf-[^/]+\\.js$", "budget": 2500 },
-    "format-zip": { "match": "^assets/zip-[^/]+\\.js$", "budget": 1500 },
-    "format-shapefile": { "match": "^assets/shapefile-[^/]+\\.js$", "budget": 3000 },
-    "map": { "match": "^assets/engine-[^/]+\\.js$", "budget": 305000 },
-    "map-worker": { "match": "^assets/maplibre-gl-worker-[^/]+\\.mjs$", "budget": 156000 },
-    "map-css": { "match": "^assets/engine-[^/]+\\.css$", "budget": 11000 }
+    "entry": {
+      "match": "^assets/index-[^/]+\\.js$",
+      "budget": 30000
+    },
+    "css": {
+      "match": "^assets/index-[^/]+\\.css$",
+      "budget": 8000
+    },
+    "tools": {
+      "match": "^assets/Tools-[^/]+\\.js$",
+      "budget": 5750
+    },
+    "tools-css": {
+      "match": "^assets/Tools-[^/]+\\.css$",
+      "budget": 1850
+    },
+    "data-worker": {
+      "match": "^assets/data\\.worker-[^/]+\\.js$",
+      "budget": 43000
+    },
+    "inspect": {
+      "match": "^assets/inspect-[^/]+\\.js$",
+      "budget": 2250
+    },
+    "tiler-worker": {
+      "match": "^assets/tiler\\.worker-[^/]+\\.js$",
+      "budget": 17000
+    },
+    "format-wkt": {
+      "match": "^assets/wkt-[^/]+\\.js$",
+      "budget": 2000
+    },
+    "format-wkb": {
+      "match": "^assets/wkb-[^/]+\\.js$",
+      "budget": 2000
+    },
+    "format-xml": {
+      "match": "^assets/xml-[^/]+\\.js$",
+      "budget": 1500
+    },
+    "format-kml": {
+      "match": "^assets/kml-[^/]+\\.js$",
+      "budget": 1500
+    },
+    "format-gpx": {
+      "match": "^assets/gpx-[^/]+\\.js$",
+      "budget": 1000
+    },
+    "format-topojson": {
+      "match": "^assets/topojson-[^/]+\\.js$",
+      "budget": 1500
+    },
+    "format-csv": {
+      "match": "^assets/csv-[^/]+\\.js$",
+      "budget": 1500
+    },
+    "format-flatgeobuf": {
+      "match": "^assets/flatgeobuf-[^/]+\\.js$",
+      "budget": 2500
+    },
+    "format-zip": {
+      "match": "^assets/zip-[^/]+\\.js$",
+      "budget": 1500
+    },
+    "format-shapefile": {
+      "match": "^assets/shapefile-[^/]+\\.js$",
+      "budget": 3000
+    },
+    "map": {
+      "match": "^assets/engine-[^/]+\\.js$",
+      "budget": 305000
+    },
+    "map-worker": {
+      "match": "^assets/maplibre-gl-worker-[^/]+\\.mjs$",
+      "budget": 156000
+    },
+    "map-css": {
+      "match": "^assets/engine-[^/]+\\.css$",
+      "budget": 11000
+    }
   },
   "totals": {
-    "first-load": { "groups": ["entry", "data-worker", "css"], "budget": 70000 },
+    "first-load": {
+      "groups": ["entry", "data-worker", "css"],
+      "budget": 70000
+    },
     "formats": {
       "groups": [
         "format-wkt",
@@ -36,6 +102,9 @@
       ],
       "budget": 16000
     },
-    "map": { "groups": ["map", "map-worker", "map-css"], "budget": 470000 }
+    "map": {
+      "groups": ["map", "map-worker", "map-css"],
+      "budget": 470000
+    }
   }
 }

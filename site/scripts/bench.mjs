@@ -10,6 +10,11 @@
 //   memory    the most memory the tab's process had (the operating
 //             system's peak working set), and the most JavaScript heap of
 //             the page and its workers together, sampled ten times a second
+//   gzip      until the two sizes through gzip are there too, which is a
+//             second pass over the strings
+//   again     from an option changing until every string is written and
+//             counted again at it, with the longest main-thread task in
+//             that time: the precision goes from 6 to 5
 //   frames    time between frames while the map is zoomed and panned over
 //             the loaded file
 //
@@ -110,6 +115,13 @@ function watch() {
         state.slow.push({
           ms: Math.round(entry.duration),
           at: Math.round(entry.startTime - state.t0),
+          // How much of it was the frame itself: style, layout and paint.
+          render: entry.renderStart
+            ? Math.round(entry.startTime + entry.duration - entry.renderStart)
+            : 0,
+          layout: entry.styleAndLayoutStart
+            ? Math.round(entry.startTime + entry.duration - entry.styleAndLayoutStart)
+            : 0,
           scripts: entry.scripts.map(
             (x) =>
               `${Math.round(x.duration)} ms ${x.invoker} ${x.sourceFunctionName} ${x.sourceURL.split('/').pop()}`,
@@ -149,6 +161,12 @@ function watch() {
         document.querySelector('.summary__big:not(.summary__big--wait)')
       ) {
         m.sizes = now - state.t0;
+      }
+      // The two sizes through gzip come after the counts, in a pass of
+      // their own. The Sizes table has them when its last cell is a number.
+      if (m.sizes !== undefined && m.zipped === undefined) {
+        const cell = document.querySelector('.sizes tbody td:last-child');
+        if (cell && /\d/.test(cell.textContent)) m.zipped = now - state.t0;
       }
       if (document.querySelector('[data-load-error]'))
         m.error = document.querySelector('[data-load-error]').textContent;
@@ -289,6 +307,14 @@ async function run(file, profile, withFrames) {
         polling: 250,
       },
     );
+    await page.waitForFunction(
+      () => window.__bench.marks.zipped !== undefined || window.__bench.marks.error,
+      null,
+      {
+        timeout: 600_000,
+        polling: 250,
+      },
+    );
     const result = await page.evaluate(() => ({
       ...window.__bench,
       work: { ...window.__timings },
@@ -297,6 +323,26 @@ async function run(file, profile, withFrames) {
     if (flag('why')) console.log(JSON.stringify(result.slow, null, 1));
     sampling = false;
     await sampler;
+
+    // An option changes: the data worker writes every string again, and
+    // the page only hears how far it is.
+    await page.evaluate(() => {
+      window.__bench.longest = 0;
+      window.__bench.gap = 0;
+      window.__bench.last = performance.now();
+    });
+    await page.selectOption('#opt-precision', '5');
+    await page.waitForFunction(() => window.__timings.reencode !== undefined, null, {
+      timeout: 600_000,
+      polling: 100,
+    });
+    const again = await page.evaluate(() => ({
+      ms: window.__timings.reencode,
+      work: window.__timings.sizes,
+      reports: window.__timings.sizingSteps,
+      longest: window.__bench.longest,
+      gap: window.__bench.gap,
+    }));
 
     // The renderer of our page is the one process of that type with the
     // most memory: the others are spares.
@@ -345,6 +391,7 @@ async function run(file, profile, withFrames) {
       gap: result.gap,
       peak,
       peakHeap,
+      again,
       frames: frameTimes,
       gpu,
     };
@@ -377,12 +424,22 @@ try {
         summary: pick('summary'),
         drawn: pick('drawn'),
         sizes: pick('sizes'),
+        zipped: pick('zipped'),
         // The workers' share of those: reading, cutting tiles, counting.
         work: { read: work('read'), tiler: work('tiler'), sizes: work('sizes') },
         longest: pick('longest'),
         gap: pick('gap'),
         peak: pick('peak'),
         peakHeap: pick('peakHeap'),
+        // Written again at another precision: the time, the worker's share
+        // of it, and the longest main-thread task of any run.
+        again: {
+          ms: median(all.map((r) => r.again.ms)),
+          work: median(all.map((r) => r.again.work)),
+          reports: median(all.map((r) => r.again.reports)),
+          longest: Math.max(...all.map((r) => r.again.longest)),
+          gap: Math.max(...all.map((r) => r.again.gap)),
+        },
         frames: all[0].frames,
         gpu: all[0].gpu,
       };
@@ -392,7 +449,10 @@ try {
         `${file.name.padEnd(12)}${mb(file.bytes)}  ${s(row.summary)}  ${s(row.drawn)}  ${s(row.sizes)}  ${`${Math.round(row.longest)} ms`.padStart(12)}  ${`${Math.round(row.gap)} ms`.padStart(9)}  ${mb(row.peak)} ${mb(row.peakHeap)}   ${f ? `${f.median.toFixed(1)}, ${f.p95.toFixed(1)}, ${f.max.toFixed(0)} ms over ${f.count} frames` : '-'}`,
       );
       console.log(
-        `  in the workers: read ${s(row.work.read)}, tiles ${s(row.work.tiler)}, sizes ${s(row.work.sizes)}`,
+        `  in the workers: read ${s(row.work.read)}, tiles ${s(row.work.tiler)}, sizes ${s(row.work.sizes)}. The sizes through gzip were there after ${s(row.zipped)}`,
+      );
+      console.log(
+        `  an option changed: written again in ${s(row.again.ms)} (${s(row.again.work)} of it in the worker), ${row.again.reports} reports of progress, longest task ${Math.round(row.again.longest)} ms, longest frame gap ${Math.round(row.again.gap)} ms`,
       );
       if (profile.cpu > 1) {
         // Chromium slows the main thread only ("Operation is only

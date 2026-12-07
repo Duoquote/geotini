@@ -76,3 +76,12 @@ export function host(): { host: Host; replies: Reply[]; ask: (m: Request) => Pro
     },
   };
 }
+
+/** Waits until something is true. Gzip runs on a thread of its own, so its answer takes real time. */
+export async function until(done: () => boolean, ms = 20_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) throw new Error('waited too long');
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}

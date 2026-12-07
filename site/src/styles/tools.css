@@ -1,0 +1,490 @@
+/* The tools of the geotini tab: the list of strings, the options, the
+   sizes and the binary view. This stylesheet arrives with ui/Tools.tsx. */
+
+/* The list of strings */
+
+.list {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+/* The head and every row share these columns: the number, the type, the
+   string and its length. The two buttons of a row come after them. */
+.list__head,
+.row__main {
+  display: grid;
+  /* The first column is as wide as the digits of the last row's number, and
+     a digit is as wide as this font size makes it. */
+  font-size: var(--text-xs);
+  grid-template-columns: var(--n-w) var(--space-6) minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  align-items: center;
+}
+
+.list__head {
+  flex: none;
+  height: var(--control-h);
+  padding: 0 calc(2 * var(--control-h)) 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+.list__rows {
+  position: relative;
+  /* Its height is set, so nothing in it depends on what is around it, and
+     what comes under the list in a later frame leaves the rows alone. */
+  contain: strict;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* A long list is scrolled in jumps of many rows. Nothing to animate. */
+  overflow-anchor: none;
+}
+
+.list__space {
+  position: relative;
+  overflow: hidden;
+}
+
+.row {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+}
+
+.row__line {
+  display: flex;
+  align-items: center;
+  height: var(--row-h);
+  padding-left: var(--space-3);
+}
+
+.row:hover > .row__line {
+  background: var(--bg-hover);
+}
+
+.row[data-selected] > .row__line {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.row__main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  text-align: left;
+}
+
+.row__main:focus-visible,
+.row__act:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.row__n,
+.row__chars {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.row__n {
+  font-family: var(--font-mono);
+}
+
+.row__chars {
+  min-width: var(--space-6);
+}
+
+.row__type {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+.row__string {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__string--none {
+  font-family: var(--font-ui);
+  color: var(--text-muted);
+}
+
+/* The buttons at the end of a row, and next to a form of the binary value. */
+.row__act {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+
+.row__act:hover {
+  color: var(--text);
+}
+
+.row__act:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.row__act[data-copied] {
+  color: var(--ok);
+}
+
+.row__act svg {
+  transition: transform var(--fast);
+}
+
+.row__act[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* All of a row's string, under its line. */
+.row__full {
+  max-height: calc(4 * var(--row-h));
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  background: var(--bg);
+  border-block: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  word-break: break-all;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.row__cut {
+  display: block;
+  margin-top: var(--space-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  word-break: normal;
+}
+
+/* The options */
+
+.options {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.options__row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.options__row--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.opt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.opt__label {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.select {
+  position: relative;
+  display: block;
+}
+
+.select select,
+.input {
+  width: 100%;
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.select select {
+  padding-right: var(--space-5);
+  appearance: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+/* The arrow of a select: two sides of a small square, turned. */
+.select::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: var(--space-3);
+  width: calc(var(--space-1) + var(--space-0));
+  height: calc(var(--space-1) + var(--space-0));
+  border-right: var(--space-0) solid var(--text-muted);
+  border-bottom: var(--space-0) solid var(--text-muted);
+  transform: translateY(-75%) rotate(45deg);
+  pointer-events: none;
+}
+
+.select select:hover,
+.input:hover {
+  border-color: var(--text-muted);
+}
+
+.select select:focus-visible,
+.input:focus-visible {
+  border-color: var(--accent);
+  outline-offset: -1px;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+/* iOS zooms the page when a focused control's text is under 16 px. */
+@media (pointer: coarse) {
+  .select select,
+  .input {
+    font-size: var(--text-lg);
+  }
+}
+
+.hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.tick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.tick input {
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-4);
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* Folds: a line that opens what is under it. */
+
+.folds {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+
+.fold {
+  border-top: 1px solid var(--border);
+}
+
+.folds > .fold:last-child {
+  border-bottom: 1px solid var(--border);
+}
+
+.fold > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--hit);
+  padding: var(--space-1) 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fold > summary:focus-visible {
+  border-radius: var(--radius-sm);
+}
+
+.fold > summary svg {
+  color: var(--text-muted);
+  transform: rotate(-90deg);
+  transition: transform var(--fast);
+}
+
+.fold[open] > summary svg {
+  transform: none;
+}
+
+.fold__more {
+  margin-left: auto;
+  font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.fold__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) 0 var(--space-4);
+}
+
+/* A fold inside the options has no line of its own above it. */
+.fold--inner {
+  border-top: 0;
+}
+
+.fold--inner > summary {
+  font-weight: var(--weight-regular);
+  color: var(--text-muted);
+}
+
+.fold--inner .fold__body {
+  padding-bottom: var(--space-1);
+}
+
+/* The sizes */
+
+.sizes {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.sizes th,
+.sizes td {
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  font-weight: var(--weight-regular);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sizes th:first-child,
+.sizes td:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.sizes thead th {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+.sizes tbody tr + tr > * {
+  border-top: 1px solid var(--border);
+}
+
+.sizes__share > * {
+  font-weight: var(--weight-bold);
+  color: var(--accent);
+}
+
+/* A string in a line of its own inside a note, with a button after it. */
+
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-2);
+}
+
+.strip__text {
+  flex: 1 1 100%;
+  max-height: calc(4 * var(--row-h));
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--text);
+  word-break: break-all;
+  overflow-y: auto;
+}
+
+.strip .text-button,
+.message__actions .text-button {
+  margin-right: 0;
+}
+
+.message__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+/* The binary value */
+
+.binary__size {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.forms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.form {
+  display: grid;
+  grid-template-columns: var(--space-7) minmax(0, 1fr) var(--control-h);
+  column-gap: var(--space-2);
+  align-items: start;
+}
+
+.form dt {
+  padding-top: var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+.form dd {
+  max-height: calc(3 * var(--row-h));
+  padding: var(--space-2);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  word-break: break-all;
+  overflow-y: auto;
+}

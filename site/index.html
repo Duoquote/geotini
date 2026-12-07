@@ -12,10 +12,11 @@
       content="Paste GeoJSON and get a geotini string, or paste a string and see the geometry on a map. Everything runs in your browser."
     />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#ffffff" />
+    <meta name="theme-color" content="#fffdf8" />
     <!-- The basemap comes from here a moment later, with the map chunk. -->
     <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin />
-    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <link rel="icon" href="%BASE_URL%favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
     <script>
       // Set the theme before the first paint, so a dark page never flashes
       // white. The stored choice wins over the system setting.
@@ -29,7 +30,7 @@
         document.documentElement.dataset.theme = t;
         document
           .querySelector('meta[name="theme-color"]')
-          .setAttribute('content', t === 'dark' ? '#16181d' : '#ffffff');
+          .setAttribute('content', t === 'dark' ? '#1b2238' : '#fffdf8');
       })();
     </script>
   </head>
