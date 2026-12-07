@@ -12,9 +12,14 @@ export function Bar(): JSX.Element {
   return (
     <header class="bar">
       <a class="brand" href={REPO} aria-label="geotini on GitHub">
-        <span class="brand__mark">
-          <Icon name="mark" size={22} />
-        </span>
+        {/* The logo at 64 px, for screens that draw 24 px with two or three device pixels each. */}
+        <img
+          class="brand__mark"
+          src={`${import.meta.env.BASE_URL}logo.png`}
+          width={24}
+          height={24}
+          alt=""
+        />
         <span class="brand__name">geotini</span>
         <span class="brand__what">playground</span>
       </a>
