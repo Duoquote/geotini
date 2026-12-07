@@ -4,16 +4,23 @@
 import { effect, useSignal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
+import * as data from '../data/client.ts';
 import { MAX_ZOOM } from '../map/constants.ts';
-import type { MapEngine } from '../map/engine.ts';
+import type { Colors, MapEngine } from '../map/engine.ts';
 import { requestTile, tilesRevision } from '../map/tiles.ts';
-import { doc, fitRequest } from '../state/store.ts';
+import { doc, fitRequest, focusRequest, select, selected } from '../state/store.ts';
 import { mapCover, theme } from '../state/ui.ts';
 
-// The data on the map has the accent color of the theme, read from the
-// tokens so there is one place to change it.
-const accent = (): string =>
-  getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+// The colors of the data on the map are the theme's, read from the tokens
+// so there is one place to change them.
+function colors(): Colors {
+  const style = getComputedStyle(document.documentElement);
+  const token = (name: string): string => style.getPropertyValue(name).trim();
+  return { data: token('--data'), selected: token('--data-selected'), halo: token('--bg') };
+}
+
+/** What the tests ask the map through its element. */
+type Hooks = Pick<MapEngine, 'rowsAt' | 'project'>;
 
 export function MapView(): JSX.Element {
   const el = useRef<HTMLDivElement>(null);
@@ -32,10 +39,11 @@ export function MapView(): JSX.Element {
         if (gone) return;
         engine = createMap(container, {
           theme: theme.peek(),
-          color: accent(),
+          colors: colors(),
           cover: mapCover.peek(),
           tile: requestTile,
           maxZoom: MAX_ZOOM,
+          pick: (row) => select(row, 'map'),
         });
       } catch (e) {
         console.error(e);
@@ -44,9 +52,9 @@ export function MapView(): JSX.Element {
       }
       const map = engine;
       state.value = 'ready';
-      // The tests ask the map what it has drawn through this.
-      (container as HTMLElement & { rowsAt?: MapEngine['rowsAt'] }).rowsAt = (area) =>
-        map.rowsAt(area);
+      const hooks = container as HTMLElement & Partial<Hooks>;
+      hooks.rowsAt = (area) => map.rowsAt(area);
+      hooks.project = (lng, lat) => map.project(lng, lat);
 
       let first = true;
       stops.push(
@@ -58,7 +66,7 @@ export function MapView(): JSX.Element {
         effect(() => {
           const t = theme.value;
           // The first run would only repeat what createMap was given.
-          if (!first) map.setTheme(t, accent());
+          if (!first) map.setTheme(t, colors());
         }),
         effect(() => {
           const cover = mapCover.value;
@@ -67,6 +75,21 @@ export function MapView(): JSX.Element {
         effect(() => {
           const bounds = fitRequest.value;
           if (bounds) map.fit(bounds);
+        }),
+        effect(() => {
+          const bounds = focusRequest.value;
+          if (bounds) map.fit(bounds, true);
+        }),
+        effect(() => {
+          const row = selected.value;
+          map.select(row);
+          if (row === null) return;
+          // A feature of one position gets a marker, wherever it was picked.
+          void data.bounds(row).then((b) => {
+            if (b && b[0] === b[2] && b[1] === b[3] && selected.peek() === row) {
+              map.select(row, [b[0], b[1]]);
+            }
+          });
         }),
       );
       first = false;

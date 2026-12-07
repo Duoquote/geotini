@@ -7,6 +7,10 @@
 // inside it, at most one per 2 by 2 pixels below zoom 16. A circle is 5 to
 // 10 px wide, so a tile looks the same with the rest left out.
 //
+// A point that is kept says how crowded its surroundings are, in a property
+// `d`: the map draws crowded points small and faint and lone ones big, so a
+// hundred thousand points read as more and less dense, not as one slab.
+//
 // A tile has two layers: `shape` (what geojson-vt made) and `point`. Every
 // feature's id is its row in the model.
 
@@ -15,13 +19,18 @@ import { fromGeojsonVt } from '@maplibre/vt-pbf';
 import { geometryAt } from '../data/model.ts';
 import type { ModelArrays } from '../data/types.ts';
 
-import { BUFFER, EXTENT, MAX_ZOOM } from './constants.ts';
+import { BUFFER, DENSITY_MAX, EXTENT, MAX_ZOOM } from './constants.ts';
 // From this zoom on a tile has every point. One tile of zoom 16 is about
 // 600 m wide.
 const THIN_BELOW = 16;
 // Tile units per cell of the thinning grid: 2 px of a 512 px tile.
 const CELL = 16;
 const CELLS = Math.ceil((EXTENT + 2 * BUFFER) / CELL);
+// Points are counted in blocks of 16 by 16 px, 128 tile units. The margin is
+// half a block, so the blocks of two neighbouring tiles are the same squares
+// of ground and count the same points.
+const BLOCK_SHIFT = 7;
+const BLOCKS = (EXTENT + 2 * BUFFER) >> BLOCK_SHIFT;
 
 const POINT = 1;
 const MULTIPOINT = 2;
@@ -46,8 +55,9 @@ class PointLayer {
   private length = 0;
   count = 0;
 
-  add(id: number, x: number, y: number): void {
-    if (this.length + 24 > this.bytes.length) {
+  /** `d` is the point's density class, 0 to DENSITY_MAX. */
+  add(id: number, x: number, y: number, d: number): void {
+    if (this.length + 28 > this.bytes.length) {
       const bigger = new Uint8Array(this.bytes.length * 2);
       bigger.set(this.bytes);
       this.bytes = bigger;
@@ -65,6 +75,11 @@ class PointLayer {
       v = Math.floor(v / 128);
     }
     b[n++] = v;
+    // tags: field 2, the key "d" and the value at index d.
+    b[n++] = 0x12;
+    b[n++] = 2;
+    b[n++] = 0;
+    b[n++] = d;
     // type: field 3, POINT.
     b[n++] = 0x18;
     b[n++] = 1;
@@ -94,7 +109,11 @@ class PointLayer {
   finish(): Uint8Array {
     const name = [0x70, 0x6f, 0x69, 0x6e, 0x74]; // "point"
     const head = [0x78, 0x02, 0x0a, name.length, ...name];
-    const tail = [0x28, ...varint(EXTENT)];
+    // keys: field 3, the one key. values: field 4, the numbers 0 to
+    // DENSITY_MAX, each a Value with its uint_value (field 5) set.
+    const tail = [0x1a, 0x01, 0x64];
+    for (let d = 0; d <= DENSITY_MAX; d++) tail.push(0x22, 0x02, 0x28, d);
+    tail.push(0x28, ...varint(EXTENT));
     const body = head.length + this.length + tail.length;
     const size = varint(body);
     const out = new Uint8Array(1 + size.length + body);
@@ -121,6 +140,29 @@ function varint(value: number): number[] {
   return out;
 }
 
+/**
+ * How crowded it is around a place of a tile: twice the binary logarithm
+ * of the points per block there, so 0 for one point in 16 by 16 px, 12 for
+ * 64 (one in every 2 by 2 px, which is all a thinned tile keeps), and 2
+ * more for each doubling. The count is read between the centers of the four
+ * nearest blocks, so the classes don't change in squares.
+ */
+function density(blocks: Float64Array, tx: number, ty: number): number {
+  const fx = Math.min(BLOCKS - 1, Math.max(0, (tx + BUFFER) / (1 << BLOCK_SHIFT) - 0.5));
+  const fy = Math.min(BLOCKS - 1, Math.max(0, (ty + BUFFER) / (1 << BLOCK_SHIFT) - 0.5));
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(BLOCKS - 1, x0 + 1);
+  const y1 = Math.min(BLOCKS - 1, y0 + 1);
+  const wx = fx - x0;
+  const wy = fy - y0;
+  const count =
+    (blocks[y0 * BLOCKS + x0]! * (1 - wx) + blocks[y0 * BLOCKS + x1]! * wx) * (1 - wy) +
+    (blocks[y1 * BLOCKS + x0]! * (1 - wx) + blocks[y1 * BLOCKS + x1]! * wx) * wy;
+  if (count <= 1) return 0;
+  return Math.min(DENSITY_MAX, Math.round(2 * Math.log2(count)));
+}
+
 export class Tiler {
   // Every point of the document: where it is in the unit square of web
   // mercator, and the row it belongs to.
@@ -138,6 +180,10 @@ export class Tiler {
   private order = new Uint32Array(0);
   private shapes: GeoJSONVT | null = null;
   private seen = new Uint8Array(CELLS * CELLS);
+  // How many points each block of the tile being made has, and the points
+  // kept for it: id, place and block, until their classes are known.
+  private blocks = new Float64Array(BLOCKS * BLOCKS);
+  private kept = new Int32Array(4 * 1024);
   /** Points and other features given to the tiler. */
   readonly points: number;
   readonly others: number;
@@ -285,6 +331,10 @@ export class Tiler {
     const margin = BUFFER / EXTENT;
     const thin = z < THIN_BELOW;
     const layer = new PointLayer();
+    const blocks = this.blocks;
+    blocks.fill(0);
+    let kept = this.kept;
+    let n = 0;
     if (thin) seen.fill(0);
     const y0 = (y - margin) / z2;
     const y1 = (y + 1 + margin) / z2;
@@ -310,15 +360,31 @@ export class Tiler {
           if (wx < x0 || wx >= x1 || wy < y0 || wy >= y1) continue;
           const tx = Math.round(((wx + shift) * z2 - x) * EXTENT);
           const ty = Math.round((wy * z2 - y) * EXTENT);
+          // Every point counts for its block, also the ones left out below.
+          const bx = Math.min(BLOCKS - 1, Math.max(0, (tx + BUFFER) >> BLOCK_SHIFT));
+          const by = Math.min(BLOCKS - 1, Math.max(0, (ty + BUFFER) >> BLOCK_SHIFT));
+          blocks[by * BLOCKS + bx]!++;
           if (thin) {
             const cell =
               Math.floor((ty + BUFFER) / CELL) * CELLS + Math.floor((tx + BUFFER) / CELL);
             if (seen[cell] === 1) continue;
             seen[cell] = 1;
           }
-          layer.add(pid[i]!, tx, ty);
+          if (n + 3 > kept.length) {
+            const bigger = new Int32Array(kept.length * 2);
+            bigger.set(kept);
+            kept = this.kept = bigger;
+          }
+          kept[n++] = pid[i]!;
+          kept[n++] = tx;
+          kept[n++] = ty;
         }
       }
+    }
+    for (let k = 0; k < n; k += 3) {
+      const tx = kept[k + 1]!;
+      const ty = kept[k + 2]!;
+      layer.add(kept[k]!, tx, ty, density(blocks, tx, ty));
     }
     return layer.count > 0 ? layer.finish() : null;
   }
