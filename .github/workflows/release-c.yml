@@ -1,0 +1,154 @@
+# Releases libgeotini (src/c) on GitHub when a c-v* tag is pushed: one
+# archive per platform with what `cmake --install` gives (the shared and
+# static libraries, geotini.h, geotini.pc, the CMake package) and LICENSE
+# and README.md, plus SHA256SUMS. See RELEASING.md.
+#
+# - test: c.yml, the whole CI.
+# - build: the release libraries. Linux builds in the manylinux2014
+#   container, so they need glibc 2.17 and nothing newer; macOS builds for
+#   10.13 on Intel and 11.0 on Apple silicon. The C tests run against
+#   these libraries, a program is built against the installed tree, and
+#   release_native.py checks what each library needs from the system.
+# - release: release-assets.yml makes the release.
+#
+# Run by hand (workflow_dispatch) it's a dry run unless dry_run is false:
+# everything but the release, with the archives kept as artifacts.
+name: release-c
+
+on:
+  push:
+    tags: ['c-v*']
+    # Temporary, to test this workflow before it's on main. Dry runs only.
+    branches: [release-native]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and test only, no GitHub Release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-c-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    uses: ./.github/workflows/c.yml
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      dry_run: ${{ steps.check.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: check
+        name: Cargo.toml, CMakeLists.txt and geotini.h must match the tag
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: python3 .github/scripts/release_native.py version c
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-24.04 }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm }
+          - { name: macos-x86_64, runner: macos-15-intel, macos: '10.13' }
+          - { name: macos-arm64, runner: macos-latest, macos: '11.0' }
+          - { name: windows-x64, runner: windows-latest, arch: x64 }
+          - { name: windows-arm64, runner: windows-11-arm, arch: ARM64 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: libgeotini-${{ needs.version.outputs.version }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        if: runner.os != 'Linux'
+        with:
+          toolchain: stable
+      - if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=${{ matrix.macos }}" >> "$GITHUB_ENV"
+      - name: Build, run the C tests and install
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sh .github/scripts/manylinux.sh "
+              cmake -S src/c -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib
+              cmake --build build --parallel
+              ctest --test-dir build --output-on-failure
+              cmake --install build --prefix /repo/dist/$NAME"
+          else
+            if [ "$RUNNER_OS" = Windows ]; then
+              cmake -S src/c -B build -A "${{ matrix.arch }}"
+            else
+              CC=clang cmake -S src/c -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib
+            fi
+            cmake --build build --config Release --parallel
+            ctest --test-dir build -C Release --output-on-failure
+            cmake --install build --config Release --prefix "dist/$NAME"
+          fi
+          cp src/c/LICENSE src/c/README.md "dist/$NAME/"
+      - name: What the libraries need from the system
+        run: |
+          case "$RUNNER_OS" in
+            Linux) files=lib/libgeotini.so ;;
+            macOS) files="lib/libgeotini.dylib lib/libgeotini.a" ;;
+            Windows) files=bin/geotini.dll ;;
+          esac
+          cd "dist/$NAME"
+          python ../../.github/scripts/release_native.py check --glibc 2.17 --macos "${{ matrix.macos }}" $files
+      - name: Build a program against the archive's tree with find_package
+        run: |
+          prefix="$PWD/dist/$NAME"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S src/c/tests/consumer -B build-consumer -A "${{ matrix.arch }}" -DCMAKE_PREFIX_PATH="$prefix"
+          else
+            cmake -S src/c/tests/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix"
+          fi
+          cmake --build build-consumer --config Release
+          for exe in consumer_shared consumer_static; do
+            if [ -x "build-consumer/$exe" ]; then "build-consumer/$exe"; else "build-consumer/Release/$exe.exe"; fi
+          done
+      - name: And with pkg-config
+        if: runner.os == 'Linux'
+        run: |
+          export PKG_CONFIG_PATH="$PWD/dist/$NAME/lib/pkgconfig"
+          pkg-config --modversion geotini
+          libdir=$(pkg-config --variable=libdir geotini)
+          gcc -std=c99 src/c/tests/consumer/main.c $(pkg-config --cflags --libs geotini) -Wl,-rpath,"$libdir" -o consumer-pc
+          ./consumer-pc
+      - name: Archive
+        run: python .github/scripts/release_native.py archive "dist/$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-c-${{ matrix.name }}
+          path: dist/${{ env.NAME }}.*
+          if-no-files-found: error
+
+  release:
+    needs: [test, version, build]
+    permissions:
+      contents: write # gh release create
+    uses: ./.github/workflows/release-assets.yml
+    with:
+      name: c
+      title: libgeotini
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+      dry_run: ${{ needs.version.outputs.dry_run }}

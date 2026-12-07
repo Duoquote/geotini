@@ -1,0 +1,76 @@
+# The last job of release-c.yml, release-sqlite.yml and release-duckdb.yml:
+# takes the archives their build jobs uploaded as artifacts named
+# release-<name>-<platform>, adds SHA256SUMS and the release notes (the
+# install section and the CHANGELOG section, from
+# .github/scripts/release_native.py), keeps all of it as one artifact, and
+# creates the GitHub Release for the tag with them. A dry run stops before
+# the release. Never triggered on its own.
+name: release-assets
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: c, sqlite or duckdb
+        type: string
+        required: true
+      title:
+        description: The release title, without the version
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+      dry_run:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release create
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-${{ inputs.name }}-*
+          path: assets
+          merge-multiple: true
+      - name: Six archives, SHA256SUMS and the notes
+        env:
+          NAME: ${{ inputs.name }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ls -l assets
+          n=$(ls assets | grep -cE '\.(tar\.gz|zip)$')
+          if [ "$n" != 6 ]; then echo "::error::expected 6 archives, found $n"; exit 1; fi
+          python3 .github/scripts/release_native.py sums assets
+          python3 .github/scripts/release_native.py notes "$NAME" "$VERSION" notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.tag }}
+          path: |
+            assets
+            notes.md
+          if-no-files-found: error
+      - name: Create the GitHub Release
+        if: inputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }} ${{ inputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG already has a release. Delete it on GitHub to make it again."
+            exit 1
+          fi
+          gh release create "$TAG" --verify-tag --title "$TITLE" --notes-file notes.md assets/*
+          gh release view "$TAG"

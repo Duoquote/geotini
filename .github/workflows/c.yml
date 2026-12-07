@@ -11,7 +11,7 @@
 #   builds a program against it with find_package (and pkg-config on
 #   Linux), and uploads the installed libraries.
 #
-# There's no release workflow yet; src/c/README.md says what one would do.
+# release-c.yml runs this first, then builds the release libraries.
 name: c
 
 on:
@@ -21,7 +21,7 @@ on:
   pull_request:
     paths: ['src/c/**', 'src/rust/**', 'vectors/**', 'SPEC.md', '.github/workflows/c.yml']
   workflow_dispatch:
-  # A future release-c.yml can run these first.
+  # release-c.yml runs these first.
   workflow_call:
 
 permissions:

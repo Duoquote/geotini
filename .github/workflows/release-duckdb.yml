@@ -1,0 +1,147 @@
+# Releases the DuckDB extension (src/duckdb) on GitHub when a duckdb-v* tag
+# is pushed: one archive per platform with geotini.duckdb_extension,
+# LICENSE and README.md, plus SHA256SUMS. The extension loads into exactly
+# the DuckDB release scripts/build.py names (DUCKDB_VERSION), so the asset
+# names carry it and DuckDB's platform name:
+# geotini-duckdb-<version>-duckdb<DuckDB version>-<platform>. See RELEASING.md.
+#
+# - test: duckdb.yml, the whole CI.
+# - build: the release extension. Linux builds in the manylinux2014
+#   container, so it needs glibc 2.17 and nothing newer. macOS builds for
+#   10.13 on Intel and 11.0 on Apple silicon. Windows links the C runtime
+#   in (+crt-static). Then every vector, with the comparison with
+#   JavaScript, through the duckdb Python package of that release on the
+#   runner, and release_native.py checks what the file needs from the
+#   system.
+# - release: release-assets.yml makes the release.
+#
+# Run by hand (workflow_dispatch) it's a dry run unless dry_run is false:
+# everything but the release, with the archives kept as artifacts.
+name: release-duckdb
+
+on:
+  push:
+    tags: ['duckdb-v*']
+    # Temporary, to test this workflow before it's on main. Dry runs only.
+    branches: [release-native]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and test only, no GitHub Release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-duckdb-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    uses: ./.github/workflows/duckdb.yml
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      dry_run: ${{ steps.check.outputs.dry_run }}
+      duckdb: ${{ steps.duckdb.outputs.duckdb }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: check
+        name: Cargo.toml must match the tag
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: python3 .github/scripts/release_native.py version duckdb
+      - id: duckdb
+        name: The DuckDB release it's built for
+        run: |
+          v=$(sed -n "s/^DUCKDB_VERSION = 'v\(.*\)'/\1/p" src/duckdb/scripts/build.py)
+          ci=$(sed -n "s/^  DUCKDB_VERSION: '\(.*\)'/\1/p" .github/workflows/duckdb.yml)
+          if [ -z "$v" ] || [ "$v" != "$ci" ]; then
+            echo "::error::scripts/build.py builds for DuckDB '$v' but duckdb.yml tests '$ci'"
+            exit 1
+          fi
+          echo "duckdb=$v" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.platform }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux_amd64, runner: ubuntu-24.04 }
+          - { platform: linux_arm64, runner: ubuntu-24.04-arm }
+          - { platform: osx_amd64, runner: macos-15-intel, macos: '10.13' }
+          - { platform: osx_arm64, runner: macos-latest, macos: '11.0' }
+          - { platform: windows_amd64, runner: windows-latest }
+          - { platform: windows_arm64, runner: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    env:
+      DUCKDB_VERSION: ${{ needs.version.outputs.duckdb }}
+      NAME: geotini-duckdb-${{ needs.version.outputs.version }}-duckdb${{ needs.version.outputs.duckdb }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        if: runner.os != 'Linux'
+        with:
+          toolchain: stable
+      - run: python -m pip install "duckdb==$DUCKDB_VERSION"
+      - name: The runner's DuckDB platform is ${{ matrix.platform }}
+        run: test "$(python -c 'import duckdb; print(duckdb.execute("PRAGMA platform").fetchone()[0])')" = "${{ matrix.platform }}"
+      - if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=${{ matrix.macos }}" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - name: Build geotini.duckdb_extension
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sh .github/scripts/manylinux.sh "python3.12 src/duckdb/scripts/build.py --platform ${{ matrix.platform }}"
+          else
+            python src/duckdb/scripts/build.py --platform ${{ matrix.platform }}
+          fi
+          mkdir -p "dist/$NAME"
+          cp src/duckdb/build/release/geotini.duckdb_extension src/duckdb/LICENSE src/duckdb/README.md "dist/$NAME/"
+      - name: What the extension needs from the system
+        run: |
+          python .github/scripts/release_native.py check --glibc 2.17 --macos "${{ matrix.macos }}" --static-crt \
+            "dist/$NAME/geotini.duckdb_extension"
+      - name: Every vector and the comparison with JavaScript
+        run: |
+          python src/duckdb/test/run.py --ext "dist/$NAME/geotini.duckdb_extension" \
+            --jsdiff 1500 --seed "$GITHUB_RUN_ID"
+      - name: Archive
+        run: python .github/scripts/release_native.py archive "dist/$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-duckdb-${{ matrix.platform }}
+          path: dist/${{ env.NAME }}.*
+          if-no-files-found: error
+
+  release:
+    needs: [test, version, build]
+    permissions:
+      contents: write # gh release create
+    uses: ./.github/workflows/release-assets.yml
+    with:
+      name: duckdb
+      title: geotini for DuckDB
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+      dry_run: ${{ needs.version.outputs.dry_run }}

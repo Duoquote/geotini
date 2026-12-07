@@ -1,0 +1,161 @@
+# Releases the SQLite extension (src/sqlite) on GitHub when a sqlite-v* tag
+# is pushed: one archive per platform with geotini.so, geotini.dylib or
+# geotini.dll (named so `.load ./geotini` finds it), LICENSE and README.md,
+# plus SHA256SUMS. See RELEASING.md.
+#
+# - test: sqlite.yml, the whole CI.
+# - build: the release extension. Linux builds in the manylinux2014
+#   container, so it needs glibc 2.17 and nothing newer, and every vector
+#   runs through a sqlite3 shell in that container too. macOS builds for
+#   10.13 on Intel and 11.0 on Apple silicon. Windows links the C runtime
+#   in (+crt-static), so the DLL needs nothing besides Windows. Then every
+#   vector through the latest sqlite3 shell and Python's sqlite3 on the
+#   runner, with the comparison with JavaScript, and release_native.py
+#   checks what the file needs from the system.
+# - release: release-assets.yml makes the release.
+#
+# Run by hand (workflow_dispatch) it's a dry run unless dry_run is false:
+# everything but the release, with the archives kept as artifacts.
+name: release-sqlite
+
+on:
+  push:
+    tags: ['sqlite-v*']
+    # Temporary, to test this workflow before it's on main. Dry runs only.
+    branches: [release-native]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and test only, no GitHub Release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-sqlite-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # The latest SQLite release, as in sqlite.yml.
+  SQLITE_YEAR: '2026'
+  SQLITE_VERSION: '3540100'
+
+jobs:
+  test:
+    uses: ./.github/workflows/sqlite.yml
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      dry_run: ${{ steps.check.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: check
+        name: Cargo.toml must match the tag
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: python3 .github/scripts/release_native.py version sqlite
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-24.04, lib: libgeotini_sqlite.so, ext: so }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, lib: libgeotini_sqlite.so, ext: so }
+          - { name: macos-x86_64, runner: macos-15-intel, lib: libgeotini_sqlite.dylib, ext: dylib, macos: '10.13' }
+          - { name: macos-arm64, runner: macos-latest, lib: libgeotini_sqlite.dylib, ext: dylib, macos: '11.0' }
+          - { name: windows-x64, runner: windows-latest, tools: win-x64, lib: geotini_sqlite.dll, ext: dll }
+          - { name: windows-arm64, runner: windows-11-arm, tools: win-arm64, lib: geotini_sqlite.dll, ext: dll }
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: geotini-sqlite-${{ needs.version.outputs.version }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        if: runner.os != 'Linux'
+        with:
+          toolchain: stable
+      - if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=${{ matrix.macos }}" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Built and given every vector through a sqlite3 shell on glibc 2.17.
+            sh .github/scripts/manylinux.sh "
+              cargo build --release --locked --manifest-path src/sqlite/Cargo.toml
+              cd /tmp
+              curl -sSfLo amal.zip https://www.sqlite.org/$SQLITE_YEAR/sqlite-amalgamation-$SQLITE_VERSION.zip
+              python3.12 -m zipfile -e amal.zip .
+              gcc -O2 -w -o sqlite3 sqlite-amalgamation-$SQLITE_VERSION/shell.c sqlite-amalgamation-$SQLITE_VERSION/sqlite3.c -lpthread -ldl -lm
+              cd /repo
+              python3.12 src/sqlite/test/run.py --ext src/sqlite/target/release/libgeotini_sqlite --cli /tmp/sqlite3"
+          else
+            cargo build --release --locked --manifest-path src/sqlite/Cargo.toml
+          fi
+          mkdir -p "dist/$NAME"
+          cp "src/sqlite/target/release/${{ matrix.lib }}" "dist/$NAME/geotini.${{ matrix.ext }}"
+          cp src/sqlite/LICENSE src/sqlite/README.md "dist/$NAME/"
+      - name: What the extension needs from the system
+        run: |
+          python .github/scripts/release_native.py check --glibc 2.17 --macos "${{ matrix.macos }}" --static-crt \
+            "dist/$NAME/geotini.${{ matrix.ext }}"
+      - name: The latest sqlite3 shell
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            curl -sSfLo tools.zip "https://www.sqlite.org/$SQLITE_YEAR/sqlite-tools-${{ matrix.tools }}-$SQLITE_VERSION.zip"
+            mkdir -p sqlite-tools && unzip -q -o tools.zip -d sqlite-tools
+            echo "SQLITE_CLI=$(cygpath -m "$PWD")/sqlite-tools/sqlite3.exe" >> "$GITHUB_ENV"
+          else
+            curl -sSfLo amal.zip "https://www.sqlite.org/$SQLITE_YEAR/sqlite-amalgamation-$SQLITE_VERSION.zip"
+            unzip -q -o amal.zip
+            src=sqlite-amalgamation-$SQLITE_VERSION
+            cc -O2 -w -o sqlite3 $src/shell.c $src/sqlite3.c -lpthread -ldl -lm
+            echo "SQLITE_CLI=$PWD/sqlite3" >> "$GITHUB_ENV"
+          fi
+      - name: Every vector through the sqlite3 shell
+        run: python src/sqlite/test/run.py --ext "dist/$NAME/geotini" --cli "$SQLITE_CLI"
+      - name: Every vector and the comparison with JavaScript through Python's sqlite3
+        run: |
+          if python -c 'import sqlite3; sqlite3.connect(":memory:").enable_load_extension(True)'; then
+            python src/sqlite/test/run.py --ext "dist/$NAME/geotini" --jsdiff 1500 --seed "$GITHUB_RUN_ID"
+          else
+            echo "::notice::This Python's sqlite3 can't load extensions; the shell ran the vectors."
+          fi
+      - name: Archive
+        run: python .github/scripts/release_native.py archive "dist/$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sqlite-${{ matrix.name }}
+          path: dist/${{ env.NAME }}.*
+          if-no-files-found: error
+
+  release:
+    needs: [test, version, build]
+    permissions:
+      contents: write # gh release create
+    uses: ./.github/workflows/release-assets.yml
+    with:
+      name: sqlite
+      title: geotini for SQLite
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+      dry_run: ${{ needs.version.outputs.dry_run }}
