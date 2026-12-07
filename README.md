@@ -19,12 +19,12 @@ That's a building in Prague at 6 decimals (about 10 cm): 165 characters of GeoJS
 | Rust | [`geotini`](src/rust) | `cargo add geotini` | [crates.io](https://crates.io/crates/geotini), docs on [docs.rs](https://docs.rs/geotini) |
 | Go | [`github.com/duoquote/geotini/src/go`](src/go) | `go get github.com/duoquote/geotini/src/go` | [pkg.go.dev](https://pkg.go.dev/github.com/duoquote/geotini/src/go) |
 | Java and Kotlin | [`io.github.duoquote:geotini`](src/java) | `io.github.duoquote:geotini:0.1.0` in Maven or Gradle | [Maven Central](https://central.sonatype.com/artifact/io.github.duoquote/geotini) |
-| C and C++ | [libgeotini](src/c) | build it with CMake from `src/c` | built from source |
-| PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | build from `src/postgres` | built from source |
-| SQLite | [loadable extension](src/sqlite) | build from `src/sqlite` | built from source |
-| DuckDB | [native extension](src/duckdb) | build from `src/duckdb` | built from source |
+| C and C++ | [libgeotini](src/c) | download a build, or build it with CMake from `src/c` | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/c-v0.1.0) |
+| PostgreSQL | [`geotini` extension, or plain PL/pgSQL](src/postgres) | download a package for PostgreSQL 15 to 19, or run `geotini.sql` | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) |
+| SQLite | [loadable extension](src/sqlite) | download a build, then `.load ./geotini` | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/sqlite-v0.1.0) |
+| DuckDB | [native extension](src/duckdb) | download a build for DuckDB 2.0.1 | [GitHub Releases](https://github.com/Duoquote/geotini/releases/tag/duckdb-v0.1.0) |
 
-libgeotini and the PostgreSQL, SQLite and DuckDB extensions aren't on any registry yet, so you build them from their folders. Each README says how. CI also keeps built libgeotini, SQLite and DuckDB files as workflow artifacts for 14 days.
+libgeotini and the SQLite and DuckDB extensions have builds for Linux, macOS and Windows, on x64 and arm64. The PostgreSQL packages are for Linux only, so on other systems you build the extension from `src/postgres` or use the PL/pgSQL file. The DuckDB build is unsigned and only loads in DuckDB 2.0.1, with `allow_unsigned_extensions` on. Each README has the details.
 
 The JavaScript package runs on Node, Bun, Deno and in browsers, has no dependencies, and comes with adapters for Leaflet, MapLibre, Mapbox GL, OpenLayers, deck.gl, Turf and Google Maps.
 
