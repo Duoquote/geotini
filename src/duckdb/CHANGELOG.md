@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-07)
 
 The first release of geotini for DuckDB: a native extension built from the Rust crate in `src/rust` on DuckDB's C API v2 with `duckdb-neo`, for DuckDB 2.0.1, with the SQL functions of the PostgreSQL extension. It reads and writes the geotini format, version 1, as SPEC.md has it in the release candidate.
 

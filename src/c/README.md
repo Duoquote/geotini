@@ -4,7 +4,19 @@ libgeotini is a C library that encodes GeoJSON geometries as short, URL-safe str
 
 It's here so other languages don't have to port the format again. A port has to write the canonical encoder of SPEC.md section 16.4 and every refusal rule, in the right order, to agree with the rest. Any language with a C FFI can call this library instead: C and C++ directly, and Python, Ruby, PHP, Lua, Julia, Swift or Zig through their FFI. The compiled Python module is built on it.
 
-It isn't published yet, and the ABI may still change before 1.0.
+Builds for Linux, macOS and Windows are on GitHub Releases (below). The ABI may still change before 1.0.
+
+## Downloading
+
+Each release has one archive per platform, Linux, macOS and Windows on x86_64 and arm64, under its tag `c-v<version>`. For 0.1.0 that's https://github.com/Duoquote/geotini/releases/tag/c-v0.1.0:
+
+- `libgeotini-0.1.0-linux-x86_64.tar.gz` and `libgeotini-0.1.0-linux-arm64.tar.gz`
+- `libgeotini-0.1.0-macos-x86_64.tar.gz` and `libgeotini-0.1.0-macos-arm64.tar.gz`
+- `libgeotini-0.1.0-windows-x64.zip` and `libgeotini-0.1.0-windows-arm64.zip`
+
+An archive holds what `cmake --install` puts in a prefix (see "Building"), plus `LICENSE` and this README: `include/geotini.h`, the shared and static libraries in `lib/` (on Windows `geotini.dll` is in `bin/`), `lib/pkgconfig/geotini.pc` and the CMake package in `lib/cmake/geotini`. Unpack it anywhere, then give that folder to CMake as `CMAKE_PREFIX_PATH`, or its `lib/pkgconfig` to pkg-config as `PKG_CONFIG_PATH`. `SHA256SUMS` in the release has the checksums.
+
+The Linux libraries are built in the manylinux2014 container (CentOS 7), so they need glibc 2.17 or newer. The macOS ones need macOS 10.13 on Intel and 11 on Apple silicon. `geotini.dll` uses the DLL C runtime, so it needs the Visual C++ runtime (`VCRUNTIME140.dll`), which most Windows machines already have.
 
 ## Building
 
@@ -301,7 +313,7 @@ On Windows with MSVC (Visual Studio 2022 Build Tools) all 10 pass. CI runs them 
 
 ## Releasing
 
-There's no release workflow yet. When there is one, a `c-v<version>` tag would build the libraries on the same six runners as CI, run the tests, and attach one archive per platform to a GitHub release: the shared and static libraries, `geotini.h`, `geotini.pc` and the CMake package files, with a checksum file for all of them. Package managers (vcpkg, Conan, Homebrew) can come after that.
+A `c-v<version>` tag runs `.github/workflows/release-c.yml`. It runs the CI, builds the libraries on the same six runners, runs the C tests against them, and attaches one archive per platform and `SHA256SUMS` to a GitHub release. RELEASING.md has the steps. Package managers (vcpkg, Conan, Homebrew) can come after that.
 
 ## License
 

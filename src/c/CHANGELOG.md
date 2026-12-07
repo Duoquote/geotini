@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-07)
 
 The first release of libgeotini: the Rust crate in `src/rust` behind a C interface, for C, C++ and any language with a C FFI. It reads and writes the geotini format, version 1, as SPEC.md means to freeze it (a release candidate until the JavaScript package reaches 1.0).
 

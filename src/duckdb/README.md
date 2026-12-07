@@ -13,7 +13,25 @@ SELECT geotini_encode(geom, 6) FROM buildings;   -- a GEOMETRY column
 
 It writes the canonical string of SPEC.md section 16.4 byte for byte, refuses the same broken strings with the same codes as every other implementation, and passes every case in [`vectors/`](../../vectors).
 
-It's built for DuckDB 2.0.1 and loads into that version only (see "DuckDB versions" below). It isn't published yet, neither in DuckDB's community repository nor anywhere else. CI builds it for Linux, macOS and Windows on x86_64 and arm64 and keeps the files as workflow artifacts, or you build it yourself.
+It's built for DuckDB 2.0.1 and loads into that version only (see "DuckDB versions" below). It isn't in DuckDB's community repository. Builds for Linux, macOS and Windows on x86_64 and arm64 are on GitHub Releases (below), or you build it yourself.
+
+## Downloading
+
+Each release has one archive per platform under its tag `duckdb-v<version>`. For 0.1.0 that's https://github.com/Duoquote/geotini/releases/tag/duckdb-v0.1.0. The names carry the DuckDB release the extension loads into and DuckDB's name for the platform, the one `PRAGMA platform` gives:
+
+- `geotini-duckdb-0.1.0-duckdb2.0.1-linux_amd64.tar.gz` and `geotini-duckdb-0.1.0-duckdb2.0.1-linux_arm64.tar.gz`
+- `geotini-duckdb-0.1.0-duckdb2.0.1-osx_amd64.tar.gz` and `geotini-duckdb-0.1.0-duckdb2.0.1-osx_arm64.tar.gz`
+- `geotini-duckdb-0.1.0-duckdb2.0.1-windows_amd64.zip` and `geotini-duckdb-0.1.0-duckdb2.0.1-windows_arm64.zip`
+
+An archive has `geotini.duckdb_extension` with `LICENSE` and this README. It's unsigned like any extension you build yourself, so DuckDB loads it only with unsigned extensions allowed:
+
+```sh
+tar xzf geotini-duckdb-0.1.0-duckdb2.0.1-linux_amd64.tar.gz
+cd geotini-duckdb-0.1.0-duckdb2.0.1-linux_amd64
+duckdb -unsigned -c "LOAD './geotini.duckdb_extension'; SELECT geotini_version();"
+```
+
+The Linux builds are made in the manylinux2014 container (CentOS 7), so they need glibc 2.17 or newer. The macOS ones need macOS 10.13 on Intel and 11 on Apple silicon. The Windows DLLs have the C runtime linked in. `SHA256SUMS` in the release has the checksums.
 
 ## Building
 

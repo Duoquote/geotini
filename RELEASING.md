@@ -15,6 +15,9 @@ Each implementation is released by pushing a tag:
 | Rust | `src/rust/` | `rust-v<version>`, e.g. `rust-v0.1.0` | `.github/workflows/release-rust.yml` |
 | Go | `src/go/` | `src/go/v<version>`, and `src/go/orb/v<version>` for the orb adapter, as Go requires for nested modules | none: the Go proxy reads the tags |
 | Java | `src/java/` | `java-v<version>`, e.g. `java-v0.1.0` | `.github/workflows/release-java.yml` |
+| C (libgeotini) | `src/c/` | `c-v<version>`, e.g. `c-v0.1.0` | `.github/workflows/release-c.yml`, files on GitHub Releases |
+| SQLite | `src/sqlite/` | `sqlite-v<version>`, e.g. `sqlite-v0.1.0` | `.github/workflows/release-sqlite.yml`, files on GitHub Releases |
+| DuckDB | `src/duckdb/` | `duckdb-v<version>`, e.g. `duckdb-v0.1.0` | `.github/workflows/release-duckdb.yml`, files on GitHub Releases |
 | Others (planned) | `src/<language>/` | `<language>-v<version>` | `release-<language>.yml` |
 
 A tag releases only its own implementation. Before tagging any of them, the vectors must be current (`node vectors/generate.mjs --check`) and every implementation must pass them.
@@ -208,6 +211,80 @@ From `src/java/`, with JDK 9 or newer (the wrapper downloads Maven):
 ```
 
 Nothing in this list publishes anything. `./mvnw -Prelease deploy` would, so leave it to the workflow.
+
+## C
+
+libgeotini has no registry. A release is a GitHub Release on the tag, with one archive per platform (Linux, macOS and Windows on x86_64 and arm64; `.tar.gz`, and `.zip` on Windows) and a `SHA256SUMS` file. The SQLite and DuckDB extensions are released the same way, and the three workflows share `.github/workflows/release-assets.yml`, which makes the release, and `.github/scripts/release_native.py`, which checks the versions and binaries, packs the archives and writes the notes. There's no environment and no stored token: the release job gets `contents: write` from the run's own token, and the release goes up as soon as the tests and builds pass.
+
+### Every release
+
+1. Bump the version in `src/c/Cargo.toml` (then `cargo update -p geotini-ffi` in `src/c`), in `GEOTINI_VERSION_MAJOR`, `_MINOR` and `_PATCH` in `src/c/src/lib.rs`, and in `project(geotini VERSION ...)` in `src/c/CMakeLists.txt`, then regenerate `include/geotini.h` with cbindgen (`src/c/README.md`, "How it's built"). Move the "Unreleased" notes in `src/c/CHANGELOG.md` under the new version, with the date.
+2. Commit, check that `c.yml` passed on the commit, then push the tag:
+
+   ```sh
+   git tag c-v0.1.0
+   git push origin c-v0.1.0
+   ```
+
+The workflow runs `c.yml`, checks that the three versions match the tag, and builds the libraries on the six runners of `c.yml`. Linux builds run in the manylinux2014 container (`.github/scripts/manylinux.sh`, CentOS 7 with glibc 2.17), so they work on any Linux with glibc 2.17 or newer, not only on the Ubuntu 24.04 that CI uses. macOS builds for 10.13 on Intel and 11.0 on Apple silicon. `ctest` runs against those libraries, a program is built against the installed tree with `find_package` (and pkg-config on Linux), and the script checks the newest `GLIBC_` symbol version, the minimum macOS, or the DLLs `geotini.dll` imports. Then the release: notes made of an install section and the version's CHANGELOG section, and `gh release create` with the six archives and `SHA256SUMS`. It refuses a CHANGELOG section that still says "unreleased", and a tag that already has a release.
+
+The archives are `libgeotini-<version>-<platform>`, for `linux-x86_64`, `linux-arm64`, `macos-x86_64`, `macos-arm64`, `windows-x64` and `windows-arm64`. Each is the tree `cmake --install` makes, with `-DCMAKE_INSTALL_LIBDIR=lib` so it's `lib` everywhere, plus `LICENSE` and `README.md`. `geotini.dll` uses the DLL C runtime, as the static library next to it has to, so it imports `VCRUNTIME140.dll`.
+
+### Checking a release locally
+
+Run the workflow from the Actions tab (Run workflow) with "dry_run" ticked, the default. It does everything but the release and keeps the archives, `SHA256SUMS` and `notes.md` as the run's artifacts. The same works for `release-sqlite.yml` and `release-duckdb.yml`. Unticked, it makes a real release, but only when run on its tag.
+
+On Linux with Docker, the release build alone:
+
+```sh
+sh .github/scripts/manylinux.sh 'cmake -S src/c -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib && cmake --build build && ctest --test-dir build && cmake --install build --prefix /repo/dist/libgeotini'
+python3 .github/scripts/release_native.py check --glibc 2.17 dist/libgeotini/lib/libgeotini.so
+DRY_RUN=true python3 .github/scripts/release_native.py notes c 0.1.0 notes.md
+```
+
+Nothing in this section publishes anything.
+
+## SQLite
+
+Released like libgeotini (above), as files on a GitHub Release.
+
+### Every release
+
+1. Bump the version in `src/sqlite/Cargo.toml` (then `cargo update -p geotini-sqlite` in `src/sqlite`) and move the "Unreleased" notes in `src/sqlite/CHANGELOG.md` under the new version, with the date.
+2. Commit, check that `sqlite.yml` passed on the commit, then tag and push: `git tag sqlite-v0.1.0 && git push origin sqlite-v0.1.0`.
+
+The archives are `geotini-sqlite-<version>-<platform>`, with libgeotini's platform names, and hold `geotini.so`, `geotini.dylib` or `geotini.dll`, `LICENSE` and `README.md`. The static library isn't in them. On Linux the vectors also run through a `sqlite3` shell built inside the manylinux2014 container, so the extension is known to load on glibc 2.17, and then through the latest shell and Python with the comparison with JavaScript on every runner. The Windows DLLs are built with `-C target-feature=+crt-static`, so they don't need the Visual C++ runtime.
+
+### Checking a release locally
+
+The dry run (see C). On Linux with Docker:
+
+```sh
+sh .github/scripts/manylinux.sh 'cargo build --release --locked --manifest-path src/sqlite/Cargo.toml'
+python3 .github/scripts/release_native.py check --glibc 2.17 src/sqlite/target/release/libgeotini_sqlite.so
+python3 src/sqlite/test/run.py --ext src/sqlite/target/release/libgeotini_sqlite
+```
+
+## DuckDB
+
+Released like libgeotini (above), as files on a GitHub Release.
+
+### Every release
+
+1. Bump the version in `src/duckdb/Cargo.toml` (then `cargo update -p geotini-duckdb` in `src/duckdb`) and move the "Unreleased" notes in `src/duckdb/CHANGELOG.md` under the new version, with the date. Say which DuckDB release it's for.
+2. Commit, check that `duckdb.yml` passed on the commit, then tag and push: `git tag duckdb-v0.1.0 && git push origin duckdb-v0.1.0`.
+
+The extension loads into one DuckDB release only, the one `DUCKDB_VERSION` in `src/duckdb/scripts/build.py` names, and the workflow stops if `duckdb.yml` tests another. So the archives are `geotini-duckdb-<version>-duckdb<DuckDB version>-<platform>` with DuckDB's platform names, such as `geotini-duckdb-0.1.0-duckdb2.0.1-linux_amd64.tar.gz`, and hold `geotini.duckdb_extension`, `LICENSE` and `README.md`. They're unsigned, and the notes say to load them with `allow_unsigned_extensions`. The Windows DLLs have the C runtime linked in, as for SQLite. For a new DuckDB release, move to it as `src/duckdb/README.md` says ("DuckDB versions") and release a new version of the extension.
+
+### Checking a release locally
+
+The dry run (see C). On Linux with Docker and `pip install duckdb==2.0.1`:
+
+```sh
+sh .github/scripts/manylinux.sh 'python3.12 src/duckdb/scripts/build.py --platform linux_amd64'
+python3 .github/scripts/release_native.py check --glibc 2.17 src/duckdb/build/release/geotini.duckdb_extension
+python3 src/duckdb/test/run.py --ext src/duckdb/build/release/geotini.duckdb_extension
+```
 
 ## PostgreSQL
 

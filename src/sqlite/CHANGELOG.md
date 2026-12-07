@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-07)
 
 The first release of geotini for SQLite: a loadable extension built from the Rust crate in `src/rust`, with the SQL functions of the PostgreSQL extension. It reads and writes the geotini format, version 1, as SPEC.md has it in the release candidate.
 

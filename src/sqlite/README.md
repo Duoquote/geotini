@@ -12,7 +12,25 @@ SELECT geotini_decode('TKxjLqBqz8AWAhCAYVzz5RyEHA');
 
 It writes the canonical string of SPEC.md section 16.4 byte for byte, refuses the same broken strings with the same codes as every other implementation, and passes every case in [`vectors/`](../../vectors). It loads into any SQLite from 3.8.3 (2014) on. CI runs it on 3.8.3, 3.37.2 and 3.54.1, the latest release.
 
-It isn't published yet. CI builds it for Linux, macOS and Windows on x86_64 and arm64 and keeps the files as workflow artifacts, or you build it yourself as below.
+Builds for Linux, macOS and Windows on x86_64 and arm64 are on GitHub Releases (below), or you build it yourself.
+
+## Downloading
+
+Each release has one archive per platform under its tag `sqlite-v<version>`. For 0.1.0 that's https://github.com/Duoquote/geotini/releases/tag/sqlite-v0.1.0:
+
+- `geotini-sqlite-0.1.0-linux-x86_64.tar.gz` and `geotini-sqlite-0.1.0-linux-arm64.tar.gz`
+- `geotini-sqlite-0.1.0-macos-x86_64.tar.gz` and `geotini-sqlite-0.1.0-macos-arm64.tar.gz`
+- `geotini-sqlite-0.1.0-windows-x64.zip` and `geotini-sqlite-0.1.0-windows-arm64.zip`
+
+An archive has the extension, `geotini.so`, `geotini.dylib` or `geotini.dll`, with `LICENSE` and this README. Unpack it and load it as below:
+
+```sh
+tar xzf geotini-sqlite-0.1.0-linux-x86_64.tar.gz
+cd geotini-sqlite-0.1.0-linux-x86_64
+sqlite3 :memory: '.load ./geotini' 'SELECT geotini_version();'
+```
+
+The Linux builds are made in the manylinux2014 container (CentOS 7), so they need glibc 2.17 or newer. The macOS ones need macOS 10.13 on Intel and 11 on Apple silicon. The Windows DLLs have the C runtime linked in, so they need nothing besides Windows. `SHA256SUMS` in the release has the checksums.
 
 ## Building
 
