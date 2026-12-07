@@ -16,20 +16,11 @@ SELECT geotini.geotini_decode('TKxjLqBqz8AWAhCAYVzz5RyEHA');
 --   [[0.0002, 0.0002], [0.0004, 0.0002], [0.0004, 0.0004], [0.0002, 0.0002]]]}
 ```
 
-Neither is published yet. To use one today, build it from this repository as below.
+Both come with each release on GitHub, tagged `postgres-v<version>`: [0.1.0](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) is the first. The native extension is also on [PGXN](https://pgxn.org/dist/geotini/).
 
 ## Installing the native extension
 
-You need Rust 1.99.1 or newer, `cargo-pgrx` 0.20.1 and the server headers for your PostgreSQL (`postgresql-server-dev-18` on Debian and Ubuntu). pgrx builds on Linux and macOS, not on Windows. We test on Linux only.
-
-```sh
-cargo install cargo-pgrx --version 0.20.1 --locked
-cargo pgrx init --pg18 $(which pg_config)
-cd src/postgres
-make install PG_CONFIG=$(which pg_config)
-```
-
-`make install` runs `cargo pgrx install --release` and copies the control and SQL files of `geotini_postgis` next to it. Then, in each database:
+There are three ways to install it, each below: a prebuilt package, `pgxn install`, or a build from this folder. There's also a Dockerfile, at the end of this section. Once the files are installed, each database that wants it runs:
 
 ```sql
 CREATE EXTENSION geotini;
@@ -40,7 +31,41 @@ The extension is marked trusted, so a user with CREATE on the database can insta
 
 Later versions will ship upgrade scripts (`geotini--0.1.0--0.2.0.sql` and so on), so after installing the new files, `ALTER EXTENSION geotini UPDATE` moves a database to it. 0.1.0 is the first version, so there are none yet. Run the same for `geotini_postgis`.
 
-To build a package instead of installing, `cargo pgrx package --pg-config $(which pg_config)` (from `src/postgres/pgrx`) writes the files under `target/release/geotini-pg18/`, in the same paths they take on the server: `usr/lib/postgresql/18/lib/geotini.so`, and `geotini.control` and `geotini--0.1.0.sql` in `usr/share/postgresql/18/extension/`. pgrx generates that SQL file from the Rust code, so it isn't in the repository. `pgrx/postgis/install.sh` adds `geotini_postgis`, and `DESTDIR` works there as in `make`.
+### Prebuilt packages
+
+The [release](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) has a tarball for each of PostgreSQL 15 to 19 on Linux x86_64 and arm64, named like `geotini-postgres-0.1.0-pg17-linux-x86_64.tar.gz`. They're built on Ubuntu 22.04, so they need glibc 2.35 or newer: Debian 12, Ubuntu 22.04 and anything newer. Each one is tested on Debian 12 and Ubuntu 24.04 with PostgreSQL and PostGIS from apt.postgresql.org. I haven't tried them on other distributions.
+
+```sh
+curl -LO https://github.com/Duoquote/geotini/releases/download/postgres-v0.1.0/geotini-postgres-0.1.0-pg17-linux-x86_64.tar.gz
+tar -xzf geotini-postgres-0.1.0-pg17-linux-x86_64.tar.gz
+sudo sh geotini-postgres-0.1.0-pg17-linux-x86_64/install.sh
+```
+
+`install.sh` copies `geotini.so` into `pg_config --pkglibdir` and the control and SQL files of both extensions into the `extension` folder under `pg_config --sharedir`. It looks for `pg_config` of the package's PostgreSQL version in `/usr/lib/postgresql/17/bin`, then `/usr/pgsql-17/bin`, then on `PATH`, and refuses one of another version. You can also give it the path: `sudo sh install.sh /path/to/pg_config`. `SHA256SUMS` in the release has the checksums.
+
+### From PGXN
+
+`pgxn install` downloads the source and builds it on your machine, so it needs Rust 1.99.1 or newer, `cargo-pgrx` 0.20.1, clang and the server headers for your PostgreSQL (`postgresql-server-dev-17` on Debian and Ubuntu):
+
+```sh
+cargo install cargo-pgrx --version 0.20.1 --locked
+pgxn install --sudo -- geotini
+```
+
+It runs `make` as you and `make install` under sudo. `make install` only copies the files `make` built, so root doesn't need Rust. There's no `cargo pgrx init` step either: cargo-pgrx gets everything from `pg_config`. For a PostgreSQL other than the one on `PATH`, add `--pg_config /usr/lib/postgresql/17/bin/pg_config`.
+
+### From source
+
+The same as PGXN does, from a clone, with the same requirements. pgrx builds on Linux and macOS, not on Windows. We test on Linux only.
+
+```sh
+cargo install cargo-pgrx --version 0.20.1 --locked
+cd src/postgres
+make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
+sudo make install PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
+```
+
+`make` runs `cargo pgrx package` and adds `geotini_postgis`, whose SQL is `plpgsql/geotini_postgis.sql`. It leaves the files in `build/pg18/`, in the same paths they take on the server: `usr/lib/postgresql/18/lib/geotini.so`, and the control and SQL files of both extensions in `usr/share/postgresql/18/extension/`. pgrx generates `geotini--0.1.0.sql` from the Rust code, so it isn't in the repository. `make install` copies them, `DESTDIR` works as usual, and `make uninstall` removes them. Run without `make` first, `make install` builds too, which is handy when PostgreSQL's folders are yours and you don't need sudo.
 
 There's also a Dockerfile for an image with PostgreSQL, PostGIS and both extensions already created in the default database:
 
@@ -53,6 +78,8 @@ docker run -e POSTGRES_PASSWORD=secret -p 5432:5432 geotini-postgis
 It builds on the official `postgis/postgis` image, so it takes the same environment variables.
 
 ## Installing the PL/pgSQL version
+
+The files are `geotini.sql`, `geotini_postgis.sql` and `geotini_uninstall.sql` in `plpgsql/`, and each [release](https://github.com/Duoquote/geotini/releases/tag/postgres-v0.1.0) has them too.
 
 ```sh
 psql -f src/postgres/plpgsql/geotini.sql

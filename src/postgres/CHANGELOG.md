@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-07)
 
 The first release of geotini for PostgreSQL, in two forms with the same SQL API in the schema `geotini`: the native extension `geotini`, written in Rust with pgrx 0.20.1 over the Rust crate, for PostgreSQL 15 to 19, and `plpgsql/geotini.sql`, plain PL/pgSQL for PostgreSQL 12 and newer, managed services included. Both read and write the geotini format, version 1, as SPEC.md has it in the release candidate. Strings from earlier drafts may decode differently or be refused: the extended header ends in a check field with a short check of 2 characters next to the full one, the first position has short codes at every precision from 0 to 7, the split modes work in wide strings, a count the rest of the string can't hold is `TRUNCATED`, and every second spelling of a string is refused with `NON_CANONICAL`.
 

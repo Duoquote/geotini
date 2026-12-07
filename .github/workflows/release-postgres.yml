@@ -1,0 +1,352 @@
+# Releases src/postgres when a postgres-v* tag is pushed: a GitHub Release
+# with prebuilt packages of the native extension (PostgreSQL 15 to 19, Linux
+# x86_64 and arm64), the PL/pgSQL files and the PGXN zip, then the zip on
+# PGXN. Everything is built and tested here first, and postgres.yml runs on
+# the same commit. Run by hand (workflow_dispatch) it's a dry run: it builds
+# and tests everything and keeps the files as the run's artifacts. See
+# RELEASING.md.
+name: release-postgres
+
+on:
+  push:
+    tags: ['postgres-v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and test only. Publishing also needs the run to be on a postgres-v tag.'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-postgres-${{ github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUST_VERSION: '1.100.1'
+  PGRX_VERSION: '0.20.1'
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: check
+        name: Every version in src/postgres must match the tag
+        env:
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          case "$REF" in
+            refs/tags/postgres-v*) want=${REF#refs/tags/postgres-v}; tagged=true ;;
+            *) want=; tagged=false ;;
+          esac
+          version=$(python3 src/postgres/release/check-version.py $want)
+          publish=false
+          if $tagged; then
+            if [ "$EVENT" = push ] || [ "$DRY_RUN" = false ]; then publish=true; fi
+          elif [ "$EVENT" = workflow_dispatch ] && [ "$DRY_RUN" = false ]; then
+            echo "::error::Publishing needs a postgres-v tag: push the tag, or run this workflow on it."
+            exit 1
+          fi
+          echo "version $version, publish $publish"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  test:
+    uses: ./.github/workflows/postgres.yml
+
+  # One package per PostgreSQL version and machine. They're built on Ubuntu
+  # 22.04, whose glibc (2.35) is the oldest that apt.postgresql.org still
+  # has PostgreSQL 15 to 19 for (Debian 12 has 2.36), so they load on Debian
+  # 12, Ubuntu 22.04 and newer. package.sh checks the glibc symbols.
+  package:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [15, 16, 17, 18, 19]
+        arch: [x86_64, arm64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CARGO_HOME: /usr/local/cargo
+      RUSTUP_HOME: /usr/local/rustup
+    steps:
+      - name: Build tools, and PostgreSQL ${{ matrix.pg }} from apt.postgresql.org
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git gnupg build-essential clang libclang-dev pkg-config file postgresql-common
+          install -d /etc/postgresql-common/createcluster.d
+          echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.d/no-main.conf
+          /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          apt-get install -y -qq --no-install-recommends postgresql-${{ matrix.pg }} postgresql-server-dev-${{ matrix.pg }}
+          ldd --version | sed -n 1p
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust ${{ env.RUST_VERSION }}
+        run: |
+          curl -sSf --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/cargo/bin/cargo-pgrx
+          key: cargo-pgrx-${{ env.PGRX_VERSION }}-rust${{ env.RUST_VERSION }}-ubuntu22.04-${{ matrix.arch }}
+      - name: cargo-pgrx ${{ env.PGRX_VERSION }}
+        run: |
+          if ! cargo pgrx --version 2>/dev/null | grep -q "$PGRX_VERSION"; then
+            cargo install cargo-pgrx --version "$PGRX_VERSION" --locked --force
+          fi
+      - name: Build and pack
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          sh src/postgres/release/package.sh /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-pg${{ matrix.pg }}-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  # Each package installed with its install.sh into a fresh PostgreSQL on
+  # systems other than the one that built it, then every vector, limits.sql
+  # and the PostGIS round trips.
+  test-package:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [15, 16, 17, 18, 19]
+        arch: [x86_64, arm64]
+        image: ['debian:bookworm', 'ubuntu:24.04']
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-pg${{ matrix.pg }}-${{ matrix.arch }}
+          path: dist
+      - name: Install and test on ${{ matrix.image }}
+        run: sh src/postgres/release/test-package.sh dist/geotini-postgres-*-pg${{ matrix.pg }}-linux-${{ matrix.arch }}.tar.gz
+
+  # The zip for PGXN, with META.json checked by PGXN's own validator.
+  pgxn-bundle:
+    needs: version
+    runs-on: ubuntu-24.04
+    container: pgxn/pgxn-tools:1.7.1@sha256:53e79ef1c8b9a0ee88b51e89b36fd30c46c9f2326aec0cde1d7f66e47ad719ff
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Bundle
+        run: python3 src/postgres/release/pgxn-bundle.py --out dist
+      - name: Validate META.json and look inside
+        run: |
+          dir=$(mktemp -d)
+          unzip -q "dist/geotini-$VERSION.zip" -d "$dir"
+          cd "$dir/geotini-$VERSION"
+          pgxn validate-meta META.json
+          ls -la . pgrx rust
+          test -z "$(find . -name target -o -name build)"
+          grep -n 'path = "../rust"' pgrx/Cargo.toml
+          test -f pgrx/Cargo.lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgxn-zip
+          path: dist/geotini-${{ needs.version.outputs.version }}.zip
+          if-no-files-found: error
+
+  # What `pgxn install geotini` does on a user's machine, from the zip:
+  # `make` as the user, `sudo make install`, with only Rust and cargo-pgrx
+  # installed and no `cargo pgrx init`. Then the tests on both extensions.
+  pgxn-install:
+    needs: [version, pgxn-bundle]
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [15, 19]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgxn-zip
+          path: dist
+      - name: PostgreSQL ${{ matrix.pg }}, PostGIS and the PGXN client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo install -d /etc/postgresql-common/createcluster.d
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.d/no-main.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y clang libclang-dev pgxnclient \
+            postgresql-${{ matrix.pg }} postgresql-server-dev-${{ matrix.pg }} postgresql-${{ matrix.pg }}-postgis-3
+      - name: Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-pgrx
+          key: cargo-pgrx-${{ env.PGRX_VERSION }}-rust${{ env.RUST_VERSION }}-ubuntu24.04-x86_64
+      - name: cargo-pgrx ${{ env.PGRX_VERSION }}, not initialized
+        run: |
+          if ! cargo pgrx --version 2>/dev/null | grep -q "$PGRX_VERSION"; then
+            cargo install cargo-pgrx --version "$PGRX_VERSION" --locked --force
+          fi
+          test ! -e ~/.pgrx
+      - name: pgxn install from the zip
+        run: |
+          pgxn install --sudo --pg_config /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config "./dist/geotini-$VERSION.zip"
+          test ! -e ~/.pgrx/config.toml
+          pg_config=/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config
+          ls -l "$($pg_config --pkglibdir)"/geotini* "$($pg_config --sharedir)"/extension/geotini*
+      - name: Every vector, limits.sql, and the PostGIS round trips
+        run: |
+          sh src/postgres/test/with-cluster.sh /usr/lib/postgresql/${{ matrix.pg }}/bin sh -c '
+            set -e
+            psql -X -q -v ON_ERROR_STOP=1 -c "CREATE EXTENSION geotini"
+            psql -X -At -c "SELECT geotini.geotini_version()" | grep -qx "$VERSION native"
+            sh src/postgres/test/run-vectors.sh
+            psql -X -q -v ON_ERROR_STOP=1 -f src/postgres/test/setup.sql -f src/postgres/test/limits.sql
+            psql -X -q -v ON_ERROR_STOP=1 -c "CREATE EXTENSION postgis" -c "CREATE EXTENSION geotini_postgis"
+            psql -X -q -v ON_ERROR_STOP=1 -f src/postgres/test/setup.sql -f src/postgres/test/postgis.sql'
+
+  # Everything the release gets, with SHA256SUMS and the notes, as one
+  # artifact. A dry run stops here.
+  assets:
+    needs: [version, package, test-package, pgxn-bundle, pgxn-install]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: out/assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgxn-zip
+          path: out/assets
+      - name: Files, checksums and notes
+        run: |
+          cp src/postgres/plpgsql/geotini.sql src/postgres/plpgsql/geotini_postgis.sql src/postgres/plpgsql/geotini_uninstall.sql out/assets/
+          cd out/assets
+          for pg in 15 16 17 18 19; do
+            for arch in x86_64 arm64; do
+              test -f "geotini-postgres-$VERSION-pg$pg-linux-$arch.tar.gz"
+            done
+          done
+          test -f "geotini-$VERSION.zip"
+          test "$(ls | wc -l)" = 14
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          ls -l
+          cd ../..
+          {
+            awk -v v="$VERSION" '/^## / { if (p) exit; if (index($0, "## " v " (") == 1) { p = 1; next } } p' src/postgres/CHANGELOG.md
+            echo
+            sed "s/@VERSION@/$VERSION/g" src/postgres/release/notes.md
+          } > out/notes.md
+          test "$(grep -c . out/notes.md)" -gt 20
+          cat out/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-postgres-${{ needs.version.outputs.version }}
+          path: out
+          if-no-files-found: error
+
+  release:
+    needs: [version, test, assets]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the release and its files
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: postgres-v${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-postgres-${{ needs.version.outputs.version }}
+          path: out
+      - name: GitHub Release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::$TAG already has a release; replacing its files"
+            gh release upload "$TAG" out/assets/* --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "PostgreSQL $VERSION" --notes-file out/notes.md out/assets/*
+          fi
+
+  # PGXN takes an upload with the maintainer's account (manager.pgxn.org has
+  # no tokens). The environment holds PGXN_USERNAME and PGXN_PASSWORD and
+  # waits for the maintainer's approval.
+  pgxn:
+    needs: [version, release]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    container: pgxn/pgxn-tools:1.7.1@sha256:53e79ef1c8b9a0ee88b51e89b36fd30c46c9f2326aec0cde1d7f66e47ad719ff
+    environment:
+      name: pgxn
+      url: https://pgxn.org/dist/geotini/${{ needs.version.outputs.version }}/
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - id: check
+        name: Credentials, and whether PGXN already has this version
+        env:
+          PGXN_USERNAME: ${{ secrets.PGXN_USERNAME }}
+          PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
+        run: |
+          if [ -z "$PGXN_USERNAME" ] || [ -z "$PGXN_PASSWORD" ]; then
+            echo "::notice::PGXN_USERNAME or PGXN_PASSWORD isn't set in the pgxn environment, so nothing goes to PGXN. Upload geotini-$VERSION.zip from the release on manager.pgxn.org instead."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' "https://api.pgxn.org/dist/geotini/$VERSION/META.json")
+          if [ "$code" = 200 ]; then
+            echo "::notice::PGXN already has geotini $VERSION"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.check.outputs.skip != 'true'
+        with:
+          name: pgxn-zip
+          path: dist
+      - name: Upload to PGXN
+        if: steps.check.outputs.skip != 'true'
+        working-directory: dist
+        env:
+          PGXN_USERNAME: ${{ secrets.PGXN_USERNAME }}
+          PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
+        run: pgxn-release "geotini-$VERSION.zip"

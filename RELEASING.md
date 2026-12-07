@@ -11,7 +11,7 @@ Each implementation is released by pushing a tag:
 |---|---|---|---|
 | JavaScript | `src/js/` | `js-v<version>`, e.g. `js-v0.1.0` | `.github/workflows/release-js.yml` |
 | Python | `src/python/` | `python-v<version>`, e.g. `python-v0.1.0` | `.github/workflows/release-python.yml` |
-| PostgreSQL (planned) | `src/postgres/` | `postgres-v<version>`, e.g. `postgres-v0.1.0` | none yet: PGXN and the Docker image are uploaded by hand |
+| PostgreSQL | `src/postgres/` | `postgres-v<version>`, e.g. `postgres-v0.1.0` | `.github/workflows/release-postgres.yml`; the Docker image is still by hand |
 | Rust | `src/rust/` | `rust-v<version>`, e.g. `rust-v0.1.0` | `.github/workflows/release-rust.yml` |
 | Go | `src/go/` | `src/go/v<version>`, and `src/go/orb/v<version>` for the orb adapter, as Go requires for nested modules | none: the Go proxy reads the tags |
 | Java | `src/java/` | `java-v<version>`, e.g. `java-v0.1.0` | `.github/workflows/release-java.yml` |
@@ -288,22 +288,38 @@ python3 src/duckdb/test/run.py --ext src/duckdb/build/release/geotini.duckdb_ext
 
 ## PostgreSQL
 
-Nothing publishes this one automatically yet. A release is a PGXN upload for the native extension and, if wanted, a Docker image with PostgreSQL, PostGIS and geotini. The PL/pgSQL files need no release step: users take `geotini.sql` and `geotini_postgis.sql` from the tag.
+Releases go out from GitHub Actions, from `src/postgres/`, as a GitHub Release and a PGXN upload. The release has a prebuilt package of the native extension for each of PostgreSQL 15 to 19 on Linux x86_64 and arm64, the PL/pgSQL files (`geotini.sql`, `geotini_postgis.sql`, `geotini_uninstall.sql`), the PGXN zip and `SHA256SUMS`. A Docker image, if wanted, is still built and pushed by hand (below).
 
 ### Every release
 
-1. Bump the version in `src/postgres/pgrx/Cargo.toml` (then `cargo update -p geotini-postgres` in `src/postgres/pgrx`), in `src/postgres/META.json` (three places), in `default_version` of `src/postgres/pgrx/postgis/geotini_postgis.control`, and in `geotini._version()` in `src/postgres/plpgsql/geotini.sql`. Move the "Unreleased" notes in `src/postgres/CHANGELOG.md` under the new version.
+1. Bump the version in `src/postgres/pgrx/Cargo.toml` (then `cargo update -p geotini-postgres` in `src/postgres/pgrx`), in `src/postgres/META.json` (three places), in `default_version` of `src/postgres/pgrx/postgis/geotini_postgis.control`, and in `geotini._version()` in `src/postgres/plpgsql/geotini.sql`. Move the "Unreleased" notes in `src/postgres/CHANGELOG.md` under the new version, with the date: `## 0.1.0 (2026-12-07)`. `python3 src/postgres/release/check-version.py 0.1.0` checks all of that the way the workflow does.
 2. For an upgrade path from the previous version, add `src/postgres/pgrx/sql/geotini--<old>--<new>.sql` with the changes (written by hand; comparing `cargo pgrx schema` output for both versions shows what changed), and the same for `geotini_postgis` if its SQL changed. Without one, users drop and recreate the extension. The PL/pgSQL version upgrades by running the new `geotini.sql`, as long as no function's arguments changed; if one did, say so in the changelog, since the old one stays until `geotini_uninstall.sql` removes it.
-3. Check that `postgres.yml` passed on the commit, then tag it:
+3. Commit, then push the tag:
 
    ```sh
    git tag postgres-v0.1.0
    git push origin postgres-v0.1.0
    ```
 
+The workflow checks the versions against the tag and runs `postgres.yml`. Next to that it builds the packages, ten in all, with `make` (which runs `cargo pgrx package`) in an `ubuntu:22.04` container. That's the oldest system apt.postgresql.org still has PostgreSQL 15 to 19 for, so the packages need glibc 2.35 and load on Debian 12, Ubuntu 22.04 and newer. `src/postgres/release/package.sh` refuses a library that needs a newer glibc. Each package is then installed with its `install.sh` into a fresh PostgreSQL from apt.postgresql.org on `debian:bookworm` and on `ubuntu:24.04`, and passes the vectors, `limits.sql` and the PostGIS round trips there.
+
+It also builds the PGXN zip (below), checks its `META.json` with PGXN's validator in the `pgxn/pgxn-tools` image, and installs it with `pgxn install` on PostgreSQL 15 and 19 the way a user would: Rust and cargo-pgrx installed, no `cargo pgrx init`, `make` as the user and `make install` under sudo. The same tests run against that.
+
+When everything passes, the `release` job creates the GitHub Release `postgres-v0.1.0` with the files and notes made of the CHANGELOG section and `src/postgres/release/notes.md` (install instructions). Then the `pgxn` job, in the `pgxn` environment, waits for approval and uploads the zip to PGXN. It skips with a notice if the environment has no credentials or PGXN already has the version, so a rerun is safe. A rerun of `release` replaces the files of a release that exists.
+
+A dry run builds and tests all of it without publishing: Actions > release-postgres > Run workflow, on `main` or any branch, with "dry run" ticked (the default). The files, the notes and `SHA256SUMS` are then in the run's artifact `release-postgres-<version>`. Running it by hand on a `postgres-v` tag with "dry run" unticked publishes, like pushing the tag.
+
+### One-time setup
+
+PGXN: request an account at [manager.pgxn.org](https://manager.pgxn.org/account/register). A person approves each request by hand, so ask a few days before the release. The first upload of `geotini` makes that account the distribution's owner.
+
+GitHub: create an environment `pgxn` (Settings > Environments), add yourself as a required reviewer, and give it two secrets: `PGXN_USERNAME` and `PGXN_PASSWORD`, the account's nickname and password. PGXN has no API tokens, so it really is the password; the upload is `pgxn-release` from `pgxn/pgxn-tools`, an HTTP basic-auth POST to `https://manager.pgxn.org/upload`. Without the secrets the workflow still makes the GitHub Release, and the zip can be uploaded by hand on manager.pgxn.org.
+
 ### PGXN
 
-PGXN takes a zip with `META.json` at its top, and the extension builds from the crate in `src/rust` by path, so the zip needs both. There's no script for this yet. By hand, from the tag: copy `src/postgres` to `geotini-0.1.0/` and `src/rust` to `geotini-0.1.0/rust/`, change the crate's path in `geotini-0.1.0/pgrx/Cargo.toml` to `../rust`, check that `make install` works in that folder, and zip it. Upload the zip on manager.pgxn.org with the maintainer account. `pgxn install geotini` then runs the `Makefile`, which needs Rust and cargo-pgrx on the user's machine.
+PGXN takes a zip with `META.json` at its top, and the extension builds from the crate in `src/rust` by path, so the zip needs both. `python3 src/postgres/release/pgxn-bundle.py --out dist` writes `dist/geotini-0.1.0.zip` from the files git tracks: `src/postgres` as `geotini-0.1.0/` without `docker/`, `test/` and `release/`, and `src/rust` as `geotini-0.1.0/rust/`, with the crate's path in `pgrx/Cargo.toml` changed to `../rust`. `META.json` has `release_status` `stable`, so a plain `pgxn install geotini` picks it.
+
+`pgxn install geotini` runs the `Makefile`: `make`, which needs Rust and cargo-pgrx 0.20.1 on the user's machine, then `make install`, which only copies files. To try the zip locally: `pgxn install --sudo --pg_config /usr/lib/postgresql/18/bin/pg_config ./dist/geotini-0.1.0.zip`.
 
 ### Docker image
 
