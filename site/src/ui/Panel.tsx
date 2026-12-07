@@ -2,10 +2,9 @@
 // The same markup is the side column on wide screens and the bottom sheet
 // on phones; sheet.ts and app.css make the difference.
 
-import { useSignal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { TYPE_NAMES } from '../data/types.ts';
+import { TYPE_NAMES, type Problem } from '../data/types.ts';
 import { examples } from '../state/examples.ts';
 import {
   answer,
@@ -24,13 +23,20 @@ import {
   paste,
   problem,
   replaceWith,
+  reset,
+  setView,
   sizing,
   tab,
   texts,
+  view,
+  viewable,
   type Format,
   type Summary as Doc,
 } from '../state/store.ts';
+import { Copy } from './Copy.tsx';
+import { bytes, count, n, share, short } from './format.ts';
 import { Icon } from './Icon.tsx';
+import { loadTools, tools } from './lazy.ts';
 import { attachSheet, snap } from './sheet.ts';
 
 const TABS: { id: Format; label: string }[] = [
@@ -50,24 +56,6 @@ const FIELD: Record<Format, { label: string; many: string; placeholder: string }
     placeholder: 'Paste GeoJSON here: a geometry, a Feature or a FeatureCollection.',
   },
 };
-
-// One formatter for every number in the panel. Number.toLocaleString makes a
-// new one on each call, and while a file loads the summary is drawn again
-// with every progress report: that was 9 ms of a load, 36 on a phone.
-const numbers = new Intl.NumberFormat('en-US');
-const n = (v: number): string => numbers.format(v);
-
-const count = (v: number, one: string, many = `${one}s`): string =>
-  `${n(v)} ${v === 1 ? one : many}`;
-
-/** A count that may be in the millions, short enough for the summary. */
-const short = (v: number): string => (v < 1e6 ? n(v) : `${(v / 1e6).toFixed(1)} million`);
-
-function bytes(v: number): string {
-  if (v < 1000) return `${v} B`;
-  if (v < 1e6) return `${(v / 1000).toFixed(v < 1e4 ? 1 : 0)} kB`;
-  return `${(v / 1e6).toFixed(v < 1e8 ? 1 : 0)} MB`;
-}
 
 /** A short name for what a document holds, like "Polygon" or "3 features". */
 function describe(d: Doc): string {
@@ -139,7 +127,6 @@ function Summary(): JSX.Element {
     );
   }
   const s = d.sizes;
-  const percent = s && s.jsonChars > 0 ? (s.chars / s.jsonChars) * 100 : null;
   // In reading order: the first row, then the second.
   return (
     <div class="summary">
@@ -154,8 +141,7 @@ function Summary(): JSX.Element {
       <p class="summary__sub">{count(d.positions, 'position')}</p>
       <p class="summary__sub summary__sub--stat">
         {s
-          ? percent !== null &&
-            `${percent < 1 ? 'under 1' : Math.round(percent)}% of ${short(s.jsonChars)} as GeoJSON`
+          ? s.jsonChars > 0 && `${share(s.chars, s.jsonChars)} of ${short(s.jsonChars)} as GeoJSON`
           : `${Math.round((sizing.value ?? 0) * 100)}% of the strings`}
       </p>
     </div>
@@ -196,9 +182,6 @@ const degrees = (v: number): string => v.toFixed(5);
 /** What a file held, once it is open. */
 function Facts({ d }: { d: Doc }): JSX.Element {
   const types = TYPE_NAMES.filter((t) => d.types[t]).map((t) => `${n(d.types[t] ?? 0)} ${t}`);
-  const s = d.sizes;
-  // Features the encoder refused, as opposed to ones with nothing to encode.
-  const refused = s ? s.skipped - d.empty : 0;
   return (
     <>
       <dl class="facts">
@@ -244,22 +227,78 @@ function Facts({ d }: { d: Doc }): JSX.Element {
           <span class="message__text">{note}</span>
         </p>
       ))}
-      {refused > 0 && (
-        <p class="message">
-          <Icon name="info" />
-          <span class="message__text">
-            {count(refused, 'feature has', 'features have')} no geotini string. The encoder said:{' '}
-            {s?.refused}.
-          </span>
-        </p>
+    </>
+  );
+}
+
+/**
+ * What a refusal says: which string, the code of SPEC.md section 14, the
+ * place in the string when the worker found one, and a sentence in plain
+ * words. `onSelect` selects the place in the text it came from.
+ */
+function Refusal({
+  p,
+  onSelect,
+}: {
+  p: Problem;
+  onSelect?: (start: number, end: number) => void;
+}): JSX.Element {
+  const e = p.excerpt;
+  const where: string[] = [];
+  if (p.line !== undefined) where.push(`Line ${n(p.line)}`);
+  if (e) {
+    const marked = e.select ? e.select[1] - e.select[0] : e.marked.length;
+    where.push(
+      marked === 0
+        ? `after character ${n(e.length)}`
+        : marked === 1
+          ? `character ${n(e.position)} of ${n(e.length)}`
+          : `characters ${n(e.position)} to ${n(e.position + marked - 1)} of ${n(e.length)}`,
+    );
+  }
+  const select = e?.select;
+  const text = e && (
+    <>
+      {e.cutBefore && '...'}
+      {e.before}
+      <mark
+        class={e.marked === '' ? 'excerpt__mark excerpt__mark--end' : 'excerpt__mark'}
+        title={e.label}
+      >
+        {e.marked}
+      </mark>
+      {e.after}
+      {e.cutAfter && '...'}
+    </>
+  );
+  return (
+    <>
+      {(p.code !== undefined || where.length > 0) && (
+        <span class="message__head">
+          {p.code && <span class="message__code">{p.code}</span>}
+          {where.length > 0 && <span class="message__where">{where.join(', ')}</span>}
+        </span>
       )}
+      {e &&
+        (onSelect && select ? (
+          <button
+            class="excerpt"
+            type="button"
+            aria-label={`Select the marked place in the text: ${e.label}`}
+            onClick={() => onSelect(select[0], select[1])}
+          >
+            {text}
+          </button>
+        ) : (
+          <span class="excerpt">{text}</span>
+        ))}
+      <span class="message__why">{p.message}</span>
     </>
   );
 }
 
 function Field({ format }: { format: Format }): JSX.Element {
   const input = useRef<HTMLTextAreaElement>(null);
-  const copied = useSignal(false);
   const text = texts[format].value;
   const d = doc.value;
   const shown = partial[format].value;
@@ -279,15 +318,18 @@ function Field({ format }: { format: Format }): JSX.Element {
     }
   }, [format]);
 
-  const copy = async (): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied.value = true;
-      setTimeout(() => (copied.value = false), 1500);
-    } catch {
-      // No clipboard access: select the text, so the keyboard can copy it.
-      input.current?.select();
-    }
+  // The strings as a list of rows: the only way a long document has, and a
+  // choice for any with more than one string.
+  const listed = format === 'geotini' && d !== null && view.value === 'list';
+  const Tools = tools.value;
+
+  // Shows the place of a refusal in the text, if the text is still the one
+  // that was refused.
+  const selectIn = (start: number, end: number): void => {
+    const el = input.current;
+    if (!el || end > el.value.length) return;
+    el.focus();
+    el.setSelectionRange(start, end);
   };
 
   const onPaste = (e: ClipboardEvent): void => {
@@ -312,28 +354,57 @@ function Field({ format }: { format: Format }): JSX.Element {
   };
 
   let label = (d?.features ?? 0) > 1 ? field.many : field.label;
-  if (shown !== null && d) {
-    label =
-      format === 'geotini'
-        ? `The first ${n(shown)} of ${count(d.features, 'string')}`
-        : `The first ${n(shown)} of ${count(d.features, 'feature')}`;
-  }
+  if (listed) label = count(d.features, 'string');
+  else if (shown !== null && d) label = `The first ${n(shown)} of ${count(d.features, 'feature')}`;
 
   return (
     <>
       <div class={empty || format === 'geotini' ? 'field field--fit' : 'field'}>
         <div class="field__head">
-          <label class="field__label" for={`input-${format}`}>
-            {label}
-          </label>
-          {shown === null && (
-            <button class="text-button" type="button" disabled={text === ''} onClick={copy}>
-              <Icon name={copied.value ? 'check' : 'copy'} size={14} />
-              {copied.value ? 'Copied' : 'Copy'}
-            </button>
+          {listed ? (
+            <p class="field__label" id="list-label">
+              {label}
+            </p>
+          ) : (
+            <label class="field__label" for={`input-${format}`}>
+              {label}
+            </label>
           )}
+          <div class="field__actions">
+            {format === 'geotini' && viewable.value && (
+              <div class="switch" role="group" aria-label="Show the strings as">
+                {(['text', 'list'] as const).map((v) => (
+                  <button
+                    key={v}
+                    class="switch__button"
+                    type="button"
+                    aria-pressed={view.value === v}
+                    onClick={() => setView(v)}
+                  >
+                    {v === 'text' ? 'Text' : 'List'}
+                  </button>
+                ))}
+              </div>
+            )}
+            {listed && shown !== null && (
+              <button class="text-button" type="button" onClick={reset}>
+                <Icon name="close" size={14} />
+                Clear
+              </button>
+            )}
+            {!listed && shown === null && (
+              <Copy
+                text={text}
+                label=""
+                disabled={text === ''}
+                fallback={() => input.current?.select()}
+              />
+            )}
+          </div>
         </div>
+        {listed && Tools && <Tools.StringList />}
         <textarea
+          hidden={listed}
           ref={input}
           id={`input-${format}`}
           class={format === 'geojson' ? 'field__input field__input--json' : 'field__input'}
@@ -349,7 +420,7 @@ function Field({ format }: { format: Format }): JSX.Element {
           onPaste={onPaste}
         />
       </div>
-      {shown !== null && (
+      {shown !== null && !listed && (
         <p class="message" id="partial">
           <Icon name="info" />
           <span class="message__text">
@@ -362,9 +433,7 @@ function Field({ format }: { format: Format }): JSX.Element {
         <p class="message message--error" id="problem" role="alert">
           <Icon name="alert" />
           <span class="message__text">
-            {p.line !== undefined && `Line ${p.line}: `}
-            {p.code && <span class="message__code">{p.code} </span>}
-            {p.message}
+            <Refusal p={p} onSelect={selectIn} />
           </span>
         </p>
       )}
@@ -374,6 +443,7 @@ function Field({ format }: { format: Format }): JSX.Element {
           <span class="message__text">{note.message}</span>
         </p>
       )}
+      {format === 'geotini' && d && Tools && <Tools.Below />}
       {(empty || format === 'geotini') && (
         <>
           <div class="examples">
@@ -414,9 +484,7 @@ function LoadError(): JSX.Element | null {
         <strong class="message__title">
           {e.name ? `${e.name} didn't open.` : "The pasted text didn't open."}
         </strong>{' '}
-        {p.line !== undefined && `Line ${p.line}: `}
-        {p.code && <span class="message__code">{p.code} </span>}
-        {p.message}
+        <Refusal p={p} />
       </span>
       <button
         class="message__close"
@@ -464,6 +532,11 @@ export function Panel(): JSX.Element {
   }, []);
 
   const d = doc.value;
+  // The tools come with the first document, if the idle page hasn't
+  // fetched them by then.
+  useEffect(() => {
+    if (d) loadTools();
+  }, [d !== null]);
 
   return (
     <section class="panel" ref={panel} aria-label="Geometry">

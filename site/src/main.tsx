@@ -5,6 +5,7 @@ import './styles/app.css';
 import './data/client.ts';
 import { render } from 'preact';
 import { App } from './ui/App.tsx';
+import { loadTools } from './ui/lazy.ts';
 
 const root = document.getElementById('app');
 if (root) render(<App />, root);
@@ -19,6 +20,9 @@ const warm = (): void => {
   span.style.cssText = 'top: 0; left: 0; font-family: var(--font-mono)';
   span.textContent = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   document.body.append(span);
+  // The same moment is right for the tools of the geotini tab: they are
+  // here before a document asks for them, and the first paint didn't wait.
+  loadTools();
 };
 // Safari has no requestIdleCallback.
 if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 2000 });

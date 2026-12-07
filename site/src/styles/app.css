@@ -36,7 +36,7 @@
 }
 
 .brand__mark {
-  color: var(--accent);
+  flex: none;
 }
 
 .brand__name {
@@ -297,9 +297,52 @@
 }
 
 .field__label {
+  min-width: 0;
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Two ways to show the same strings: one of the two is pressed. */
+.switch {
+  display: inline-flex;
+  gap: var(--space-0);
+  padding: var(--space-0);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.switch__button {
+  height: calc(var(--control-h) - var(--space-2));
+  padding: 0 var(--space-2);
+  border-radius: var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+
+.switch__button:hover {
+  color: var(--text);
+}
+
+.switch__button[aria-pressed='true'] {
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--border-strong);
+  color: var(--text);
 }
 
 .text-button {
@@ -425,6 +468,61 @@
 .message__text {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* A refusal: its code and where, the place in the string, then why. */
+.message__head {
+  display: block;
+}
+
+.message__where {
+  margin-left: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.excerpt {
+  display: block;
+  width: 100%;
+  margin: var(--space-1) 0;
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--text);
+  text-align: left;
+  word-break: break-all;
+}
+
+button.excerpt:hover {
+  border-color: var(--danger);
+}
+
+.excerpt__mark {
+  padding: 0 var(--space-0);
+  background: var(--danger);
+  border-radius: var(--space-0);
+  color: var(--bg);
+}
+
+/* A place between two characters, or after the last one: a bar. */
+.excerpt__mark--end {
+  display: inline-block;
+  width: var(--space-1);
+  height: 1.2em;
+  margin-left: var(--space-0);
+  padding: 0;
+  vertical-align: text-bottom;
+}
+
+/* A note of several paragraphs, with something to press in it. */
+.message--stack .message__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 .examples {
