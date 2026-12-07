@@ -31,11 +31,13 @@ if [ -n "$pg_config" ]; then
   fi
   libdir=$("$pg_config" --pkglibdir)
   extdir=$("$pg_config" --sharedir)/extension
+  echo "Using $pg_config"
 elif [ -d /usr/lib/postgresql/$want/lib ] && [ -d /usr/share/postgresql/$want/extension ]; then
   # Debian and Ubuntu put pg_config in the -dev package; the server's
   # folders are enough.
   libdir=/usr/lib/postgresql/$want/lib
   extdir=/usr/share/postgresql/$want/extension
+  echo "No pg_config found, so using the Debian folders of PostgreSQL $want"
 else
   echo "No pg_config for PostgreSQL $want found. Give its path: sh install.sh /path/to/pg_config" >&2
   exit 1
