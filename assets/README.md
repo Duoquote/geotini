@@ -1,6 +1,6 @@
 # Logo and colors
 
-`logo.png` is the geotini logo at full size, with a transparent background. The other files are the same logo at fixed sizes: `logo-512.png` down to `logo-64.png`, `favicon.ico` (16 to 64 px) and `apple-touch-icon.png` (180 px on the cream background).
+`logo.png` is the geotini logo at full size, with a transparent background. The other files are the same logo at fixed sizes: `logo-512.png` down to `logo-64.png`, `favicon.ico` (16 to 64 px) and `apple-touch-icon.png` (180 px on the cream background). `social.png` is the repository's social preview, 1280 by 640, with the string of the README's first example.
 
 The colors come from the logo:
 
