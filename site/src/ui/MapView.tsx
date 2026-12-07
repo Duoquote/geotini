@@ -6,18 +6,12 @@ import type { JSX } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import * as data from '../data/client.ts';
 import { MAX_ZOOM } from '../map/constants.ts';
-import type { Colors, MapEngine } from '../map/engine.ts';
-import { requestTile, tilesRevision } from '../map/tiles.ts';
+import type { MapEngine } from '../map/engine.ts';
+import { requestTile, tiles, tilesRevision } from '../map/tiles.ts';
 import { doc, fitRequest, focusRequest, select, selected } from '../state/store.ts';
-import { mapCover, theme } from '../state/ui.ts';
-
-// The colors of the data on the map are the theme's, read from the tokens
-// so there is one place to change them.
-function colors(): Colors {
-  const style = getComputedStyle(document.documentElement);
-  const token = (name: string): string => style.getPropertyValue(name).trim();
-  return { data: token('--data'), selected: token('--data-selected'), halo: token('--bg') };
-}
+import { timings } from '../state/timings.ts';
+import { mapColors as colors, mapCover, mapEngine, theme } from '../state/ui.ts';
+import { loadMapTools, mapTools } from './lazy.ts';
 
 // The types that have points to draw, and the most positions a selected
 // feature may have for the map to draw them again.
@@ -25,7 +19,10 @@ const WITH_POINTS = new Set(['Point', 'MultiPoint', 'GeometryCollection']);
 const MARKED = 5000;
 
 /** What the tests ask the map through its element. */
-type Hooks = Pick<MapEngine, 'rowsAt' | 'project'>;
+type Hooks = Pick<MapEngine, 'rowsAt' | 'project'> & {
+  /** The document's features as GeoJSON text, whichever tab is open. */
+  features(): Promise<string>;
+};
 
 export function MapView(): JSX.Element {
   const el = useRef<HTMLDivElement>(null);
@@ -57,16 +54,26 @@ export function MapView(): JSX.Element {
       }
       const map = engine;
       state.value = 'ready';
+      mapEngine.value = map;
+      // The drawing tools' buttons come with the map: they are on it.
+      loadMapTools();
+      map.onDrawn((revision) => {
+        // For the benchmark: when the map had drawn the last edit.
+        if (timings.editRevision === revision && timings.editAt !== undefined) {
+          timings.editDrawn ??= performance.now() - timings.editAt;
+        }
+      });
       const hooks = container as HTMLElement & Partial<Hooks>;
       hooks.rowsAt = (area) => map.rowsAt(area);
       hooks.project = (lng, lat) => map.project(lng, lat);
+      hooks.features = () => data.text('geojson', 0, 1e9);
 
       let first = true;
       stops.push(
         effect(() => {
           // Runs once for a document that was there before the map, too.
           const revision = tilesRevision.value;
-          if (revision > 0) map.refresh(revision);
+          if (revision > 0) map.refresh(revision, !tiles.same);
         }),
         effect(() => {
           const t = theme.value;
@@ -112,6 +119,7 @@ export function MapView(): JSX.Element {
       gone = true;
       cancelAnimationFrame(frame);
       for (const stop of stops) stop();
+      mapEngine.value = null;
       engine?.destroy();
     };
   }, []);
@@ -119,6 +127,7 @@ export function MapView(): JSX.Element {
   // The tiler is still cutting the document that the panel already shows.
   const d = doc.value;
   const drawing = state.value === 'ready' && d !== null && tilesRevision.value < d.revision;
+  const Tools = mapTools.value;
 
   return (
     <main class="mapview" aria-label="Map" data-state={state.value} data-revision={d?.revision}>
@@ -130,6 +139,7 @@ export function MapView(): JSX.Element {
             : "The map couldn't start. It needs WebGL and a connection. The panel works without it."}
         </p>
       )}
+      {Tools && state.value === 'ready' && <Tools.MapTools />}
       {drawing && (
         <p class="mapview__busy" role="status">
           Drawing

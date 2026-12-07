@@ -52,9 +52,10 @@ const decoder = new TextDecoder();
 
 /** One text per row, kept as UTF-8 in one buffer. A row without one reads as ''. */
 export class Rows {
-  private bytes = new Uint8Array(1024);
-  private ends = new Uint32Array(256);
-  private used = 0;
+  // Not private: an edit builds new rows from these (data/edit.ts).
+  bytes = new Uint8Array(1024);
+  ends = new Uint32Array(256);
+  used = 0;
   /** Rows written so far, the ones skipped over included. */
   count = 0;
 

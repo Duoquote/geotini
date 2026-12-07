@@ -14,6 +14,16 @@ export const timings: {
   reencode?: number;
   /** How many reports of progress the last count sent. */
   sizingSteps?: number;
+  /**
+   * The last edit: when it was asked for (performance.now), how long the
+   * data worker took over it, how long until the panel showed it, which
+   * revision it made, and how long until the map had drawn that revision.
+   */
+  editAt?: number;
+  editWorker?: number;
+  edit?: number;
+  editRevision?: number;
+  editDrawn?: number;
 } = {};
 
 (window as unknown as { __timings: typeof timings }).__timings = timings;

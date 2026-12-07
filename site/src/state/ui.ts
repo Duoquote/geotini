@@ -1,6 +1,7 @@
 // State of the shell itself: the theme, the screen size and the bottom sheet.
 
 import { effect, signal } from '@preact/signals';
+import type { Colors, MapEngine } from '../map/engine.ts';
 
 export type Theme = 'light' | 'dark';
 
@@ -26,6 +27,19 @@ export function toggleTheme(): void {
   } catch {
     // Private mode or storage turned off: the choice lasts for this visit.
   }
+}
+
+/** The map, once it is there: the drawing tools work on it. */
+export const mapEngine = signal<MapEngine | null>(null);
+
+/**
+ * The colors of the data on the map are the theme's, read from the tokens
+ * so there is one place to change them.
+ */
+export function mapColors(): Colors {
+  const style = getComputedStyle(document.documentElement);
+  const token = (name: string): string => style.getPropertyValue(name).trim();
+  return { data: token('--data'), selected: token('--data-selected'), halo: token('--bg') };
 }
 
 // The same breakpoint as app.css: below it the panel is a bottom sheet.

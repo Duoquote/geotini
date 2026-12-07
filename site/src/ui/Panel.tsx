@@ -32,16 +32,18 @@ import {
   viewable,
   type Format,
   type Summary as Doc,
+  type Tab,
 } from '../state/store.ts';
 import { Copy } from './Copy.tsx';
 import { bytes, count, n, share, short } from './format.ts';
 import { Icon } from './Icon.tsx';
-import { loadTools, tools } from './lazy.ts';
+import { editor, loadEditor, loadTable, loadTools, table, tools } from './lazy.ts';
 import { attachSheet, snap } from './sheet.ts';
 
-const TABS: { id: Format; label: string }[] = [
+const TABS: { id: Tab; label: string }[] = [
   { id: 'geotini', label: 'geotini' },
   { id: 'geojson', label: 'GeoJSON' },
+  { id: 'table', label: 'Table' },
 ];
 
 const FIELD: Record<Format, { label: string; many: string; placeholder: string }> = {
@@ -151,7 +153,8 @@ function Summary(): JSX.Element {
 function Tabs(): JSX.Element {
   const onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const next = tab.value === 'geotini' ? 'geojson' : 'geotini';
+    const at = TABS.findIndex((t) => t.id === tab.value) + (e.key === 'ArrowLeft' ? 2 : 1);
+    const next = TABS[at % 3]?.id ?? 'geotini';
     tab.value = next;
     document.getElementById(`tab-${next}`)?.focus();
     e.preventDefault();
@@ -322,6 +325,12 @@ function Field({ format }: { format: Format }): JSX.Element {
   // choice for any with more than one string.
   const listed = format === 'geotini' && d !== null && view.value === 'list';
   const Tools = tools.value;
+  // The GeoJSON tab's editor comes with the tab. Until it is here, and if
+  // it never comes, the text is in a plain box.
+  const Editor = format === 'geojson' ? editor.value : null;
+  useEffect(() => {
+    if (format === 'geojson') loadEditor();
+  }, [format]);
 
   // Shows the place of a refusal in the text, if the text is still the one
   // that was refused.
@@ -366,7 +375,7 @@ function Field({ format }: { format: Format }): JSX.Element {
               {label}
             </p>
           ) : (
-            <label class="field__label" for={`input-${format}`}>
+            <label class="field__label" id={`label-${format}`} for={`input-${format}`}>
               {label}
             </label>
           )}
@@ -403,22 +412,35 @@ function Field({ format }: { format: Format }): JSX.Element {
           </div>
         </div>
         {listed && Tools && <Tools.StringList />}
-        <textarea
-          hidden={listed}
-          ref={input}
-          id={`input-${format}`}
-          class={format === 'geojson' ? 'field__input field__input--json' : 'field__input'}
-          value={text}
-          placeholder={field.placeholder}
-          spellcheck={false}
-          autocomplete="off"
-          autocapitalize="off"
-          readOnly={shown !== null}
-          aria-invalid={p !== null}
-          aria-describedby={p ? 'problem' : shown !== null ? 'partial' : undefined}
-          onInput={(e) => edit(format, e.currentTarget.value)}
-          onPaste={onPaste}
-        />
+        {Editor ? (
+          <Editor.JsonEditor
+            value={text}
+            readOnly={shown !== null}
+            problem={p ? p.message : null}
+            labelledBy="label-geojson"
+            describedBy={p ? 'problem' : shown !== null ? 'partial' : undefined}
+            placeholder={field.placeholder}
+            // The box it takes the place of may have the caret in it.
+            caret={document.activeElement === input.current ? input.current?.selectionStart : null}
+          />
+        ) : (
+          <textarea
+            hidden={listed}
+            ref={input}
+            id={`input-${format}`}
+            class={format === 'geojson' ? 'field__input field__input--json' : 'field__input'}
+            value={text}
+            placeholder={field.placeholder}
+            spellcheck={false}
+            autocomplete="off"
+            autocapitalize="off"
+            readOnly={shown !== null}
+            aria-invalid={p !== null}
+            aria-describedby={p ? 'problem' : shown !== null ? 'partial' : undefined}
+            onInput={(e) => edit(format, e.currentTarget.value)}
+            onPaste={onPaste}
+          />
+        )}
       </div>
       {shown !== null && !listed && (
         <p class="message" id="partial">
@@ -508,7 +530,11 @@ export function Panel(): JSX.Element {
   const open = tab.value;
   const loaded = loads.value;
   const Tools = tools.value;
+  const Table = table.value;
   const failed = loadError.value;
+  useEffect(() => {
+    if (open === 'table') loadTable();
+  }, [open]);
   // Writing scrollTop makes the browser lay the panel out on the spot, which
   // is 12 ms with a new document in it, and 50 on a phone. So it is only
   // written when the body has been scrolled.
@@ -571,7 +597,7 @@ export function Panel(): JSX.Element {
           ) : (
             <Facts d={d} />
           ))}
-        <Field key={tab.value} format={tab.value} />
+        {open === 'table' ? Table && <Table.Table /> : <Field key={open} format={open} />}
       </div>
     </section>
   );

@@ -10,6 +10,12 @@ import { timings } from '../state/timings.ts';
 /** The revision of the document the tiles are cut from. 0 before there is one. */
 export const tilesRevision = signal(0);
 
+/**
+ * True when the tiles of that revision are the tiles of the one before: an
+ * edit that changed no geometry. The map then has nothing to ask for again.
+ */
+export const tiles = { same: false };
+
 let worker: Worker | null = null;
 let nextId = 1;
 const waiting = new Map<number, (data: ArrayBuffer) => void>();
@@ -28,6 +34,7 @@ export function ensureTiler(): void {
       waiting.delete(m.id);
     } else {
       timings.tiler = m.ms;
+      tiles.same = m.same === true;
       tilesRevision.value = m.revision;
     }
   };

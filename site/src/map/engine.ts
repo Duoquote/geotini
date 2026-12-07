@@ -50,9 +50,31 @@ export interface Colors {
 export interface MapEngine {
   /**
    * The tiler has a new document: draw it. `revision` is written to the
-   * container's `data-drawn` once the map has drawn it.
+   * container's `data-drawn` once the map has drawn it. With `reload`
+   * false the tiles on the map are already those of this revision: an edit
+   * that changed no geometry.
    */
-  refresh(revision: number): void;
+  refresh(revision: number, reload?: boolean): void;
+  /** The MapLibre map itself, for the drawing tools (map/draw.ts). */
+  raw(): MapLibreMap;
+  /**
+   * Rows that are not drawn from the tiles: the feature being edited, and
+   * ones whose change the tiles don't have yet. `points` says whether any
+   * of them has points, which are hidden by a filter and not by a state.
+   */
+  hide(rows: number[], points: boolean): void;
+  /**
+   * Features drawn from a small source of their own until the tiles have
+   * them: what was just drawn or changed.
+   */
+  pending(features: GeoJSON.Feature[]): void;
+  /** Called with a revision each time the map has drawn one. */
+  onDrawn(listener: (revision: number) => void): void;
+  /**
+   * While a drawing tool is in use it is asked about every click, and a
+   * click it claims picks nothing. Null when no tool is.
+   */
+  guard(claims: ((e: MouseEvent) => boolean) | null): void;
   /**
    * Move the view to west, south, east, north. For one feature, as opposed
    * to the document, a point is gone to at a zoom that shows it among its
@@ -84,6 +106,9 @@ const STYLES: Record<Theme, string> = {
 
 const SOURCE = 'doc';
 const MARKER = 'doc-selected';
+const PENDING = 'doc-pending';
+// What terra-draw's sources and layers start with.
+const DRAWN = 'td-';
 const PROTOCOL = 'geotini-doc';
 // The points of a tile are in one of two layers, by its zoom: see pointRadius.
 const LAYERS = ['doc-fill', 'doc-line', 'doc-point-0', 'doc-point-1'];
@@ -104,6 +129,9 @@ addProtocol(PROTOCOL, async (request, abort) => {
 type Expression = ExpressionSpecification;
 
 const SELECTED: Expression = ['boolean', ['feature-state', 'selected'], false];
+// A feature that is being edited is drawn by the drawing tools, and one
+// whose change the tiles don't have yet from a source of its own.
+const HIDDEN: Expression = ['boolean', ['feature-state', 'hidden'], false];
 
 // A point's density class, from the tiler: twice the binary logarithm of
 // the points per 16 by 16 px around it. 0 is a point on its own, and 12 is
@@ -180,8 +208,15 @@ const FULL_OPACITY: Expression = ['interpolate', ['linear'], DENSITY, ALONE, 0.9
 
 // The layers of the tiler: lines and polygons in `shape`, points in `point0`
 // and `point1`.
-function dataLayers(colors: Colors): LayerSpecification[] {
+function dataLayers(colors: Colors, hiddenPoints: number[]): LayerSpecification[] {
   const { data, selected, halo } = colors;
+  // The point layers ask nothing of a feature's state (see below), so a
+  // hidden point is filtered out. That lays the tiles on screen out again,
+  // in MapLibre's workers.
+  const shown =
+    hiddenPoints.length > 0
+      ? { filter: ['!', ['in', ['id'], ['literal', hiddenPoints]]] as Expression }
+      : {};
   // The ring around a point: none zoomed out or among many, where a
   // hundred thousand rings were a field of ring with no point showing.
   const ring = (width: number): Expression => byDensity(width, 0);
@@ -192,7 +227,7 @@ function dataLayers(colors: Colors): LayerSpecification[] {
       source: SOURCE,
       'source-layer': 'shape',
       filter: ['==', '$type', 'Polygon'],
-      paint: { 'fill-color': data, 'fill-opacity': ['case', SELECTED, 0.4, 0.16] },
+      paint: { 'fill-color': data, 'fill-opacity': ['case', HIDDEN, 0, SELECTED, 0.4, 0.16] },
     },
     {
       id: 'doc-line',
@@ -204,6 +239,7 @@ function dataLayers(colors: Colors): LayerSpecification[] {
       paint: {
         'line-color': ['case', SELECTED, selected, data],
         'line-width': ['case', SELECTED, 4, 2],
+        'line-opacity': ['case', HIDDEN, 0, 1],
       },
     },
     ...[0, 1].map((odd): LayerSpecification => ({
@@ -211,7 +247,7 @@ function dataLayers(colors: Colors): LayerSpecification[] {
       type: 'circle',
       source: SOURCE,
       'source-layer': `point${odd}`,
-      filter: ['==', '$type', 'Point'],
+      ...shown,
       paint: {
         'circle-radius': pointRadius(odd === 1),
         'circle-color': data,
@@ -246,6 +282,34 @@ function dataLayers(colors: Colors): LayerSpecification[] {
         'circle-color': data,
         'circle-stroke-color': selected,
         'circle-stroke-width': 2.5,
+      },
+    },
+    // What was just drawn or changed, until the tiles have it.
+    {
+      id: 'doc-pending-fill',
+      type: 'fill',
+      source: PENDING,
+      filter: ['==', '$type', 'Polygon'],
+      paint: { 'fill-color': data, 'fill-opacity': 0.16 },
+    },
+    {
+      id: 'doc-pending-line',
+      type: 'line',
+      source: PENDING,
+      filter: ['in', '$type', 'Polygon', 'LineString'],
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': data, 'line-width': 2 },
+    },
+    {
+      id: 'doc-pending-point',
+      type: 'circle',
+      source: PENDING,
+      filter: ['==', '$type', 'Point'],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3, 9, 3.5, 13, 5],
+        'circle-color': data,
+        'circle-stroke-color': halo,
+        'circle-stroke-width': 1,
       },
     },
   ];
@@ -368,10 +432,13 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
   // The revision asked for with refresh(), until a frame has been drawn
   // with all of its tiles in.
   let awaited = 0;
+  const drawnListeners: ((revision: number) => void)[] = [];
   map.on('render', () => {
     if (awaited === 0 || !map.getSource(SOURCE) || !map.isSourceLoaded(SOURCE)) return;
-    container.dataset.drawn = String(awaited);
+    const revision = awaited;
+    container.dataset.drawn = String(revision);
     awaited = 0;
+    for (const listener of drawnListeners) listener(revision);
   });
 
   // The selection: a row, and its geometry when it has points. Lines and
@@ -379,45 +446,68 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
   // from a source of their own.
   let selectedRow: number | null = null;
   let selectedPoints: GeoJSON.Geometry | null = null;
+  // The rows that aren't drawn from the tiles, and whether a filter keeps
+  // their points out too.
+  let hidden: number[] = [];
+  let hiddenPoints: number[] = [];
+  let waiting: GeoJSON.Feature[] = [];
+  let colors = options.colors;
   const marker = (): GeoJSON.FeatureCollection => ({
     type: 'FeatureCollection',
-    features: selectedPoints ? [{ type: 'Feature', properties: {}, geometry: selectedPoints }] : [],
+    features:
+      selectedPoints && selectedRow !== null && !hidden.includes(selectedRow)
+        ? [{ type: 'Feature', properties: {}, geometry: selectedPoints }]
+        : [],
   });
-  const flag = (row: number | null, on: boolean): void => {
+  const flag = (row: number | null, key: 'selected' | 'hidden', on: boolean): void => {
     if (row === null || !map.getSource(SOURCE)) return;
     const feature = { source: SOURCE, sourceLayer: STATE_LAYER, id: row };
-    if (on) map.setFeatureState(feature, { selected: true });
-    else map.removeFeatureState(feature);
+    if (on) map.setFeatureState(feature, { [key]: true });
+    else map.removeFeatureState(feature, key);
   };
 
   // Our source and layers ride along with every basemap, so a theme switch
-  // doesn't have to add them again after the new style has loaded.
-  const applyStyle = (theme: Theme, colors: Colors): void => {
+  // doesn't have to add them again after the new style has loaded. So do
+  // the drawing tools' own, which a new style would otherwise drop in the
+  // middle of a drawing.
+  const applyStyle = (theme: Theme): void => {
     // A new style starts without the states of the old one's features.
-    void map.once('style.load', () => flag(selectedRow, true));
+    void map.once('style.load', () => {
+      flag(selectedRow, 'selected', true);
+      for (const row of hidden) flag(row, 'hidden', true);
+    });
     map.setStyle(STYLES[theme], {
-      transformStyle: (_previous, next): StyleSpecification => ({
-        ...next,
-        sources: {
-          ...next.sources,
-          [SOURCE]: {
-            type: 'vector',
-            tiles: [`${PROTOCOL}://{z}/{x}/{y}`],
-            minzoom: 0,
-            maxzoom: options.maxZoom,
+      transformStyle: (previous, next): StyleSpecification => {
+        const drawn = previous?.layers.filter((layer) => layer.id.startsWith(DRAWN)) ?? [];
+        const drawnSources = Object.fromEntries(
+          Object.entries(previous?.sources ?? {}).filter(([id]) => id.startsWith(DRAWN)),
+        );
+        const ours = dataLayers(colors, hiddenPoints);
+        return {
+          ...next,
+          sources: {
+            ...next.sources,
+            ...drawnSources,
+            [SOURCE]: {
+              type: 'vector',
+              tiles: [`${PROTOCOL}://{z}/{x}/{y}`],
+              minzoom: 0,
+              maxzoom: options.maxZoom,
+            },
+            [MARKER]: { type: 'geojson', data: marker() },
+            [PENDING]: { type: 'geojson', data: { type: 'FeatureCollection', features: waiting } },
           },
-          [MARKER]: { type: 'geojson', data: marker() },
-        },
-        // The dark basemap writes its names in dark grey, which is lost on the
-        // data. There the data goes on top of everything.
-        layers:
-          theme === 'light'
-            ? underLabels(next.layers, dataLayers(colors))
-            : [...next.layers, ...dataLayers(colors)],
-      }),
+          // The dark basemap writes its names in dark grey, which is lost on
+          // the data. There the data goes on top of everything.
+          layers: [
+            ...(theme === 'light' ? underLabels(next.layers, ours) : [...next.layers, ...ours]),
+            ...drawn,
+          ],
+        };
+      },
     });
   };
-  applyStyle(options.theme, options.colors);
+  applyStyle(options.theme);
 
   // A click or a tap picks the feature under it, the topmost when there
   // are several, or nothing. A finger is wider than a pointer.
@@ -431,20 +521,26 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
       ],
       { layers },
     );
-    const id = found[0]?.id;
+    // A hidden feature is still in its tile, where a query finds it.
+    const id = found.find((f) => !hidden.includes(Number(f.id)))?.id;
     return id === undefined ? null : Number(id);
   };
   const coarse = matchMedia('(pointer: coarse)').matches;
-  map.on('click', (e) => options.pick(under(e.point, coarse ? 10 : 4)));
+  let claims: ((e: MouseEvent) => boolean) | null = null;
+  map.on('click', (e) => {
+    if (claims?.(e.originalEvent)) return;
+    options.pick(under(e.point, coarse ? 10 : 4));
+  });
   if (!coarse) {
     // The pointer says what can be picked. Asked once a frame at most.
     let asked = false;
     map.on('mousemove', (e) => {
-      if (asked) return;
+      // A drawing tool sets the pointer itself.
+      if (asked || claims) return;
       asked = true;
       requestAnimationFrame(() => {
         asked = false;
-        map.getCanvas().style.cursor = under(e.point, 4) === null ? '' : 'pointer';
+        if (!claims) map.getCanvas().style.cursor = under(e.point, 4) === null ? '' : 'pointer';
       });
     });
   }
@@ -453,13 +549,42 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
   // The map can be used as soon as it exists. Waiting for the basemap's
   // tiles here would hold the data back on a slow connection.
   return {
-    refresh(revision) {
+    refresh(revision, reload = true) {
       awaited = revision;
       // Before the first style is in there is no source yet, and its tiles
       // will be asked for when there is. After that the tiles on screen
       // are asked for again, and stay up until the new ones are in.
-      if (map.getSource(SOURCE)) map.refreshTiles(SOURCE);
+      if (reload && map.getSource(SOURCE)) map.refreshTiles(SOURCE);
       map.triggerRepaint();
+    },
+    raw: () => map,
+    hide(rows, points) {
+      for (const row of hidden) if (!rows.includes(row)) flag(row, 'hidden', false);
+      for (const row of rows) if (!hidden.includes(row)) flag(row, 'hidden', true);
+      hidden = rows;
+      const filtered = points ? rows : [];
+      if (String(filtered) !== String(hiddenPoints)) {
+        hiddenPoints = filtered;
+        const filter =
+          filtered.length > 0 ? (['!', ['in', ['id'], ['literal', filtered]]] as Expression) : null;
+        for (const id of ['doc-point-0', 'doc-point-1']) {
+          if (map.getLayer(id)) map.setFilter(id, filter);
+        }
+      }
+      void map.getSource<GeoJSONSource>(MARKER)?.setData(marker());
+      container.dataset.hidden = rows.join(' ');
+    },
+    pending(features) {
+      waiting = features;
+      void map.getSource<GeoJSONSource>(PENDING)?.setData({ type: 'FeatureCollection', features });
+      container.dataset.pending = String(features.length);
+    },
+    onDrawn(listener) {
+      drawnListeners.push(listener);
+    },
+    guard(fn) {
+      claims = fn;
+      if (!fn) map.getCanvas().style.cursor = '';
     },
     fit(bounds, feature = false) {
       // Web mercator ends at 85.05 degrees, and numbers that aren't degrees
@@ -482,14 +607,15 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
         { padding: 56, maxZoom: 18, duration },
       );
     },
-    setTheme(theme, colors) {
-      applyStyle(theme, colors);
+    setTheme(theme, next) {
+      colors = next;
+      applyStyle(theme);
     },
     select(row, points = null) {
-      flag(selectedRow, false);
+      flag(selectedRow, 'selected', false);
       selectedRow = row;
       selectedPoints = row === null ? null : points;
-      flag(row, true);
+      flag(row, 'selected', true);
       void map.getSource<GeoJSONSource>(MARKER)?.setData(marker());
       if (row === null) delete container.dataset.selected;
       else container.dataset.selected = String(row);
@@ -512,7 +638,9 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
       const found = area
         ? map.queryRenderedFeatures(area, { layers })
         : map.queryRenderedFeatures({ layers });
-      return [...new Set(found.map((f) => Number(f.id)))].sort((a, b) => a - b);
+      return [...new Set(found.map((f) => Number(f.id)))]
+        .filter((row) => !hidden.includes(row))
+        .sort((a, b) => a - b);
     },
     destroy() {
       unfold();

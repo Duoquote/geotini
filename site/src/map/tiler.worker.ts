@@ -48,14 +48,20 @@ function pump(): void {
 
 function onData(e: MessageEvent<TilerData>): void {
   const t0 = performance.now();
-  const { revision, arrays } = e.data;
+  const m = e.data;
+  let same = false;
   try {
-    tiler = new Tiler(arrays);
+    if (m.t === 'data') tiler = new Tiler(m.arrays);
+    else if (m.same) same = true;
+    // What an edit changed in the document the tiler has.
+    else tiler?.patch(m.remap ?? null, m.extra ? new Tiler(m.extra, m.ids ?? null) : null);
   } catch (error) {
     console.error(error);
     tiler = null;
   }
-  scope.postMessage({ t: 'ready', revision, ms: performance.now() - t0 });
+  const ready: TileReply = { t: 'ready', revision: m.revision, ms: performance.now() - t0 };
+  if (same) ready.same = true;
+  scope.postMessage(ready);
 }
 
 scope.onmessage = (e) => {

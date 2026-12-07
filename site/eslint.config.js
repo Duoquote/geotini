@@ -28,7 +28,7 @@ export default tseslint.config(
     // by offsets they have just computed. With noUncheckedIndexedAccess
     // every such read is `number | undefined`, and a `!` is the honest way
     // to say the index is in range.
-    files: ['src/data/**/*.ts', 'src/map/tiler.ts', 'tests/unit/**/*.ts'],
+    files: ['src/data/**/*.ts', 'src/map/tiler.ts', 'src/map/leaves.ts', 'tests/unit/**/*.ts'],
     rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
   },
   {

@@ -1,0 +1,126 @@
+/* The drawing tools on the map: a column of buttons at its top left, and a
+   row there on a phone, where the sheet has the lower half. */
+
+.maptools {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  /* The map between the groups stays the map's. */
+  pointer-events: none;
+}
+
+.maptools__group {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+
+.maptool {
+  display: grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  color: var(--text-muted);
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+
+.maptool + .maptool {
+  border-top: 1px solid var(--border);
+}
+
+.maptool:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.maptool[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.maptool:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.maptool:disabled {
+  color: var(--text-muted);
+  opacity: 0.4;
+  cursor: default;
+}
+
+.maptool:disabled:hover {
+  background: none;
+}
+
+.maptool--go {
+  color: var(--accent);
+}
+
+.maptool--danger:hover {
+  color: var(--danger);
+}
+
+/* What to do next, beside the tools. */
+.maptools__hint {
+  position: absolute;
+  top: 0;
+  left: calc(100% + var(--space-2));
+  width: max-content;
+  max-width: 260px;
+  padding: var(--space-1) var(--space-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+  font-size: var(--text-sm);
+  line-height: var(--leading);
+  color: var(--text);
+}
+
+.maptools__hint--warn {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger);
+}
+
+@media (max-width: 719px) {
+  .maptools {
+    top: var(--space-2);
+    right: var(--space-2);
+    left: var(--space-2);
+    flex-flow: row wrap;
+  }
+
+  .maptools__group {
+    flex-direction: row;
+  }
+
+  /* Eight in a row at 360 px: a little narrower than they are tall. */
+  .maptool {
+    width: 40px;
+  }
+
+  .maptool + .maptool {
+    border-top: 0;
+    border-left: 1px solid var(--border);
+  }
+
+  .maptools__hint {
+    position: static;
+    flex: none;
+    max-width: 100%;
+  }
+}

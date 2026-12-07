@@ -275,9 +275,10 @@ export function geojsonRange(m: Model, start: number, end: number): string {
 
 /** The document as GeoJSON text, or a preview when that is too long for a text box. */
 export function geojsonText(m: Model): TabText {
-  // Every number takes at least two characters and usually ten, so most
+  // Every number takes at least two characters and usually ten, and every
+  // feature of several at least sixty around its geometry, so most
   // documents that won't fit are known without writing them out.
-  if (m.coords.length * 2 + m.props.size <= TEXT_LIMIT) {
+  if (m.coords.length * 2 + m.props.size + (m.count > 1 ? m.count * 60 : 0) <= TEXT_LIMIT) {
     const text = pretty(toGeoJson(m));
     if (text.length <= TEXT_LIMIT) return { text, complete: true, rows: m.count };
   }

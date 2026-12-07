@@ -76,6 +76,47 @@ export async function mapSettled(page: Page, timeout = 30_000): Promise<void> {
 export const sheetHeight = (page: Page): Promise<number> =>
   page.locator('.panel').evaluate((el) => Math.round(el.getBoundingClientRect().height));
 
+/** Where a longitude and latitude is on the page, in pixels. */
+export const placeOf = (page: Page, lng: number, lat: number): Promise<{ x: number; y: number }> =>
+  mapCanvas(page).evaluate(
+    (el, [x, y]) => {
+      const box = el.getBoundingClientRect();
+      const [px, py] = (
+        el as HTMLElement & { project: (lng: number, lat: number) => [number, number] }
+      ).project(x ?? 0, y ?? 0);
+      return { x: box.left + px, y: box.top + py };
+    },
+    [lng, lat],
+  );
+
+export interface TestFeature {
+  type: 'Feature';
+  id?: string | number;
+  properties: Record<string, unknown>;
+  geometry: { type: string; coordinates: unknown } | null;
+}
+
+/** The document's features, asked of the data worker: whichever tab is open. */
+export const featuresOf = async (page: Page): Promise<TestFeature[]> =>
+  (
+    JSON.parse(
+      await mapCanvas(page).evaluate((el) =>
+        (el as HTMLElement & { features: () => Promise<string> }).features(),
+      ),
+    ) as { features: TestFeature[] }
+  ).features;
+
+/** All of the text in the GeoJSON tab's editor, also the lines that aren't drawn. */
+export async function editorText(page: Page): Promise<string> {
+  await expect(page.locator('.editor .cm-content')).toBeVisible();
+  return page
+    .locator('.editor')
+    .evaluate((el) => (el as HTMLElement & { text: () => string }).text());
+}
+
+/** The GeoJSON tab's editor, to type into. */
+export const editorBox = (page: Page): Locator => page.locator('.editor .cm-content');
+
 /** A file from tests/fixtures. */
 export const fixture = (name: string): Promise<Buffer> =>
   readFile(new URL(`./fixtures/${name}`, import.meta.url));

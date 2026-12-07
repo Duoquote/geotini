@@ -33,7 +33,7 @@ export default defineConfig({
   projects: [
     {
       name: 'smoke',
-      testMatch: /(smoke|sheet|files|panel)\.spec\.ts/,
+      testMatch: /(smoke|sheet|files|panel|edit)\.spec\.ts/,
       use: { browserName: 'chromium' },
     },
     { name: 'shots', testMatch: /shots\.spec\.ts/, use: { browserName: 'chromium' } },

@@ -1,25 +1,36 @@
-// The geotini panel's tools are a chunk of their own: the options, the
-// list of strings, the sizes, the canonical notice and the binary view.
-// The first screen is a text box and needs none of them, so they are asked
-// for when the page first has nothing to do, or with the first document.
+// The parts of the page that are chunks of their own. The first screen is a
+// text box and needs none of them:
+//
+//   tools     the geotini tab's list, options, sizes and binary view, asked
+//             for when the page first has nothing to do, or with the first
+//             document
+//   editor    the GeoJSON tab's editor, CodeMirror, with that tab
+//   table     the table of features, with its tab
+//   mapTools  the drawing tools' buttons, once the map is there. What draws
+//             is another chunk again, asked for by the first tool picked.
 
-import { signal } from '@preact/signals';
+import { signal, type Signal } from '@preact/signals';
 
-type Tools = typeof import('./Tools.tsx');
-
-/** The tools, once they are here. */
-export const tools = signal<Tools | null>(null);
-
-let asked = false;
-
-export function loadTools(): void {
-  if (asked) return;
-  asked = true;
-  import('./Tools.tsx').then(
-    (m) => (tools.value = m),
+function lazy<T>(load: () => Promise<T>): [Signal<T | null>, () => void] {
+  const module = signal<T | null>(null);
+  let asked = false;
+  return [
+    module,
     () => {
-      // Offline, or a deploy replaced the file. The next document asks again.
-      asked = false;
+      if (asked) return;
+      asked = true;
+      load().then(
+        (m) => (module.value = m),
+        () => {
+          // Offline, or a deploy replaced the file. The next use asks again.
+          asked = false;
+        },
+      );
     },
-  );
+  ];
 }
+
+export const [tools, loadTools] = lazy(() => import('./Tools.tsx'));
+export const [editor, loadEditor] = lazy(() => import('./Editor.tsx'));
+export const [table, loadTable] = lazy(() => import('./Table.tsx'));
+export const [mapTools, loadMapTools] = lazy(() => import('./MapTools.tsx'));

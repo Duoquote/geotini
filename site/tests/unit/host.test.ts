@@ -414,8 +414,12 @@ test('clearing leaves no document', async () => {
 
 test('the tiler gets a copy of every document, the one it missed included', async () => {
   const { host: h, ask } = host();
-  const sent: TilerData[] = [];
-  const port = { postMessage: (m: TilerData) => void sent.push(m) } as unknown as MessagePort;
+  const sent: Extract<TilerData, { t: 'data' }>[] = [];
+  const port = {
+    postMessage: (m: TilerData) => {
+      if (m.t === 'data') sent.push(m);
+    },
+  } as unknown as MessagePort;
   summaryOf(
     await ask({ t: 'convert', id: 1, format: 'geotini', text: BUILDING_STRING, options: OPTIONS }),
   );

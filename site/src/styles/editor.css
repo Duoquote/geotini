@@ -1,0 +1,96 @@
+/* The GeoJSON tab's editor (ui/Editor.tsx): CodeMirror in the place and the
+   colors of the plain text box it replaces. */
+
+.editor {
+  flex: 1;
+  min-height: 96px;
+  overflow: hidden;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.editor:hover {
+  border-color: var(--border-strong);
+}
+
+.editor:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.editor[data-invalid] {
+  border-color: var(--danger);
+}
+
+.editor[data-invalid]:focus-within {
+  outline-color: var(--danger);
+}
+
+.editor .cm-editor {
+  height: 100%;
+  font-size: var(--text-sm);
+}
+
+/* The box has the focus ring. */
+.editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.editor .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-mono);
+  line-height: 1.55;
+}
+
+.editor .cm-content {
+  padding: var(--space-2) 0;
+  caret-color: var(--text);
+}
+
+.editor .cm-line {
+  padding: 0 var(--space-3) 0 var(--space-2);
+}
+
+.editor .cm-gutters {
+  background: none;
+  border-right: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.editor .cm-lineNumbers .cm-gutterElement {
+  min-width: 3ch;
+  padding: 0 var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.editor .cm-placeholder {
+  font-family: var(--font-ui);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}
+
+/* Where the text stopped being JSON: the character, in the colors of the
+   mark in a refused string, and its line. */
+.editor .cm-bad-line {
+  background: var(--danger-soft);
+}
+
+.editor .cm-bad,
+.editor .cm-bad span {
+  background: var(--danger);
+  border-radius: var(--space-0);
+  color: var(--bg);
+}
+
+/* iOS zooms the page when a focused field's text is under 16 px. */
+@media (pointer: coarse) {
+  .editor .cm-editor {
+    font-size: var(--text-lg);
+  }
+
+  .editor .cm-scroller {
+    line-height: 1.4;
+  }
+}

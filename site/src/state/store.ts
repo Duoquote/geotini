@@ -11,15 +11,29 @@ import { batch, computed, signal } from '@preact/signals';
 import * as data from '../data/client.ts';
 import { DEFAULTS, normalize, sameDecoding, sameEncoding, type Options } from '../data/options.ts';
 import { pretty } from '../data/pretty.ts';
-import type { Bounds, Problem, Summary, TabText, TextFormat, Texts } from '../data/types.ts';
+import type {
+  Bounds,
+  History,
+  Problem,
+  Summary,
+  TabText,
+  TextFormat,
+  Texts,
+} from '../data/types.ts';
 import { ensureTiler } from '../map/tiles.ts';
 import { timings } from './timings.ts';
 
 export type Format = TextFormat;
 export type { Problem, Summary };
 
+/** A tab of the panel: the two texts, and the table of features. */
+export type Tab = Format | 'table';
+
 /** The tab that is open. */
-export const tab = signal<Format>('geotini');
+export const tab = signal<Tab>('geotini');
+
+/** How many changes can be undone, and how many done again. */
+export const history = signal<History>([0, 0]);
 
 /** The text of each tab. */
 export const texts = { geotini: signal(''), geojson: signal('') };
@@ -160,12 +174,22 @@ function write(format: Format, t: TabText): void {
   partial[format].value = t.complete ? null : t.rows;
 }
 
-function show(summary: Summary | null, written: Texts, keep: Format | null, fit: boolean): void {
+/**
+ * `edited` when the document is the one before with an edit made to it:
+ * the selection is the edit's to say, and the map stays where it is.
+ */
+function show(
+  summary: Summary | null,
+  written: Texts,
+  keep: Format | null,
+  fit: boolean,
+  edited = false,
+): void {
   const before = doc.peek();
   doc.value = summary;
   typed = keep;
   shownWith = options.peek();
-  if (summary?.revision !== before?.revision) {
+  if (!edited && summary?.revision !== before?.revision) {
     selected.value = null;
     focusRequest.value = null;
   }
@@ -195,9 +219,41 @@ function show(summary: Summary | null, written: Texts, keep: Format | null, fit:
   ensureTiler();
   // Bring it into view when it is new or moved, not on every keystroke
   // that leaves it in place.
-  if (fit || !before || String(before.bounds) !== String(summary.bounds)) {
+  if (fit || (!edited && (!before || String(before.bounds) !== String(summary.bounds)))) {
     fitRequest.value = summary.bounds;
   }
+}
+
+// Every answer about the document says what can be undone.
+function seen(result: data.Done): void {
+  if (result.ok && result.history) history.value = result.history;
+}
+
+/**
+ * Shows the answer to an edit, an undo or a redo (state/edits.ts): the
+ * summary, both texts written from the document, and the row to select.
+ */
+export function applied(result: data.Done & { ok: true }): void {
+  batch(() => {
+    seen(result);
+    // Nothing changed: an undo with nothing to undo.
+    if (result.summary && result.summary.revision === doc.peek()?.revision) return;
+    show(result.summary, result.texts, null, false, true);
+    problem.value = null;
+    notice.value = null;
+    if (!result.summary) {
+      for (const format of ['geotini', 'geojson'] as const) {
+        writes[format]++;
+        texts[format].value = '';
+        partial[format].value = null;
+      }
+      opened.value = false;
+    }
+    if (result.select !== undefined) {
+      selected.value = result.summary ? result.select : null;
+      if (result.select !== null) revealed.value++;
+    }
+  });
 }
 
 data.listeners.sizing = (stamp, done, total) => {
@@ -254,7 +310,7 @@ async function pump(): Promise<void> {
     const job = next;
     next = null;
     if (job.kind === 'clear') {
-      await data.clear();
+      seen(await data.clear());
       held = null;
       if (!newer()) show(null, {}, null, false);
       continue;
@@ -264,6 +320,7 @@ async function pump(): Promise<void> {
       // tab keeps what was typed in it; the geotini tab is written again.
       const sent = options.peek();
       const result = job.kind === 'options' ? await data.reencode(sent) : await data.canonicalize();
+      seen(result);
       if (!newer() && result.ok) {
         batch(() => {
           show(result.summary, result.texts, typed === 'geojson' ? typed : null, false);
@@ -275,6 +332,7 @@ async function pump(): Promise<void> {
       continue;
     }
     const result = await data.convert(job.format, texts[job.format].peek(), options.peek());
+    seen(result);
     if (newer()) {
       if (result.ok) held = { result, job };
       continue;
@@ -491,6 +549,7 @@ function read(source: Source): void {
   });
   void done.then((result) => {
     batch(() => {
+      seen(result);
       if (loading.peek()?.id === id) loading.value = null;
       if (!result.ok) {
         if (!result.cancelled) loadError.value = { name, problem: result.problem };
@@ -503,7 +562,10 @@ function read(source: Source): void {
       loads.value++;
       viewChoice.value = null;
       problem.value = null;
-      notice.value = source.after ? { format: tab.peek(), message: source.after } : null;
+      const shown = tab.peek();
+      notice.value = source.after
+        ? { format: shown === 'table' ? 'geotini' : shown, message: source.after }
+        : null;
       show(result.summary, result.texts, null, true);
     });
   });

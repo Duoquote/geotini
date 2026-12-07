@@ -18,6 +18,7 @@ import {
   type Model,
 } from './model.ts';
 import { open } from './open.ts';
+import type { Entry } from './edit.ts';
 import { DEFAULTS, decodeOptions, type Options } from './options.ts';
 import {
   Sizer,
@@ -53,7 +54,11 @@ const SYNC_POSITIONS = 30_000;
 // Work this long, then let the messages in.
 const SLICE_MS = 30;
 
-interface Meta {
+// A document that is replaced can be had back with undo when it has up to
+// this many numbers, 2 MB of them. A bigger one isn't kept: undo stops there.
+const KEPT = 250_000;
+
+export interface Meta {
   format: string;
   name: string | null;
   bytes: number;
@@ -72,32 +77,43 @@ function problemOf(e: unknown): Problem {
 const now = (): number => performance.now();
 
 export class Host {
-  private model: Model = emptyModel();
-  private meta: Meta = { format: '', name: null, bytes: 0, notes: [] };
-  private sizes: Sizes | null = null;
-  private revision = 0;
+  // Much of this isn't private, because data/edit.ts works on it: the edits
+  // are a chunk of their own, loaded with the first one.
+  model: Model = emptyModel();
+  meta: Meta = { format: '', name: null, bytes: 0, notes: [] };
+  sizes: Sizes | null = null;
+  revision = 0;
   // Goes up whenever the strings change: a new document, new options. A
   // count of older strings stops when it sees it has moved on.
-  private stamp = 0;
+  stamp = 0;
   private options: Options = DEFAULTS;
   // Where the strings of a document read from strings come from.
-  private mode: Mode = 'options';
+  mode: Mode = 'options';
   // The count of a small document, kept until gzip has had its text.
-  private counted: Sizer | null = null;
-  private tiler: { postMessage(message: TilerData, transfer: Transferable[]): void } | null = null;
+  counted: Sizer | null = null;
+  tiler: { postMessage(message: TilerData, transfer: Transferable[]): void } | null = null;
+  // How many times the tiler was given a whole document.
+  feeds = 0;
+  // What undo and redo take from. A replaced document is kept here whole,
+  // and data/edit.ts adds the edits, as what they changed.
+  past: Entry[] = [];
+  future: Entry[] = [];
+  private typedAt = 0;
   private cancelled = new Set<number>();
   private codec: Codec;
-  private post: (reply: Reply) => void;
-  private pause: () => Promise<void>;
+  post: (reply: Reply) => void;
+  pause: () => Promise<void>;
 
   /** `pause` resolves after the messages that are waiting have been handled. */
   constructor(codec: Codec, post: (reply: Reply) => void, pause: () => Promise<void>) {
     this.codec = codec;
-    this.post = post;
+    // Every answer about the document says what can be undone.
+    this.post = (r) =>
+      post(r.t === 'done' && r.ok ? { ...r, history: [this.past.length, this.future.length] } : r);
     this.pause = pause;
   }
 
-  private get writing(): Writing {
+  get writing(): Writing {
     return writing(this.codec, this.options, this.mode);
   }
 
@@ -109,6 +125,7 @@ export class Host {
       case 'open':
         return this.open(m);
       case 'clear':
+        this.keep(false);
         this.install(emptyModel(), { format: '', name: null, bytes: 0, notes: [] });
         this.post({ t: 'done', id: m.id, ok: true, summary: null, texts: {}, ms: 0 });
         return;
@@ -165,7 +182,30 @@ export class Host {
       case 'tiler':
         this.tiler = m.port;
         this.feedTiler();
+        return;
+      default: {
+        const { edit } = await import('./edit.ts');
+        return edit(this, m);
+      }
     }
+  }
+
+  /**
+   * Keeps the document that is about to be replaced, for undo. Text that
+   * is typed replaces it at every pause, so the documents of one burst of
+   * typing are one step.
+   */
+  private keep(typed: boolean): void {
+    const { model, past } = this;
+    const at = now();
+    const last = past[past.length - 1];
+    this.future = [];
+    if (model.coords.length > KEPT) this.past = [];
+    else if (!(typed && last && 'typed' in last && last.typed && at - this.typedAt < 1000)) {
+      past.push({ swap: [model, this.meta, this.mode], typed });
+      if (past.length > 100) past.shift();
+    }
+    this.typedAt = at;
   }
 
   /**
@@ -218,6 +258,7 @@ export class Host {
       return;
     }
     const meta = { format, name: null, bytes: m.text.length, notes };
+    this.keep(true);
     const texts = this.install(builder.finish(root), meta);
     // The tab that was typed in keeps what was typed.
     if (m.format === 'geotini') delete texts.geotini;
@@ -268,6 +309,7 @@ export class Host {
       });
       return;
     }
+    this.keep(false);
     const texts = this.install(model, {
       format,
       name: m.name || null,
@@ -310,7 +352,7 @@ export class Host {
    * counted here and its text returned. A big one has no text, and
    * `follow` counts it a slice at a time.
    */
-  private count(): TabText {
+  count(): TabText {
     this.stamp++;
     this.sizes = null;
     this.counted = null;
@@ -350,7 +392,7 @@ export class Host {
    * through gzip, which a stream can't give at once, and for a big one
    * all of its sizes.
    */
-  private async follow(): Promise<void> {
+  async follow(): Promise<void> {
     const { stamp, counted } = this;
     if (!counted) {
       if (this.sizes === null && this.model.count > 0) await this.measure();
@@ -409,7 +451,8 @@ export class Host {
     this.post({ t: 'gzip', stamp, gzip });
   }
 
-  private feedTiler(): void {
+  feedTiler(): void {
+    this.feeds++;
     if (!this.tiler) return;
     const arrays = copyArrays(this.model);
     this.tiler.postMessage({ t: 'data', revision: this.revision, arrays }, [
@@ -422,7 +465,7 @@ export class Host {
     ]);
   }
 
-  private summary(): Summary {
+  summary(): Summary {
     const { model, meta } = this;
     const { stats } = model;
     return {
@@ -447,7 +490,7 @@ export class Host {
     };
   }
 
-  private rows(start: number, end: number): Row[] {
+  rows(start: number, end: number): Row[] {
     const { model, writing: w } = this;
     const rows: Row[] = [];
     for (let row = Math.max(0, start); row < Math.min(end, model.count); row++) {

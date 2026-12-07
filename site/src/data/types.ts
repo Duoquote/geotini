@@ -226,11 +226,56 @@ export type Request =
   | { t: 'bounds'; id: number; row: number }
   | { t: 'inspect'; id: number; row: number }
   | { t: 'form'; id: number; row: number; form: Form }
-  | { t: 'tiler'; port: MessagePort };
+  | { t: 'tiler'; port: MessagePort }
+  /** A change to the document that isn't a new text: see data/edit.ts. */
+  | { t: 'edit'; id: number; op: EditOp }
+  | { t: 'undo'; id: number }
+  | { t: 'redo'; id: number }
+  /** The property names of the document, for the table. */
+  | { t: 'columns'; id: number }
+  /** The rows in the order of one property's values. */
+  | { t: 'order'; id: number; key: string; desc: boolean }
+  /** These rows, for a list that isn't in the document's order. */
+  | { t: 'pick'; id: number; rows: number[] };
+
+/** One change to the document, as the page asks for it. */
+export type EditOp =
+  /** A new feature, after the last one. */
+  | { t: 'add'; geometry: unknown; properties?: Record<string, unknown> }
+  /** Another geometry for a row. */
+  | { t: 'geometry'; row: number; geometry: unknown }
+  /** One property of a row: a new value, or none any more. */
+  | { t: 'property'; row: number; key: string; value?: unknown; remove?: boolean }
+  | { t: 'delete'; rows: number[] };
+
+/** What the table's columns are made from. */
+export interface Columns {
+  /** Each property name with how many features have it, in the order they were first seen. */
+  keys: [name: string, features: number][];
+}
+
+/**
+ * A table can be sorted up to this many features. Above it the `order`
+ * request answers null. "The table" in DESIGN.md has what sorting costs.
+ */
+export const SORT_LIMIT = 500_000;
+
+/** How many changes can be undone, and how many done again. */
+export type History = [undo: number, redo: number];
 
 // Data worker to main thread.
 export type Reply =
-  | { t: 'done'; id: number; ok: true; summary: Summary | null; texts: Texts; ms: number }
+  | {
+      t: 'done';
+      id: number;
+      ok: true;
+      summary: Summary | null;
+      texts: Texts;
+      ms: number;
+      history?: History;
+      /** After an edit: the row to select, or null for none. */
+      select?: number | null;
+    }
   | { t: 'done'; id: number; ok: false; problem: Problem; cancelled?: boolean }
   | { t: 'value'; id: number; value: unknown }
   | { t: 'progress'; id: number; done: number; total: number; features: number }
@@ -253,12 +298,21 @@ export interface ModelArrays {
   shape: Uint32Array;
 }
 
-// Data worker to tiler worker, over their own channel.
-export interface TilerData {
-  t: 'data';
-  revision: number;
-  arrays: ModelArrays;
-}
+// Data worker to tiler worker, over their own channel: a whole document, or
+// what an edit changed in the one it has (`patch` in map/tiler.ts).
+export type TilerData =
+  | { t: 'data'; revision: number; arrays: ModelArrays }
+  | {
+      t: 'patch';
+      revision: number;
+      /** True when the edit changed no geometry: the tiles are still right. */
+      same?: boolean;
+      /** For each row the tiler was given, its row now, or -1 when it is gone or was changed. */
+      remap?: Int32Array | null;
+      /** The features that were added or changed since, and the row of each. */
+      extra?: ModelArrays | null;
+      ids?: Uint32Array | null;
+    };
 
 // Main thread to tiler worker.
 export type TileRequest =
@@ -268,4 +322,6 @@ export type TileRequest =
 
 // Tiler worker to main thread.
 export type TileReply =
-  { t: 'tile'; id: number; data: ArrayBuffer } | { t: 'ready'; revision: number; ms: number };
+  | { t: 'tile'; id: number; data: ArrayBuffer }
+  /** `same` when the tiles of the revision before are the tiles of this one too. */
+  | { t: 'ready'; revision: number; ms: number; same?: boolean };

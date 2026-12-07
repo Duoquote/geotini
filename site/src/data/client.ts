@@ -6,6 +6,7 @@ import type { Options } from './options.ts';
 import type {
   Bounds,
   Form,
+  History,
   Inspection,
   Problem,
   Reply,
@@ -18,7 +19,14 @@ import type {
 } from './types.ts';
 
 export type Done =
-  | { ok: true; summary: Summary | null; texts: Texts; ms: number }
+  | {
+      ok: true;
+      summary: Summary | null;
+      texts: Texts;
+      ms: number;
+      history?: History;
+      select?: number | null;
+    }
   | { ok: false; problem: Problem; cancelled?: boolean };
 
 export interface Progress {
@@ -90,7 +98,7 @@ function start(): Worker {
   return w;
 }
 
-const ANSWERS = new Set(['feature', 'bounds', 'inspect', 'form']);
+const ANSWERS = new Set(['feature', 'bounds', 'inspect', 'form', 'columns', 'order', 'pick']);
 
 let dead = false;
 const worker = start();
@@ -165,6 +173,10 @@ export const form = (row: number, which: Form): Promise<string | null> =>
 /** Rows `start` to `end` as text: strings one per line, or a FeatureCollection. */
 export const text = (format: TextFormat, start: number, end: number): Promise<string> =>
   ask({ t: 'text', id: nextId++, format, start, end });
+
+/** Any other request: the edits and the table have theirs in state/edits.ts. */
+export const send = <T>(request: object): Promise<T> =>
+  ask({ ...request, id: nextId++ } as Request & { id: number });
 
 /** Gives the data worker its line to the tiler worker. */
 export const connectTiler = (port: MessagePort): void =>
