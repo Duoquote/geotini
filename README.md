@@ -5,6 +5,7 @@
 <h1 align="center">geotini</h1>
 
 <p align="center">
+  <a href="https://duoquote.github.io/geotini/"><img alt="Playground" src="https://img.shields.io/badge/try%20it-playground-FD8562?style=flat&labelColor=2C385A"></a>
   <a href="https://www.npmjs.com/package/@duoquote/geotini"><img alt="npm" src="https://img.shields.io/npm/v/@duoquote/geotini?label=npm&style=flat&labelColor=2C385A&color=47BA8E"></a>
   <a href="https://jsr.io/@duoquote/geotini"><img alt="JSR" src="https://img.shields.io/jsr/v/@duoquote/geotini?label=jsr&style=flat&labelColor=2C385A&color=47BA8E"></a>
   <a href="https://pypi.org/project/geotini/"><img alt="PyPI" src="https://img.shields.io/pypi/v/geotini?label=pypi&style=flat&labelColor=2C385A&color=47BA8E"></a>
@@ -17,6 +18,8 @@
 </p>
 
 geotini turns a whole GeoJSON geometry into one short string you can put in a URL. A building footprint with holes, a multipolygon, a GPS track with elevation and timestamps, a collection of all of these: each becomes a plain base64url string, and decoding gives back exactly the coordinates you put in, rounded to the precision you picked.
+
+Try it in the browser: the [playground](https://duoquote.github.io/geotini/) turns GeoJSON into a geotini string and back, on a map.
 
 ```
 {"type":"Polygon","coordinates":[[[14.42267,50.085635],[14.422729,50.085679],[14.42269,50.085718],[14.422664,50.085719],[14.422621,50.085681],[14.42267,50.085635]]]}
