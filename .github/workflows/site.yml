@@ -90,6 +90,12 @@ jobs:
         run: npm run build
       - name: The browser for Playwright
         run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Which way has WebGL (here for one run)
+        if: matrix.browser == 'firefox'
+        run: |
+          node scripts/gl-probe.mjs || true
+          xvfb-run -a node scripts/gl-probe.mjs --headed || true
+          exit 1
       - name: Tests
         run: npx playwright test ${{ matrix.projects }}
       - name: Keep the traces of failed tests
