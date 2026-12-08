@@ -7,18 +7,20 @@
 // written from the document. A text that doesn't parse leaves the document,
 // and the map, as they were.
 
-import { batch, computed, signal } from '@preact/signals';
+import { batch, computed, effect, signal } from '@preact/signals';
 import * as data from '../data/client.ts';
 import { DEFAULTS, normalize, sameDecoding, sameEncoding, type Options } from '../data/options.ts';
 import { pretty } from '../data/pretty.ts';
-import type {
-  Bounds,
-  History,
-  Problem,
-  Summary,
-  TabText,
-  TextFormat,
-  Texts,
+import {
+  WHOLE_POSITIONS,
+  type Bounds,
+  type History,
+  type Problem,
+  type Summary,
+  type TabText,
+  type TextFormat,
+  type Texts,
+  type Whole,
 } from '../data/types.ts';
 import { ensureTiler } from '../map/tiles.ts';
 import { loadFiles } from '../ui/lazy.ts';
@@ -148,6 +150,115 @@ export function setView(v: View): void {
   viewChoice.value = v;
 }
 
+/**
+ * What the geotini tab writes for a document of several features: one
+ * string for all of it, or a string for each feature.
+ */
+export type Mode = 'whole' | 'each';
+
+const MODE_KEY = 'geotini:mode';
+
+function storedMode(): Mode {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'each' ? 'each' : 'whole';
+  } catch {
+    return 'whole';
+  }
+}
+
+// What was picked last, kept between visits, and what holds for this
+// document: picked for it, or set by typing several strings into the box.
+const modePref = signal<Mode>(storedMode());
+const modeChoice = signal<Mode | null>(null);
+
+/**
+ * A document of more positions than this starts with a string per feature,
+ * whatever was picked last. `?whole=N` in the address sets it: the tests
+ * get the path of a big document with a smaller file that way.
+ */
+export const WHOLE_ABOVE = Number(
+  new URLSearchParams(location.search).get('whole') ?? WHOLE_POSITIONS,
+);
+
+/**
+ * How the document is shown. One geometry is its own string either way,
+ * so this says `each` for it.
+ */
+export const mode = computed<Mode>(() => {
+  const d = doc.value;
+  if (!d || d.features < 2) return 'each';
+  return modeChoice.value ?? (d.positions > WHOLE_ABOVE ? 'each' : modePref.value);
+});
+
+/** True when a document is shown a string per feature only because of its size. */
+export const tooBig = computed(
+  () =>
+    modeChoice.value === null &&
+    modePref.value === 'whole' &&
+    (doc.value?.features ?? 0) > 1 &&
+    (doc.value?.positions ?? 0) > WHOLE_ABOVE,
+);
+
+/**
+ * The document as one string, as the worker last wrote it: for the strings
+ * of its `stamp`, which may be older than the document's.
+ */
+export const whole = signal<Whole | null>(null);
+
+/** How far the one string of a big document is, 0 to 1, or null when none is being written. */
+export const wholing = signal<number | null>(null);
+
+/** The one string of the document as it is now, when it is shown that way and written. */
+export const one = computed<Whole | null>(() => {
+  const w = whole.value;
+  return w && mode.value === 'whole' && w.stamp === doc.value?.stamp ? w : null;
+});
+
+/** All of the one string, for copying one the box has only the start of. */
+export const wholeString = (): Promise<string | null> => data.one('string');
+
+/**
+ * Text typed over the one string that isn't the document: on its way to
+ * the worker, or refused. The box shows it. The strings of the features
+ * stay what they were, in `texts.geotini`.
+ */
+export const draft = signal<string | null>(null);
+
+export function setMode(m: Mode): void {
+  batch(() => {
+    modeChoice.value = m;
+    modePref.value = m;
+    // The box shows the document again, not what was typed over it.
+    if (draft.peek() !== null) {
+      draft.value = null;
+      problem.value = null;
+    }
+  });
+  if (m === 'whole') {
+    wholeStart = performance.now();
+    timings.wholeSteps = 0;
+    delete timings.whole;
+    delete timings.wholeString;
+  }
+  try {
+    localStorage.setItem(MODE_KEY, m);
+  } catch {
+    // Private mode or storage turned off: the choice lasts for this visit.
+  }
+}
+
+// When one string was last asked for, for the timing of a big document.
+let wholeStart = 0;
+
+// The worker is told up to which size a document is one string here, so
+// that a small one's string comes in the answer that brings the document:
+// any size when this document was asked for that way, and none when a
+// string per feature was.
+effect(() => {
+  const picked = modeChoice.value ?? modePref.value;
+  data.whole(picked === 'each' ? 0 : modeChoice.value ? Infinity : WHOLE_ABOVE);
+});
+
 const other = (f: Format): Format => (f === 'geotini' ? 'geojson' : 'geotini');
 
 /** What a text looks like, without parsing it. */
@@ -171,6 +282,8 @@ function write(format: Format, t: TabText): void {
   writes[format]++;
   texts[format].value = t.text;
   partial[format].value = t.complete ? null : t.rows;
+  // The document wrote its strings: nothing typed over them is left.
+  if (format === 'geotini') draft.value = null;
 }
 
 /**
@@ -188,6 +301,8 @@ function show(
   doc.value = summary;
   typed = keep;
   shownWith = options.peek();
+  if (summary?.whole) whole.value = summary.whole;
+  wholing.value = null;
   if (!edited && summary?.revision !== before?.revision) {
     selected.value = null;
     focusRequest.value = null;
@@ -282,6 +397,28 @@ data.listeners.gzip = (stamp, gzip) => {
   if (d?.stamp === stamp && d.sizes) doc.value = { ...d, sizes: { ...d.sizes, gzip } };
 };
 
+data.listeners.wholing = (stamp, done) => {
+  if (doc.peek()?.stamp !== stamp) return;
+  timings.wholeSteps = (timings.wholeSteps ?? 0) + 1;
+  wholing.value = done;
+};
+
+data.listeners.whole = (w) => {
+  // Kept whatever its stamp: `one` shows it only for the strings it is of.
+  whole.value = w;
+  if (w.stamp !== doc.peek()?.stamp) return;
+  // A long string comes first, and its sizes in a second message.
+  const done = !w.ok || w.jsonChars !== null;
+  if (done) wholing.value = null;
+  if (wholeStart === 0) return;
+  const ms = performance.now() - wholeStart;
+  timings.wholeString ??= ms;
+  if (done) {
+    timings.whole = ms;
+    wholeStart = 0;
+  }
+};
+
 // The options the strings on screen were written at.
 let shownWith: Options = options.peek();
 // When the options last changed, for the timing of a big document.
@@ -290,10 +427,45 @@ let reencodeStart = 0;
 // Conversions of typed text go to the worker one at a time. While one is
 // out, only the newest text waits: a slow conversion never builds a queue
 // of keystrokes behind it.
-type Convert = { kind: 'convert'; format: Format; typedIn: Format };
+// `text` when it isn't the tab's own: what was typed over the one string.
+// `hand` when it was typed or pasted into a box, and not put there by a
+// link or a paste beside the boxes.
+type Convert = {
+  kind: 'convert';
+  format: Format;
+  typedIn: Format;
+  text?: string;
+  hand?: boolean;
+};
 type Job = { kind: 'clear' } | Convert | { kind: 'options' } | { kind: 'canonical' };
 let next: Job | null = null;
 let busy = false;
+
+// Whether the text the document was read from was typed into a box.
+let byHand = false;
+
+/** What a text that became the document means for the geotini tab's box. */
+function adopt(job: Convert, features: number): void {
+  byHand = job.hand === true;
+  if (!byHand) {
+    // A new document from somewhere else: it is shown the way that was
+    // picked last, and nothing typed is left.
+    modeChoice.value = null;
+    draft.value = null;
+  } else if (job.format === 'geotini' && features > 1) {
+    // Several strings typed into the box stay in it as they were typed: a
+    // box that turned them into one string under the caret would be no
+    // box to type in.
+    modeChoice.value = 'each';
+  }
+  // Text typed over the one string is the tab's text from here on, as
+  // anything typed there is.
+  if (job.text === undefined) return;
+  writes.geotini++;
+  texts.geotini.value = job.text;
+  partial.geotini.value = null;
+  if (draft.peek() === job.text) draft.value = null;
+}
 
 // What was typed while an answer was awaited. A function, because the
 // compiler can't know that an await lets `next` change.
@@ -330,7 +502,13 @@ async function pump(): Promise<void> {
       }
       continue;
     }
-    const result = await data.convert(job.format, texts[job.format].peek(), options.peek());
+    const result = await data.convert(
+      job.format,
+      job.text ?? texts[job.format].peek(),
+      options.peek(),
+      // Typed over the one string of several features, which it replaces.
+      job.text !== undefined,
+    );
     seen(result);
     if (newer()) {
       if (result.ok) held = { result, job };
@@ -338,7 +516,10 @@ async function pump(): Promise<void> {
     }
     batch(() => {
       if (!result.ok) {
-        if (held) show(held.result.summary, held.result.texts, held.job.format, false);
+        if (held) {
+          adopt(held.job, held.result.summary?.features ?? 0);
+          show(held.result.summary, held.result.texts, held.job.format, false);
+        }
         problem.value = { format: job.format, ...result.problem };
         // The text went to the other tab and failed there: show it.
         if (job.format !== job.typedIn) tab.value = job.format;
@@ -346,6 +527,7 @@ async function pump(): Promise<void> {
       }
       timings.convert = result.ms;
       opened.value = false;
+      adopt(job, result.summary?.features ?? 0);
       show(result.summary, result.texts, job.format, false);
       problem.value = null;
       notice.value =
@@ -396,10 +578,18 @@ export function setOptions(patch: Partial<Options>): void {
   } catch {
     // Private mode or storage turned off: the options last for this visit.
   }
-  const text = texts.geotini.peek();
+  // What was typed over the one string and refused is read again too.
+  const over = draft.peek();
+  const text = over ?? texts.geotini.peek();
   const failing = problem.peek()?.format === 'geotini';
   if (!sameDecoding(before, after) && (typed === 'geotini' || failing) && text.trim() !== '') {
-    run({ kind: 'convert', format: 'geotini', typedIn: 'geotini' });
+    run({
+      kind: 'convert',
+      format: 'geotini',
+      typedIn: 'geotini',
+      hand: byHand || over !== null,
+      ...(over === null ? {} : { text: over }),
+    });
     return;
   }
   if (!sameEncoding(before, after) && doc.peek()) writeAgain();
@@ -426,7 +616,8 @@ export function select(row: number | null, from: 'map' | 'list'): void {
   selected.value = row;
   if (row === null) return;
   if (from === 'map') {
-    if (viewable.peek()) viewChoice.value = 'list';
+    // One string has no row to show: it stays as it is.
+    if (mode.peek() === 'each' && viewable.peek()) viewChoice.value = 'list';
     revealed.value++;
     return;
   }
@@ -451,6 +642,8 @@ function clear(): void {
     loadError.value = null;
     selected.value = null;
     viewChoice.value = null;
+    modeChoice.value = null;
+    draft.value = null;
   });
   run({ kind: 'clear' });
 }
@@ -466,6 +659,16 @@ export const reset = clear;
 export function edit(format: Format, value: string): void {
   if (value.trim() === '') {
     clear();
+    return;
+  }
+  if (format === 'geotini' && (mode.peek() === 'whole' || draft.peek() !== null)) {
+    // Typed over the one string of several features. It replaces them when
+    // it is a document, and until then the box keeps it apart from theirs.
+    batch(() => {
+      draft.value = value;
+      loadError.value = null;
+    });
+    run({ kind: 'convert', format, typedIn: format, text: value, hand: true });
     return;
   }
   const wasEmpty = texts[format].value.trim() === '';
@@ -485,6 +688,7 @@ export function edit(format: Format, value: string): void {
     kind: 'convert',
     format: target,
     typedIn: target !== format && value.length === 1 ? target : format,
+    hand: true,
   });
 }
 
@@ -500,6 +704,7 @@ export function load(geojson: unknown): void {
     loadError.value = null;
     tab.value = 'geotini';
     viewChoice.value = null;
+    modeChoice.value = null;
   });
   run({ kind: 'convert', format: 'geojson', typedIn: 'geojson' });
 }
@@ -538,6 +743,7 @@ export function wasRead(result: data.Done & { ok: true }, after?: string): void 
   opened.value = true;
   loads.value++;
   viewChoice.value = null;
+  modeChoice.value = null;
   problem.value = null;
   const shown = tab.peek();
   notice.value = after ? { format: shown === 'table' ? 'geotini' : shown, message: after } : null;

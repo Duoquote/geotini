@@ -30,6 +30,11 @@
 //             task and frame gap in that time. The file is one of the
 //             browser's private file system, in the place of the one a
 //             person would pick, so the worker writes it the same way
+//   one       the document as one string: from the press on Whole until
+//             the page has the string, and until its sizes are counted too,
+//             with the reports of progress, the longest main-thread task
+//             and frame gap, and the most memory the tab's process had by
+//             then. The steps before it run with a string per feature
 //
 // The basemap is stubbed, as in the smoke tests, so the numbers are ours
 // and not the tile server's. Every run is a fresh browser, so a peak is one
@@ -40,7 +45,7 @@
 //   node scripts/bench.mjs --whole            GeoJSON read with one JSON.parse
 //   node scripts/bench.mjs --runs 3           more runs each (default 1), median reported
 //   node scripts/bench.mjs --headed           with a window, on the real GPU
-//   node scripts/bench.mjs --no-edit --no-export   without those phases
+//   node scripts/bench.mjs --no-edit --no-export --no-one   without those phases
 
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -399,6 +404,11 @@ async function run(file, profile, withFrames) {
         body: JSON.stringify({ version: 8, sources: {}, layers: [] }),
       }),
     );
+    // A string per feature, as the page had it when the budgets were set:
+    // the list is where a feature is picked, and the numbers of the steps
+    // before stay comparable. One string for the document is a phase of its
+    // own, at the end.
+    await page.addInitScript(() => localStorage.setItem('geotini:mode', 'each'));
     const cdp = await context.newCDPSession(page);
     if (profile.cpu > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: profile.cpu });
 
@@ -566,10 +576,40 @@ async function run(file, profile, withFrames) {
     }
     const edit = flag('no-edit') ? null : await editing(page, file);
     const written = flag('no-export') ? null : await exporting(page);
+    // The document as one string: from the press on Whole until the page
+    // has the string, and until its sizes are counted too. The memory is
+    // the process's most after it, which has the arrays of every position
+    // in it that the encoder was given.
+    let one = null;
+    if (!flag('no-one')) {
+      await page.evaluate(() => {
+        window.__bench.longest = 0;
+        window.__bench.gap = 0;
+        window.__bench.last = performance.now();
+      });
+      await page.getByRole('button', { name: 'Whole', exact: true }).click();
+      await page.waitForFunction(() => window.__timings.whole !== undefined, null, {
+        timeout: 600_000,
+        polling: 100,
+      });
+      one = await page.evaluate(() => ({
+        string: window.__timings.wholeString,
+        ms: window.__timings.whole,
+        reports: window.__timings.wholeSteps,
+        longest: window.__bench.longest,
+        gap: window.__bench.gap,
+        said: document.querySelector('.summary')?.innerText.replace(/\s+/g, ' '),
+      }));
+      const { processInfo: after } = await browserCdp.send('SystemInfo.getProcessInfo');
+      one.peak = Math.max(
+        ...after.filter((p) => p.type === 'renderer').map((p) => peakBytes(p.id)),
+      );
+    }
     return {
       ...result.marks,
       edit,
       written,
+      one,
       work: result.work,
       longest: result.longest,
       gap: result.gap,
@@ -627,6 +667,7 @@ try {
         frames: all[0].frames,
         edit: all[0].edit,
         written: all[0].written,
+        one: all[0].one,
         gpu: all[0].gpu,
       };
       results.push(row);
@@ -654,6 +695,12 @@ try {
         const all = Object.values(w);
         console.log(
           `  written as a file: ${one('indented GeoJSON', w.geojson)}, ${one('strings', w.geotini)}, ${one('CSV', w.csv)}. Longest task ${Math.round(Math.max(...all.map((r) => r.longest)))} ms, longest frame gap ${Math.round(Math.max(...all.map((r) => r.gap)))} ms`,
+        );
+      }
+      const o = row.one;
+      if (o) {
+        console.log(
+          `  as one string: in the page after ${s(o.string).trim()}, its sizes after ${s(o.ms).trim()}, ${o.reports} reports of progress, longest task ${Math.round(o.longest)} ms, longest frame gap ${Math.round(o.gap)} ms, memory then ${mb(o.peak).trim()}. ${o.said}`,
         );
       }
       if (profile.cpu > 1) {

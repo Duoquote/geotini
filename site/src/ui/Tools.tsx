@@ -26,9 +26,12 @@ import {
   type Inspection,
   type Row,
   type TypeName,
+  type Whole,
 } from '../data/types.ts';
 import {
   doc,
+  mode,
+  one,
   options,
   revealed,
   select,
@@ -36,6 +39,7 @@ import {
   setOptions,
   sizing,
   useCanonical,
+  wholing,
   writeAgain,
   type Summary,
 } from '../state/store.ts';
@@ -45,6 +49,7 @@ export { Refusal } from './Refusal.tsx';
 import { Copy } from './Copy.tsx';
 import { count, n, share } from './format.ts';
 import { Icon } from './Icon.tsx';
+import { whole as wholeUi } from './lazy.ts';
 
 // The list of strings.
 
@@ -693,12 +698,26 @@ function Given({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Elemen
   );
 }
 
-/** Characters, bytes and GeoJSON, plain and through gzip, and the same by geometry type. */
-function Sizes({ d }: { d: Summary }): JSX.Element {
-  const s = d.sizes;
+/** The one string a document is shown as. */
+type One = Whole & { ok: true };
+
+/**
+ * Characters, bytes and GeoJSON, plain and through gzip, and the same by
+ * geometry type. `w` is the one string the document is shown as, and null
+ * while that is written: the numbers are that string's. With a string per
+ * feature it is undefined.
+ */
+function Sizes({ d, w }: { d: Summary; w: One | null | undefined }): JSX.Element {
+  const whole = w !== undefined;
+  // A long string comes before its sizes are counted.
+  const s = (whole ? (w?.jsonChars == null ? null : w) : d.sizes) as Pick<
+    NonNullable<Summary['sizes']>,
+    'chars' | 'jsonChars' | 'bytes' | 'gzip'
+  > | null;
   const zip = s?.gzip ?? null;
   const noZip = typeof CompressionStream !== 'function';
-  const types = s ? TYPE_NAMES.filter((t) => s.byType[t]) : [];
+  const types = !whole && d.sizes ? TYPE_NAMES.filter((t) => d.sizes?.byType[t]) : [];
+  const single = whole || d.features === 1;
   return (
     <details
       class="fold"
@@ -716,7 +735,8 @@ function Sizes({ d }: { d: Summary }): JSX.Element {
       <div class="fold__body">
         {!s ? (
           <p class="hint" role="status">
-            Counting the strings: {Math.round((sizing.value ?? 0) * 100)}%.
+            Counting the {whole ? 'string' : 'strings'}:{' '}
+            {Math.round(((whole ? w && wholing.value : sizing.value) ?? 0) * 100)}%.
           </p>
         ) : (
           <>
@@ -747,15 +767,17 @@ function Sizes({ d }: { d: Summary }): JSX.Element {
               </tbody>
             </table>
             <p class="hint">
-              GeoJSON here is the same {d.features === 1 ? 'geometry' : 'geometries'}, minified,
-              with the numbers the {d.features === 1 ? 'string holds' : 'strings hold'}. Properties
-              are in neither. Gzipped is{' '}
-              {d.features === 1 ? 'that text' : 'all of them, one per line,'} through gzip
+              GeoJSON here is the same {single ? 'geometry' : 'geometries'}, minified, with the
+              numbers the {single ? 'string holds' : 'strings hold'}. Properties are in neither.
+              Gzipped is {single ? 'that text' : 'all of them, one per line,'} through gzip
               {noZip ? ', which this browser has no way to do here' : ''}.{' '}
-              {d.features === 1 ? "As a binary value it's" : "As binary values they're"}{' '}
+              {single ? "As a binary value it's" : "As binary values they're"}{' '}
               {count(s.bytes, 'byte')}, {share(s.bytes, s.chars)} of the characters.
+              {whole &&
+                d.sizes &&
+                ` A string per feature is ${count(d.sizes.chars, 'character')} in all.`}
             </p>
-            {(types.length > 1 || d.features > 1) && (
+            {!whole && (types.length > 1 || d.features > 1) && (
               <table class="sizes sizes--types">
                 <thead>
                   <tr>
@@ -768,7 +790,7 @@ function Sizes({ d }: { d: Summary }): JSX.Element {
                 </thead>
                 <tbody>
                   {types.map((t) => {
-                    const of = s.byType[t];
+                    const of = d.sizes?.byType[t];
                     return (
                       of && (
                         <tr key={t}>
@@ -797,9 +819,14 @@ const FORMS: { form: Form; label: string; of: (i: Inspection) => string }[] = [
   { form: 'string', label: 'String', of: (i) => i.string },
 ];
 
-/** The binary value of one feature, as hex and as base64, next to its string. */
-function Binary({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Element {
+/**
+ * The binary value of one feature, as hex and as base64, next to its
+ * string. With `whole`, of the document's one string.
+ */
+function Binary(props: { d: Summary; seen: Inspection | null; whole: boolean }): JSX.Element {
+  const { d, seen, whole } = props;
   const row = selected.value ?? 0;
+  const many = d.features > 1 && !whole;
   return (
     <details
       class="fold"
@@ -819,12 +846,12 @@ function Binary({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Eleme
         </p>
         {!seen ? (
           <p class="hint" role="status">
-            {d.features > 1 ? `Feature ${n(row + 1)} has no string.` : 'There is no string.'}
+            {many ? `Feature ${n(row + 1)} has no string.` : 'There is no string.'}
           </p>
         ) : (
           <>
             <p class="binary__size">
-              {d.features > 1 && `Feature ${n(seen.row + 1)} of ${n(d.features)}: `}
+              {many && `Feature ${n(seen.row + 1)} of ${n(d.features)}: `}
               {count(seen.bytes, 'byte')} against {count(seen.chars, 'character')} as a string,{' '}
               {share(seen.bytes, seen.chars)}.
             </p>
@@ -837,14 +864,21 @@ function Binary({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Eleme
                     bare
                     class="row__act"
                     label={`Copy the ${f.label.toLowerCase()}`}
-                    text={seen.cut ? () => data.form(seen.row, f.form) : f.of(seen)}
+                    text={
+                      seen.cut
+                        ? () =>
+                            whole
+                              ? data.one(f.form as 'hex' | 'base64' | 'string')
+                              : data.form(seen.row, f.form)
+                        : f.of(seen)
+                    }
                   />
                 </li>
               ))}
             </ul>
             <p class="hint">
               {seen.cut && 'Only the start of each is shown. Copy takes all of it. '}
-              {d.features > 1 &&
+              {many &&
                 selected.value === null &&
                 'Select a feature in the list or on the map to see its value. '}
               Paste a value as hex or base64 into the box and it's read back into this string.
@@ -868,15 +902,25 @@ export function Below(): JSX.Element | null {
   // One feature looked at closely: the selected one for the binary view,
   // the only one for the note about a pasted string.
   const seen = useSignal<Inspection | null>(null);
-  const row = selected.value ?? 0;
+  // The document as one string: then that string is the one looked at,
+  // once it is written, and it has no row. A document that has no single
+  // string is here as it is with a string per feature.
+  const w = one.value;
+  const whole = mode.value === 'whole' && w?.ok !== false;
+  // What is said about one string is in a chunk of its own, with the choice.
+  const W = wholeUi.value;
+  const row = whole ? -1 : (selected.value ?? 0);
   const stamp = d?.stamp ?? -1;
-  const wanted = d !== null && (binaryOpen.value || (d.given && d.features === 1));
+  const wanted =
+    d !== null && (binaryOpen.value ? !whole || w !== null : d.given && d.features === 1);
   useEffect(() => {
     if (!wanted) return;
     let stale = false;
-    void data.inspect(row).then((inspection) => {
-      if (!stale) seen.value = inspection;
-    });
+    void (row < 0 ? data.one<Inspection | null>('inspect') : data.inspect(row)).then(
+      (inspection) => {
+        if (!stale) seen.value = inspection;
+      },
+    );
     return () => {
       stale = true;
     };
@@ -886,10 +930,10 @@ export function Below(): JSX.Element | null {
   const current = seen.value?.stamp === stamp && seen.value.row === row ? seen.value : null;
   const s = d.sizes;
   // Features the encoder refused, as opposed to ones with nothing to encode.
-  const refused = s ? s.skipped - d.empty : 0;
+  const refused = s && !whole ? s.skipped - d.empty : 0;
   return (
     <>
-      {d.given && <Given d={d} seen={current} />}
+      {d.given && (whole ? W && <W.Given /> : <Given d={d} seen={current} />)}
       {refused > 0 && (
         <p class="message" data-refused>
           <Icon name="info" />
@@ -903,8 +947,8 @@ export function Below(): JSX.Element | null {
       )}
       <OptionsForm d={d} all={frames > 3} />
       <div class="folds">
-        {frames > 4 && <Sizes d={d} />}
-        {frames > 5 && <Binary d={d} seen={current} />}
+        {frames > 4 && <Sizes d={d} w={whole ? w : undefined} />}
+        {frames > 5 && <Binary d={d} seen={current} whole={whole} />}
       </div>
     </>
   );

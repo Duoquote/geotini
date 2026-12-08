@@ -284,6 +284,36 @@ function base64Of(bytes: Uint8Array): string {
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
+ * A string looked at closely: its settings and its binary value, cut to
+ * what is shown. `row` is the feature it is the string of, or -1 for the
+ * one string of a whole document (data/whole.ts).
+ */
+export function look(codec: Codec, s: string, row: number, stamp: number): Inspection {
+  // toValue and fromValue are each other's inverse: the value written
+  // here, pasted back, is read through fromValue into this same string.
+  const value = codec.toValue(s, OWN);
+  // Whole bytes of hex, and whole groups of three bytes of base64.
+  const shown = value.subarray(0, Math.floor((FORM_TEXT * 3) / 4 / 3) * 3);
+  return {
+    row,
+    stamp,
+    string: s.slice(0, FORM_TEXT),
+    chars: s.length,
+    settings: settingsOf(s),
+    bytes: value.length,
+    hex: hexOf(value.subarray(0, FORM_TEXT / 2)),
+    base64: base64Of(shown),
+    cut: s.length > FORM_TEXT || value.length * 2 > FORM_TEXT,
+  };
+}
+
+/** All of a string's binary value, as hex or as base64. */
+export function valueText(codec: Codec, s: string, which: Form): string {
+  const value = codec.toValue(s, OWN);
+  return which === 'hex' ? hexOf(value) : base64Of(value);
+}
+
+/**
  * One row's string, its settings and its binary value. For a string shown
  * as it was given, also its canonical spelling and what the options would
  * write, each when it is another string. Null when the row has no string.
@@ -298,22 +328,7 @@ export function inspect(m: Model, w: Writing, row: number, stamp: number): Inspe
   }
   if (s === null) return null;
   const { codec } = w;
-  // toValue and fromValue are each other's inverse: the value written
-  // here, pasted back, is read through fromValue into this same string.
-  const value = codec.toValue(s, OWN);
-  // Whole bytes of hex, and whole groups of three bytes of base64.
-  const shown = value.subarray(0, Math.floor((FORM_TEXT * 3) / 4 / 3) * 3);
-  const out: Inspection = {
-    row,
-    stamp,
-    string: s.slice(0, FORM_TEXT),
-    chars: s.length,
-    settings: settingsOf(s),
-    bytes: value.length,
-    hex: hexOf(value.subarray(0, FORM_TEXT / 2)),
-    base64: base64Of(shown),
-    cut: s.length > FORM_TEXT || value.length * 2 > FORM_TEXT,
-  };
+  const out = look(codec, s, row, stamp);
   if (w.mode !== 'options' && m.strings && m.strings.get(row) !== '') {
     const canonical = codec.canonical(s, OWN);
     if (canonical !== s) out.canonical = canonical.slice(0, FORM_TEXT);
@@ -335,8 +350,7 @@ export function form(m: Model, w: Writing, row: number, which: Form): string | n
     const s = stringAt(m, w, row);
     if (s === null || which === 'string') return s;
     if (which === 'canonical') return w.codec.canonical(s, OWN);
-    const value = w.codec.toValue(s, OWN);
-    return which === 'hex' ? hexOf(value) : base64Of(value);
+    return valueText(w.codec, s, which);
   } catch {
     return null;
   }

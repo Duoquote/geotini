@@ -1,6 +1,6 @@
 # geotini playground: design
 
-This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Step 4 added editing: drawing and reshaping on the map, the GeoJSON editor, the table, and undo. Step 5 added export and sharing: downloads in eight formats, the document in the address bar, and a Share dialog with the link, a QR code, an embed and code in nine languages. Step 6 was the last: it ran the tests in Firefox and WebKit and on two phones' screens, put axe on every main state, measured everything against its budget again, moved 4.7 kB out of the first load, and added the page's metadata and the workflow that deploys it. Where a step left the plan of the one before, the section says what changed and why. "Step 6: what was checked" near the end has the numbers of the last pass in one place.
+This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Step 4 added editing: drawing and reshaping on the map, the GeoJSON editor, the table, and undo. Step 5 added export and sharing: downloads in eight formats, the document in the address bar, and a Share dialog with the link, a QR code, an embed and code in nine languages. Step 6 was the last: it ran the tests in Firefox and WebKit and on two phones' screens, put axe on every main state, measured everything against its budget again, moved 4.7 kB out of the first load, and added the page's metadata and the workflow that deploys it. Where a step left the plan of the one before, the section says what changed and why. "Step 6: what was checked" near the end has the numbers of the last pass in one place. One change came after the six steps: a document of several features is shown as one string, and a string per feature is the other view ("One string for the document").
 
 The numbers here were measured on 2026-12-07 and 2026-12-08, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. Step 4's are from the evening of the 8th, when the same machine was a third to a half slower at everything: another program had ten of its sixteen threads. Where a step 4 number is compared with step 3's, step 3's code was measured again in the same hour, and the text says so. Step 5's are from the 8th too, with the machine about as slow as it was for step 4: the 100 MB file was on the map after 3.31 s. Firefox 159 and WebKit 27.2 from the same Playwright were used for one thing, how long a link each of them opens. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
 
@@ -51,6 +51,7 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 | Tests on Firefox and WebKit | 6 | done: five projects, Chromium, Firefox, WebKit and two phones. What is skipped where says why |
 | Perf audit, Lighthouse | 6 | done, against every budget below |
 | Page metadata | 6 | built: a description, the tags of a link's preview with a picture of its own, a web manifest with the logo's icons. No robots.txt and no sitemap, see "Visual system" |
+| One string for a whole document | after 6 | built: the default view of the geotini tab for two or more features, with Per feature one press away. Sizes, Binary value and the Share dialog's link follow the view. See "One string for the document" |
 | Pages workflow | 6 | built: `.github/workflows/pages.yml`. It builds and deploys on every push to main that touches the site. Pages was turned on at the end of step 6, with GitHub Actions as its source, and the first deploy comes when this branch is on main |
 
 ## Layout
@@ -97,13 +98,13 @@ Step 1 planned a panel with a draggable right edge for the table (320 px to 60% 
 Top to bottom, the same on every size:
 
 1. Bar: the brand, then actions on the right. Now: Open, GitHub, theme. Step 5 adds Share. More than four actions go into one menu. The word "playground" next to the name goes away when the bar is short of room: in the tablet's 340 px panel, and on phones narrower than about 380 px.
-2. Summary, 72 px (64 on phones): what the document is and how many positions on the left, the size as geotini and its share of the GeoJSON on the right. It's the sheet's grab area, and at peek it's all you see, so it must always say something useful in two lines. Step 3 can make it open a size breakdown. While a file is read it says "Reading name", how far it is ("16.8 MB of 30.0 MB, 70,057 features so far"), has Cancel on the right and a 2 px progress bar along its lower edge. Once the counts are there and the strings are still being counted, the right side says "Counting".
+2. Summary, 72 px (64 on phones): what the document is and how many positions on the left, the size as geotini and its share of the GeoJSON on the right. It's the sheet's grab area, and at peek it's all you see, so it must always say something useful in two lines. Step 3 can make it open a size breakdown. While a file is read it says "Reading name", how far it is ("16.8 MB of 30.0 MB, 70,057 features so far"), has Cancel on the right and a 2 px progress bar along its lower edge. Once the counts are there and the strings are still being counted, the right side says "Counting". For several features shown as one string the left side is that string's type and "from 2 features, 2 positions", and the right side its length.
 3. Tabs: `geotini`, `GeoJSON` and `Table`. A tab is a view of the one document. Editing in any of them, or on the map, changes the document, and the others follow.
 4. The tab's body, the only part that scrolls.
 
 What each tab holds:
 
-- geotini: the string, or one string per geometry, in a text box or as a list of rows. Under it: the options in one row, the sizes, the binary form. Then the examples. "The geotini tab" below has the details.
+- geotini: the string. For several features that is one string for all of them, or a string each, in a text box or as a list of rows. Under it: the options in one row, the sizes, the binary form. Then the examples. "The geotini tab" below has the details.
 - GeoJSON: the text, as an editor that fills the body. It's CodeMirror, loaded when the tab is first opened. "The GeoJSON editor" below.
 - Table: one row per feature, properties as columns. Selecting a row selects the feature on the map and in the string list. "The table" below.
 
@@ -118,6 +119,8 @@ A file that doesn't open leaves them as they were too. Its message goes above th
 ### The geotini tab
 
 Top to bottom: the strings, a note when they were pasted, the options, and two folds, Sizes and Binary value. Only the strings are there before a document is. The rest is `ui/Tools.tsx`, a chunk of its own that's asked for when the data worker has answered once, or with the first document.
+
+Several features are one string in the box to start with, and "One string for the document" below has that view. The rest of this section is the other one, a string per feature.
 
 The strings are a text box or a list. One geometry is always the box. More than one can be either, and a switch above them (Text, List) picks. A file with more than 200 features opens as the list, and a text over 200,000 characters has only the list, with Clear where the switch would be. A feature picked on the map turns the box into the list, since that's where its row is.
 
@@ -140,6 +143,89 @@ Sizes is open by default: a table of geotini against GeoJSON, in characters and 
 A refusal has four parts: the code from SPEC.md section 14, where it is ("Line 3, character 9 of 22"), the string around that place with the characters marked, and one sentence. A press on the marked string selects those characters in the box. "Where a refusal is" under Architecture says how the place is found, since the library gives only the code.
 
 Binary value is closed by default. It says in one line what the form is for, then shows the value of the document's string, or of the selected feature's, as hex and base64 with its size against the string. Each has a copy button. A value pasted into the box as hex or base64 has been read since step 2, and comes out as the same string.
+
+### One string for the document
+
+A document of several features is shown as one string. Until 2026-12-08 the tab had a string per feature, one to a line, and that was the only view. Two points drawn on the map came out as two lines of text, and nothing on the page said that a geotini string holds a whole geometry: a MultiPoint or a collection as much as a point. That is what the format is for, so it's what the tab shows first now. A string per feature is still there, one press away.
+
+Above the box, where its label was, a document of two or more features has a switch: Whole and Per feature. Whole is the default. The choice is kept in `localStorage` under `geotini:mode`, and a document of one feature has no switch, since both views are the same string. Text and List, the switch of step 3, is there in Per feature only.
+
+How the features become one geometry (`plan` in `data/whole.ts`). Features without a geometry are left out first, and the note under the box says how many.
+
+| The geometries that are left | The one string is |
+|---|---|
+| one | that geometry as it is. Nothing is wrapped around one member |
+| all Point or MultiPoint | a MultiPoint of their positions, in the features' order |
+| all LineString or MultiLineString | a MultiLineString of their lines |
+| all Polygon or MultiPolygon | a MultiPolygon of their polygons |
+| anything else: kinds mixed, or a GeometryCollection among them | a GeometryCollection with each feature's geometry as it is. A collection inside stays a collection |
+| none | no string. The message says that no feature has a geometry |
+
+The cases at the edges, each tried against the encoder before it was written down:
+
+- An empty LineString or Polygon goes into its Multi as an empty member, and an empty Multi adds nothing to it.
+- A MultiPoint can't hold a Point without a position: the encoder says "Invalid position". Points with an empty one among them are a GeometryCollection, which can.
+- Every position of a string has the same number of values, and that holds for a collection too: the encoder throws "Dimension mismatch" for a MultiPoint and for a GeometryCollection alike. So a document with a flat feature and one with heights has no single string. The page says which two features disagree, "Feature 1 has 2 numbers in each position and feature 2 has 3. A geotini string has the same number in every position, so this document has no single string.", with a button, "Show a string per feature". An empty geometry has no positions and goes with anything.
+- What else the encoder refuses is reported in its own words: a coordinate too large for the precision, or a collection nested 32 deep, which is one too deep once another is put around it.
+- A document without a single string keeps the numbers of its features' strings in Sizes, Binary value and the link.
+
+`tests/unit/whole.test.ts` puts every pair and every triple of the seven types through this, with empty ones and Z and M, and decodes each string back to compare.
+
+What follows the view:
+
+- The summary. Its title is the type of the one geometry, and under it "from 2 features, 2 positions". Where both counts don't fit next to the size, from about 32 characters, it's the features alone.
+- Sizes has the one string's numbers, and a sentence with the other view's: "A string per feature is 20 characters in all." Two points far apart are 23 characters as one MultiPoint and 20 as two strings, and the page shows that as it is. The table by geometry type is Per feature's.
+- Binary value is the one string's value.
+- The link, the embed and the code in the Share dialog ("Links").
+- Downloads don't follow it. A file of strings has a string per feature in both views.
+
+The box in Whole is the string, and it can be typed in. What is typed replaces the document with that one geometry, as one step of undo, and a line under the box says so before it happens: "One string for both features. Editing it replaces them with this one MultiPoint, and undo brings them back." It's a step of its own even right after the text that made the features: typing is otherwise one step a burst ("Undo and redo"), and without the exception one undo took the features and the paste before them together. A text the decoder refuses stays in the box with its place marked, and the document is left alone. Several lines typed there are several features again, and the tab goes to Per feature for that document, so the lines stay as they were typed. A paste into the empty box, a link and a file are shown by the stored choice.
+
+A feature picked on the map used to turn the box into the list. In Whole it doesn't: the feature is selected on the map and in the table, and the string stays.
+
+The work is the data worker's, in a chunk of its own (`data/whole.ts`, 2.2 kB gzipped), and the page's part is another (`ui/Whole.tsx`, 1.1 kB). The worker's comes with the first document, so that the answer to a second drawn point already has the MultiPoint in it, and the page's with the first document of two features. A document of up to 30,000 positions has its string in the same message as its counts. A bigger one is written in steps: the features are gathered in slices of 30 ms, with reports the box shows as "Writing one string for 124,987 features: 40%.", then the encoder is called once, then the string's bytes, its GeoJSON and both through gzip are counted in slices again. The page has the string as soon as the encoder is done, and the sizes follow. A string over 200,000 characters shows its first 20,000 in the box, read-only, the note says how long it is, and Copy takes all of it. After an edit of a big document the string is written again 0.6 s after the last change, so a drag doesn't write it thirty times.
+
+One call of the encoder can't be stopped or cut into slices, and while it runs the worker answers nothing: no row of the list, no edit. That and two more things set a limit. `node scripts/whole.mjs` measures them in Node with the worker's own code, on the benchmark's files:
+
+| Document | Features | Positions | One geometry | Characters as one string | A string per feature | Gathered | Encoded | As a value | `decode(str)` reads it |
+|---|--:|--:|---|--:|--:|--:|--:|--:|---|
+| points | 30,000 | 30,000 | MultiPoint | 258,639 | 300,000 | 1 ms | 2 ms | 2 ms | yes |
+| points | 300,000 | 300,000 | MultiPoint | 2,586,597 | 3,000,000 | 10 ms | 12 ms | 31 ms | yes |
+| points | 1,000,000 | 1,000,000 | MultiPoint | 8,622,768 | 10,000,000 | 96 ms | 42 ms | 82 ms | yes |
+| mixed, 10 MB | 41,795 | 225,671 | GeometryCollection | 1,001,351 | 1,010,825 | 3 ms | 24 ms | 6 ms | yes |
+| the same, size encoder | | | | 993,259 | 1,002,720 | 3 ms | 111 ms | 8 ms | yes |
+| mixed | 74,000 | 399,600 | GeometryCollection | 1,773,328 | 1,790,193 | 19 ms | 55 ms | 10 ms | yes |
+| the same, size encoder | | | | 1,758,991 | 1,775,846 | 15 ms | 231 ms | 9 ms | yes |
+| mixed | 100,000 | 540,000 | GeometryCollection | 2,396,430 | 2,419,112 | 12 ms | 72 ms | 9 ms | yes |
+| the same, size encoder | | | | 2,376,969 | 2,399,719 | 11 ms | 338 ms | 15 ms | yes |
+| mixed, 100 MB | 414,500 | 2,238,300 | GeometryCollection | 9,933,806 | 10,027,220 | 145 ms | 448 ms | 129 ms | `LIMIT_EXCEEDED` |
+| the same, size encoder | | | | 9,853,082 | 9,947,230 | 139 ms | 1,358 ms | 165 ms | `LIMIT_EXCEEDED` |
+| lines | 30,000 | 360,000 | MultiLineString | 1,338,058 | 1,382,257 | 4 ms | 20 ms | 5 ms | yes |
+| lines | 100,000 | 1,200,000 | MultiLineString | 4,460,233 | 4,607,094 | 46 ms | 67 ms | 49 ms | `LIMIT_EXCEEDED` |
+| polygons | 30,000 | 360,000 | MultiPolygon | 1,295,816 | 1,310,818 | 4 ms | 19 ms | 21 ms | yes |
+| polygons | 100,000 | 1,200,000 | MultiPolygon | 4,318,902 | 4,369,569 | 52 ms | 65 ms | 56 ms | `LIMIT_EXCEEDED` |
+
+The limit is 400,000 positions, `WHOLE_POSITIONS` in `data/types.ts`. A document over it opens in Per feature, and one line under the switch says why: "A string per feature, because one string for 674,910 positions takes a while to write. Over 400,000 it is written when Whole is pressed." Whole writes it then, for that document, with the progress above. The reasons for the number:
+
+- An edit is to be in the panel within 300 ms ("Budgets"). At 400,000 positions the worker is deaf for 55 ms, and for 231 ms with the size encoder. At the 100 MB file's 2.2 million it's 0.45 s and 1.36 s, after every edit.
+- A decoder that is told nothing refuses more than 2^20 positions, counted with their paths and geometries (SPEC.md section 14). Every string of the table up to 540,000 positions is read by `decode(str)` and none from 1.2 million on. A string the page writes without being asked should be one that the next program reads.
+- Memory. The encoder takes nested arrays, so every position of the document is an array of its own for the length of the call. With the 100 MB file open the tab's process had 763 MB at its most, and 1,207 MB once the one string was written: 444 MB for a string of 7.5 MB.
+- One string saves little where the features are long. It's 14% shorter for points, 3% for lines and 1% for the mixed file and the polygons. For points that is 1.4 characters a feature. I take it to be each string's header and the bits that fill its last character, and didn't take the strings apart to check.
+
+In Chromium on the built site, from the press on Whole (`tests/whole.spec.ts`, and `WHOLE_MB=100` for the second row):
+
+| File | The string | In the page after | Its sizes after | Reports of progress | Longest main-thread task |
+|---|--:|--:|--:|--:|--:|
+| mixed, 10 MB, 41,795 features | 1,001,351 characters | 46 ms | 334 ms | 10 | under 50 ms, none reported |
+| mixed, 100 MB, 414,500 features | 9,933,806 characters | 672 ms | 4.5 s | 68 | under 50 ms, none reported |
+
+`npm run bench` has the same press as its last phase, after it has set the precision to 5, so its string is 7.5 million characters: in the page after 0.44 s and counted after 2.93 s, with 63 reports and no task over 50 ms. With the page's CPU slowed 4 times it was 0.49 s and 3.34 s, and one task of 58 ms in that time. The 10 MB file had none in two runs there, with the same 20,000 characters put into the box, so I take the 58 ms to be the map drawing 414,500 features on a slowed thread and not the string. I didn't find the task itself. Firefox and WebKit run the same test, and they don't report long tasks, so the 50 ms is held in Chromium only.
+
+What the library could give here, since the playground doesn't change `src/js`:
+
+- An encoder that takes typed arrays, or the members one at a time. The model keeps coordinates in `Float64Array`s, and `encode` wants nested arrays, so one string for 2.2 million positions means building 2.2 million small arrays first and one call that can't be stopped.
+- The size of a string's value without decoding it. `toValue(str).length` is a full decode of ten million characters for one number.
+- The count a decoder keeps for `maxPositions`, so the page could say that a string is over the default before someone pastes it elsewhere. Today it doesn't say so.
 
 ## Editing
 
@@ -280,12 +366,14 @@ https://host/geotini/#g=U6-EgwypdYOSOLEubRTJXU&embed=1&theme=dark
 - `g` is the strings, with a dot between them. The alphabet of a string is A-Z, a-z, 0-9, `-` and `_`, and all of those and the dot are allowed in a fragment as they are, so nothing is escaped and the link is as long as its strings plus `#g=` and the dots. A dot at the very end is passed over, since that's what a sentence leaves on a link.
 - `embed=1` is the embed mode, and `theme=light` or `theme=dark` sets the theme for that visit, over what's stored and what the system says. `index.html` reads both before the first paint.
 - A fragment never goes to a server. So the "nothing is uploaded" of the first screen holds for links too, and GitHub's logs never have a geometry in them.
-- The strings are what the list shows: the document at the current options. Each string carries its precision, so the options aren't in the link. A link is opened by the path a pasted text takes (`replaceWith`), so it's one step of undo, and strings from a link are kept as given like pasted ones.
+- The strings in the address bar are what the list shows: the document at the current options, a string per feature. Each string carries its precision, so the options aren't in the link. A link is opened by the path a pasted text takes (`replaceWith`), so it's one step of undo, and strings from a link are kept as given like pasted ones.
 - A link holds geometry and nothing else. No properties, no ids, no feature without a string. The dialog says so under every link and under the embed, and names GeoJSON as the way to keep them.
 
 Step 1 left open whether a comma or a dot separates the strings. It's the dot, because a comma in a link is escaped as `%2C` by some programs and a dot by none that I know.
 
 The address bar follows the document. 400 ms after the document last changed, the page writes its link with `history.replaceState`: the same entry of the history, so Back still leaves the playground, and a reload or a copied address has the document. It's written only when the strings are counted and the link is within the limit below. A document that's too long leaves no fragment, and not the one of the document before it. A cleared document clears it. Safari throws at the hundredth `replaceState` in 30 seconds, which the 400 ms keep it far from, and the page catches it anyway and writes at the next change. A link put into the address bar of the open page (`hashchange`) opens like a cold one. An embedded page never writes its address. All of this is `state/url.ts`, the `url` chunk: it comes with the first document, or at once when the page is opened with a fragment.
+
+The address bar and the Share dialog's link aren't the same link when a document of several features is shown as one string. The dialog's follows the view: in Whole it holds the one string, and says what that means, "This link has the document as one MultiPoint string. Opened again it's one geometry, not 2 separate features. Per feature in the geotini tab makes a link that keeps them apart." The embed and the code are of the one string too. In Per feature the dialog's link is the address bar's. The address bar keeps a string per feature in both views. I had it follow the view first and took that back: a reload would have merged the features of a document somebody is still working on, without a word, and the table and the list would have had one row after it. A document that has no single string gets the per-feature link in the dialog as well.
 
 A link that can't be read doesn't break anything. A character outside the alphabet gives "The link didn't open. Character 9 of the string in the link is "\*", and a geotini string has only A-Z, a-z, 0-9, - and \_. The link was probably cut or changed on its way here." in the panel, where a file that didn't open is reported, and the page is otherwise as it would be without a link. A string that has the alphabet right and is refused by the decoder is in the box with its code and its place marked, like a pasted one. The link stays in the address bar to be looked at.
 
@@ -334,7 +422,7 @@ The Embed tab gives the HTML: an iframe at 100% width and 400 px, `loading="lazy
 
 ### Code
 
-The Code tab has the document's string in nine languages: JavaScript, Python, Rust, Go, Java, C, PostgreSQL, SQLite and DuckDB. Each has what to install, and code that decodes the string and encodes the geometry again at the current options. With several features it's the selected one, or the first.
+The Code tab has the document's string in nine languages: JavaScript, Python, Rust, Go, Java, C, PostgreSQL, SQLite and DuckDB. Each has what to install, and code that decodes the string and encodes the geometry again at the current options. With several features it's the one string of the document when the tab shows that, with the line "This is the whole document as one string.", and otherwise the selected feature's, or the first.
 
 `share/snippets.ts` makes them, and each call in it is from that implementation's README. `tests/unit/snippets.test.ts` runs the JavaScript one against the codec in the repository and the Python one against `src/python` when there's a Python 3 on the machine, and checks that each README still has the calls and the versions the snippets name. By hand, once, on 2026-12-08: the Rust, Go, Java, C and SQLite snippets were built and run against the code in the repository, and all five printed the string the JavaScript one prints. The PostgreSQL and DuckDB ones were not run: neither is installed here. Their calls are the ones in the READMEs and in those folders' tests.
 
@@ -422,7 +510,7 @@ The logo is the one in `assets/`. Step 1's martini glass is gone. `public/favico
 
 State lives in signals (`@preact/signals`) in `src/state/`, outside the components. Components read signals, the map subscribes with `effect`, and nobody keeps a copy.
 
-- `store.ts`: the document's summary (`doc`), each tab's text and whether it's all of it (`partial`), the open tab, the problem and the note of the last edit, the file being read (`loading`), the question before a big file (`asking`), the file that didn't open (`loadError`), the options (`options`, kept in `localStorage` under `geotini:options`), the selected feature (`selected`) and whether the strings are a box or a list (`view`).
+- `store.ts`: the document's summary (`doc`), each tab's text and whether it's all of it (`partial`), the open tab, the problem and the note of the last edit, the file being read (`loading`), the question before a big file (`asking`), the file that didn't open (`loadError`), the options (`options`, kept in `localStorage` under `geotini:options`), the selected feature (`selected`) and whether the strings are a box or a list (`view`). For one string or a string per feature: the stored choice (`modePref`), the choice made for this document (`modeChoice`), what is shown (`mode`, which is Per feature for a document over the limit until Whole is pressed), the worker's last answer about the one string (`whole`) and the one for the current strings (`one`), how far a big one is (`wholing`), and text typed over the one string that isn't a document yet (`draft`).
 - `edits.ts`: the requests that change the document (`edit`, `undo`, `redo`) and the table's (`columns`, `order`, `pick`), and the page's Ctrl+Z. `store.ts` has `history`, how many steps there are each way.
 - `drawing.ts`: the tool that's picked, whether a shape is under way, the feature the Edit tool holds, the sentence beside the tools.
 - `ui.ts`: theme, phone or not, how much of the map the sheet covers, the map engine once it's there.
@@ -433,7 +521,9 @@ The main thread holds a summary only: counts by geometry type, positions, bounds
 
 Every change of the document gets a new revision. The store sends one request at a time and keeps only the newest one waiting, so typing fast never queues up conversions.
 
-The strings have a number of their own, the `stamp`. An option that changes gives the same document other strings: the stamp goes up and the revision doesn't, so the map has nothing to draw again. The list throws its rows away when the stamp changes and asks for the ones on screen again. Sizes and inspections carry the stamp they were made for, and one for an older stamp is dropped.
+The strings have a number of their own, the `stamp`. An option that changes gives the same document other strings: the stamp goes up and the revision doesn't, so the map has nothing to draw again. The list throws its rows away when the stamp changes and asks for the ones on screen again. Sizes and inspections carry the stamp they were made for, and one for an older stamp is dropped. The one string of a document carries it too.
+
+The page tells the worker up to how many positions a document is to be written as one string: the message `whole` with `upTo`, which is 0 in Per feature, 400,000 by default and `Infinity` once Whole is pressed for a document. The worker answers with `whole` in the document's summary when the document is small, and otherwise with `wholing` messages for the progress and `whole` messages for the string and then its sizes. `one` asks about the one string what `inspect` and `form` ask about a feature's.
 
 ### Workers
 
@@ -687,6 +777,8 @@ Points don't. The points of the selected feature are drawn again, from its geome
 | a format's reader | inside the data worker, when a file of that format first comes | `data/formats/*.ts`, one chunk each, plus one for XML and one for zip |
 | maptools | when the map is there | `ui/MapTools.tsx`: the drawing tools' buttons, 2.1 kB. With it a chunk of 1.5 kB that the table shares: the icons, `state/edits.ts` and `state/drawing.ts` |
 | draw | when a drawing tool is first picked | `map/draw.ts`: terra-draw and its MapLibre adapter |
+| whole | inside the data worker, with the first document while the page shows documents as one string | `data/whole.ts`: which geometry the features make, the one string, its sizes |
+| whole-ui | with the first document of two features | `ui/Whole.tsx`: the switch between Whole and Per feature and the notes under the box, in the dialog and about pasted strings |
 | edit | inside the data worker, with the first edit or the first table | `data/edit.ts`: splices, undo, the table's columns and order |
 | editor | when the GeoJSON tab first opens | `ui/Editor.tsx`: CodeMirror |
 | table | when the Table tab first opens | `ui/Table.tsx` |
@@ -779,6 +871,8 @@ Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `bu
 | refusal, refusal-css | 600 B, 400 B | | | | | | 557 B, 363 B | `ui/Refusal.tsx`: where a refusal is. Out of the entry in step 6 |
 | files, files-css | 2,000 B, 800 B | | | | | | 1,864 B, 756 B | `ui/Files.tsx`: reading a file, its facts, why one didn't open, the card of a drop. Out of the entry in step 6 |
 | inspect | 2,250 B |  |  | 2,145 B | 2,145 B | 2,144 B | 2,143 B | `data/inspect.ts`, in the data worker |
+| whole | 2,300 B | | | | | | | `data/whole.ts`, in the data worker: one string for the document. 2,229 B when it was added, after step 6 |
+| whole-ui | 1,180 B | | | | | | | `ui/Whole.tsx`: the switch and its notes. 1,122 B when it was added |
 | edit | 4,650 B |  |  |  | 4,343 B | 4,358 B | 4,355 B | `data/edit.ts`, in the data worker: splices, undo, the table's columns and order |
 | export | 3,850 B |  |  |  |  | 3,644 B | 3,788 B | `data/export.ts`, in the data worker: the eight writers |
 | tiler-worker | 17,750 B |  | 16,108 B | 16,397 B | 16,707 B | 16,707 B | 17,249 B | geojson-vt, vt-pbf, the point tiler, and patches |
@@ -797,6 +891,8 @@ Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `bu
 | map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | 457,861 B | 458,625 B | |
 
 Step 6 took the first load from 69,220 B to 64,538 B, which leaves 5,462 B of the 70,000. It moved four things out, the refusal's view that step 3 had named among them, and "Where the first load went" under "Step 6: what was checked" says which and what it costs. The tiler's budget went from 17,000 to 17,750 B: the look of a point is worked out there now, 542 B ("Dense points"). The table's went from 4,400 and 1,400 B to 4,720 and 1,575 B for the columns that stay in place and the names of the rows.
+
+One string for the document, after step 6, put 1.3 kB into the first load: 65,855 B of the 70,000, with the entry at 22,614 B, the data worker at 39,881 B and the stylesheet at 3,360 B. In the entry that is the mode in the store, the summary's second wording and the box's states. In the worker it is the door to `whole.ts` and the string in the summary. The rest is the two chunks above, 3.4 kB that come with a document. `tools` is at 5,740 B of its 5,750 and `share` at 10,701 B of its 10,750, so the notes that would have gone into them are in `whole-ui`. The next line of text in either needs its budget raised or something moved out.
 
 Step 5 put 0.6 kB into the first load: 69,220 B of the 70,000. 0.47 kB is in the entry: the Share button with its icon, the doors to the three chunks, the embed's branch in `ui/App.tsx`, and a progress callback in the worker's client. 0.09 kB is in the worker, the door to `export.ts` and the `#` lines of a list. 0.07 kB is CSS for the bar and the embed's grid. Everything else it built is 17.7 kB in six chunks that come later. The first load had 0.8 kB left then, which is one small feature.
 
@@ -1125,6 +1221,7 @@ For the steps that follow:
 - MapLibre's stylesheet loads after ours. A rule that restyles something of MapLibre's starts with `.app .mapview` to outweigh it. The map once had zero height because of exactly this, and every test still passed.
 - A new state of the UI gets a test in `tests/a11y.spec.ts`, in both themes, and a new screen-sized thing a line in `tests/mobile.spec.ts`.
 - A test that touches goes through `swipe` in `tests/helpers.ts`: a real touch in Chromium, the events of one elsewhere. A test that copies goes through `watchCopies` and `clipboard` there. In WebKit they never write or read the machine's clipboard, and no test may paste from it.
+- For one string: the notes carry `data-whole` (`held` for the line about a big document, `writing`, `none` for a document without a single string, `note` for what editing does), the dialog's note `data-share="one-geometry"`, and the switch's buttons `aria-pressed`. `window.__timings` has `wholeString` (from the request until the page has the string), `whole` (until its sizes are there) and `wholeSteps` (the reports of progress). `?whole=N` sets the limit of positions, so a test meets it with a 10 MB file. `perFeature(page)` in `tests/helpers.ts` stores the other choice before the page loads: the tests of the list, the link and the sizes of a string per feature start with it. `WHOLE_MB=100 npx playwright test --project=smoke whole.spec.ts -g "100 MB"` runs the big test with the 100 MB file, and `node scripts/whole.mjs` prints the table of "One string for the document".
 - `?pick=N` sets how many positions a document has before the file picker is offered (a million without it). `?pick=0` is how the benchmark and `scripts/blob.mjs` get the picker for every file.
 - Anything new on the first screen is weighed against the first load. Step 6 moved four things out to get 5 kB back ("Where the first load went"), and a file with no budget group fails `npm run size`.
 - Never build while a test run or a measurement is serving `dist/`. Two runs at once need a `PORT` and an `--output` each.
@@ -1139,7 +1236,10 @@ For the steps that follow:
 - What the size comparison counts. Settled in step 3: characters of the strings against the same geometries as minified GeoJSON with the numbers the strings hold, the way the README measures, and both through gzip. Sizes says so under its table. What it doesn't have is the file's own size next to it. A file's GeoJSON has properties and often more decimals, so that comparison would flatter geotini, and I left it out.
 - The position of a refusal. The playground works it out by decoding prefixes ("Where a refusal is"), which is exact for where the decoder stops and says nothing about which field was wrong. An index on `GeotiniError`, or the reference codec's `inspect` in the playground, would do better. Both are the library's to give.
 - Strings that look like base64. A pasted token with `+`, `/` or `=` in it is read as a binary value in base64, since step 2. So a string with one of those typed into it by mistake is reported as a bad value and not as `BAD_CHARACTER` at that character.
-- Several strings in a URL. Settled in step 5: a dot between them, and a file above 32,000 characters ("Links"). Not a GeometryCollection: one string for a whole collection would be shorter by the headers, a few characters each, and it would open as one feature where the document had many.
+- Several strings in a URL. Settled in step 5: a dot between them, and a file above 32,000 characters ("Links"). Not a GeometryCollection: one string for a whole collection would be shorter by the headers, a few characters each, and it would open as one feature where the document had many. That still holds for the address bar. The Share dialog's link is the one string when the tab shows the document that way, and says that it opens as one geometry.
+- One string and the limits of a decoder. Above 400,000 positions a document is one string only when asked, and the string of the 100 MB file, 9.9 million characters, is refused by `decode(str)` at its default `maxPositions`. The page writes it and doesn't say that. Counting what a decoder counts would take a pass of its own, or a function of the library's.
+- Which view a link opens in. A link with several strings opens by the stored choice, so the same link is one string for one reader and a list for another. The document is the same in both. Nothing in the link says which view its sender had.
+- Several lines typed into the box in Whole stay several features, and the tab goes to Per feature for that document. The other reading, the lines as one collection, would rewrite the text under the caret.
 - The limits of a link are a desktop's. The 32,000 comes from Windows, the 2,000 and 4,096 from the API references of Discord and Telegram ("Links" says which pages), and nothing was sent through a chat app or opened on a phone. If iOS or Android cut a link earlier on the way from one app to the browser, the playground would write links that don't arrive, and the reader would see "The link didn't open" with the place it was cut.
 - The header of a `.geotini` file. Step 6 reads it ("The formats"): a CRS that isn't WGS84 gets the note the other readers give, and `checksum=required` is held to. Two things are left. A download always writes `crs=EPSG:4326`, also for a document that came from a file naming another CRS, since the numbers are written as they are and nothing reprojects. And the rules for the header are the GDAL driver's, copied into `data/header.ts`: the JavaScript library has no function for them, and one there would keep the two from drifting.
 - PostgreSQL and DuckDB snippets haven't been run ("Code"). Step 6 had no install of either. The maintainer should run both once.

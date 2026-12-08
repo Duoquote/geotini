@@ -16,6 +16,7 @@ import type {
   Summary,
   TextFormat,
   Texts,
+  Whole,
 } from './types.ts';
 
 export type Done =
@@ -54,6 +55,9 @@ export const listeners: {
   sizing?: (stamp: number, done: number, total: number) => void;
   sizes?: (stamp: number, sizes: Sizes, texts: Texts, ms: number) => void;
   gzip?: (stamp: number, gzip: NonNullable<Sizes['gzip']>) => void;
+  /** The document as one string: how far a long one is, 0 to 1, and the string. */
+  wholing?: (stamp: number, done: number) => void;
+  whole?: (whole: Whole) => void;
 } = {};
 
 const DEAD: Done = {
@@ -81,6 +85,12 @@ function start(): Worker {
       case 'gzip':
         listeners.gzip?.(m.stamp, m.gzip);
         return;
+      case 'wholing':
+        listeners.wholing?.(m.stamp, m.done);
+        return;
+      case 'whole':
+        listeners.whole?.(m.whole);
+        return;
       default: {
         const w = waiting.get(m.id);
         waiting.delete(m.id);
@@ -107,6 +117,7 @@ const ANSWERS = new Set([
   'order',
   'pick',
   'export',
+  'one',
 ]);
 
 let dead = false;
@@ -128,9 +139,13 @@ function ask<T>(
   });
 }
 
-/** Text from a tab's box becomes the document. */
-export const convert = (format: TextFormat, text: string, options: Options): Promise<Done> =>
-  ask({ t: 'convert', id: nextId++, format, text, options });
+/** Text from a tab's box becomes the document. `apart`: as a step of undo of its own. */
+export const convert = (
+  format: TextFormat,
+  text: string,
+  options: Options,
+  apart = false,
+): Promise<Done> => ask({ t: 'convert', id: nextId++, format, text, options, apart });
 
 /** A file becomes the document. The id is what `cancel` takes. */
 export function open(
@@ -178,6 +193,14 @@ export const inspect = (row: number): Promise<Inspection | null> =>
 /** All of one form of a row, for copying. */
 export const form = (row: number, which: Form): Promise<string | null> =>
   ask({ t: 'form', id: nextId++, row, form: which });
+
+/** Says up to how many positions a document is written as one string: see the request. */
+export const whole = (upTo: number): void =>
+  worker.postMessage({ t: 'whole', upTo } satisfies Request);
+
+/** The one string of the document looked at closely, or all of one form of it. */
+export const one = <T = string | null>(what: 'inspect' | 'string' | 'hex' | 'base64'): Promise<T> =>
+  ask({ t: 'one', id: nextId++, what });
 
 /** Rows `start` to `end` as text: strings one per line, or a FeatureCollection. */
 export const text = (format: TextFormat, start: number, end: number): Promise<string> =>

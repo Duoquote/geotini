@@ -9,12 +9,15 @@ import { examples } from '../state/examples.ts';
 import {
   asking,
   doc,
+  draft,
   edit,
   load,
   loadError,
   loading,
   loads,
+  mode,
   notice,
+  one,
   openFiles,
   opened,
   partial,
@@ -28,6 +31,8 @@ import {
   texts,
   view,
   viewable,
+  wholeString,
+  wholing,
   type Format,
   type Summary as Doc,
   type Tab,
@@ -43,8 +48,10 @@ import {
   loadTable,
   loadTools,
   loadUrl,
+  loadWhole,
   table,
   tools,
+  whole as wholeUi,
 } from './lazy.ts';
 import { attachSheet, snap } from './sheet.ts';
 
@@ -92,23 +99,41 @@ function Summary(): JSX.Element {
       </div>
     );
   }
-  const s = d.sizes;
+  // The document as one string, when it is shown that way: what the string
+  // is and its own sizes. Otherwise the sizes of the features' strings.
+  const whole = mode.value === 'whole';
+  const w = one.value;
+  const s = whole ? (w?.ok ? w : null) : d.sizes;
+  const percent = (v: number | null): number => Math.round((v ?? 0) * 100);
+  const from = w?.ok ? `from ${count(w.members, 'feature')}` : '';
+  const sub = `${from && `${from}, `}${count(d.positions, 'position')}`;
   // In reading order: the first row, then the second.
   return (
     <div class="summary">
-      <p class="summary__title">{describe(d)}</p>
+      <p class="summary__title">{w?.ok ? w.type : describe(d)}</p>
       {s ? (
         <p class="summary__big">
           {short(s.chars)} <span class="summary__unit">characters</span>
         </p>
       ) : (
-        <p class="summary__big summary__big--wait">Counting</p>
+        <p class="summary__big summary__big--wait">
+          {whole ? (w ? 'No single string' : 'Writing') : 'Counting'}
+        </p>
       )}
-      <p class="summary__sub">{count(d.positions, 'position')}</p>
+      {/* Both counts where the line has room for them: about 32 characters
+          next to "3.0 million characters". Past that it is the features,
+          and the positions are in the file's card and in Per feature. */}
+      <p class="summary__sub">{sub.length > 32 && w?.ok ? from : sub}</p>
       <p class="summary__sub summary__sub--stat">
         {s
-          ? s.jsonChars > 0 && `${share(s.chars, s.jsonChars)} of ${short(s.jsonChars)} as GeoJSON`
-          : `${Math.round((sizing.value ?? 0) * 100)}% of the strings`}
+          ? s.jsonChars === null
+            ? `Counting: ${percent(wholing.value)}%`
+            : s.jsonChars > 0 &&
+              // Short beside the longer line of one string. Sizes has the number.
+              `${share(s.chars, s.jsonChars)} of ${whole ? '' : `${short(s.jsonChars)} as `}GeoJSON`
+          : whole
+            ? !w && `${percent(wholing.value)}% of one string`
+            : `${percent(sizing.value)}% of the strings`}
       </p>
     </div>
   );
@@ -146,9 +171,18 @@ function Tabs(): JSX.Element {
 
 function Field({ format }: { format: Format }): JSX.Element {
   const input = useRef<HTMLTextAreaElement>(null);
-  const text = texts[format].value;
   const d = doc.value;
-  const shown = partial[format].value;
+  // A document of several features is one string here, unless a string per
+  // feature was asked for. `w` is that string, once it is written.
+  const whole = format === 'geotini' && mode.value === 'whole';
+  const w = whole ? one.value : null;
+  const long = w?.ok === true && w.text.length < w.chars;
+  // What was typed over that string and isn't the document, at least yet.
+  const over = format === 'geotini' ? draft.value : null;
+  const text = over ?? (whole ? (w?.ok ? w.text : '') : texts[format].value);
+  const shown = whole || over !== null ? null : partial[format].value;
+  // Nothing to type in: the start of a long text, or a string on its way.
+  const fixed = over === null && (whole ? !w?.ok || long : shown !== null);
   const p = problem.value?.format === format ? problem.value : null;
   const note = notice.value?.format === format ? notice.value : null;
   const field = FIELD[format];
@@ -167,8 +201,16 @@ function Field({ format }: { format: Format }): JSX.Element {
 
   // The strings as a list of rows: the only way a long document has, and a
   // choice for any with more than one string.
-  const listed = format === 'geotini' && d !== null && view.value === 'list';
+  const listed =
+    format === 'geotini' && d !== null && !whole && over === null && view.value === 'list';
   const Tools = tools.value;
+  // The choice between one string and one per feature comes with the first
+  // document that has several, and takes the label's place.
+  const many = format === 'geotini' && (d?.features ?? 0) > 1;
+  const Whole = many ? wholeUi.value : null;
+  useEffect(() => {
+    if (many) loadWhole();
+  }, [many]);
   // The GeoJSON tab's editor comes with the tab. Until it is here, and if
   // it never comes, the text is in a plain box.
   const Editor = format === 'geojson' ? editor.value : null;
@@ -211,7 +253,7 @@ function Field({ format }: { format: Format }): JSX.Element {
     }
   };
 
-  let label = (d?.features ?? 0) > 1 ? field.many : field.label;
+  let label = (d?.features ?? 0) > 1 && !whole ? field.many : field.label;
   if (listed) label = count(d.features, 'string');
   else if (shown !== null && d) label = `The first ${n(shown)} of ${count(d.features, 'feature')}`;
 
@@ -219,7 +261,9 @@ function Field({ format }: { format: Format }): JSX.Element {
     <>
       <div class={empty || format === 'geotini' ? 'field field--fit' : 'field'}>
         <div class="field__head">
-          {listed ? (
+          {Whole ? (
+            <Whole.Switch />
+          ) : listed ? (
             <p class="field__label" id="list-label">
               {label}
             </p>
@@ -229,7 +273,7 @@ function Field({ format }: { format: Format }): JSX.Element {
             </label>
           )}
           <div class="field__actions">
-            {format === 'geotini' && viewable.value && (
+            {format === 'geotini' && !whole && over === null && viewable.value && (
               <div class="switch" role="group" aria-label="Show the strings as">
                 {(['text', 'list'] as const).map((v) => (
                   <button
@@ -252,7 +296,8 @@ function Field({ format }: { format: Format }): JSX.Element {
             )}
             {!listed && shown === null && (
               <Copy
-                text={text}
+                // All of a string that the box has only the start of.
+                text={long && over === null ? wholeString : text}
                 label=""
                 disabled={text === ''}
                 fallback={() => input.current?.select()}
@@ -260,6 +305,8 @@ function Field({ format }: { format: Format }): JSX.Element {
             )}
           </div>
         </div>
+        {/* Why a big document isn't one string: right under the choice. */}
+        {Whole && !whole && <Whole.Notes />}
         {listed && Tools && <Tools.StringList />}
         {Editor ? (
           <Editor.JsonEditor
@@ -274,24 +321,36 @@ function Field({ format }: { format: Format }): JSX.Element {
           />
         ) : (
           <textarea
-            hidden={listed}
+            // A document with no single string has a message where it would be.
+            hidden={listed || (whole && over === null && w?.ok === false)}
             ref={input}
             id={`input-${format}`}
-            class={format === 'geojson' ? 'field__input field__input--json' : 'field__input'}
+            class={
+              format === 'geojson'
+                ? 'field__input field__input--json'
+                : long && over === null
+                  ? 'field__input field__input--start'
+                  : 'field__input'
+            }
             value={waiting ? text.slice(0, 20_000) : text}
-            placeholder={field.placeholder}
+            // The note under the box says that a string is being written.
+            placeholder={whole ? '' : field.placeholder}
             spellcheck={false}
             autocomplete="off"
             autocapitalize="off"
-            readOnly={shown !== null || waiting}
-            aria-busy={waiting}
+            readOnly={fixed || waiting}
+            aria-label={Whole ? (whole ? 'The document as one string' : field.many) : undefined}
+            aria-busy={waiting || (whole && over === null && !w)}
             aria-invalid={p !== null}
-            aria-describedby={p ? 'problem' : shown !== null ? 'partial' : undefined}
+            aria-describedby={
+              p ? 'problem' : whole ? 'whole-note' : shown !== null ? 'partial' : undefined
+            }
             onInput={(e) => edit(format, e.currentTarget.value)}
             onPaste={onPaste}
           />
         )}
       </div>
+      {Whole && whole && <Whole.Notes />}
       {shown !== null && !listed && (
         <p class="message" id="partial">
           <Icon name="info" />

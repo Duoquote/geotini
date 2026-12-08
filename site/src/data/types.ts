@@ -128,7 +128,52 @@ export interface Summary {
   sizes: Sizes | null;
   /** Things worth telling about the import, one sentence each. */
   notes: string[];
+  /**
+   * The document as one string, when the page shows it that way and it was
+   * written with the answer. Otherwise it follows in a message of its own.
+   */
+  whole?: Whole;
 }
+
+/**
+ * The document as one string (data/whole.ts): the features' geometries in
+ * one MultiPoint, MultiLineString, MultiPolygon or GeometryCollection. Or
+ * why there is no such string.
+ */
+export type Whole =
+  | {
+      ok: true;
+      /** The strings it was written for: the summary's stamp. */
+      stamp: number;
+      /** The type of the geometry the string holds. */
+      type: TypeName;
+      /** How many features are in it: the ones that have a geometry. */
+      members: number;
+      chars: number;
+      /** The string, or its start when it has more characters than a box takes. */
+      text: string;
+      /**
+       * Its bytes as a binary value, the characters of the same geometry as
+       * minified GeoJSON, and both texts through gzip. Null while they are
+       * counted, and the last where the browser has no CompressionStream.
+       */
+      bytes: number | null;
+      jsonChars: number | null;
+      gzip: { strings: number; json: number } | null;
+    }
+  | { ok: false; stamp: number; message: string };
+
+/**
+ * A document of more positions than this is shown a string per feature
+ * until one string is asked for. Writing one string is one call of the
+ * encoder, and the worker answers nothing while it runs: 0.06 s for
+ * 400,000 positions of the benchmark's mixed file, 0.23 s with the size
+ * encoder, and 0.45 s and 1.36 s for the 2.2 million of its 100 MB file,
+ * whose string a decoder refuses at its default limits. An edit is to be
+ * in the panel within 0.3 s. DESIGN.md, "One string for the document", has
+ * the table.
+ */
+export const WHOLE_POSITIONS = 400_000;
 
 /** A tab's text, whole or only its start. */
 export interface TabText {
@@ -202,7 +247,15 @@ export type Phase = 'read' | 'sizes';
 
 // Main thread to data worker.
 export type Request =
-  | { t: 'convert'; id: number; format: TextFormat; text: string; options: Options }
+  | {
+      t: 'convert';
+      id: number;
+      format: TextFormat;
+      text: string;
+      options: Options;
+      /** A step of undo of its own, whatever was typed just before it. */
+      apart?: boolean;
+    }
   | {
       t: 'open';
       id: number;
@@ -227,6 +280,14 @@ export type Request =
   | { t: 'inspect'; id: number; row: number }
   | { t: 'form'; id: number; row: number; form: Form }
   | { t: 'tiler'; port: MessagePort }
+  /**
+   * Up to how many positions the page shows a document as one string
+   * (data/whole.ts): 0 for never, and Infinity for the document that is
+   * there, whatever its size.
+   */
+  | { t: 'whole'; upTo: number }
+  /** The one string looked at closely, or all of one form of it. */
+  | { t: 'one'; id: number; what: 'inspect' | 'string' | 'hex' | 'base64' }
   /** A change to the document that isn't a new text: see data/edit.ts. */
   | { t: 'edit'; id: number; op: EditOp }
   | { t: 'undo'; id: number }
@@ -323,7 +384,10 @@ export type Reply =
   | { t: 'progress'; id: number; done: number; total: number; features: number }
   | { t: 'sizing'; stamp: number; done: number; total: number }
   | { t: 'sizes'; stamp: number; sizes: Sizes; texts: Texts; ms: number }
-  | { t: 'gzip'; stamp: number; gzip: { strings: number; json: number } };
+  | { t: 'gzip'; stamp: number; gzip: { strings: number; json: number } }
+  /** How far the one string of a big document is, 0 to 1, and the string when it is there. */
+  | { t: 'wholing'; stamp: number; done: number }
+  | { t: 'whole'; whole: Whole };
 
 /** The typed arrays of a model: what the tiler gets a copy of. */
 export interface ModelArrays {

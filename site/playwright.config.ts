@@ -16,7 +16,7 @@ import { defineConfig, devices } from '@playwright/test';
 const port = Number(process.env.PORT ?? 4173);
 const base = process.env.SITE_BASE ?? '/geotini/';
 
-const ALL = /(smoke|sheet|files|panel|edit|share|a11y|keyboard|mobile)\.spec\.ts/;
+const ALL = /(smoke|sheet|files|panel|whole|edit|share|a11y|keyboard|mobile)\.spec\.ts/;
 // What is about a phone: the sheet, touch, the keyboard, and the checks of
 // every main state for accessibility, which the small screen has its own
 // answers to.

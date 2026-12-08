@@ -284,6 +284,14 @@
   }
 }
 
+/* The start of a string too long for the box: a few lines of it say as
+   much as a screen of it, and what is under the box stays in sight. Six
+   lines at whatever size the text is, and the top of a seventh in the
+   padding, which says that the box scrolls. */
+.field--fit .field__input--start {
+  max-height: calc(9.3em + 2 * var(--space-3) + 2px);
+}
+
 .field__head {
   display: flex;
   align-items: center;
@@ -471,6 +479,12 @@
   flex: 1;
   flex-direction: column;
   gap: var(--space-2);
+}
+
+/* A line under a box about what is in it. */
+.note {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 
 .examples {

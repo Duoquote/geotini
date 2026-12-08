@@ -19,6 +19,7 @@ import {
   mapCanvas,
   mapSettled,
   sheetHeight,
+  perFeature,
   stubBasemap,
 } from './helpers.ts';
 
@@ -33,9 +34,27 @@ const SCREENS = {
 
 const title = '.summary__title';
 
+// A point, a line and a point: three features, and a collection as one string.
+const SEVERAL = JSON.stringify({
+  type: 'FeatureCollection',
+  features: [
+    { type: 'Point', coordinates: [13.40495, 52.52001] },
+    {
+      type: 'LineString',
+      coordinates: [
+        [4.9, 52.37],
+        [4.35, 50.85],
+        [6.13, 49.61],
+      ],
+    },
+    { type: 'Point', coordinates: [2.35222, 48.85661] },
+  ].map((geometry) => ({ type: 'Feature', properties: {}, geometry })),
+});
+
 test.beforeEach(async ({ page }) => {
   failOnErrors(page);
   await stubBasemap(page);
+  await perFeature(page);
 });
 
 /** What is wider than the screen, cut by it, or scrolls sideways. */
@@ -133,6 +152,33 @@ for (const [name, viewport] of Object.entries(SCREENS)) {
         expect(wide, `the ${tab} tab scrolls sideways`).toBeLessThanOrEqual(1);
         await shot(`5-share-${tab}`);
       }
+
+      // Several features: the choice between one string and a string each
+      // is one row with what else the box's head has, at every width.
+      await dialog.getByRole('button', { name: 'Close' }).tap();
+      await page.getByRole('tab', { name: 'geotini' }).tap();
+      await page.getByLabel('geotini string').fill('');
+      await page.getByLabel('geotini string').fill(SEVERAL);
+      await expect(page.locator(title)).toHaveText('3 features');
+      const head = ['.field__head', '.field__head .switch', '.field__actions'];
+      const inOneRow = (): Promise<boolean> =>
+        page.evaluate(() => {
+          const row = document.querySelector('.field__head');
+          const [left, right] = [row?.firstElementChild, row?.lastElementChild].map((el) =>
+            el?.getBoundingClientRect(),
+          );
+          return !!left && !!right && left.right <= right.left && left.height <= 44;
+        });
+      await expect(page.getByRole('button', { name: 'List', exact: true })).toBeVisible();
+      expect(await overflow(page, [...shell, ...head])).toEqual([]);
+      expect(await inOneRow()).toBe(true);
+      await shot('6-per-feature');
+      await page.getByRole('button', { name: 'Whole', exact: true }).tap();
+      await expect(page.locator(title)).toHaveText('GeometryCollection');
+      await expect(page.locator('[data-whole="note"]')).toBeVisible();
+      expect(await overflow(page, [...shell, ...head])).toEqual([]);
+      expect(await inOneRow()).toBe(true);
+      await shot('7-whole');
     });
   });
 }

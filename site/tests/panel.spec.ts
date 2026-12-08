@@ -16,6 +16,7 @@ import {
   mapCanvas,
   mapSettled,
   pick,
+  perFeature,
   stubBasemap,
   watchCopies,
 } from './helpers.ts';
@@ -24,6 +25,7 @@ import { codec } from './unit/helpers.ts';
 test.beforeEach(async ({ page }) => {
   failOnErrors(page);
   await stubBasemap(page);
+  await perFeature(page);
   await watchCopies(page);
   await page.goto('./');
 });
@@ -149,11 +151,20 @@ test('an option that changes writes the string again, and is kept across a reloa
   await option(page, 'Precision').selectOption('7');
   await expect(page.locator('[data-refused]')).toHaveCount(0);
 
+  // The address follows the document a moment after it, and a reload opens
+  // what the address has. So it is waited for on both sides: reloaded with
+  // an older string in it, or with the example pressed before the link was
+  // read, the box had the link's string, at the options of some step above.
+  // That was the one run in Firefox that failed.
+  await expect.poll(() => new URL(page.url()).hash).toBe(`#g=${last}`);
   await page.reload();
-  await page.getByRole('button', { name: 'Building' }).click();
+  await expect(box(page)).toHaveValue(last);
   await expect(option(page, 'Precision')).toHaveValue('7');
   await expect(option(page, 'Check')).toHaveValue('short');
   await expect(option(page, 'Encoder')).toHaveValue('size');
+  // And the options are kept for a document that comes from elsewhere.
+  await page.getByRole('button', { name: 'Building' }).click();
+  await expect(page.locator('[data-given]')).toHaveCount(0);
   await expect(box(page)).toHaveValue(last);
 });
 
@@ -237,8 +248,8 @@ test('a big file is written again with progress, and the page stays free', async
   // The geometry didn't change, so nothing was cut into tiles again.
   await expect(page.locator('.mapview')).toHaveAttribute('data-revision', revision ?? '');
   await expect(page.locator('.mapview__busy')).toHaveCount(0);
-  await expect(page.locator('#list-label')).toHaveText(
-    `${features.toLocaleString('en-US')} strings`,
+  await expect(page.locator('.list__rows')).toHaveAccessibleName(
+    `${features.toLocaleString('en-US')} strings, one per feature`,
   );
 });
 

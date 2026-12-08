@@ -4,6 +4,9 @@
 //   tools     the geotini tab's list, options, sizes and binary view, asked
 //             for when the page first has nothing to do, or with the first
 //             document
+//   whole     the choice between one string for a whole document and one
+//             per feature, and the notes under the one string, with the
+//             first document of several features
 //   editor    the GeoJSON tab's editor, CodeMirror, with that tab
 //   table     the table of features, with its tab
 //   mapTools  the drawing tools' buttons, once the map is there. What draws
@@ -38,6 +41,7 @@ function lazy<T>(load: () => Promise<T>): [Signal<T | null>, () => void] {
 }
 
 export const [tools, loadTools] = lazy(() => import('./Tools.tsx'));
+export const [whole, loadWhole] = lazy(() => import('./Whole.tsx'));
 export const [editor, loadEditor] = lazy(() => import('./Editor.tsx'));
 export const [table, loadTable] = lazy(() => import('./Table.tsx'));
 export const [mapTools, loadMapTools] = lazy(() => import('./MapTools.tsx'));

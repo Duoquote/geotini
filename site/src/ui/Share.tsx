@@ -8,7 +8,7 @@ import type { JSX } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import * as data from '../data/client.ts';
 import { settingsText } from '../data/options.ts';
-import type { ExportFormat, Exported, Inspection, Row } from '../data/types.ts';
+import type { ExportFormat, Exported, Inspection, Row, Whole } from '../data/types.ts';
 import {
   LINK_LIMIT,
   QR_BYTES,
@@ -19,13 +19,14 @@ import {
 } from '../share/link.ts';
 import { QUIET, qr, qrPath, qrSvg, type Qr } from '../share/qr.ts';
 import { snippets, type SnippetInput } from '../share/snippets.ts';
-import { doc, options, selected, type Summary } from '../state/store.ts';
+import { doc, mode, one, options, selected, type Summary } from '../state/store.ts';
 import { sharing } from '../state/ui.ts';
 import { base, linkStrings } from '../state/url.ts';
 import '../styles/share.css';
 import { Copy } from './Copy.tsx';
 import { bytes, count, n } from './format.ts';
 import { Icon } from './Icon.tsx';
+import { whole } from './lazy.ts';
 
 const TABS = [
   { id: 'link', label: 'Link' },
@@ -93,14 +94,24 @@ type Linked =
   | { state: 'wait' }
   /** More strings than a link takes: how long it would be. */
   | { state: 'long'; length: number }
-  | { state: 'ready'; strings: string[]; url: string };
+  /** `one` when the link is the document's one string, and not a string per feature. */
+  | { state: 'ready'; strings: string[]; url: string; one: One | null };
 
+type One = Whole & { ok: true };
+
+/**
+ * The link follows the way the geotini tab shows the document: its one
+ * string, or a string per feature. A document that has no single string
+ * has the strings of its features in its link.
+ */
 function useLink(d: Summary): Linked {
   const found = useSignal<{ key: string; strings: string[] | null } | null>(null);
-  const counted = d.sizes !== null;
-  const key = `${d.revision} ${d.stamp} ${counted}`;
+  const w = one.value;
+  const single = w?.ok ? w : null;
+  const counted = single !== null || (d.sizes !== null && (w !== null || mode.value === 'each'));
+  const key = `${d.revision} ${d.stamp} ${counted} ${single !== null}`;
   useEffect(() => {
-    if (!counted) return;
+    if (!counted || single) return;
     let stale = false;
     void linkStrings(d).then((strings) => {
       if (!stale) found.value = { key, strings };
@@ -109,25 +120,32 @@ function useLink(d: Summary): Linked {
       stale = true;
     };
   }, [key]);
+  if (single) {
+    const length = linkLength(base.length, single.chars, 1);
+    if (length > LINK_LIMIT) return { state: 'long', length };
+    const strings = [single.text];
+    return { state: 'ready', strings, url: `${base}#${fragmentOf(strings)}`, one: single };
+  }
   const s = d.sizes;
   const f = found.value;
   if (!s || f?.key !== key) return { state: 'wait' };
   if (!f.strings) {
     return { state: 'long', length: linkLength(base.length, s.chars, d.features - s.skipped) };
   }
-  return { state: 'ready', strings: f.strings, url: `${base}#${fragmentOf(f.strings)}` };
+  return { state: 'ready', strings: f.strings, url: `${base}#${fragmentOf(f.strings)}`, one: null };
 }
 
 /** What a link doesn't hold. Said every time, since nothing in a link shows it. */
-function OnlyGeometry({ d, of }: { d: Summary; of: string }): JSX.Element {
-  const without = d.sizes ? d.sizes.skipped : 0;
+function OnlyGeometry(props: { d: Summary; of: string; one: One | null }): JSX.Element {
+  const { d, of, one } = props;
+  const without = one ? d.features - one.members : d.sizes ? d.sizes.skipped : 0;
   return (
     <p class="share__hint" data-share="geometry-only">
       {of} holds the geometry and nothing else, with the numbers the{' '}
-      {d.features === 1 ? 'string holds' : 'strings hold'}. Properties and ids aren't in it: to keep
-      them, download GeoJSON.
+      {one || d.features === 1 ? 'string holds' : 'strings hold'}. Properties and ids aren't in it:
+      to keep them, download GeoJSON.
       {without > 0 &&
-        ` ${count(without, 'feature has', 'features have')} no string and ${without === 1 ? "isn't" : "aren't"} in it either.`}
+        ` ${count(without, 'feature has', 'features have')} no ${one ? 'geometry' : 'string'} and ${without === 1 ? "isn't" : "aren't"} in it either.`}
     </p>
   );
 }
@@ -270,6 +288,7 @@ function LinkTab({ d, link }: { d: Summary; link: Linked }): JSX.Element {
   if (link.state === 'long') return <TooLong length={link.length} what="a link" />;
   if (link.strings.length === 0) return <NoGeometry />;
   const { url } = link;
+  const Whole = whole.value;
   const send = async (): Promise<void> => {
     try {
       await navigator.share({ title: 'A geometry in the geotini playground', url });
@@ -319,6 +338,11 @@ function LinkTab({ d, link }: { d: Summary; link: Linked }): JSX.Element {
           <span class="message__text">The link couldn't be handed over. Copy it instead.</span>
         </p>
       )}
+      {/* What says that the features are one geometry in this link is with
+          the rest about the one string, which the panel has loaded. */}
+      {link.one && d.features > 1 && Whole && (
+        <Whole.Linked type={link.one.type} members={link.one.members} />
+      )}
       {url.length > SHORT_LINK && (
         <p class="message" role="status" data-share="long-link">
           <Icon name="info" />
@@ -329,7 +353,7 @@ function LinkTab({ d, link }: { d: Summary; link: Linked }): JSX.Element {
         </p>
       )}
       <QrCode url={url} stem={stemOf(d)} />
-      <OnlyGeometry d={d} of="A link" />
+      <OnlyGeometry d={d} of="A link" one={link.one} />
     </>
   );
 }
@@ -580,7 +604,7 @@ function EmbedTab({ d, link }: { d: Summary; link: Linked }): JSX.Element {
           onFocus={(e) => e.currentTarget.select()}
         />
       </div>
-      <OnlyGeometry d={d} of="An embed" />
+      <OnlyGeometry d={d} of="An embed" one={link.one} />
     </>
   );
 }
@@ -641,11 +665,19 @@ function Block(props: {
 const SHOWN = 240;
 
 function CodeTab({ d }: { d: Summary }): JSX.Element {
-  const row = selected.value ?? 0;
-  const seen = useSignal<{ stamp: number; row: Row | null; forms: Inspection | null } | null>(null);
+  // The document as one string, when it is shown that way and has one: the
+  // code is for that string then, and it has no row.
+  const w = one.value;
+  const single = w?.ok ? w : null;
+  const row = single ? -1 : (selected.value ?? 0);
+  type Of = Pick<Row, 'type' | 'positions'>;
+  const seen = useSignal<{ stamp: number; row: Of | null; forms: Inspection | null } | null>(null);
   useEffect(() => {
     let stale = false;
-    void Promise.all([data.rows(row, row + 1), data.inspect(row)]).then(([rows, forms]) => {
+    void Promise.all([
+      single ? [{ type: single.type, positions: d.positions }] : data.rows(row, row + 1),
+      single ? data.one<Inspection | null>('inspect') : data.inspect(row),
+    ]).then(([rows, forms]) => {
       if (!stale) seen.value = { stamp: d.stamp, row: rows[0] ?? null, forms };
     });
     return () => {
@@ -653,15 +685,20 @@ function CodeTab({ d }: { d: Summary }): JSX.Element {
     };
   }, [row, d.stamp, d.revision]);
   const s = seen.value;
-  if (s?.stamp !== d.stamp || (s.forms && s.forms.row !== row)) return <Waiting />;
+  // Also while the one string is still being written.
+  if (s?.stamp !== d.stamp || (s.forms && s.forms.row !== row) || (!w && mode.value === 'whole')) {
+    return <Waiting />;
+  }
   const { forms } = s;
   if (!forms || !s.row?.type) {
     return (
       <p class="message" role="status">
         <Icon name="info" />
         <span class="message__text">
-          {d.features > 1 ? `Feature ${n(row + 1)} has no string` : 'There is no string'}, so there
-          is nothing to decode.
+          {row >= 0 && d.features > 1
+            ? `Feature ${n(row + 1)} has no string`
+            : 'There is no string'}
+          , so there is nothing to decode.
         </span>
       </p>
     );
@@ -686,7 +723,7 @@ function CodeTab({ d }: { d: Summary }): JSX.Element {
   if (!snippet) return <Waiting />;
   // The snippet with the whole string in it, asked of the worker when it is copied.
   const full = async (): Promise<string | null> => {
-    const string = await data.form(row, 'string');
+    const string = await (single ? data.one('string') : data.form(row, 'string'));
     return string === null ? null : (snippets(input(string, encoded))[at]?.code ?? null);
   };
   return (
@@ -712,8 +749,11 @@ function CodeTab({ d }: { d: Summary }): JSX.Element {
         <Block label="Code" text={snippet.code} />
       )}
       <p class="share__hint">
-        {d.features > 1 && `This is feature ${n(row + 1)} of ${n(d.features)}. `}
-        {d.features > 1 &&
+        {single
+          ? d.features > 1 && 'This is the whole document as one string. '
+          : d.features > 1 && `This is feature ${n(row + 1)} of ${n(d.features)}. `}
+        {!single &&
+          d.features > 1 &&
           selected.value === null &&
           'Select another in the list or on the map to have its code. '}
         {cut &&

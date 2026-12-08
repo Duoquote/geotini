@@ -22,6 +22,7 @@ import {
   mapCanvas,
   mapSettled,
   pick,
+  perFeature,
   stubBasemap,
   watchCopies,
 } from './helpers.ts';
@@ -30,6 +31,7 @@ import { codec } from './unit/helpers.ts';
 test.beforeEach(async ({ page }) => {
   failOnErrors(page);
   await stubBasemap(page);
+  await perFeature(page);
 });
 
 type G = Parameters<typeof codec.encode>[0];

@@ -18,12 +18,14 @@ import {
   mapCanvas,
   paste,
   pick,
+  perFeature,
   stubBasemap,
 } from './helpers.ts';
 
 test.beforeEach(async ({ page }) => {
   failOnErrors(page);
   await stubBasemap(page);
+  await perFeature(page);
   await page.goto('./');
 });
 
@@ -318,10 +320,10 @@ test('10 MB of GeoJSON: read, drawn and counted', async ({ page }) => {
   // The text is too long for a box. The strings are a list of rows, of
   // which only the ones on screen are in the page, and the GeoJSON tab
   // shows its start, read-only.
-  await expect(page.locator('#list-label')).toHaveText(`${n} strings`);
+  await expect(page.locator('.list__rows')).toHaveAccessibleName(`${n} strings, one per feature`);
   await expect(page.locator('[data-row="0"] .row__string')).toHaveText(/^[A-Za-z0-9_-]+$/);
   expect(await page.locator('.list .row').count()).toBeLessThanOrEqual(20);
-  await expect(page.getByLabel('geotini string')).toBeHidden();
+  await expect(page.locator('#input-geotini')).toBeHidden();
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
   await expect(page.locator('#partial')).toContainText('too long for a text box');
   const json = page.getByLabel(new RegExp(`^The first \\d+ of ${n} features$`));

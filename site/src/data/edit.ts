@@ -612,8 +612,7 @@ function answer(h: Host, id: number, t0: number, moved: boolean, select: number 
   const counted = h.sizes;
   if (counted) {
     // The sizes were kept up with the edit: only the stamp moves on.
-    h.stamp++;
-    h.counted = null;
+    h.restamp();
     geotini = TOO_LONG;
   } else {
     geotini = h.count();

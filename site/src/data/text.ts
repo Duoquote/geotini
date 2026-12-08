@@ -73,7 +73,7 @@ export function stringAt(m: Model, w: Writing, row: number): string | null {
 const utf8 = new TextEncoder();
 
 /** Counts the bytes of text through gzip, a piece at a time. */
-class Gzip {
+export class Gzip {
   private size = 0;
   private writer: WritableStreamDefaultWriter<Uint8Array>;
   private read: Promise<void>;

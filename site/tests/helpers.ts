@@ -87,6 +87,24 @@ export function failOnErrors(page: Page): void {
   });
 }
 
+/**
+ * The geotini tab with a string per feature, as it is for someone who
+ * picked that on an earlier visit. A document of several features is one
+ * string otherwise (tests/whole.spec.ts has that). The specs about the
+ * features' own strings start with this: the list and its rows, the links
+ * of several strings, and every test that reads how many features there
+ * are off the summary, which names the one string's type otherwise.
+ */
+export async function perFeature(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem('geotini:mode', 'each');
+    } catch {
+      // A page without storage: an embed in a frame of another site.
+    }
+  });
+}
+
 export const mapCanvas = (page: Page): Locator => page.locator('.mapview__canvas');
 
 /** Waits until the map has drawn everything it was given. */

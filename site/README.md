@@ -6,13 +6,14 @@ It's deployed from `main` to https://duoquote.github.io/geotini/ ("Deploy it" be
 
 - The paste box, for GeoJSON or strings, with the result as you type.
 - Files: GeoJSON of any size (also one feature per line), lists of geotini strings and `.geotini` files with their header, binary values as hex or base64, WKT, WKB, KML and KMZ, GPX, TopoJSON, CSV with coordinates, FlatGeobuf and Shapefiles.
-- The geotini panel: precision, check and encoder as options, one string per feature in a list that selects on the map and back, sizes against GeoJSON in characters and gzipped, a refused string with the place marked, the canonical string when a pasted one isn't it, and the binary form as hex and base64.
+- One string for the whole document. Two points are one MultiPoint string, a point and a line one GeometryCollection, and Per feature next to it shows a string each. A document over 400,000 positions starts per feature and says why.
+- The geotini panel: precision, check and encoder as options, the strings of the features in a list that selects on the map and back, sizes against GeoJSON in characters and gzipped, a refused string with the place marked, the canonical string when a pasted one isn't it, and the binary form as hex and base64.
 - Drawing on the map with a mouse or a finger: points, lines, polygons, rectangles and circles. The Edit tool drags the positions of a feature, puts new ones in, takes them out, cuts a hole into a polygon, and moves or deletes the feature.
 - The GeoJSON tab as an editor. What you type changes the map, and what you draw changes the text. Text that isn't JSON gets its place marked and changes nothing.
 - A table of the features and their properties. Cells are edited in place, and a column can be sorted by or hidden.
 - Undo and redo for all of that, with Ctrl+Z or the buttons on the map.
 - Share, a button that's there once there's a document. It has the link, files to download, an embed and code.
-- The link is the page's address with the strings in it, like `#g=U6-EgwypdYOSOLEubRTJXU`, and the address bar follows the document. A link holds geometry only, so properties aren't in it. Up to 2,953 characters it also comes as a QR code, and above 32,000 the playground offers a file instead.
+- The link is the page's address with the strings in it, like `#g=U6-EgwypdYOSOLEubRTJXU`, and the address bar follows the document. A link holds geometry only, so properties aren't in it. The link in the Share dialog is the one string when the panel shows the document that way, and it says that it opens as one geometry. Up to 2,953 characters it also comes as a QR code, and above 32,000 the playground offers a file instead.
 - Downloads: GeoJSON, NDJSON, geotini strings, CSV with a geotini column, binary values as hex, WKT, KML and GPX. Each one opens in the playground again.
 - An embed: the same page with `&embed=1` shows the map and the string and nothing to edit with, for an iframe.
 - The string in code: decode and encode in JavaScript, Python, Rust, Go, Java, C, PostgreSQL, SQLite and DuckDB, with the calls from each README.
@@ -52,8 +53,9 @@ What the tests cover besides the features: axe-core on every main state in both 
 | Command | Does |
 |---|---|
 | `npm run perf` | Load and typing times on a throttled phone profile and on desktop. |
-| `npm run bench` | Writes 10 MB, 100 MB and 1M-point GeoJSON files into `.bench/` and times opening each: summary, map, sizes, longest main-thread task, memory, frame times. Then it changes an option and times the strings being written again, drags a position of one feature and times the edit, and writes the document out as three files. `-- --only mixed-10mb` for one file. |
+| `npm run bench` | Writes 10 MB, 100 MB and 1M-point GeoJSON files into `.bench/` and times opening each: summary, map, sizes, longest main-thread task, memory, frame times. Then it changes an option and times the strings being written again, drags a position of one feature and times the edit, writes the document out as three files, and writes it as one string. `-- --only mixed-10mb` for one file. |
 | `npm run lighthouse` | Lighthouse with its mobile settings on the built site, five runs, the median of each score. `npx` fetches Lighthouse when it runs, and it needs the network for the basemap. |
+| `node scripts/whole.mjs` | What one string for a whole document costs by its size, in Node: the characters, the encoder's time, and whether a decoder at its defaults reads it. |
 | `node scripts/blob.mjs` | What a download costs in memory and time as a Blob and through the file picker, in the three browsers. |
 
 The budgets for all of these are in [DESIGN.md](DESIGN.md), with what each step measured.

@@ -43,6 +43,7 @@ import {
   type Texts,
   type TilerData,
 } from './types.ts';
+import type { One } from './whole.ts';
 
 // A document with up to this many positions has its strings counted before
 // the answer goes back, so the answer to a keystroke is complete. It takes
@@ -97,6 +98,14 @@ export class Host {
   // and data/edit.ts adds the edits, as what they changed.
   past: Entry[] = [];
   future: Entry[] = [];
+  // The document as one string (data/whole.ts, a chunk of its own): up to
+  // how many positions the page shows a document that way (0 for never),
+  // the string of the document as it is now, and what writes a small
+  // document's with its answer, once that chunk is here.
+  whole = 0;
+  one: One | null = null;
+  join: ((h: Host) => void) | null = null;
+  private again: ReturnType<typeof setTimeout> | undefined;
   private typedAt = 0;
   private cancelled = new Set<number>();
   private codec: Codec;
@@ -184,6 +193,11 @@ export class Host {
         return;
       case 'export':
         return (await import('./export.ts')).exportTo(this, m);
+      case 'whole':
+        this.whole = m.upTo;
+        return this.joined();
+      case 'one':
+        return (await import('./whole.ts')).ask(this, m);
       default: {
         const { edit } = await import('./edit.ts');
         return edit(this, m);
@@ -194,15 +208,20 @@ export class Host {
   /**
    * Keeps the document that is about to be replaced, for undo. Text that
    * is typed replaces it at every pause, so the documents of one burst of
-   * typing are one step.
+   * typing are one step. `apart` begins a burst: text typed over the one
+   * string of several features replaces them, and that is a step of its
+   * own however soon it comes after the text that made them.
    */
-  private keep(typed: boolean): void {
+  private keep(typed: boolean, apart = false): void {
     const { model, past } = this;
     const at = now();
     const last = past[past.length - 1];
     this.future = [];
     if (model.coords.length > KEPT) this.past = [];
-    else if (!(typed && last && 'typed' in last && last.typed && at - this.typedAt < 1000)) {
+    else if (
+      apart ||
+      !(typed && last && 'typed' in last && last.typed && at - this.typedAt < 1000)
+    ) {
       past.push({ swap: [model, this.meta, this.mode], typed });
       this.trim();
     }
@@ -272,7 +291,7 @@ export class Host {
       return;
     }
     const meta = { format, name: null, bytes: m.text.length, notes };
-    this.keep(true);
+    this.keep(true, m.apart && this.model.count > 1);
     const texts = this.install(builder.finish(root), meta);
     // The tab that was typed in keeps what was typed.
     if (m.format === 'geotini') delete texts.geotini;
@@ -372,13 +391,29 @@ export class Host {
     this.stamp++;
     this.sizes = null;
     this.counted = null;
+    this.one = null;
     const { model } = this;
     if (model.stats.positions > SYNC_POSITIONS) return TOO_LONG;
     const sizer = new Sizer(model, this.writing);
     sizer.run(0, model.count);
     this.sizes = sizer.sizes;
     this.counted = sizer;
+    // The one string of the document too, when the page shows it that way.
+    this.join?.(this);
     return sizer.text();
+  }
+
+  /**
+   * The strings changed and their sizes were kept up with them: an edit of
+   * a big document. Its one string is written again when the edits have
+   * stopped for a moment, as its sizes through gzip are.
+   */
+  restamp(): void {
+    this.stamp++;
+    this.counted = null;
+    this.one = null;
+    clearTimeout(this.again);
+    if (this.whole) this.again = setTimeout(() => void this.joined(), 600);
   }
 
   /** The strings are written another way: new options, or the canonical spelling. */
@@ -406,9 +441,34 @@ export class Host {
   /**
    * What comes after the answer: for a small document the two sizes
    * through gzip, which a stream can't give at once, and for a big one
-   * all of its sizes.
+   * all of its sizes. Next to them the document as one string, if the page
+   * shows it that way.
    */
   async follow(): Promise<void> {
+    const one = this.joined();
+    await this.sized();
+    await one;
+  }
+
+  /**
+   * Writes the document as one string, if the page shows documents that
+   * way. What does it is data/whole.ts, which comes with the first
+   * document, so that the second feature's answer has the string in it.
+   */
+  private joined(): Promise<void> | undefined {
+    const { stamp } = this;
+    if (!this.whole || this.model.count === 0) return undefined;
+    return import('./whole.ts').then(
+      (m) => m.follow(this),
+      () =>
+        this.post({
+          t: 'whole',
+          whole: { ok: false, stamp, message: "What writes one string didn't load." },
+        }),
+    );
+  }
+
+  private async sized(): Promise<void> {
     const { stamp, counted } = this;
     if (!counted) {
       if (this.sizes === null && this.model.count > 0) await this.measure();
@@ -503,6 +563,7 @@ export class Host {
       hasM: stats.hasM,
       sizes: this.sizes,
       notes: meta.notes,
+      ...(this.one ? { whole: this.one.told } : {}),
     };
   }
 

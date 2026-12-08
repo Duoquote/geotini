@@ -8,7 +8,7 @@
 
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { BUILDING_STRING, fixture, mapSettled, pick, stubBasemap } from './helpers.ts';
+import { BUILDING_STRING, fixture, mapSettled, perFeature, pick, stubBasemap } from './helpers.ts';
 
 const THEMES = ['light', 'dark'] as const;
 
@@ -60,6 +60,7 @@ for (const theme of THEMES) {
     test.use({ colorScheme: theme });
     test.beforeEach(async ({ page }) => {
       await stubBasemap(page);
+      await perFeature(page);
     });
 
     test('the empty page', async ({ page }) => {
@@ -94,6 +95,33 @@ for (const theme of THEMES) {
       await row.click();
       await expect(row).toHaveAttribute('data-selected', 'true');
       await page.getByRole('button', { name: 'Show all of string 3' }).click();
+      await check(page);
+    });
+
+    test('several features as one string, and a document that has no single string', async ({
+      page,
+    }) => {
+      await lakes(page);
+      await page.getByRole('button', { name: 'Whole', exact: true }).click();
+      await expect(page.locator('.summary__title')).toHaveText('MultiPolygon');
+      await expect(page.locator('[data-whole="note"]')).toBeVisible();
+      await check(page);
+      // Two points, one of them with a height: the message, and its button.
+      await page.goto('./');
+      const feature = (coordinates: number[]): object => ({
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'Point', coordinates },
+      });
+      await page.getByLabel('geotini string').fill(
+        JSON.stringify({
+          type: 'FeatureCollection',
+          features: [feature([13.4, 52.52]), feature([2.35, 48.86, 35])],
+        }),
+      );
+      await page.getByRole('button', { name: 'Whole', exact: true }).click();
+      await expect(page.locator('[data-whole="none"]')).toBeVisible();
+      await expect(page.locator('.summary__big')).toHaveText('No single string');
       await check(page);
     });
 

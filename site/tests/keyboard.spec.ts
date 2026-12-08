@@ -3,7 +3,7 @@
 // until it is closed.
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { BUILDING_STRING, fixture, mapSettled, stubBasemap } from './helpers.ts';
+import { BUILDING_STRING, fixture, mapSettled, perFeature, stubBasemap } from './helpers.ts';
 
 const title = '.summary__title';
 
@@ -36,6 +36,7 @@ test.beforeEach(async ({ page, browserName }) => {
     'WebKit on a Mac tabs to text fields only',
   );
   await stubBasemap(page);
+  await perFeature(page);
 });
 
 test('a file is opened, the list walked, an option set and the link shared', async ({ page }) => {

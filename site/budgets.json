@@ -1,5 +1,5 @@
 {
-  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, tools, tools-css and inspect from what step 3 measured, the chunks of editing (edit, edit-ui, maptools, draw, editor, table and their stylesheets) from what step 4 measured, and the chunks of sharing (share, url, embed, export and their stylesheets) from what step 5 measured, about 5% over. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
+  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, tools, tools-css and inspect from what step 3 measured, the chunks of editing (edit, edit-ui, maptools, draw, editor, table and their stylesheets) from what step 4 measured, the chunks of sharing (share, url, embed, export and their stylesheets) from what step 5 measured, and whole and whole-ui, one string for a document, from what they measured after step 6, about 5% over. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
   "groups": {
     "entry": {
       "match": "^assets/index-[^/]+\\.js$",
@@ -16,6 +16,14 @@
     "tools-css": {
       "match": "^assets/Tools-[^/]+\\.css$",
       "budget": 1850
+    },
+    "whole": {
+      "match": "^assets/whole-[^/]+\\.js$",
+      "budget": 2300
+    },
+    "whole-ui": {
+      "match": "^assets/Whole-[^/]+\\.js$",
+      "budget": 1180
     },
     "refusal": {
       "match": "^assets/Refusal-[^/]+.js$",

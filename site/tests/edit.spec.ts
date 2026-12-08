@@ -17,6 +17,7 @@ import {
   mapSettled,
   pick,
   placeOf,
+  perFeature,
   stubBasemap,
   engine,
   swipe,
@@ -31,6 +32,7 @@ test.describe.configure({ timeout: 90_000 });
 test.beforeEach(async ({ page }) => {
   failOnErrors(page);
   await stubBasemap(page);
+  await perFeature(page);
 });
 
 const title = '.summary__title';

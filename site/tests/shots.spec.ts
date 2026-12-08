@@ -13,11 +13,20 @@ import {
   fixture,
   mapCanvas,
   mapSettled,
+  perFeature,
   pick,
   placeOf,
 } from './helpers.ts';
 
 const THEMES = ['light', 'dark'] as const;
+
+/**
+ * Waits until the document has this many features. The summary says so
+ * either way: "24 features", or "from 24 features" under the type of the
+ * one string they are shown as.
+ */
+const has = (page: Page, features: number): Promise<void> =>
+  expect(page.locator('.summary')).toContainText(new RegExp(`(^|\\D)${features} features`));
 
 const shot = (page: Page, name: string) =>
   page.screenshot({ path: `shots/${name}.png`, animations: 'disabled' });
@@ -176,7 +185,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await settled(page);
         await shot(page, `${size}-${theme}-11-notes`);
         await pick(page, 'ne_110m_lakes.zip', await fixture('ne_110m_lakes.zip'));
-        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await has(page, 24);
         await drawn(page, 60_000);
         await rest(page);
         await shot(page, `${size}-${theme}-12-shapefile`);
@@ -210,8 +219,10 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       test('a list of strings with one selected and open', async ({ page }) => {
         await page.goto('./');
         await pick(page, 'ne_110m_lakes.geojson', await fixture('ne_110m_lakes.geojson'));
-        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await has(page, 24);
         await drawn(page, 60_000);
+        // The list is of the features' own strings.
+        await page.getByRole('button', { name: 'Per feature', exact: true }).click();
         await page.getByRole('button', { name: 'List' }).click();
         await page.locator('[data-row="3"] .row__main').click();
         await page.getByRole('button', { name: 'Show all of string 4' }).click();
@@ -300,14 +311,14 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await rest(page);
         await shot(page, `${size}-${theme}-30-drawing`);
         await tool(page, 'Finish the shape').click();
-        await expect(page.locator('.summary__title')).toHaveText('2 features');
+        await has(page, 2);
         await use(page, 'Draw a line', 'linestring');
         for (const [dx, dy] of [[60, -60], [110, 0], [150, -50]] as const) await press(page, at(dx, dy)); // prettier-ignore
         await tool(page, 'Finish the shape').click();
-        await expect(page.locator('.summary__title')).toHaveText('3 features');
+        await has(page, 3);
         await tool(page, 'Draw a line').click();
         await tool(page, 'Undo').click();
-        await expect(page.locator('.summary__title')).toHaveText('2 features');
+        await has(page, 2);
         if (!phone) await page.mouse.move(at(200, 150).x, at(200, 150).y);
         await settled(page);
         await drawn(page);
@@ -377,7 +388,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       test('the table, with a cell being edited', async ({ page }) => {
         await page.goto('./');
         await pick(page, 'ne_110m_lakes.geojson', await fixture('ne_110m_lakes.geojson'));
-        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await has(page, 24);
         await drawn(page, 60_000);
         await page.getByRole('tab', { name: 'Table' }).click();
         await expect(page.locator('.trow[data-row="2"]')).toBeVisible();
@@ -441,7 +452,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       test('Share: the formats to download, and a file that was written', async ({ page }) => {
         await page.goto('./');
         await pick(page, 'ne_110m_lakes.geojson', await fixture('ne_110m_lakes.geojson'));
-        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await has(page, 24);
         await drawn(page, 60_000);
         await shareTab(page, 'Download');
         await shot(page, `${size}-${theme}-42-share-download`);
@@ -455,9 +466,11 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       });
 
       test('Share: a long link, and a document too long for one', async ({ page }) => {
+        // The lengths below are those of a string per street.
+        await perFeature(page);
         await page.goto('./');
         await pick(page, 'streets.geojson', collection({ count: 70, kind: 'lines', seed: 5 }));
-        await expect(page.locator('.summary__title')).toHaveText('70 features');
+        await has(page, 70);
         await drawn(page, 60_000);
         await shareTab(page, 'Link');
         await expect(page.locator('[data-share="long-link"]')).toBeVisible();
@@ -465,7 +478,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await page.keyboard.press('Escape');
         // A code as dense as a link under 2,953 characters makes it.
         await pick(page, 'streets.geojson', collection({ count: 55, kind: 'lines', seed: 5 }));
-        await expect(page.locator('.summary__title')).toHaveText('55 features');
+        await has(page, 55);
         await drawn(page, 60_000);
         await shareTab(page, 'Link');
         await expect(page.locator('.qr__code')).toBeVisible();
@@ -474,7 +487,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await shot(page, `${size}-${theme}-45-share-dense-qr`);
         await page.keyboard.press('Escape');
         await pick(page, 'streets.geojson', collection({ count: 700, kind: 'lines', seed: 5 }));
-        await expect(page.locator('.summary__title')).toHaveText('700 features');
+        await has(page, 700);
         await drawn(page, 60_000);
         await shareTab(page, 'Link');
         await expect(page.locator('[data-share="too-long"]')).toBeVisible();
@@ -524,6 +537,145 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await expect(page.locator('[data-load-error]')).toBeVisible();
         await settled(page);
         await shot(page, `${size}-${theme}-48-link-error`);
+      });
+
+      // One string for a whole document. On a phone each state is taken
+      // twice: as the sheet stands, and with the panel opened all the way.
+      // From the panel's top: the box was scrolled to when it was filled.
+      const toTop = (page: Page): Promise<void> =>
+        page.locator('.panel__body').evaluate((el) => el.scrollTo(0, 0));
+      const both = async (page: Page, name: string): Promise<void> => {
+        await toTop(page);
+        await settled(page);
+        await shot(page, `${size}-${theme}-${name}`);
+        if (!phone) return;
+        await whole(page);
+        await toTop(page);
+        await rest(page);
+        await shot(page, `${size}-${theme}-${name}-panel`);
+      };
+      const several = (...geometries: unknown[]): string =>
+        JSON.stringify({
+          type: 'FeatureCollection',
+          features: geometries.map((geometry) => ({ type: 'Feature', properties: {}, geometry })),
+        });
+
+      test('two points drawn on the map, as one string', async ({ page }) => {
+        await page.goto('./');
+        await settled(page);
+        const box = await mapCanvas(page).boundingBox();
+        if (!box) throw new Error('no map');
+        const cx = box.x + box.width / 2;
+        const cy = box.y + (phone ? box.height * 0.3 : box.height / 2);
+        await use(page, 'Draw a point', 'point');
+        await press(page, { x: cx - 70, y: cy - 20 });
+        await expect(page.locator('.summary__title')).toHaveText('Point');
+        await press(page, { x: cx + 60, y: cy + 30 });
+        await expect(page.locator('.summary__title')).toHaveText('MultiPoint');
+        // The tool is put down, so that its sentence isn't in the picture.
+        await tool(page, 'Draw a point').click();
+        if (!phone) await page.mouse.move(cx + 200, cy + 200);
+        await drawn(page);
+        await both(page, '50-whole-two-points');
+      });
+
+      test('a mixed document as one string, and as a string per feature', async ({ page }) => {
+        await page.goto('./');
+        await page.getByLabel('geotini string').fill(
+          several(
+            { type: 'Point', coordinates: [13.40495, 52.52001] },
+            { type: 'LineString', coordinates: [[4.9, 52.37], [4.35, 50.85], [6.13, 49.61]] }, // prettier-ignore
+            { type: 'Polygon', coordinates: [[[8.54, 47.37], [11.58, 48.14], [9.18, 48.78], [8.54, 47.37]]] }, // prettier-ignore
+          ),
+        );
+        await expect(page.locator('.summary__title')).toHaveText('GeometryCollection');
+        await drawn(page);
+        await both(page, '51-whole-mixed');
+        await page.getByRole('button', { name: 'Per feature', exact: true }).click();
+        await has(page, 3);
+        await rest(page);
+        await shot(page, `${size}-${theme}-52-per-feature`);
+        await page.getByRole('button', { name: 'List', exact: true }).click();
+        await expect(page.locator('[data-row="2"] .row__string')).toBeVisible();
+        await rest(page);
+        await shot(page, `${size}-${theme}-52-per-feature-list`);
+      });
+
+      test('a document that has no single string', async ({ page }) => {
+        await page.goto('./');
+        await page
+          .getByLabel('geotini string')
+          .fill(
+            several(
+              { type: 'Point', coordinates: [13.40495, 52.52001] },
+              { type: 'Point', coordinates: [2.35222, 48.85661, 35] },
+            ),
+          );
+        await expect(page.locator('[data-whole="none"]')).toBeVisible();
+        await drawn(page);
+        await both(page, '53-no-single-string');
+      });
+
+      test('a big file: a string per feature first, then one string', async ({ page }) => {
+        test.slow();
+        // The one string is kept back when it arrives, and what follows it,
+        // so that there is a picture of it being written.
+        await page.addInitScript(() => {
+          const Native = window.Worker;
+          // The page has two workers, and the one with the data isn't always
+          // the one made last: each has what it kept, and all are let go.
+          const all: (() => void)[] = [];
+          const hold = {
+            on: false,
+            release: (): void => {
+              hold.on = false;
+              for (const letGo of all) letGo();
+            },
+          };
+          (window as unknown as { __hold: typeof hold }).__hold = hold;
+          window.Worker = class extends Native {
+            override set onmessage(handler: ((e: MessageEvent) => void) | null) {
+              const kept: MessageEvent[] = [];
+              all.push(() => {
+                // Each in a task of its own, as the worker's messages are.
+                for (const e of kept.splice(0)) setTimeout(() => handler?.(e), 0);
+              });
+              super.onmessage = (e: MessageEvent<{ t: string }>) => {
+                if (hold.on && (kept.length > 0 || e.data.t === 'whole')) kept.push(e);
+                else handler?.(e);
+              };
+            }
+          };
+        });
+        await page.goto('./');
+        await settled(page);
+        // 126,000 features with 680,000 positions: over the 400,000 up to
+        // which a document is one string without being asked.
+        await pick(page, 'europe-30mb.geojson', collection({ bytes: 30e6 }));
+        await expect(page.locator('.summary__big')).toContainText('characters', {
+          timeout: 120_000,
+        });
+        await drawn(page, 120_000);
+        await expect(page.locator('[data-whole="held"]')).toBeVisible();
+        await both(page, '54-big-per-feature');
+        await page.evaluate(() => {
+          (window as unknown as { __hold: { on: boolean } }).__hold.on = true;
+        });
+        await page.getByRole('button', { name: 'Whole', exact: true }).click();
+        await expect(page.locator('[data-whole="writing"]')).toContainText('40%', {
+          timeout: 60_000,
+        });
+        await rest(page);
+        await shot(page, `${size}-${theme}-55-big-writing`);
+        await page.evaluate(() =>
+          (window as unknown as { __hold: { release: () => void } }).__hold.release(),
+        );
+        await expect(page.locator('.summary__title')).toHaveText('GeometryCollection');
+        await expect(page.locator('.summary__sub--stat')).toContainText('of GeoJSON', {
+          timeout: 120_000,
+        });
+        await rest(page);
+        await shot(page, `${size}-${theme}-56-big-whole`);
       });
 
       if (!phone) {
