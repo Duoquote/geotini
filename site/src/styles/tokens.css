@@ -74,22 +74,24 @@
   --shadow: 0 1px 2px rgb(44 56 90 / 8%), 0 8px 24px rgb(44 56 90 / 14%);
 }
 
-/* Dark colors: navy surfaces, cream text, mint as it is in the logo. */
+/* Dark colors: neutral graphite surfaces that sit with the dark basemap,
+   warm cream text, mint and coral as they are in the logo. Navy surfaces
+   read as murky next to the near-black map, so the navy stays in the logo. */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #1b2238;
-  --bg-sunken: #141a2c;
-  --bg-hover: #28314f;
-  --border: #313b5c;
-  --border-strong: #6a779f;
-  --text: #faf0da;
-  --text-muted: #b4bace;
+  --bg: #151618;
+  --bg-sunken: #0f1012;
+  --bg-hover: #222428;
+  --border: #2c2f34;
+  --border-strong: #62676f;
+  --text: #f3eee3;
+  --text-muted: #a9adb4;
   --accent: #5fdfa7;
   --accent-hover: #7fe8ba;
-  --accent-soft: #1f3d3f;
-  --on-accent: #14261f;
+  --accent-soft: #17332a;
+  --on-accent: #10241b;
   --danger: #ff9d86;
-  --danger-soft: #47262a;
+  --danger-soft: #3d2420;
   --ok: #5fdfa7;
   --data: #fd8562;
   --data-selected: #faf0da;

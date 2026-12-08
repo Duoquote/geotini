@@ -360,23 +360,23 @@ All of it is custom properties in `styles/tokens.css`. Components use the tokens
 
 Colors, light and dark. The theme is `data-theme` on `<html>`, set before the first paint from the stored choice or the system setting.
 
-The colors come from the logo's palette (`assets/README.md` at the repository's root): coral `#FD8562`, navy `#2C385A`, mint `#5FDFA7`, deep mint `#47BA8E` and cream `#FAF0DA`. Step 1's violet accent is gone. Navy is the text on light and the surface on dark, cream is the text on dark and tints the light surfaces, mint is the accent and coral is the data on the map.
+The colors come from the logo's palette (`assets/README.md` at the repository's root): coral `#FD8562`, navy `#2C385A`, mint `#5FDFA7`, deep mint `#47BA8E` and cream `#FAF0DA`. Step 1's violet accent is gone. Navy is the text on light, cream tints the light surfaces and the text on dark. Dark surfaces are a neutral graphite that sits with the dark basemap: navy surfaces read as murky next to the near-black map, so on dark the navy stays in the logo, mint is the accent and coral is the data on the map.
 
 | Token | Light | Dark | Used for |
 |---|---|---|---|
-| `--bg` | `#fffdf8` | `#1b2238` | panel, bar, controls |
-| `--bg-sunken` | `#f8f2e4` | `#141a2c` | text boxes, notes, the list |
-| `--bg-hover` | `#f3ead6` | `#28314f` | hover |
-| `--border` | `#e9dfc9` | `#313b5c` | dividers, box borders |
-| `--border-strong` | `#948a72` | `#6a779f` | the edge of a control, chips, the handle |
-| `--text` | `#2c385a` | `#faf0da` | text |
-| `--text-muted` | `#5b6584` | `#b4bace` | labels, secondary text |
+| `--bg` | `#fffdf8` | `#151618` | panel, bar, controls |
+| `--bg-sunken` | `#f8f2e4` | `#0f1012` | text boxes, notes, the list |
+| `--bg-hover` | `#f3ead6` | `#222428` | hover |
+| `--border` | `#e9dfc9` | `#2c2f34` | dividers, box borders |
+| `--border-strong` | `#948a72` | `#62676f` | the edge of a control, chips, the handle |
+| `--text` | `#2c385a` | `#f3eee3` | text |
+| `--text-muted` | `#5b6584` | `#a9adb4` | labels, secondary text |
 | `--accent` | `#13704f` | `#5fdfa7` | the selected tab, focus, the size number, links that act |
 | `--accent-hover` | `#0e5c40` | `#7fe8ba` | the same, hovered |
-| `--accent-soft` | `#e3f6ec` | `#1f3d3f` | pressed chips, the selected row |
-| `--on-accent` | `#ffffff` | `#14261f` | text on the accent |
+| `--accent-soft` | `#e3f6ec` | `#17332a` | pressed chips, the selected row |
+| `--on-accent` | `#ffffff` | `#10241b` | text on the accent |
 | `--danger` | `#b4321a` | `#ff9d86` | refusals, and the mark in a refused string |
-| `--danger-soft` | `#fde8e0` | `#47262a` | the background of a refusal |
+| `--danger-soft` | `#fde8e0` | `#3d2420` | the background of a refusal |
 | `--ok` | `#13704f` | `#5fdfa7` | confirmations |
 | `--data` | `#e2552d` | `#fd8562` | the document on the map |
 | `--data-selected` | `#2c385a` | `#faf0da` | the selected feature on the map |
@@ -413,7 +413,7 @@ The logo is the one in `assets/`. Step 1's martini glass is gone. `public/favico
 - A web manifest (`manifest.webmanifest`): the name, `display: standalone`, the light theme's background color, and three icons made from the logo, 192 and 512 px as it is and 512 px at 68% on cream for a launcher that cuts its icons to a shape. Its paths are relative, so it holds under any base. There's no service worker: the playground needs the network for its basemap anyway, and installed it is the same page in a window of its own.
 - The tags of a link's preview: Open Graph and `twitter:card`, with `public/social.png`, 1,200 by 630 px, the logo beside "geotini playground" in the layout of the repository's own `assets/social.png`. `scripts/social.mjs` makes that picture and the icons from `assets/logo.png`.
 - A canonical link. It and the picture have to be whole addresses, which a build can't know from its base path alone. `vite.config.ts` puts `SITE_ORIGIN` (default `https://duoquote.github.io`) and `SITE_BASE` together for them, and the Pages workflow sets both from where Pages says the site is served.
-- `theme-color` was there: the bar's color, `#fffdf8` or `#1b2238`, set with the theme.
+- `theme-color` was there: the bar's color, `#fffdf8` or `#151618`, set with the theme.
 - No `robots.txt` and no sitemap. A crawler reads `robots.txt` at the root of a host, and under `duoquote.github.io/geotini/` the root isn't this repository's. A sitemap of one address says nothing the address doesn't.
 
 ## Architecture

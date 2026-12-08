@@ -17,7 +17,7 @@ effect(() => {
   document.documentElement.dataset.theme = t;
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', t === 'dark' ? '#1b2238' : '#fffdf8');
+    ?.setAttribute('content', t === 'dark' ? '#151618' : '#fffdf8');
 });
 
 export function toggleTheme(): void {
