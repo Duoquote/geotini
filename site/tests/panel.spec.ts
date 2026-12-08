@@ -264,6 +264,10 @@ test('the list has only the rows on screen, wherever it is scrolled to', async (
   expect(await rows.count()).toBeLessThanOrEqual(20);
   // Somewhere in the middle.
   await list.evaluate((el) => (el.scrollTop = el.scrollHeight / 2));
+  // The rows follow the scroll a frame later: until then they are the last ones.
+  await expect
+    .poll(async () => Number(await rows.first().getAttribute('data-row')))
+    .toBeLessThan(n / 2 + 50);
   const middle = await rows.first().getAttribute('data-row');
   expect(Number(middle)).toBeGreaterThan(n / 2 - 50);
   expect(Number(middle)).toBeLessThan(n / 2 + 50);

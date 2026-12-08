@@ -847,9 +847,12 @@ test('the table of a big document has only the rows on screen, and edits one in 
   // Far down, the rows are those of the place.
   await page.locator('.grid').evaluate((el) => (el.scrollTop = el.scrollHeight / 2));
   const middle = page.locator('.grid__space .trow').nth(6);
+  // The rows follow the scroll a frame later, and their cells after that.
+  await expect
+    .poll(async () => Number(await middle.getAttribute('data-row')))
+    .toBeGreaterThan(features / 3);
   await expect(middle).toContainText(/[A-Z][a-z]+ \d+/);
   const row = Number(await middle.getAttribute('data-row'));
-  expect(row).toBeGreaterThan(features / 3);
   await middle.getByRole('button', { name: /^name of feature/ }).click();
   await page.locator('.tcell__input').fill('renamed');
   await page.locator('.tcell__input').press('Enter');
