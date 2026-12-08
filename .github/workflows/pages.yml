@@ -1,0 +1,97 @@
+# Builds the playground in site/ and puts it on GitHub Pages.
+#
+# The deploy needs Pages turned on for the repository, with GitHub Actions as
+# its source (Settings, Pages, "Build and deployment", Source: GitHub
+# Actions). Until that is done this workflow builds the site, keeps it as an
+# artifact, and deploys nothing: the deploy job is skipped, not failed.
+# site/README.md has the steps.
+#
+# site.yml is the check: types, lint, tests in three browsers. This one only
+# makes sure that what it publishes builds and is inside its size budgets.
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', 'src/js/src/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, and one that has started is finished: a half
+# published site is worse than a late one.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To ask whether Pages is on, and where it serves the site.
+      pages: read
+    outputs:
+      deploy: ${{ steps.pages.outputs.deploy }}
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      # Where Pages serves the site says what the site is built for: the
+      # base path, and the address in its canonical link and its picture.
+      # https://duoquote.github.io/geotini/ today, and a custom domain later
+      # without a change here. With Pages off, or serving from a branch,
+      # the defaults of site/vite.config.ts are used and nothing is deployed.
+      - name: Where Pages serves it
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          url=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq 'select(.build_type == "workflow") | .html_url' 2>/dev/null || true)
+          if [ -n "$url" ] && [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+            origin=$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+).*$#\1#')
+            base=$(printf '%s' "$url" | sed -E 's#^https?://[^/]+##')
+            echo "SITE_ORIGIN=$origin" >> "$GITHUB_ENV"
+            echo "SITE_BASE=${base:-/}" >> "$GITHUB_ENV"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            echo "Building for $url"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Nothing is deployed: Pages is not on with GitHub Actions as its source, or this is not the default branch. The site is built and kept as an artifact."
+          fi
+      - run: npm ci
+      - name: Types
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm run test:unit
+      - name: Build
+        run: npm run build
+      - name: Bundle sizes against the budgets
+        run: npm run size
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
