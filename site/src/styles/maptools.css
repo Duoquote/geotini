@@ -40,9 +40,16 @@
   border-top: 1px solid var(--border);
 }
 
-.maptool:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+/* Not for a finger: there the last button tapped would stay lit. */
+@media (hover: hover) {
+  .maptool:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .maptool--danger:hover {
+    color: var(--danger);
+  }
 }
 
 .maptool[aria-pressed='true'] {
@@ -67,10 +74,6 @@
 
 .maptool--go {
   color: var(--accent);
-}
-
-.maptool--danger:hover {
-  color: var(--danger);
 }
 
 /* What to do next, beside the tools. */

@@ -1,5 +1,5 @@
 {
-  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, and tools, tools-css and inspect from what step 3 measured. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
+  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, tools, tools-css and inspect from what step 3 measured, and the chunks of editing (edit, edit-ui, maptools, draw, editor, table and their stylesheets) from what step 4 measured, about 5% over. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
   "groups": {
     "entry": {
       "match": "^assets/index-[^/]+\\.js$",
@@ -25,9 +25,45 @@
       "match": "^assets/inspect-[^/]+\\.js$",
       "budget": 2250
     },
+    "edit": {
+      "match": "^assets/edit-[^/]+\\.js$",
+      "budget": 4650
+    },
     "tiler-worker": {
       "match": "^assets/tiler\\.worker-[^/]+\\.js$",
       "budget": 17000
+    },
+    "edit-ui": {
+      "match": "^assets/Glyph-[^/]+\\.js$",
+      "budget": 1550
+    },
+    "maptools": {
+      "match": "^assets/MapTools-[^/]+\\.js$",
+      "budget": 2200
+    },
+    "maptools-css": {
+      "match": "^assets/MapTools-[^/]+\\.css$",
+      "budget": 700
+    },
+    "draw": {
+      "match": "^assets/draw-[^/]+\\.js$",
+      "budget": 43750
+    },
+    "editor": {
+      "match": "^assets/Editor-[^/]+\\.js$",
+      "budget": 105750
+    },
+    "editor-css": {
+      "match": "^assets/Editor-[^/]+\\.css$",
+      "budget": 600
+    },
+    "table": {
+      "match": "^assets/Table-[^/]+\\.js$",
+      "budget": 4400
+    },
+    "table-css": {
+      "match": "^assets/Table-[^/]+\\.css$",
+      "budget": 1400
     },
     "format-wkt": {
       "match": "^assets/wkt-[^/]+\\.js$",

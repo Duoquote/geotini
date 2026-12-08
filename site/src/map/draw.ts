@@ -33,7 +33,7 @@ import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
 import * as data from '../data/client.ts';
 import { drawNote, editing, hooks, removing, tool, underWay, type Tool } from '../state/drawing.ts';
 import { edit } from '../state/edits.ts';
-import { doc, selected } from '../state/store.ts';
+import { doc, partial, selected } from '../state/store.ts';
 import type { MapEngine } from './engine.ts';
 import {
   DECIMALS,
@@ -252,6 +252,8 @@ export function createDrawing(engine: MapEngine, colors: DrawColors): Drawing {
   // any, a new revision of the document is one of them, not news.
   let own = 0;
   let loads = 0;
+  // Where the map was last pressed.
+  let pressed: [number, number] | null = null;
 
   /** Tells the map what the tiles must not draw, and what it draws for them. */
   const settle = (): void => {
@@ -323,8 +325,12 @@ export function createDrawing(engine: MapEngine, colors: DrawColors): Drawing {
     if (bridge) bridge.revision = 0;
     queueMicrotask(settle);
     if (token !== loads || wants() !== row || current) return;
+    // Where else its positions can be changed, when the document's text
+    // is short enough to be in the editor.
+    const inText = (): string =>
+      partial.geojson.peek() === null ? ' The GeoJSON tab can edit its positions.' : '';
     const cannot = (why: string): void => {
-      drawNote.value = `This feature can't be changed on the map. ${why} The GeoJSON tab can still edit it.`;
+      drawNote.value = `This feature can't be changed on the map. ${why}${inText()}`;
     };
     const geometry = feature?.geometry ?? null;
     const parts = leaves(geometry);
@@ -374,7 +380,7 @@ export function createDrawing(engine: MapEngine, colors: DrawColors): Drawing {
       mark,
     };
     drawNote.value = bulk
-      ? `This feature has ${positions.toLocaleString('en-US')} positions. It can be moved here, and its positions are in the GeoJSON tab.`
+      ? `This feature has ${positions.toLocaleString('en-US')} positions. It can be moved here.${inText()}`
       : null;
     editing.value = {
       row,
@@ -382,10 +388,17 @@ export function createDrawing(engine: MapEngine, colors: DrawColors): Drawing {
       polygon: parts.some((leaf) => leaf.type === 'Polygon'),
     };
     settle();
-    // One part: its handles are there at once. Of several, the one pressed
-    // gets them.
-    const [only] = items;
-    if (only && items.length === 1 && tool.peek() === 'edit') draw.selectFeature(only.id);
+    // The handles are there at once: those of the part that was pressed,
+    // the innermost ring around that place, or of the first part. A press
+    // on another part gives the handles to that one.
+    let first = items[0];
+    const at = pressed;
+    if (at) {
+      for (const item of items) {
+        if (item.leaf.type === 'Polygon' && inside(at, item.given)) first = item;
+      }
+    }
+    if (first && tool.peek() === 'edit') draw.selectFeature(first.id);
   };
 
   /** The row the Edit tool should have, or null. */
@@ -495,7 +508,11 @@ export function createDrawing(engine: MapEngine, colors: DrawColors): Drawing {
   const holder = map.getCanvasContainer();
   let down: { x: number; y: number } | null = null;
   const onDown = (e: PointerEvent): void => {
-    if (!removing.peek() || !e.isPrimary) return;
+    if (!e.isPrimary) return;
+    const box = canvas.getBoundingClientRect();
+    const place = map.unproject([e.clientX - box.left, e.clientY - box.top]);
+    pressed = [place.lng, place.lat];
+    if (!removing.peek()) return;
     e.stopPropagation();
     down = { x: e.clientX, y: e.clientY };
   };

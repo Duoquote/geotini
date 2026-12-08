@@ -34,6 +34,7 @@ import {
 import { tags } from '@lezer/highlight';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { JSON_LIMIT } from '../data/types.ts';
 import { edit, openFiles, paste, replaceWith } from '../state/store.ts';
 import '../styles/editor.css';
 
@@ -209,7 +210,7 @@ export function JsonEditor(props: Props): JSX.Element {
                 replaceWith(text);
                 return true;
               }
-              if (all.from === 0 && all.to === editor.state.doc.length && paste(text)) {
+              if (all.from === 0 && all.to === editor.state.doc.length && paste(text, JSON_LIMIT)) {
                 // Too long for the editor, or not GeoJSON: it went the way
                 // a file goes.
                 e.preventDefault();

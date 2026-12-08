@@ -328,6 +328,11 @@ function Field({ format }: { format: Format }): JSX.Element {
   // The GeoJSON tab's editor comes with the tab. Until it is here, and if
   // it never comes, the text is in a plain box.
   const Editor = format === 'geojson' ? editor.value : null;
+  // A plain box lays out all of its text: 1,000,000 characters in one held
+  // the main thread for over a second at 4 times slowdown while the editor
+  // was on its way, and 143,000 for 230 ms. Longer text waits for the editor, and
+  // the box has its start.
+  const waiting = format === 'geojson' && !Editor && text.length > 20_000;
   useEffect(() => {
     if (format === 'geojson') loadEditor();
   }, [format]);
@@ -429,12 +434,13 @@ function Field({ format }: { format: Format }): JSX.Element {
             ref={input}
             id={`input-${format}`}
             class={format === 'geojson' ? 'field__input field__input--json' : 'field__input'}
-            value={text}
+            value={waiting ? text.slice(0, 20_000) : text}
             placeholder={field.placeholder}
             spellcheck={false}
             autocomplete="off"
             autocapitalize="off"
-            readOnly={shown !== null}
+            readOnly={shown !== null || waiting}
+            aria-busy={waiting}
             aria-invalid={p !== null}
             aria-describedby={p ? 'problem' : shown !== null ? 'partial' : undefined}
             onInput={(e) => edit(format, e.currentTarget.value)}

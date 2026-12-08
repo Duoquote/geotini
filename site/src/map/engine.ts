@@ -587,6 +587,12 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
       if (!fn) map.getCanvas().style.cursor = '';
     },
     fit(bounds, feature = false) {
+      // Room around what is fitted, and more where the drawing tools are:
+      // a row or two along the top on a phone, a column on the left elsewhere.
+      const room = () =>
+        matchMedia('(max-width: 719px)').matches
+          ? { top: 116, right: 32, bottom: 32, left: 32 }
+          : { top: 56, right: 56, bottom: 56, left: 76 };
       // Web mercator ends at 85.05 degrees, and numbers that aren't degrees
       // at all (a projected file) must not throw here.
       const lat = (v: number): number => Math.max(-85.05, Math.min(85.05, v));
@@ -604,7 +610,7 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
           [w, s],
           [e, n],
         ],
-        { padding: 56, maxZoom: 18, duration },
+        { padding: room(), maxZoom: 18, duration },
       );
     },
     setTheme(theme, next) {

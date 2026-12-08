@@ -717,7 +717,8 @@ button.excerpt:hover {
    moment before it appears, so that a small document never flashes it. */
 .mapview__busy {
   position: absolute;
-  top: var(--space-3);
+  /* The top left is the drawing tools'. */
+  bottom: var(--space-3);
   left: var(--space-3);
   padding: var(--space-1) var(--space-3);
   background: var(--bg);
@@ -882,6 +883,11 @@ button.excerpt:hover {
      shows, not behind the sheet. */
   .mapview__state {
     bottom: var(--sheet-cover, 0px);
+  }
+
+  .mapview__busy {
+    bottom: calc(var(--sheet-cover, 0px) + var(--space-2));
+    left: var(--space-2);
   }
 
   /* Two fingers zoom a map on a phone. The buttons would only cover it. */

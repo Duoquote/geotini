@@ -6,9 +6,12 @@ import type { Codec } from './context.ts';
 import { featureAt, geometryAt, toGeoJson, type Model } from './model.ts';
 import { encodeOptions, target, type Options } from './options.ts';
 import { pretty } from './pretty.ts';
-import { TYPE_NAMES, type Sizes, type TabText, type TypeSizes } from './types.ts';
+import { JSON_LIMIT, TYPE_NAMES, type Sizes, type TabText, type TypeSizes } from './types.ts';
 
-/** A text box takes this many characters. Above it a tab shows a preview. */
+/**
+ * A plain text box takes this many characters: the strings, above it, are
+ * a list. The GeoJSON tab's editor takes JSON_LIMIT.
+ */
 export const TEXT_LIMIT = 200_000;
 /** About how long a preview is, in characters and in rows. */
 const PREVIEW = 20_000;
@@ -278,9 +281,9 @@ export function geojsonText(m: Model): TabText {
   // Every number takes at least two characters and usually ten, and every
   // feature of several at least sixty around its geometry, so most
   // documents that won't fit are known without writing them out.
-  if (m.coords.length * 2 + m.props.size + (m.count > 1 ? m.count * 60 : 0) <= TEXT_LIMIT) {
+  if (m.coords.length * 2 + m.props.size + (m.count > 1 ? m.count * 60 : 0) <= JSON_LIMIT) {
     const text = pretty(toGeoJson(m));
-    if (text.length <= TEXT_LIMIT) return { text, complete: true, rows: m.count };
+    if (text.length <= JSON_LIMIT) return { text, complete: true, rows: m.count };
   }
   const parts: string[] = [];
   let length = 0;

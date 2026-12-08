@@ -17,6 +17,12 @@
 //             that time: the precision goes from 6 to 5
 //   frames    time between frames while the map is zoomed and panned over
 //             the loaded file
+//   edit      a feature picked in the list, the Edit tool, and one of its
+//             positions dragged, three times: from the pointer going up
+//             until the panel has the document with the change, the data
+//             worker's and the tiler's share of that, until the map has
+//             drawn it from its tiles, and the longest main-thread task
+//             and frame gap of the three. Then the same for an undo
 //
 // The basemap is stubbed, as in the smoke tests, so the numbers are ours
 // and not the tile server's. Every run is a fresh browser, so a peak is one
@@ -32,7 +38,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { write } from './gen.mjs';
+import { features, write } from './gen.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(`--${name}`);
@@ -191,6 +197,102 @@ function frames(ms) {
     };
     requestAnimationFrame(tick);
   });
+}
+
+// The first feature of a generated file that has a position to drag, and
+// that position: a line's middle one, or the point itself.
+function target(kind) {
+  let row = 0;
+  for (const feature of features(kind, 1)) {
+    const { type, coordinates } = feature.geometry;
+    if (type === 'Point' && kind === 'points') return { row, at: coordinates };
+    if (type === 'LineString') return { row, at: coordinates[coordinates.length >> 1] };
+    row++;
+  }
+  throw new Error('no feature to edit');
+}
+
+async function editing(page, file) {
+  const { row, at } = target(file.make.kind);
+  const canvas = page.locator('.mapview__canvas');
+  const settled = () =>
+    page.waitForFunction(
+      () => {
+        const c = document.querySelector('.mapview__canvas');
+        return (
+          c.dataset.idle === 'true' &&
+          c.dataset.drawn === document.querySelector('.mapview').dataset.revision
+        );
+      },
+      null,
+      { timeout: 120_000 },
+    );
+  await settled();
+  await page.locator(`[data-row="${row}"] .row__main`).click();
+  await settled();
+  await page.locator('button[aria-label="Edit the selected feature"]').click();
+  await page.waitForSelector(`.mapview__canvas[data-hidden="${row}"]`, { timeout: 60_000 });
+  await settled();
+  const place = () =>
+    canvas.evaluate((el, [lng, lat]) => {
+      const box = el.getBoundingClientRect();
+      const [x, y] = el.project(lng, lat);
+      return { x: box.left + x, y: box.top + y };
+    }, at);
+  const reset = () =>
+    page.evaluate(() => {
+      delete window.__timings.editDrawn;
+      window.__bench.longest = 0;
+      window.__bench.gap = 0;
+      window.__bench.last = performance.now();
+    });
+  const read = async () => {
+    await page.waitForFunction(() => window.__timings.editDrawn !== undefined, null, {
+      timeout: 120_000,
+      polling: 50,
+    });
+    // A frame more, so that a task that ended with the drawing is counted.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 60))));
+    return page.evaluate(() => ({
+      panel: window.__timings.edit,
+      worker: window.__timings.editWorker,
+      tiler: window.__timings.tiler,
+      drawn: window.__timings.editDrawn,
+      longest: window.__bench.longest,
+      gap: window.__bench.gap,
+    }));
+  };
+  const commits = [];
+  let from = await place();
+  for (let i = 0; i < 3; i++) {
+    const to = { x: from.x + (i % 2 ? -24 : 24), y: from.y + (i % 2 ? 18 : -18) };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+    await page.mouse.move(to.x, to.y, { steps: 4 });
+    // The clock is the page's, from the pointer going up.
+    await reset();
+    await page.mouse.up();
+    commits.push(await read());
+    await settled();
+    from = to;
+  }
+  await reset();
+  await page.locator('button[aria-label="Undo"]').click();
+  const undo = await read();
+  await settled();
+  await page.keyboard.press('Escape');
+  const of = (key) => median(commits.map((c) => c[key]));
+  return {
+    row,
+    panel: of('panel'),
+    worker: of('worker'),
+    tiler: of('tiler'),
+    drawn: of('drawn'),
+    longest: Math.max(...commits.map((c) => c.longest)),
+    gap: Math.max(...commits.map((c) => c.gap)),
+    undo,
+  };
 }
 
 async function run(file, profile, withFrames) {
@@ -384,8 +486,10 @@ async function run(file, profile, withFrames) {
         count: times.length,
       };
     }
+    const edit = flag('no-edit') ? null : await editing(page, file);
     return {
       ...result.marks,
+      edit,
       work: result.work,
       longest: result.longest,
       gap: result.gap,
@@ -441,6 +545,7 @@ try {
           gap: Math.max(...all.map((r) => r.again.gap)),
         },
         frames: all[0].frames,
+        edit: all[0].edit,
         gpu: all[0].gpu,
       };
       results.push(row);
@@ -454,6 +559,13 @@ try {
       console.log(
         `  an option changed: written again in ${s(row.again.ms)} (${s(row.again.work)} of it in the worker), ${row.again.reports} reports of progress, longest task ${Math.round(row.again.longest)} ms, longest frame gap ${Math.round(row.again.gap)} ms`,
       );
+      const e = row.edit;
+      if (e) {
+        const one = (ms) => `${ms.toFixed(ms < 10 ? 1 : 0)} ms`;
+        console.log(
+          `  an edit of feature ${e.row + 1}: in the panel after ${one(e.panel)} (${one(e.worker)} in the data worker, ${one(e.tiler)} in the tiler), drawn from its tiles after ${one(e.drawn)}, longest task ${Math.round(e.longest)} ms, longest frame gap ${Math.round(e.gap)} ms. Undo: ${one(e.undo.panel)} and ${one(e.undo.drawn)}, longest task ${Math.round(e.undo.longest)} ms`,
+        );
+      }
       if (profile.cpu > 1) {
         // Chromium slows the main thread only ("Operation is only
         // supported for pages, not workers"). A phone's workers are slow

@@ -542,7 +542,7 @@ test('the binary form: a value as hex and base64, and back in through the box', 
   await expect(shown('string')).toHaveText(BUILDING_STRING);
   await expect(shown('hex')).toHaveText(pasted);
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  expect(JSON.parse(await editorText(page))).toEqual(BUILDING);
+  await expect.poll(async () => JSON.parse(await editorText(page)) as unknown).toEqual(BUILDING);
 });
 
 test('the binary view is of the selected feature', async ({ page }) => {

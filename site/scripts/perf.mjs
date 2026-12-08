@@ -150,6 +150,47 @@ async function keystrokes({ tabName, text, edits }) {
   return times.slice(1);
 }
 
+// Runs in the page: the times of one key in the GeoJSON tab's editor, with
+// the caret where a digit more is still a number. The editor does part of
+// its work in the frame after the key, so that frame's work is in `held`.
+// It reads the text when the keys have paused, so `round` has that pause.
+async function editorKeys({ count }) {
+  const view = document.querySelector('.mapview');
+  const canvas = document.querySelector('.mapview__canvas');
+  const times = [];
+  for (let k = 0; k < count; k++) {
+    const before = view.dataset.revision;
+    const answer = new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (view.dataset.revision === before) return;
+        observer.disconnect();
+        resolve(performance.now());
+      });
+      observer.observe(view, { attributes: true, attributeFilter: ['data-revision'] });
+    });
+    const t0 = performance.now();
+    document.execCommand('insertText', false, String(k % 10));
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    void document.body.offsetHeight;
+    const now = performance.now() - t0;
+    const frame = await new Promise((resolve) =>
+      requestAnimationFrame(() => {
+        const start = performance.now();
+        setTimeout(() => resolve(performance.now() - start), 0);
+      }),
+    );
+    const round = (await answer) - t0;
+    times.push({ held: now + frame, round, worker: window.__timings.convert });
+    const settled = () =>
+      canvas.dataset.idle === 'true' && canvas.dataset.drawn === view.dataset.revision;
+    for (let i = 0; i < 300 && !settled(); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  }
+  return times.slice(1);
+}
+
 // A FeatureCollection of small polygons, about `bytes` long.
 function collection(bytes) {
   const features = [];
@@ -216,15 +257,53 @@ try {
       }),
       'a string of 22 characters',
     );
-    for (const bytes of [1_000, 100_000]) {
-      const json = JSON.stringify(collection(bytes));
-      // The same text with its last coordinate changed, 12 times over.
-      const edits = Array.from({ length: 12 }, (_, k) =>
-        json.replace(/(\d)\]\]\]\}\}\]\}$/, `${k % 10}]]]}}]}`),
+    // The GeoJSON tab's editor: a digit typed at the end of the last
+    // coordinate, 12 times. One line of minified text, and the same
+    // features over many lines, which is what the editor shows a document
+    // that came from a file as.
+    await page.locator('#tab-geojson').click();
+    const box = page.locator('.editor .cm-content');
+    await box.waitFor();
+    for (const [bytes, space] of [
+      [1_000, 0],
+      [100_000, 0],
+      [31_250, 2],
+      [300_000, 2],
+    ]) {
+      const json = JSON.stringify(collection(bytes), null, space);
+      // Pasted over what is there, the way a person would put it in.
+      await box.click();
+      await page.keyboard.press('Control+A');
+      await box.evaluate((el, value) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', value);
+        el.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+        );
+      }, json);
+      await page.waitForFunction(
+        (length) => document.querySelector('.editor').text().length === length,
+        json.length,
       );
+      await page.waitForFunction(
+        () => {
+          const canvas = document.querySelector('.mapview__canvas');
+          return (
+            canvas.dataset.idle === 'true' &&
+            canvas.dataset.drawn === document.querySelector('.mapview').dataset.revision
+          );
+        },
+        null,
+        { timeout: 60_000 },
+      );
+      // The caret to just after the last number of the text.
+      await box.click();
+      await page.keyboard.press('Control+End');
+      const back = json.length - json.search(/\d\D*$/) - 1;
+      for (let i = 0; i < back; i++) await page.keyboard.press('ArrowLeft');
       report(
-        await page.evaluate(keystrokes, { tabName: 'geojson', text: json, edits }),
-        `${(json.length / 1000).toFixed(0)} kB of GeoJSON`,
+        await page.evaluate(editorKeys, { count: 13 }),
+        `${(json.length / 1000).toFixed(0)} kB of GeoJSON in the editor, ${space ? 'over many lines' : 'on one line'}`,
       );
     }
     await context.close();

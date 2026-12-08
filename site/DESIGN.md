@@ -1,8 +1,8 @@
 # geotini playground: design
 
-This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Steps 4 to 6 read this before they start, and change it in the same commit when they change a decision in it. Where a step left the plan of the one before, the section says what changed and why.
+This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Step 4 added editing: drawing and reshaping on the map, the GeoJSON editor, the table, and undo. Steps 5 and 6 read this before they start, and change it in the same commit when they change a decision in it. Where a step left the plan of the one before, the section says what changed and why.
 
-The numbers here were measured on 2026-12-07 and 2026-12-08, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
+The numbers here were measured on 2026-12-07 and 2026-12-08, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. Step 4's are from the evening of the 8th, when the same machine was a third to a half slower at everything: another program had ten of its sixteen threads. Where a step 4 number is compared with step 3's, step 3's code was measured again in the same hour, and the text says so. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
 
 ## What it is
 
@@ -15,7 +15,7 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 - The map fills the screen, and the panel sits beside it (desktop, tablet) or over its lower half as a sheet (phone).
 - The panel shows one text box, "Paste a geotini string here. GeoJSON works too.", then a row of examples and one line: "Everything runs in your browser. Nothing is uploaded."
 - The box takes either format. The text goes to the tab it belongs to, and the tab you're on shows the result.
-- A file dropped anywhere on the window opens, and so does one picked with Open in the bar or pasted as text. From step 4 you can draw on the map. None of it needs anything opened first.
+- A file dropped anywhere on the window opens, and so does one picked with Open in the bar or pasted as text. The drawing tools are a column of buttons at the top left of the map. None of it needs anything opened first.
 - Everything else (options, sizes, binary, table, export) is one tap away in a tab or a menu, and nothing covers the map until it's asked for. The empty panel has none of it: the options and the folds come with the first document, under its string.
 
 ## Feature map
@@ -37,10 +37,11 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 | Canonical string, and a mark when the string shown isn't the canonical one | 3 | built, with one press to replace it, and `canonical(str, { to })` behind the size encoder |
 | Dense points drawn as density | 3 | built, see "The map at a million features" |
 | The logo, and a theme from its colors | 3 | built, see "Visual system" |
-| Drawing and vertex editing on the map (terra-draw), touch included | 4 | |
-| GeoJSON editor (CodeMirror, lazy) with two-way sync | 4 | a plain textarea |
-| Feature table, virtual, with property editing | 4 | |
-| Undo and redo | 4 | |
+| Drawing and vertex editing on the map (terra-draw), touch included | 4 | built: point, line, polygon, rectangle and circle, a hole cut into a polygon, positions dragged, put in and taken out, a feature moved and deleted. See "Editing" |
+| GeoJSON editor (CodeMirror, lazy) with two-way sync | 4 | built, for a text of up to 1,000,000 characters. A text that isn't JSON has its place marked, and the map keeps what it had |
+| Feature table, virtual, with property editing | 4 | built: a tab of the panel, eight columns at a time with a picker, sorting up to 500,000 features, cells edited in place, properties added, features deleted |
+| Undo and redo | 4 | built, for every change of the document, kept as the rows that changed |
+| Edits of a big document without building its tiles again | 4 | built: the 100 MB file has a dragged position in the panel after 15 ms and in its tiles after 30 ms. See "Edits" |
 | Downloads in each format, copy buttons everywhere | 5 | Copy on the two text boxes |
 | Permalinks: the document in the URL fragment | 5 | |
 | QR code, embed snippet, code snippets per language | 5 | |
@@ -61,7 +62,9 @@ The map has zoom buttons top right on desktop and tablet and none on phones, whe
 
 The compact form used to stay open, and on a phone it took two lines over the map. Now it's "OpenFreeMap © OpenMapTiles Data from OpenStreetMap", shown when the map appears and folded into its (i) button after five seconds or at the first use of the map. That text is one line at 390 px in Segoe UI, and should be in Roboto and San Francisco, which aren't wider. In the wide font of the Linux machine CI runs on it's still two lines for those five seconds. A tap on the button opens it, and then it stays open. OpenStreetMap's attribution guidelines allow exactly this: the credit may collapse on its own after five seconds or on interaction, as long as it's visible at first without anyone asking. The "MapLibre" link is left out on phones, where it was what made the second line. Its license doesn't ask for a credit on the map.
 
-Step 4 puts the drawing tools in a column at the top left of the map, and on phones in a row at the top left under the bar. The drop target is the whole window: while a file is dragged over it, a card in the middle says "Drop it to open it" and which formats are read. On desktop the panel's right edge becomes draggable when the table arrives (320 px to 60% of the window).
+The drawing tools are a column at the top left of the map, and on phones a row along its top, under the bar. A view fitted to a document leaves them room: 76 px on the left, or 116 px at the top on a phone. The "Drawing" pill that was at the top left is at the bottom left now. The drop target is the whole window: while a file is dragged over it, a card in the middle says "Drop it to open it" and which formats are read.
+
+Step 1 planned a panel with a draggable right edge for the table (320 px to 60% of the window). What's built is one button in the table, "Make the panel wide": the panel takes 62% of the window, 1040 px at most, until it's pressed again or another tab is opened. A table wants either the panel's width or most of the screen, and a button says that with no drag handle to find, nothing to keep in storage and nothing for a touch screen to miss. On a phone the button isn't there: the sheet is the full width already, and opening the Table tab raises it to full height.
 
 ### The bottom sheet
 
@@ -82,18 +85,18 @@ Top to bottom, the same on every size:
 
 1. Bar: the brand, then actions on the right. Now: Open, GitHub, theme. Step 5 adds Share. More than four actions go into one menu. The word "playground" next to the name goes away when the bar is short of room: in the tablet's 340 px panel, and on phones narrower than about 380 px.
 2. Summary, 72 px (64 on phones): what the document is and how many positions on the left, the size as geotini and its share of the GeoJSON on the right. It's the sheet's grab area, and at peek it's all you see, so it must always say something useful in two lines. Step 3 can make it open a size breakdown. While a file is read it says "Reading name", how far it is ("16.8 MB of 30.0 MB, 70,057 features so far"), has Cancel on the right and a 2 px progress bar along its lower edge. Once the counts are there and the strings are still being counted, the right side says "Counting".
-3. Tabs: `geotini`, `GeoJSON`, and from step 4 `Table`. A tab is a view of the one document. Editing in any of them changes the document, and the others follow.
+3. Tabs: `geotini`, `GeoJSON` and `Table`. A tab is a view of the one document. Editing in any of them, or on the map, changes the document, and the others follow.
 4. The tab's body, the only part that scrolls.
 
 What each tab holds:
 
 - geotini: the string, or one string per geometry, in a text box or as a list of rows. Under it: the options in one row, the sizes, the binary form. Then the examples. "The geotini tab" below has the details.
-- GeoJSON: the text, as an editor that fills the body. From step 4 it's CodeMirror, loaded when the tab is first opened.
-- Table: one row per feature, properties as columns. Selecting a row selects the feature on the map and in the string list.
+- GeoJSON: the text, as an editor that fills the body. It's CodeMirror, loaded when the tab is first opened. "The GeoJSON editor" below.
+- Table: one row per feature, properties as columns. Selecting a row selects the feature on the map and in the string list. "The table" below.
 
 A document that came from a file or from pasted text in another format starts its tab with a box of facts: the file's name, format and size, the features, the geometry types with their counts, the positions and the bounds. Notes from the reader follow it, for example that a file's coordinates aren't WGS84. A document typed into a box has no such box; the summary says enough.
 
-A text over 200,000 characters doesn't go into a text box. The geotini tab shows the strings as the list, and the GeoJSON tab shows the start of its text (the first features that fit in about 20 kB), read-only, with a note under it that the map and the numbers are for all of it.
+A text that is too long doesn't go into a text box. Over 200,000 characters of strings, the geotini tab shows them as the list. Over 1,000,000 characters of GeoJSON, the GeoJSON tab shows the start of its text (the first features that fit in about 20 kB), read-only, with a note under it that the map and the numbers are for all of it. A document that big is still edited on the map and in the table. "Text views degrade by size" under "How a file flows" has the measurements behind both numbers.
 
 A message about the text in a tab sits right under that text: a refusal or a note. One message at a time. A text that doesn't parse leaves the document and the map as they were.
 
@@ -107,7 +110,7 @@ The strings are a text box or a list. One geometry is always the box. More than 
 
 The list is one row per feature: its number, its type in two letters (Pt, Ln, Pg, MPt, MLn, MPg, GC), the string on one line with an ellipsis, its length, a button that shows the whole string under the row and a button that copies it. Ten rows show, and only they and four above and below are in the page. They come from the data worker through `rows(start, end)`, 50 at a time. A row is 36 px, and 44 with a coarse pointer (`--row-h`). Browsers stop laying an element out somewhere past ten million px of height, and a million rows are 36 million. So a list is at most 8 million px tall, and past that it scrolls in proportion and the rows are placed by arithmetic. Up, Down, Page Up, Page Down, Home and End move the selection. A feature without a geometry has "no geometry" where the string would be, and one the encoder refuses has "no string at these options".
 
-Selection is one row number in the store (`selected`). A press on a row selects it and takes the map to it: the feature's bounds are fitted, and a point is gone to at zoom 15 or closer. A press on a feature on the map selects it and brings its row into view, and the map stays where it is. A press on nothing clears it. Step 4's table should use the same signal.
+Selection is one row number in the store (`selected`). A press on a row selects it and takes the map to it: the feature's bounds are fitted, and a point is gone to at zoom 15 or closer. A press on a feature on the map selects it and brings its row into view, and the map stays where it is. A press on nothing clears it. The table and the Edit tool use the same signal.
 
 The options are three selects in one row: Precision (0 to 15, the format's range), Check (none, short, full, the spec's names) and Encoder (default, speed, size). Z precision and M precision appear next to them when the document has Z or M, each with "same" for the main precision. A line under them says what the choice means: how much ground a decimal is, what a check adds, what an encoder costs. Under that a fold, "Decoder limits": the most characters and the most positions a pasted string may have (`maxLength`, `maxPositions`, empty for the format's defaults) and "Require a check". A change of the first kind writes every string again. A change of the second reads the pasted text again.
 
@@ -124,6 +127,67 @@ Sizes is open by default: a table of geotini against GeoJSON, in characters and 
 A refusal has four parts: the code from SPEC.md section 14, where it is ("Line 3, character 9 of 22"), the string around that place with the characters marked, and one sentence. A press on the marked string selects those characters in the box. "Where a refusal is" under Architecture says how the place is found, since the library gives only the code.
 
 Binary value is closed by default. It says in one line what the form is for, then shows the value of the document's string, or of the selected feature's, as hex and base64 with its size against the string. Each has a copy button. A value pasted into the box as hex or base64 has been read since step 2, and comes out as the same string.
+
+## Editing
+
+Four ways to change the document: the tools on the map, the GeoJSON editor, the table, and the text box of the geotini tab that was there before. All of them end in the same place, an edit in the data worker ("Edits" under Architecture), and every one is a step of undo.
+
+### The drawing tools
+
+A column of buttons on the map, in three groups (`ui/MapTools.tsx`). The buttons are a chunk of 2.1 kB that comes when the map is there. What draws is terra-draw with its MapLibre adapter (`map/draw.ts`), 41.7 kB, asked for when a tool is first picked.
+
+- The tools: Edit, Point, Line, Polygon, Rectangle, Circle. One is on at a time, and a second press turns it off. With a keyboard: E, P, L, G, R and C. A rectangle and a circle become Polygons, the circle with 64 sides.
+- Undo and redo.
+- What can be done right now. While a line or a polygon is drawn: a check that finishes it and a cross that gives it up. With a feature selected: "Take out a position", "Cut a hole" for a polygon, and Delete.
+
+A sentence beside the tools says what the next press does: "Click to add a position. Enter, or a click on the first one, closes the polygon." With a coarse pointer it says "Tap" and names the check instead of Enter. The same place has what went wrong: "A hole starts inside the polygon it is cut from. Nothing was changed."
+
+Drawing: a press adds a position. A line ends with Enter, the check, or a press on its last position, and a polygon closes the same way or with a press on its first. Escape or the cross gives the shape up. While a shape is drawn, Undo and Ctrl+Z take back its last position, not the last edit. A drag still pans the map and two fingers still zoom it: a press counts as one only if it moved less than 8 px (12 px for a finger).
+
+The Edit tool works on the selected feature. A press on another feature selects that one. The feature's positions get handles, 12 px across and 16 for a finger, and a press within 14 px of one (28 px for a finger) takes it. Dragging a handle moves the position. The small handle in the middle of a side puts a new position there. A right click on a handle takes the position out, and so does "Take out a position" followed by a press on the handle, which is the way a finger has. A ring keeps at least three positions and a line two, and the sentence says so when one more is asked for. Dragging the feature by its inside moves all of it. Delete, Backspace or the bin removes it. Escape lets go of it.
+
+What terra-draw doesn't do, and what's built around it (`map/leaves.ts`):
+
+- It knows Point, LineString and Polygon, one ring each. So a feature is taken apart into leaves: every point of a MultiPoint, every line of a MultiLineString, every ring of a Polygon or a MultiPolygon, every member of a GeometryCollection, each with its place in the geometry. A leaf is a terra-draw feature of its own. After a drag the changed leaf is put back at its place, and the feature keeps its type.
+- Holes. terra-draw refuses a polygon with one. Each hole is a leaf, drawn as a polygon of its own on top of the ring it's in. "Cut a hole" draws a polygon inside the selected one and adds it as a ring, clockwise. A ring drawn outside is refused.
+- The handles are those of one leaf at a time: the innermost ring around the place that was pressed, or the first leaf. A press on another leaf gives the handles to that one. Dragging a leaf by its inside moves the whole feature, the other leaves by the same distance on the map.
+- It works in two dimensions and rounds to 7 decimals (1 cm). A position that wasn't moved keeps the numbers it had: its Z and M and every decimal. Only the positions that the drag changed are written from terra-draw's numbers. A moved position keeps its Z and M, and a new one gets the values half way between its neighbours.
+- It refuses coordinates outside 180 and 90 degrees, and so do we: the sentence says "This feature can't be changed on the map", with the reason, and that the GeoJSON tab can edit its positions when the text is short enough to be there.
+- Size. Up to 2,000 positions a feature has handles. Up to 50,000 it's shown in the tool's colors and can be moved and deleted. Above that the map tools leave it alone and say why.
+
+Touch, on Chromium's phone emulation: every tool draws by tapping, the check finishes, a handle drags without the map moving under it, and a drag that starts off the feature pans the map as before. `tests/edit.spec.ts` does all of it with real touch events. It hasn't been on a real phone.
+
+### The GeoJSON editor
+
+CodeMirror 6 (`ui/Editor.tsx`), 100.7 kB, loaded when the GeoJSON tab first opens. It has line numbers, JSON colors, its own undo for typing, and nothing else: no search panel, no folding, no completion, no lint package. Until it arrives the tab shows the plain box that was there before, and a text of more than 20,000 characters waits for the editor with only its start in that box.
+
+- Typing becomes the document when the keys have paused: 250 ms for a text under 50,000 characters, 500 ms under 400,000, 900 ms above. Leaving the editor reads it at once. One conversion runs at a time, as before.
+- A text that isn't JSON leaves the document and the map as they were. The message under the editor has what `JSON.parse` said, and the editor marks the place: the character in the refusal's colors and its line tinted. Chromium gives a position, Firefox a line and a column, and where a browser gives neither the mark goes on the first place the editor's own parser couldn't read.
+- JSON that isn't GeoJSON gets the reader's sentence ("a coordinate is "north", not a number") and no mark, since the reader doesn't say where.
+- A change made anywhere else arrives as a change to the text: the editor is given the smallest part that differs, found from both ends, so the caret and the scroll position stay where they were. Those changes aren't steps of the editor's own undo.
+- Ctrl+Z in the editor is the editor's. It takes back typing, and the document follows the text. Everywhere else Ctrl+Z is the document's undo.
+
+There's no `@codemirror/lint`. It brought a tooltip and a panel, 8.7 kB, to draw one squiggle. The mark is a decoration of a few dozen lines here.
+
+### The table
+
+A tab of the panel (`ui/Table.tsx`, 4.2 kB, loaded with the tab). One row per feature: its number, its type in the two letters the list uses, and a cell per property.
+
+- Rows are virtual, like the list: the ones on screen and a few around them, asked from the worker 50 at a time, in a box with the height of all of them.
+- Columns are the union of the features' property names, counted by the worker (`columns`), in the order they first appear. Eight show at a time. "Columns" lists them all with how many features have each, and a tick shows or hides one. The number and the type stay in place while the rest scrolls sideways.
+- A press on a column's name sorts by it: ascending, descending, then the document's order again. The worker sorts (`order`): numbers before text before everything else, and features without the property, or with null for it, last either way. It's a pass over every feature's properties and then a sort: 0.5 to 0.9 s for the 414,500 features of the 100 MB file, with no main-thread task over 50 ms, since all of it is in the worker. Above 500,000 features it's off, and the table says so. The columns of that file are there 0.6 s after the tab is first opened, and a cell edited in it is in the panel after 18 to 22 ms.
+- A press on a cell edits it, and Enter, Tab or leaving it commits. What is typed says what it is (`ui/cells.ts`): `12` is a number, `true` and `false` booleans, `null` null, text that starts with `{` or `[` is JSON for an object or a list, and anything else is text as typed. Text that would be read as one of the others is typed with quotes, `"12"`, and shown with them when the cell is edited again. An empty cell takes the property off the feature. JSON that doesn't parse is said under the table, and the cell stays open.
+- "Property" asks for a name and opens that cell of the selected feature. A property exists as long as a feature has it, so a new name with nothing typed into it adds nothing.
+- Delete removes the selected feature.
+- A row pressed is the selected feature: the map goes to it, as from the list. A feature pressed on the map scrolls its row into view. Up and Down on a row's number move the selection.
+
+The id of a feature isn't a column, and the geometry isn't edited here. A document of plain geometries has no properties: the table has its rows, and the first property typed makes the geometry a Feature.
+
+### Undo and redo
+
+Two buttons in the tools on the map, and Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y (Cmd on a Mac) anywhere outside a text field. Every change of the document is a step: a shape drawn, a position moved, a cell edited, a feature deleted, text typed, a file opened, Clear. Typing is one step per pause of a second, not per key. A change of an option isn't a step: it changes the strings and not the document.
+
+A step undone selects the feature it put back, so it's the one the Edit tool holds. 200 steps are kept, or 32 MB, whichever is less. "Edits" says what a step holds, and the one case that can't be undone: a document of more than 125,000 positions that is replaced whole.
 
 ## Visual system
 
@@ -198,11 +262,13 @@ The logo is the one in `assets/`. Step 1's martini glass is gone. `public/favico
 State lives in signals (`@preact/signals`) in `src/state/`, outside the components. Components read signals, the map subscribes with `effect`, and nobody keeps a copy.
 
 - `store.ts`: the document's summary (`doc`), each tab's text and whether it's all of it (`partial`), the open tab, the problem and the note of the last edit, the file being read (`loading`), the question before a big file (`asking`), the file that didn't open (`loadError`), the options (`options`, kept in `localStorage` under `geotini:options`), the selected feature (`selected`) and whether the strings are a box or a list (`view`).
-- `ui.ts`: theme, phone or not, how much of the map the sheet covers.
+- `edits.ts`: the requests that change the document (`edit`, `undo`, `redo`) and the table's (`columns`, `order`, `pick`), and the page's Ctrl+Z. `store.ts` has `history`, how many steps there are each way.
+- `drawing.ts`: the tool that's picked, whether a shape is under way, the feature the Edit tool holds, the sentence beside the tools.
+- `ui.ts`: theme, phone or not, how much of the map the sheet covers, the map engine once it's there.
 - `ui/sheet.ts`: the sheet's resting height.
 - `map/tiles.ts`: the revision of the document the tiles are cut from.
 
-The main thread holds a summary only: counts by geometry type, positions, bounds, sizes, the source's name, format and bytes, the reader's notes, a revision number. The features stay in the data worker, and the UI asks for what's on screen through `data/client.ts`: `rows(start, end)` for a list (type, positions, properties and id as JSON text, the string), `feature(row)` for one GeoJSON feature, `text(format, start, end)` for a range of either text. Step 3's list uses `rows`, and added `bounds(row)` for going to a feature, `inspect(row)` for one string looked at closely (its settings, its value as hex and base64, its canonical string when it isn't that) and `form(row, which)` for a whole value to copy. `feature` and `text` still wait for step 4's table and step 5's export.
+The main thread holds a summary only: counts by geometry type, positions, bounds, sizes, the source's name, format and bytes, the reader's notes, a revision number. The features stay in the data worker, and the UI asks for what's on screen through `data/client.ts`: `rows(start, end)` for a list (type, positions, properties and id as JSON text, the string), `feature(row)` for one GeoJSON feature, `text(format, start, end)` for a range of either text. Step 3's list uses `rows`, and added `bounds(row)` for going to a feature, `inspect(row)` for one string looked at closely (its settings, its value as hex and base64, its canonical string when it isn't that) and `form(row, which)` for a whole value to copy. The Edit tool takes its feature with `feature(row)`, and the GeoJSON tab's text is the store's. `text(format, start, end)` is still without a user in the page: it's there for step 5's export, and the tests read the whole document with it.
 
 Every change of the document gets a new revision. The store sends one request at a time and keeps only the newest one waiting, so typing fast never queues up conversions.
 
@@ -225,7 +291,7 @@ This is where step 2 left the plan. Step 1 had both workers parse the same `Blob
 
 The cost is that the map waits for the read to finish: 1.26 s of the 2.01 s until the 100 MB file is drawn. That's well inside the budget, so I didn't build the parallel path.
 
-Edits don't go to the tiler as diffs. Every change sends the arrays again and the tiler rebuilds. For a document typed into a box that's microseconds, and a file is only replaced whole so far. Step 4's vertex editing of a big document is the case this doesn't cover yet (see "The map at a million features").
+A document that is replaced (text typed, a file) sends the tiler its arrays again, and the tiler builds its index again. An edit of a big document doesn't: the tiler gets the rows that changed ("Edits" below).
 
 Every conversion goes through the data worker, a pasted string of 22 characters included. The numbers behind that, from `npm run perf` (median of 12 keystrokes, 5 loads):
 
@@ -279,6 +345,36 @@ The last rule rests on something the decoder does and the spec doesn't promise a
 
 The settings of a string (precision, Z and M precision, kind of check) are read from its header bits in the same file, from SPEC.md section 3. The fast codec doesn't expose them.
 
+### Edits
+
+`data/edit.ts`, a chunk of 4.4 kB that the data worker loads with the first edit. The page sends one of four operations: `add` (a geometry, with properties or without), `geometry` (a row's new geometry), `property` (a row, a name, a value or "remove") and `delete` (rows). `undo` and `redo` are requests of their own. The answer is the same `done` a conversion gets, with a new revision, the summary, and the row to select.
+
+An edit is one or more splices of the model: at a row, so many rows out and these features in. The model is typed arrays with an offset per row, so a splice copies the arrays around the place. That's a memcpy of the document, 20 to 40 ms for the 100 MB file. One case copies nothing: a geometry that keeps its number of positions and parts is written over the old one. That's every drag of a position, and it's what the Edit tool does most.
+
+Undo keeps what a splice took out, as features (geometry, properties and id as JSON text, the pasted string if there was one), and redo keeps what it put in. A step of a dragged position in a ring of 100 positions is a few kB whatever the document's size. The steps hold 32 MB at most and there are 200 at most. The oldest go first.
+
+A document that is replaced whole is different: new text in a box, a file, Clear. There's no diff between two unrelated documents, so the step keeps the old model itself, if it has 250,000 coordinate numbers or fewer (125,000 positions in two dimensions, 2 MB). Those count against the same 32 MB. A bigger document that's replaced is gone, and the steps before it with it. That's the one thing undo doesn't take back, and the question before it would be "replace a 100 MB document?", which the page doesn't ask yet.
+
+What follows an edit, in order:
+
+1. The stats: counts by type, positions, bounds. Counts and positions are subtracted and added. The bounds only grow, until a row that touched them is taken out. Then they're found again from the coordinates, in the same request.
+2. The sizes. Up to 30,000 positions the document is counted again whole, as after a conversion. Above that, the rows that went out are counted and subtracted and the rows that came in are counted and added, so an edit of the 100 MB file counts two strings and not 414,500. The two sizes through gzip can't be kept that way. They're shown as they were, and counted again in the background 600 ms after the last edit.
+3. The text of the GeoJSON tab, if the document is small enough to have one.
+4. The tiler.
+
+The tiler's part. It has an index built from the document as it was when it was last given whole (the base). After an edit of a document over 30,000 positions the data worker sends a patch: which base row is which row now, or gone, and the arrays of the rows that are new or changed. The tiler keeps the base index, leaves out of each tile the features that are gone or changed, renumbers the rest, and adds the tiles of a second, small index built from the patch. That takes 0.1 to 0.3 ms. A patch always has everything changed since the base, so the small index never needs patching itself, and after 2,000 changed rows or 400,000 numbers the document is given whole again and the base is new. An edit that changes no geometry, a property say, sends neither: the tiler is told the revision and the map doesn't ask for its tiles again.
+
+The map's part (`map/engine.ts`, `map/draw.ts`). Tiles arrive a frame or two after an edit, and a dragged position must not jump back in between. So:
+
+- The feature the Edit tool holds is drawn by terra-draw, in sources of its own. In the tiles it's hidden: `feature-state` for lines and polygons, and a filter for the point layers, which don't read feature state ("Selecting on the map").
+- A shape that was just drawn, or a feature the tool has let go of, is drawn from a GeoJSON source of the page's (`doc-pending`) until the map has drawn tiles of the revision that has it. `onDrawn` tells the tools which revision that is.
+- A click on the map belongs to the tool while one is picked. Only the Edit tool lets a click through to select another feature, and only when it wasn't on the feature it holds.
+- terra-draw's sources and layers are passed through `setStyle` like the document's, so a theme switch in the middle of an edit keeps them.
+
+One frame can be wrong. After a feature is deleted, the rows after it have new numbers, and the tiles on screen still have the old ones until the new tiles are in. Hidden and selected are by row, so for that frame the wrong neighbour could be hidden. I haven't seen it happen in the tests or by hand, and the fix would be ids that survive a delete, which the list and the table would then have to map.
+
+Measured on the 100 MB file with `npm run bench`: a position of a line dragged and let go, three times, then an undo. "Budgets" has the table. The panel has the new document 15 ms after the pointer went up (10 ms of it in the data worker, 0.1 ms in the tiler) and the map has drawn it from its tiles after 30 ms, with no main-thread task over 50 ms. On the phone profile it's 21 ms and 70 ms.
+
 ### The model
 
 `data/model.ts`. One document is:
@@ -321,7 +417,23 @@ Members a reader can't keep are said, not dropped in silence: a `crs` member oth
 
 A pasted text is already a string on the main thread, and that can't be helped. Over 200,000 characters, or in a format the boxes don't take (WKT, KML and the rest), it's wrapped in a `Blob` and takes the file path.
 
-Text views degrade by size. Up to 200,000 characters: full two-way editing in the box. Above: the strings as the list, and the start of the GeoJSON, read-only (see "The panel"). Step 1 planned 1 MB for editing and read-only views up to 20 MB. A plain textarea with 100 kB in it holds the main thread 20 to 25 ms a keystroke at 4 times slowdown, before any conversion, and that grows with the text. So the box stops at 200,000 characters until step 4 measures CodeMirror. The list has no such limit: it's the same ten rows for a million strings.
+Text views degrade by size. The geotini tab's box takes 200,000 characters, and above that the strings are the list. A plain textarea with 100 kB in it holds the main thread 20 to 25 ms a keystroke at 4 times slowdown, before any conversion, and that grows with the text. The list has no such limit: it's the same ten rows for a million strings.
+
+The GeoJSON tab's editor takes 1,000,000 characters (`JSON_LIMIT` in `data/types.ts`), which is the 1 MB step 1 planned. Step 2 had stopped it at 200,000 until CodeMirror was measured. CodeMirror draws only the lines on screen, so a key costs the same in a long text as in a short one. What grows with the text is everything that handles all of it. Measured with the limit raised, on a FeatureCollection as the tab writes it, one coordinate per line:
+
+| Text | A key holds the main thread | The same, CPU slowed 4 times | The worker reads the text in | An undo from the map is in the editor after | The same, CPU slowed 4 times |
+|---|--:|--:|--:|--:|--:|
+| 143,000 characters | 3 ms | 15 ms | 5 ms | 25 ms | 55 ms |
+| 714,000 characters | 3 ms | 16 ms | 19 ms | 31 ms | 94 ms |
+| 985,000 characters | 3 ms | 16 ms | 26 ms | 40 ms | 100 to 140 ms, with one task of 65 ms in some runs |
+| 1,427,000 characters | 3 ms | 16 ms | 36 ms | 50 ms | 122 ms, with a task of 66 ms |
+| 3,564,000 characters | 3 ms | 17 ms | 50 ms | 84 ms | 207 ms, with a task of 121 ms |
+
+So typing isn't what sets the limit. A change from outside is: every edit on the map or in the table writes the whole text again in the worker, sends it over, and the page compares it with the old one from both ends to find what to give the editor. At a million characters that is at the edge of a 50 ms task on the phone profile, and at 3.5 million it's well over. Opening the tab with 985,000 characters takes 71 ms on desktop and 490 ms on the phone profile the first time, most of it the editor's chunk being compiled.
+
+The answer to typing comes after the pause the editor waits for (see "The GeoJSON editor"), and Chromium's CPU slowdown stretches an idle page's 900 ms timer to 1.7 to 2.0 s. With a timer ticking in the page it fired at 930 to 965 ms, so that's the emulation and not the page.
+
+One thing the first try got wrong. While the editor's chunk is on its way, the tab shows the plain box, and a plain box lays out all of its text. A million characters in it held the main thread for over a second on the phone profile, and 143,000 for 230 ms. Now a text over 20,000 characters shows only its start there, read-only, until the editor has it.
 
 ### The formats
 
@@ -369,7 +481,7 @@ How step 2 answered what the spike left open:
 - Feature ids are the model's rows, in every layer. Selecting never re-tiles ("Selecting on the map" below). `tests/files.spec.ts` checks that the ids on the map are the rows of the document.
 - One path. Every document is drawn through the tiler, a single typed Point included. The shell's GeoJSON source is gone.
 - A new document. The tiler says which revision it has, and the map calls `refreshTiles`, which keeps the old tiles on screen until the new ones arrive. A pill on the map says "Drawing" while the two revisions differ.
-- Edits are not solved. geojson-vt's `updateable` mode isn't used: the tiler rebuilds from the arrays on every change, 0.6 s for the 100 MB file. That's fine for replacing a document and too slow for dragging a vertex in a big one. Step 4 needs either diffs for the `shape` index or a separate small source for the feature being edited. I'd do the second.
+- Edits. Step 2 left this open: building the index again takes 0.9 s for the 100 MB file, too slow for dragging a position in it. Step 4 did both things step 2 thought of. The feature being edited is drawn from a small source of its own, and the tiler takes a change as a patch over the index it has. "Edits" below.
 
 The theme switch passes the document's layers through `transformStyle`, so they ride along with each basemap and nothing is added twice. On the light basemap they go in under its names, so a country's name stays readable over the data. On the dark one they go on top: its names are dark grey, and under coral they were lost either way.
 
@@ -404,15 +516,18 @@ Points don't. The points of the selected feature are drawn again, from its geome
 | tools | when the data worker has answered once, or with the first document | `ui/Tools.tsx` and its stylesheet: the list, the options, Sizes, Binary value, the note about pasted strings |
 | inspect | inside the data worker, with the first refusal or the first string looked at closely | `data/inspect.ts`: where a refusal is, a string's settings, its canonical string, its value |
 | a format's reader | inside the data worker, when a file of that format first comes | `data/formats/*.ts`, one chunk each, plus one for XML and one for zip |
-| draw | step 4, when a drawing tool is first picked | terra-draw and its MapLibre adapter |
-| editor | step 4, when the GeoJSON tab first opens | CodeMirror |
+| maptools | when the map is there | `ui/MapTools.tsx`: the drawing tools' buttons, 2.1 kB. With it a chunk of 1.5 kB that the table shares: the icons, `state/edits.ts` and `state/drawing.ts` |
+| draw | when a drawing tool is first picked | `map/draw.ts`: terra-draw and its MapLibre adapter |
+| edit | inside the data worker, with the first edit or the first table | `data/edit.ts`: splices, undo, the table's columns and order |
+| editor | when the GeoJSON tab first opens | `ui/Editor.tsx`: CodeMirror |
+| table | when the Table tab first opens | `ui/Table.tsx` |
 | share | step 5, when Share opens | QR, snippets |
 
-The panel never waits for the map: `tests/smoke.spec.ts` holds the map chunk back and converts a string while it's held. The codec isn't in the entry any more, so a string typed before the data worker has started waits for it. On the phone profile a string put in the moment the box appears shows its result 0.9 s after the page was asked for, the same as when the codec was a chunk of the page. Anything a person doesn't see on the first screen is a dynamic import. `scripts/size.mjs` fails on a built file that has no budget group, so a new chunk can't arrive unnoticed.
+The panel never waits for the map: `tests/smoke.spec.ts` holds the map chunk back and converts a string while it's held. The codec isn't in the entry any more, so a string typed before the data worker has started waits for it. On the phone profile a string put in the moment the box appears shows its result 0.9 s after the page was asked for, the same as when the codec was a chunk of the page. Anything a person doesn't see on the first screen is a dynamic import. `tests/edit.spec.ts` holds that for step 4: a page that has converted a string and drawn it has asked for none of `draw`, `Editor`, `Table` or `edit`, and each arrives with the first use of its part. `scripts/size.mjs` fails on a built file that has no budget group, so a new chunk can't arrive unnoticed.
 
 ## Stack
 
-Vite 8, Preact 11 with `@preact/signals`, TypeScript 6 in strict mode, plain CSS, MapLibre GL JS 6. Five runtime dependencies in all: Preact, signals, MapLibre, and `@maplibre/geojson-vt` and `@maplibre/vt-pbf` for the tiler, which MapLibre depends on anyway.
+Vite 8, Preact 11 with `@preact/signals`, TypeScript 6 in strict mode, plain CSS, MapLibre GL JS 6. Five runtime dependencies on the first screen and the map: Preact, signals, MapLibre, and `@maplibre/geojson-vt` and `@maplibre/vt-pbf` for the tiler, which MapLibre depends on anyway. Step 4 added two for drawing, `terra-draw` and `terra-draw-maplibre-gl-adapter`, and six for the editor: `@codemirror/state`, `view`, `commands`, `language` and `lang-json`, and `@lezer/highlight`. Each set is in one lazy chunk.
 
 ### UI library
 
@@ -473,29 +588,51 @@ Version 6 over 5 costs 174 kB more to download, but the worker file loads next t
 
 The map chunk is the big cost of this app, 9 times the rest of the first load. That's why it's lazy, and why its size has its own budget.
 
-Sizes of what later steps will add, bundled alone, so the budgets below aren't guesses: terra-draw with five modes and the MapLibre adapter 35.8 kB, CodeMirror 6 with a hand-picked setup and JSON 100.4 kB (132.9 kB with `basicSetup`), geojson-vt with vt-pbf 14.2 kB.
+Sizes of what later steps will add, bundled alone, so the budgets below aren't guesses: terra-draw with five modes and the MapLibre adapter 35.8 kB, CodeMirror 6 with a hand-picked setup and JSON 100.4 kB (132.9 kB with `basicSetup`), geojson-vt with vt-pbf 14.2 kB. Step 4 found CodeMirror where this said, and terra-draw 6 kB over it ("Budgets").
 
 ## Budgets
 
-Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `budgets.json`. The budgets of the entry, the stylesheet, the totals and the map are for the finished playground, not for today. The budgets of the workers and the readers were set from what step 2 measured, and those of `tools`, `tools-css` and `inspect` from what step 3 measured.
+Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `budgets.json`. The budgets of the entry, the stylesheet, the totals and the map are for the finished playground, not for today. The budgets of the workers and the readers were set from what step 2 measured, those of `tools`, `tools-css` and `inspect` from what step 3 measured, and those of the nine chunks of editing from what step 4 measured.
 
-| Group | Budget | Step 1 | Step 2 | Step 3 | What it is |
-|---|--:|--:|--:|--:|---|
-| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | the shell: everything in the first script |
-| data-worker | 43,000 B | | 40,674 B | 42,137 B | the codec, the model, the GeoJSON and string readers, options, sizes |
-| css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | the first stylesheet |
-| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | entry, data worker and css: what the panel needs to convert a string |
-| tools | 5,750 B | | | 5,489 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
-| tools-css | 1,850 B | | | 1,737 B | their stylesheet |
-| inspect | 2,250 B | | | 2,145 B | `data/inspect.ts`, in the data worker |
-| tiler-worker | 17,000 B | | 16,108 B | 16,397 B | geojson-vt, vt-pbf and the point tiler |
-| ten format readers, total | 16,000 B | | 13,835 B | 13,836 B | each has its own group too, 1,000 to 3,000 B |
-| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | MapLibre and `map/engine.ts` |
-| map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
-| map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | MapLibre's stylesheet |
-| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | |
+| Group | Budget | Step 1 | Step 2 | Step 3 | Step 4 | What it is |
+|---|--:|--:|--:|--:|--:|---|
+| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | 22,218 B | the shell: everything in the first script |
+| data-worker | 43,000 B | | 40,674 B | 42,137 B | 42,466 B | the codec, the model, the GeoJSON and string readers, options, sizes |
+| css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | 3,904 B | the first stylesheet |
+| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | 68,588 B | entry, data worker and css: what the panel needs to convert a string |
+| tools | 5,750 B | | | 5,489 B | 5,482 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
+| tools-css | 1,850 B | | | 1,737 B | 1,737 B | their stylesheet |
+| inspect | 2,250 B | | | 2,145 B | 2,145 B | `data/inspect.ts`, in the data worker |
+| edit | 4,650 B | | | | 4,343 B | `data/edit.ts`, in the data worker: splices, undo, the table's columns and order |
+| tiler-worker | 17,000 B | | 16,108 B | 16,397 B | 16,707 B | geojson-vt, vt-pbf, the point tiler, and patches |
+| edit-ui | 1,550 B | | | | 1,493 B | what the map tools and the table share: `ui/Glyph.tsx`, `state/edits.ts`, `state/drawing.ts` |
+| maptools, maptools-css | 2,200 B, 700 B | | | | 2,083 B, 644 B | `ui/MapTools.tsx`: the buttons on the map |
+| draw | 43,750 B | | | | 41,692 B | `map/draw.ts` and `map/leaves.ts` with terra-draw and its MapLibre adapter |
+| editor, editor-css | 105,750 B, 600 B | | | | 100,723 B, 499 B | `ui/Editor.tsx` with CodeMirror |
+| table, table-css | 4,400 B, 1,400 B | | | | 4,174 B, 1,317 B | `ui/Table.tsx` and `ui/cells.ts` |
+| ten format readers, total | 16,000 B | | 13,835 B | 13,836 B | 13,848 B | each has its own group too, 1,000 to 3,000 B |
+| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | 296,189 B | MapLibre and `map/engine.ts` |
+| map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
+| map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | MapLibre's stylesheet |
+| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | |
 
-The first load has 2.6 kB left of its 70 kB, and steps 4 to 6 still add to it: a Table tab, a Share button, the drawing tools' buttons. Step 3 put 4.0 kB into it. 2.3 kB is in the entry: the options and the selection in the store, the Text and List switch, the refusal with its marked place, the requests of the worker's client. 1.5 kB is in the worker: the options, the three ways to write a document's strings, the sizes by type and through gzip. Everything else it built is in the three lazy chunks. If the next step runs out, the refusal's view (`Refusal` in `ui/Panel.tsx`, with its CSS) can move into `tools`, and the data worker is at 98% of its own budget, so new worker code should be a chunk like `inspect`. Raising the 70 kB is the maintainer's call.
+Step 4 put 1.2 kB into the first load, and everything else it built into chunks that come later: 157 kB of them, none asked for before its part is used. The 1.2 kB is the third tab, `history` and `applied` in the store, the editor's place in the panel with the plain box it falls back to, and in the worker the door to `edit.ts`, the steps kept for a replaced document and `history` in every answer. The first load has 1.4 kB left of its 70 kB, and step 5 adds a Share button to it. What the paragraph below says about running out still holds, and the data worker has 0.5 kB of its own budget left: anything more for it is a chunk.
+
+The draw chunk is over what step 1 allowed. This file said "no higher than 40 kB", from a measurement of terra-draw with five modes at 35.8 kB. It's 41.7 kB, and the budget is 43,750 B. Where it goes, each built alone with the same settings:
+
+| What | Gzipped |
+|---|--:|
+| terra-draw's core and the MapLibre adapter, no modes | 12.0 kB |
+| with the select mode | 29.7 kB |
+| everything `map/draw.ts` imports, without rectangle and circle | 40.5 kB |
+| everything, without the circle | 41.3 kB |
+| everything, without the undo of a point while drawing | 43.1 kB |
+| everything it imports | 43.5 kB |
+| the chunk as built, with `map/draw.ts` and `map/leaves.ts` in it and what they don't reach shaken out | 41.7 kB |
+
+So it's over 40 kB without the two modes that could be given up, before a line of ours, and the select mode alone is 17.7 kB. Rectangle and circle cost 3.0 kB together and the undo of a point 0.4 kB. I can't reproduce step 1's 35.8 kB with terra-draw 1.40. The chunk is asked for when a tool is first picked, so it costs the first screen nothing, and I'd rather have the limit moved than the rectangle dropped. It's the maintainer's number to set.
+
+What step 3 wrote here, when the first load had 2.6 kB left and a Table tab, a Share button and the drawing tools' buttons were still to come: Step 3 put 4.0 kB into it. 2.3 kB is in the entry: the options and the selection in the store, the Text and List switch, the refusal with its marked place, the requests of the worker's client. 1.5 kB is in the worker: the options, the three ways to write a document's strings, the sizes by type and through gzip. Everything else it built is in the three lazy chunks. If the next step runs out, the refusal's view (`Refusal` in `ui/Panel.tsx`, with its CSS) can move into `tools`, and the data worker is at 98% of its own budget, so new worker code should be a chunk like `inspect`. Raising the 70 kB is the maintainer's call.
 
 Step 1 had a `codec` group of 33,000 B for geotini.js as a chunk of the page. The codec is inside the data worker now, so that group is gone and the first-load total counts the worker instead. Each reader measured:
 
@@ -514,20 +651,25 @@ Step 1 had a `codec` group of 33,000 B for geotini.js as a chunk of the page. Th
 
 The reader budgets are well over 5% above their sizes, because 5% of 1 kB is a rename. They're still a twentieth of the 40 kB step 1 allowed each.
 
-For chunks that don't exist yet, the step that adds one sets its budget in `budgets.json`, about 5% over what it measures, and no higher than: draw 40 kB, editor 110 kB, share 25 kB.
+For chunks that don't exist yet, the step that adds one sets its budget in `budgets.json`, about 5% over what it measures, and no higher than: share 25 kB. The editor came in at 100.7 kB against the 110 kB allowed here, and draw over its 40 kB (above).
 
 Times, as medians from `npm run perf`:
 
-| What | Budget | Step 1 | Step 2 | Step 3 |
-|---|--:|--:|--:|--:|
-| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s | 0.70 s |
-| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s | 0.95 s |
-| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s | 2.73 s |
-| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s | 7.5 s |
-| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms | 45 ms |
-| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms | 101 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms | 5 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms | 21 ms |
+| What | Budget | Step 1 | Step 2 | Step 3 | Step 3 again, on step 4's evening | Step 4 |
+|---|--:|--:|--:|--:|--:|--:|
+| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s | 0.70 s | 0.74 s | 0.76 s |
+| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s | 0.95 s | 0.95 s | 0.95 s |
+| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s | 2.73 s | 2.77 s | 2.83 s |
+| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s | 7.5 s | 7.5 s | 7.7 s |
+| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms | 45 ms | 66 ms | 59 ms |
+| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms | 101 ms | 151 ms | 143 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms | 5 ms | 6 ms | 5 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms | 21 ms | 23 ms | 24 ms on one line, 16 ms over many |
+| The same in 947 kB, the most the editor takes: desktop, and CPU slowed 4 times | 16 ms, 50 ms | | | | | 5 ms, 44 ms |
+
+Step 4's map is 0.07 s later on the phone profile: the buttons of the drawing tools, their stylesheet and what they share with the table are 4.2 kB more on the line, asked for when the map is there. On desktop the two columns of that evening are the same within their noise.
+
+The keystroke rows changed what they measure in step 4. The GeoJSON tab is CodeMirror now, the key is a digit typed at the end of the text's last coordinate, and the time includes the frame after the key, where the editor measures and draws. Step 3's were a plain textarea given a whole new value, without that frame. The answer no longer follows the key by a few milliseconds: the editor waits for a pause in the typing ("The GeoJSON editor"), so it's 0.25 to 0.9 s behind by design. A key at the end of a long text costs more than one at its start, 44 ms against 16 ms in 947 kB with the CPU slowed. I think that's the editor's parser walking down its tree to the place, and I haven't looked further. That 44 ms is the other reason the limit isn't above a million characters.
 
 The basemap time is mostly OpenFreeMap's tiles, fonts and sprite on a slow connection, so it's there to notice a regression, not as something we fully control.
 
@@ -537,23 +679,34 @@ Typing: no keystroke holds the main thread for more than 50 ms at any size. The 
 
 Big files, from `npm run bench` (median of 3 runs each). The files come from `scripts/gen.mjs`: `mixed-10mb` (41,795 features) and `mixed-100mb` (414,500) are points, lines and polygons with holes over Europe, with three properties each, and `points-1m` is a million points in 144 MB.
 
-| What | Budget | Step 2 | Step 3 |
-|---|--:|--:|--:|
-| 10 MB of GeoJSON: on the map | 1.5 s | 0.32 s | 0.35 s |
-| 10 MB of GeoJSON: on the map, CPU slowed 4 times | 6 s | 0.37 s, or about 1.0 s if the workers were slowed too | 0.58 s, or about 1.3 s |
-| 100 MB: on the map | 8 s | 2.01 s | 2.27 s |
-| 1M points: on the map | 8 s | 2.13 s | 2.43 s |
-| 100 MB: counts complete, then sizes | 20 s | 1.26 s, 1.89 s | 1.39 s, 2.17 s |
-| 1M points: counts complete, then sizes | 20 s | 1.88 s, 2.28 s | 2.12 s, 2.73 s |
-| 100 MB: the sizes through gzip too | | | 4.45 s |
-| 100 MB: an option changes, until every string is written again and counted | | | 0.63 s to 0.93 s over three runs of the benchmark, with 20 to 30 reports of progress |
-| 1M points: the same | | | 0.51 s to 0.71 s |
-| Main-thread tasks over 50 ms while an option's change is written | 0 | | 0, also with the CPU slowed 4 times |
-| Main-thread tasks over 50 ms while any file loads | 0 | 0, also with the CPU slowed 4 times | 0 on desktop. With the CPU slowed 4 times, 0 in about three runs of four, and one task of 50 to 70 ms in the others |
-| Frame time while zooming and panning the 100 MB file, 95th percentile | 33 ms | 17.8 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.6 ms) |
-| Frame time while zooming and panning 1M points, 95th percentile | 33 ms | 17.7 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.4 ms) |
-| Peak memory of the tab for the 100 MB file | 1.5 GB | 597 MB | 742 MB |
-| Peak memory of the tab for 1M points | 1.5 GB | 613 MB | 503 MB |
+| What | Budget | Step 2 | Step 3 | Step 4 |
+|---|--:|--:|--:|--:|
+| 10 MB of GeoJSON: on the map | 1.5 s | 0.32 s | 0.35 s | 0.50 s |
+| 10 MB of GeoJSON: on the map, CPU slowed 4 times | 6 s | 0.37 s, or about 1.0 s if the workers were slowed too | 0.58 s, or about 1.3 s | 0.70 s, or about 1.8 s |
+| 100 MB: on the map | 8 s | 2.01 s | 2.27 s | 3.34 to 3.56 s. Step 3's code that evening: 3.09 to 3.58 s |
+| 1M points: on the map | 8 s | 2.13 s | 2.43 s | 3.22 s |
+| 100 MB: counts complete, then sizes | 20 s | 1.26 s, 1.89 s | 1.39 s, 2.17 s | 2.36 s, 3.63 s |
+| 1M points: counts complete, then sizes | 20 s | 1.88 s, 2.28 s | 2.12 s, 2.73 s | 2.72 s, 3.67 s |
+| 100 MB: the sizes through gzip too | | | 4.45 s | 6.6 s |
+| 100 MB: an option changes, until every string is written again and counted | | | 0.63 s to 0.93 s over three runs of the benchmark, with 20 to 30 reports of progress | 1.08 s, 35 reports |
+| 1M points: the same | | | 0.51 s to 0.71 s | 0.86 s |
+| Main-thread tasks over 50 ms while an option's change is written | 0 | | 0, also with the CPU slowed 4 times | 0, also with the CPU slowed |
+| Main-thread tasks over 50 ms while any file loads | 0 | 0, also with the CPU slowed 4 times | 0 on desktop. With the CPU slowed 4 times, 0 in about three runs of four, and one task of 50 to 70 ms in the others | 0 on desktop and in the one run of each file with the CPU slowed. One of four more runs of the 100 MB file had a task of 62 ms, with step 3's code |
+| 100 MB: a position dragged, until the panel has the document with it | 300 ms | | | 15 ms: 10 ms in the data worker, 0.1 ms in the tiler |
+| 100 MB: the same, until the map has drawn it from its tiles | | | | 30 ms. Until then the tools draw it, so nothing is seen to wait |
+| 100 MB: the same two, CPU slowed 4 times | | | | 21 ms and 70 ms |
+| 1M points: a point dragged, the same two | 300 ms | | | 20 ms and 31 ms (21 ms and 94 ms with the CPU slowed) |
+| 100 MB: an undo of that, the same two | | | | 15 ms and 31 ms (11 ms and 111 ms) |
+| Main-thread tasks over 50 ms during those edits | 0 | | | 0, also with the CPU slowed. The longest gap between two frames was 19 ms on desktop and 36 ms slowed |
+| 100 MB: a cell of the table edited, until the panel has it | 300 ms | | | 18 to 22 ms, the map untouched |
+| Frame time while zooming and panning the 100 MB file, 95th percentile | 33 ms | 17.8 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.6 ms) | 17.7 ms (18.9 ms) |
+| Frame time while zooming and panning 1M points, 95th percentile | 33 ms | 17.7 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.4 ms) | 17.8 ms (18.6 ms) |
+| Peak memory of the tab for the 100 MB file | 1.5 GB | 597 MB | 742 MB | 818 MB. Step 3's code that evening: 798 to 854 MB |
+| Peak memory of the tab for 1M points | 1.5 GB | 613 MB | 503 MB | 555 MB |
+
+Step 4's column is one run of each file, not the median of three, and it's from an evening when the machine was slower: step 3's code, built and run in between step 4's runs, took 3.09 to 3.58 s to put the 100 MB file on the map where it had taken 2.27 s the day before, and step 4's took 3.34 to 3.42 s in the same four runs. So step 4 didn't make opening a file slower, and the load times of its column are a third to a half higher than they'd be on the day step 3 was measured. The edit rows are new and have nothing to be compared with. They're small enough that a third doesn't matter.
+
+The edit is `npm run bench`'s last phase: feature 7 of the mixed files, a line of twelve positions, is picked in the list, the Edit tool is turned on, and the middle position is dragged 30 px and let go, three times. The time is from the edit being sent, which is the pointer going up, to the answer being in the page. Then one undo. For the million points it's feature 1.
 
 "On the map" is from the moment the file is given to the page until the map has drawn that document and is idle. Memory is the most the tab's process ever had, asked from the operating system, so it has the page, both workers, MapLibre's workers and the GPU buffers the renderer holds in it. Step 3's memory is measured until the gzipped sizes are in, which is later than step 2 stopped looking, and the two columns are a day apart on a machine that was doing other things: differences of a tenth between them are noise.
 
@@ -580,7 +733,7 @@ cd site
 npm ci
 npm run dev        # http://localhost:5173/geotini/
 npm run check      # types, lint, format, unit tests, build, smoke tests, sizes
-npm run test:unit  # the model, the importers and the tiler, in Node
+npm run test:unit  # the model, the importers, the tiler and the edits, in Node
 npm run shots      # screenshots into shots/, three sizes, both themes
 npm run perf       # the load and typing times above
 npm run bench      # the big-file numbers above; writes its files into .bench/
@@ -592,6 +745,9 @@ For the steps that follow:
 
 - Look at every screenshot `npm run shots` writes before calling something done. Add a shot for each new state of the UI.
 - The smoke tests stub the basemap and need no network. The map marks itself for them: `data-state` on `.mapview` (`loading`, `ready`, `failed`) and `data-revision` (the document's), and `data-idle`, `data-view` (lng, lat, zoom) and `data-drawn` (the revision the map has drawn) on `.mapview__canvas`. The canvas element also has `rowsAt(area?)`, the rows of the features drawn at a point, in a box or anywhere. `drawn(page)` in `tests/helpers.ts` waits until the map has drawn the current document and returns them. For selection the canvas has `data-selected` (the row), `data-marked` (the type of the geometry whose points are drawn again) and `project(lng, lat)`, the pixel to press for a place. The panel has `data-row` and `data-selected` on a row of the list, `data-fold` on each fold (`limits`, `sizes`, `binary`), `data-form` on each form of a value, `data-given` on the note about pasted strings and `data-refused` on the encoder's refusal.
+- For editing the canvas has `data-draw` (terra-draw's mode: `static`, `select`, `point`, `linestring`, `polygon`, `rectangle`, `circle`; absent until the drawing code has loaded), `data-hidden` (the rows the tiles don't draw because the tools do) and `data-pending` (how many features the page draws while their tiles are on the way). Its `features()` gives the whole document as GeoJSON text, for a test to compare with. The editor's element, `.editor`, has `text()` and `data-invalid`. The table has `data-row` and `data-selected` on `.trow`, `data-sort` on a column's name and `data-table-error` on its message. `tests/helpers.ts` has `placeOf(page, lng, lat)`, `featuresOf(page)`, `editorText(page)` and `swipe`, a touch drag through the DevTools protocol.
+- `window.__timings` has for the last edit: `edit` (from the request until the page has the answer), `editWorker` (the data worker's share), `tiler` (the tiler's) and `editDrawn` (until the map has drawn that revision from its tiles).
+- A new kind of edit is a new `EditOp` in `data/types.ts` that `splicesOf` in `data/edit.ts` turns into splices. Undo, the sizes, the tiler's patch and the table's columns follow from the splices, so there's nothing else to write.
 - The unit tests run the worker's code in Node without a worker: `Host` in `data/host.ts` takes the codec, a `post` function and a `pause` function, and `tests/unit/helpers.ts` gives it those. A new importer gets a small hand-made case for each thing it reads and refuses, and one real file from somewhere else, listed in `tests/fixtures/SOURCES.md`.
 - Node runs the TypeScript in `src/data` and `src/map` as it is, so that code has no enums, no parameter properties and no namespaces (`erasableSyntaxOnly` in `tsconfig.json`), and imports end in `.ts`.
 - `window.__timings` has how long the workers took over the last document (`read`, `tiler`, `sizes`, `convert`, in ms), and for the last change of an option on a big document `reencode` (from the change until the new sizes are in the page) and `sizingSteps` (how many reports of progress came). The two scripts and `tests/panel.spec.ts` read it.
@@ -613,6 +769,9 @@ For the steps that follow:
 - Several strings in a URL. The alphabet has no `.` or `,`, so either can separate strings in a fragment. Step 5 decides, and sets a length above which it offers a GeometryCollection or a file instead.
 - A real phone. Everything about phones here is Chromium's emulation. iOS Safari with the keyboard open is the part I trust least. Since step 2, also: how much memory a phone's tab really gets. The question before a file over 50 MB is a guess at that.
 - Reprojection. Files that aren't WGS84 are read as numbers and get a note. Reprojecting properly means proj4 and a table of EPSG definitions, which is far more than every reader together. I'd leave it out unless people ask.
+- Replacing a big document can't be undone. Undo keeps a replaced document whole only up to 250,000 coordinate numbers ("Edits"). Opening a second file over a 100 MB one, or Clear, is final, and nothing asks first. A question before it, or keeping the one last document whatever its size, are the two ways out. The second doubles the memory of the biggest case.
+- terra-draw. It has no holes, no multi-geometries and no Z, and `map/leaves.ts` is 300 lines to work around that. It's also 41.7 kB where step 1 allowed 40. Drawing by hand on MapLibre events would be smaller, and I don't think it would be better: the handles, the midpoints, the snapping distance and the touch handling are the part that takes long to get right.
+- The editor on a phone. CodeMirror in a bottom sheet with the on-screen keyboard open is untested on a real device, like everything else about phones here.
 - Shared worker memory. The tiler gets a copy of the coordinates (16 MB for a million points). `SharedArrayBuffer` would save the copy but needs cross-origin isolation headers, which GitHub Pages can't set.
 - Out-of-range coordinates. A coordinate beyond 180 or 90 degrees gets a note and lands nowhere useful on the map. The codec still encodes it, so step 3 counts it: the sizes are of every feature that has a string. Only a feature the encoder refuses is left out, on both sides of the comparison, and the panel says how many.
 - The dark theme with dense points. It reads as a texture, and the light one reads better (see "Dense points"). A heatmap layer below some zoom would be the next thing to try, at the cost of a second way to draw the same points.

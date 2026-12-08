@@ -30,7 +30,13 @@ async function ask(request: object): Promise<boolean> {
   timings.editWorker = result.ms;
   timings.edit = performance.now() - start;
   delete timings.editDrawn;
-  if (result.summary) timings.editRevision = result.summary.revision;
+  if (result.summary) {
+    const { revision } = result.summary;
+    timings.editRevision = revision;
+    // The tiler hears of an edit before the page does, and when the data
+    // worker is slow over its answer the map has drawn the edit already.
+    if (timings.drawn?.[0] === revision) timings.editDrawn = timings.drawn[1] - start;
+  }
   return true;
 }
 

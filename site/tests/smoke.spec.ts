@@ -45,7 +45,7 @@ test('GeoJSON pasted in becomes a geotini string, and back', async ({ page }) =>
 
   // The other tab has the GeoJSON, and editing it changes the string.
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  expect(await editorText(page)).toBe(JSON.stringify(BUILDING));
+  await expect.poll(() => editorText(page)).toBe(JSON.stringify(BUILDING));
   await editorBox(page).fill('{"type":"Point","coordinates":[13.40495,52.52001]}');
   await expect(page.locator('.summary__title')).toHaveText('Point');
   await page.getByRole('tab', { name: 'geotini' }).click();
@@ -55,7 +55,7 @@ test('GeoJSON pasted in becomes a geotini string, and back', async ({ page }) =>
   // A string decodes to the same GeoJSON it came from.
   await page.getByLabel('geotini string').fill(BUILDING_STRING);
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  expect(JSON.parse(await editorText(page))).toEqual(BUILDING);
+  await expect.poll(async () => JSON.parse(await editorText(page)) as unknown).toEqual(BUILDING);
 
   await mapSettled(page);
   // The map went to the building in Prague.

@@ -409,7 +409,10 @@ export function Table(): JSX.Element {
   }
 
   const error = cell.value?.error ?? refused.value;
-  const columnsStyle = `calc(${String(features).length}ch + 64px) repeat(${visible.length}, var(--col-w))`;
+  const lead = `${String(features).length}ch + 64px`;
+  const columnsStyle = `calc(${lead}) repeat(${visible.length}, var(--col-w))`;
+  // The rows are placed, so they give their box no width: it is told.
+  const rowWidth = `calc(${lead} + ${visible.length} * var(--col-w))`;
   return (
     <div class="table" data-arrived={arrived.value}>
       <p class="field__label" id="table-label">
@@ -509,7 +512,7 @@ export function Table(): JSX.Element {
         ref={scroller}
         role="group"
         aria-labelledby="table-label"
-        style={{ '--cols': columnsStyle }}
+        style={{ '--cols': columnsStyle, '--row-w': rowWidth, '--n-w': 'calc(' + lead + ')' }}
         onScroll={(e) => (top.value = e.currentTarget.scrollTop)}
         onKeyDown={onKey}
       >

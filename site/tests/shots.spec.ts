@@ -5,7 +5,17 @@
 
 import { expect, test, type Page } from '@playwright/test';
 import { collection } from '../scripts/gen.mjs';
-import { SIZES, drawn, drop, fixture, mapSettled, pick } from './helpers.ts';
+import {
+  SIZES,
+  drawn,
+  drop,
+  editorBox,
+  fixture,
+  mapCanvas,
+  mapSettled,
+  pick,
+  placeOf,
+} from './helpers.ts';
 
 const THEMES = ['light', 'dark'] as const;
 
@@ -62,6 +72,8 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await settled(page);
         await shot(page, `${size}-${theme}-2-geotini`);
         await page.getByRole('tab', { name: 'GeoJSON' }).click();
+        // The editor is a chunk that comes with the tab.
+        await expect(editorBox(page)).toBeVisible();
         await shot(page, `${size}-${theme}-3-geojson`);
       });
 
@@ -73,6 +85,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await settled(page);
         await shot(page, `${size}-${theme}-4-note`);
         await page.getByLabel('geotini string').fill('U6-EgwypdYOSOLEu');
+        await expect(page.locator('#problem')).toBeVisible();
         await shot(page, `${size}-${theme}-5-error`);
       });
 
@@ -89,6 +102,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
           await page.keyboard.press('ArrowUp');
           await rest(page);
           await page.getByRole('tab', { name: 'GeoJSON' }).tap();
+          await expect(editorBox(page)).toBeVisible();
           await shot(page, `${size}-${theme}-7-full`);
         });
       }
@@ -140,6 +154,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await rest(page);
         await shot(page, `${size}-${theme}-9-big-file`);
         await page.getByRole('tab', { name: 'GeoJSON' }).click();
+        await expect(editorBox(page)).toBeVisible();
         await shot(page, `${size}-${theme}-9-big-file-geojson`);
         if (phone) {
           await page.locator('.panel__handle').tap();
@@ -257,6 +272,134 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         await drawn(page, 120_000);
         await rest(page);
         await shot(page, `${size}-${theme}-25-dense-points`);
+      });
+
+      // Editing. A press on the map is a tap on a phone and a click elsewhere.
+      const press = (page: Page, at: { x: number; y: number }): Promise<void> =>
+        phone ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y);
+      const tool = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+      const use = async (page: Page, name: string, mode: string): Promise<void> => {
+        await tool(page, name).click();
+        await expect(mapCanvas(page)).toHaveAttribute('data-draw', mode, { timeout: 30_000 });
+      };
+
+      test('drawing: a polygon under way, and undo after it', async ({ page }) => {
+        await page.goto('./');
+        await page.getByRole('button', { name: 'Building' }).click();
+        await settled(page);
+        await drawn(page);
+        const box = await mapCanvas(page).boundingBox();
+        if (!box) throw new Error('no map');
+        const cx = box.x + box.width / 2;
+        const cy = box.y + (phone ? box.height * 0.3 : box.height / 2);
+        const at = (dx: number, dy: number) => ({ x: cx + dx, y: cy + dy });
+        await use(page, 'Draw a polygon', 'polygon');
+        for (const [dx, dy] of [[-150, -20], [-60, -70], [-30, 20], [-90, 70]] as const) await press(page, at(dx, dy)); // prettier-ignore
+        // The pointer on its way to the next corner.
+        if (!phone) await page.mouse.move(at(-160, 50).x, at(-160, 50).y, { steps: 4 });
+        await rest(page);
+        await shot(page, `${size}-${theme}-30-drawing`);
+        await tool(page, 'Finish the shape').click();
+        await expect(page.locator('.summary__title')).toHaveText('2 features');
+        await use(page, 'Draw a line', 'linestring');
+        for (const [dx, dy] of [[60, -60], [110, 0], [150, -50]] as const) await press(page, at(dx, dy)); // prettier-ignore
+        await tool(page, 'Finish the shape').click();
+        await expect(page.locator('.summary__title')).toHaveText('3 features');
+        await tool(page, 'Draw a line').click();
+        await tool(page, 'Undo').click();
+        await expect(page.locator('.summary__title')).toHaveText('2 features');
+        if (!phone) await page.mouse.move(at(200, 150).x, at(200, 150).y);
+        await settled(page);
+        await drawn(page);
+        // Both ways are open: one step back and one forward.
+        await shot(page, `${size}-${theme}-34-undo`);
+      });
+
+      test('a feature in the Edit tool, with its handles', async ({ page }) => {
+        await page.goto('./');
+        await page.getByRole('button', { name: 'Polygon with a hole' }).click();
+        await settled(page);
+        await drawn(page);
+        await use(page, 'Edit the selected feature', 'select');
+        // Between the outer ring's first corner and the hole's.
+        await press(page, await placeOf(page, 2.336665, 48.86123));
+        await expect(mapCanvas(page)).toHaveAttribute('data-hidden', '0');
+        await settled(page);
+        await shot(page, `${size}-${theme}-31-vertices`);
+        if (!phone) {
+          // A corner on its way somewhere else.
+          const corner = await placeOf(page, 2.33851, 48.86159);
+          await page.mouse.move(corner.x, corner.y);
+          await page.mouse.down();
+          await page.mouse.move(corner.x + 20, corner.y + 10, { steps: 3 });
+          await page.mouse.move(corner.x + 46, corner.y + 34, { steps: 4 });
+          await rest(page);
+          await shot(page, `${size}-${theme}-31-vertices-dragging`);
+          await page.mouse.up();
+        }
+        await tool(page, 'Take out a position').click();
+        await rest(page);
+        await shot(page, `${size}-${theme}-31-vertices-take-out`);
+      });
+
+      test('the GeoJSON editor, with text that is not JSON', async ({ page }) => {
+        await page.goto('./');
+        await page.getByRole('button', { name: 'Two polygons' }).click();
+        await settled(page);
+        await page.getByRole('tab', { name: 'GeoJSON' }).click();
+        await expect(editorBox(page)).toBeVisible();
+        await whole(page);
+        await shot(page, `${size}-${theme}-32-editor`);
+        await editorBox(page).fill(
+          [
+            '{',
+            '  "type": "Feature",',
+            '  "properties": { "name": "Old Town Hall", "floors": 4 },',
+            '  "geometry": {',
+            '    "type": "LineString",',
+            '    "coordinates": [',
+            '      [14.42076, 50.08701],',
+            '      [14.42113, 50.08688,',
+            '      [14.42139, 50.08712]',
+            '    ]',
+            '  }',
+            '}',
+          ].join('\n'),
+        );
+        await expect(page.locator('#problem')).toBeVisible();
+        await expect(page.locator('.editor .cm-bad')).toBeVisible();
+        // The caret is not what the picture is of.
+        await editorBox(page).blur();
+        await rest(page);
+        await shot(page, `${size}-${theme}-32-editor-error`);
+      });
+
+      test('the table, with a cell being edited', async ({ page }) => {
+        await page.goto('./');
+        await pick(page, 'ne_110m_lakes.geojson', await fixture('ne_110m_lakes.geojson'));
+        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await drawn(page, 60_000);
+        await page.getByRole('tab', { name: 'Table' }).click();
+        await expect(page.locator('.trow[data-row="2"]')).toBeVisible();
+        await settled(page);
+        await shot(page, `${size}-${theme}-33-table`);
+        await page
+          .locator('.trow[data-row="2"]')
+          .getByRole('button', { name: /^name of feature 3:/ })
+          .click();
+        await page.locator('.tcell__input').fill('Lake Tanganyika, east shore');
+        await settled(page);
+        await shot(page, `${size}-${theme}-33-table-edit`);
+        await page.locator('.tcell__input').press('Escape');
+        await page.locator('.picker summary').click();
+        await rest(page);
+        await shot(page, `${size}-${theme}-33-table-columns`);
+        await page.locator('.picker summary').click();
+        if (!phone) {
+          await page.getByRole('button', { name: 'Make the panel wide' }).click();
+          await settled(page);
+          await shot(page, `${size}-${theme}-33-table-wide`);
+        }
       });
 
       if (!phone) {

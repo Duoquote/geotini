@@ -615,9 +615,9 @@ export function openFiles(files: File[]): void {
  * Text pasted into an empty box. Returns true when it was taken from here:
  * text too long for a box, or in a format a box doesn't hold.
  */
-export function paste(text: string): boolean {
+export function paste(text: string, limit = BOX_LIMIT): boolean {
   if (text.trim() === '') return false;
-  if (text.length <= BOX_LIMIT && detect(text) !== 'unknown') return false;
+  if (text.length <= limit && detect(text) !== 'unknown') return false;
   open({ blob: new Blob([text]), name: '' });
   return true;
 }

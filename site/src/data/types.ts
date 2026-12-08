@@ -255,6 +255,13 @@ export interface Columns {
 }
 
 /**
+ * The GeoJSON tab's editor takes a text of up to this many characters.
+ * Above it the tab shows the start of the text, read-only. "Text views
+ * degrade by size" in DESIGN.md has the measurements behind the number.
+ */
+export const JSON_LIMIT = 1_000_000;
+
+/**
  * A table can be sorted up to this many features. Above it the `order`
  * request answers null. "The table" in DESIGN.md has what sorting costs.
  */

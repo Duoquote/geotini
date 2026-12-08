@@ -203,9 +203,22 @@ export class Host {
     if (model.coords.length > KEPT) this.past = [];
     else if (!(typed && last && 'typed' in last && last.typed && at - this.typedAt < 1000)) {
       past.push({ swap: [model, this.meta, this.mode], typed });
-      if (past.length > 100) past.shift();
+      this.trim();
     }
     this.typedAt = at;
+  }
+
+  /** Drops the oldest steps of undo beyond 200, or beyond 32 MB of what they hold. */
+  trim(): void {
+    const { past } = this;
+    const size = (e: Entry): number =>
+      'swap' in e ? e.swap[0].coords.byteLength + e.swap[0].props.size : e.bytes;
+    let total = 0;
+    for (const e of past) total += size(e);
+    while (past.length > 200 || (total > 32e6 && past.length > 1)) {
+      const first = past.shift();
+      if (first) total -= size(first);
+    }
   }
 
   /**

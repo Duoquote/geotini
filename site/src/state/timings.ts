@@ -24,6 +24,8 @@ export const timings: {
   edit?: number;
   editRevision?: number;
   editDrawn?: number;
+  /** The last revision the map drew from its tiles, and when. */
+  drawn?: [revision: number, at: number];
 } = {};
 
 (window as unknown as { __timings: typeof timings }).__timings = timings;

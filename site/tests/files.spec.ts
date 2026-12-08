@@ -189,7 +189,7 @@ test('strings, binary values, GeoJSON by the line and a KMZ open as files', asyn
   await expect(fact(page, 'File')).toContainText(/binary values? in base64,/);
   await expect(input).toHaveValue(point);
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  await expect(input).toHaveValue(/13\.40495,\s*52\.52001/);
+  await expect.poll(() => editorText(page)).toMatch(/13\.40495,\s*52\.52001/);
   await page.getByRole('tab', { name: 'geotini' }).click();
 
   const lines = [0, 1, 2]
@@ -216,7 +216,7 @@ test('strings, binary values, GeoJSON by the line and a KMZ open as files', asyn
   await expect(fact(page, 'File')).toContainText('KMZ,');
   await expect(fact(page, 'Geometry')).toHaveText('1 Point, 1 LineString');
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  expect(await editorText(page)).toMatch(/"name": "Berlin"/);
+  await expect.poll(() => editorText(page)).toMatch(/"name": "Berlin"/);
 });
 
 test('the rows on the map are the rows of the document', async ({ page }) => {
@@ -326,7 +326,7 @@ test('10 MB of GeoJSON: read, drawn and counted', async ({ page }) => {
   await expect(page.locator('#partial')).toContainText('too long for a text box');
   const json = page.getByLabel(new RegExp(`^The first \\d+ of ${n} features$`));
   await expect(json).toHaveAttribute('aria-readonly', 'true');
-  expect(await editorText(page)).toMatch(/^\{\n {2}"type": "FeatureCollection"/);
+  await expect.poll(() => editorText(page)).toMatch(/^\{\n {2}"type": "FeatureCollection"/);
   // It is the start of the text and no more: nothing typed goes in.
   await json.click();
   await page.keyboard.type('x');
@@ -430,7 +430,7 @@ test('text too long for the box, or in another format, is read like a file', asy
   }, JSON.stringify(BUILDING));
   await expect(page.locator(title)).toHaveText('Polygon');
   await expect(page.getByRole('tab', { name: 'GeoJSON' })).toHaveAttribute('aria-selected', 'true');
-  expect(await editorText(page)).toBe(JSON.stringify(BUILDING));
+  await expect.poll(() => editorText(page)).toBe(JSON.stringify(BUILDING));
   await expect(page.locator('.facts')).toHaveCount(0);
 });
 
@@ -474,7 +474,7 @@ test('the files of a Shapefile dropped together are one document', async ({ page
   // With the .dbf there, nothing is said about missing attributes.
   await expect(page.locator('.message')).toHaveCount(0);
   await page.getByRole('tab', { name: 'GeoJSON' }).click();
-  expect(await editorText(page)).toMatch(/"name": "Lake Baikal"/);
+  await expect.poll(() => editorText(page)).toMatch(/"name": "Lake Baikal"/);
 });
 
 test.describe('on a phone', () => {

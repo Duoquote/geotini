@@ -59,6 +59,7 @@ export function MapView(): JSX.Element {
       loadMapTools();
       map.onDrawn((revision) => {
         // For the benchmark: when the map had drawn the last edit.
+        timings.drawn = [revision, performance.now()];
         if (timings.editRevision === revision && timings.editAt !== undefined) {
           timings.editDrawn ??= performance.now() - timings.editAt;
         }

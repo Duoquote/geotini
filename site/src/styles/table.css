@@ -159,6 +159,9 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  /* A cell that is scrolled to stops clear of the header and of the
+     numbers, which stay where they are. */
+  scroll-padding: var(--row-h) 0 0 var(--n-w);
   overscroll-behavior: contain;
   background: var(--bg-sunken);
   border: 1px solid var(--border);
@@ -169,9 +172,11 @@
 .grid__space {
   position: relative;
   /* As wide as a row, so the scroller knows how far sideways it goes. */
-  width: max-content;
+  width: var(--row-w);
   min-width: 100%;
-  overflow: hidden;
+  /* Not hidden: a hidden box still scrolls to a focused field inside it,
+     and the rows would leave the header behind. */
+  overflow: clip;
 }
 
 .trow {
@@ -209,8 +214,11 @@
   white-space: nowrap;
 }
 
-button.tcell:hover:not(:disabled) {
-  background: var(--bg-hover);
+/* Not for a finger: the cell last tapped would stay lit. */
+@media (hover: hover) {
+  button.tcell:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
 }
 
 button.tcell:focus-visible {

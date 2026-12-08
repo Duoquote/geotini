@@ -70,10 +70,6 @@ export type Entry =
       bytes: number;
     };
 
-// The steps kept are at most this many, and hold at most this much.
-const MAX_STEPS = 200;
-const MAX_BYTES = 32e6;
-
 // The same two numbers as host.ts: a document up to this many positions is
 // counted and given to the tiler whole, and work is cut into slices.
 const SYNC_POSITIONS = 30_000;
@@ -635,16 +631,6 @@ function answer(h: Host, id: number, t0: number, moved: boolean, select: number 
   else void h.follow();
 }
 
-function trim(h: Host): void {
-  const size = (e: Entry): number =>
-    'swap' in e ? e.swap[0].coords.byteLength + e.swap[0].props.size : e.bytes;
-  let total = 0;
-  for (const e of h.past) total += size(e);
-  while (h.past.length > MAX_STEPS || (total > MAX_BYTES && h.past.length > 1)) {
-    total -= size(h.past.shift()!);
-  }
-}
-
 /** The splices of an edit the page asked for. Throws when the edit names a row that isn't there. */
 function splicesOf(m: Model, op: EditOp): Splice[] {
   const inRange = (row: number): void => {
@@ -743,7 +729,7 @@ function apply(h: Host, id: number, op: EditOp): void {
   }
   h.future = [];
   h.past.push({ undo: done.undo, redo, roots: [before.root, h.model.root], bytes: done.bytes });
-  trim(h);
+  h.trim();
   answer(h, id, t0, done.moved, op.t === 'delete' ? null : selectAfter(h.model, redo));
 }
 

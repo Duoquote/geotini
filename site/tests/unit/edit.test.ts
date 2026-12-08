@@ -341,6 +341,25 @@ test('a file and a cleared page are steps of undo, and a big document is not kep
   assert.deepEqual(reply.history, [0, 0]);
 });
 
+test('documents kept for undo are bounded too, before any edit', async () => {
+  // 50,000 positions each: 0.8 MB of coordinates a document.
+  const line: number[][] = [];
+  for (let i = 0; i < 50_000; i++) line.push([i / 1000, (i % 90) / 2]);
+  const d = await open(JSON.stringify({ type: 'LineString', coordinates: line }));
+  for (let i = 0; i < 60; i++) {
+    line[0] = [i / 10, 0];
+    const blob = new Blob([JSON.stringify({ type: 'LineString', coordinates: line })]);
+    await d.ask({ t: 'open', id: d.next(), blob, name: 'line.geojson', options: OPTIONS });
+  }
+  let bytes = 0;
+  for (const e of d.h.past) if ('swap' in e) bytes += e.swap[0].coords.byteLength;
+  assert.ok(bytes <= 32e6, String(bytes));
+  assert.ok(d.h.past.length >= 30 && d.h.past.length <= 40, String(d.h.past.length));
+  // The newest of them is still there to go back to.
+  await d.undo();
+  assert.equal(d.h.model.coords[0], 5.8);
+});
+
 test('undo holds what changed, not copies, and forgets the oldest steps', async () => {
   const d = await open(collection([feature(SQUARE), feature(LINE)]));
   for (let i = 0; i < 230; i++) {
