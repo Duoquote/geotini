@@ -7,7 +7,7 @@
 // that started on it, so the two don't fight over a gesture.
 
 import { effect, signal } from '@preact/signals';
-import { isPhone, mapCover } from '../state/ui.ts';
+import { isPhone, keyboard, mapCover } from '../state/ui.ts';
 
 export type Snap = 'peek' | 'half' | 'full';
 
@@ -69,6 +69,25 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
 
   let drag: { id: number; y: number; height: number; moved: boolean } | null = null;
   const stopEffect = effect(settle);
+
+  // With a keyboard up, what is left of the screen is about half of it, and
+  // a sheet at half of that shows a line or two of the box that is typed
+  // in. So the sheet takes all of it while the keyboard is there and the
+  // focus is in the panel, and goes back to where it was after.
+  let before: Snap | null = null;
+  const stopKeyboard = effect(() => {
+    const up = keyboard.value;
+    if (!isPhone.peek()) return;
+    if (up && before === null && panel.contains(document.activeElement)) {
+      before = snap.peek();
+      snap.value = 'full';
+      // The field that is typed in, once the sheet has its new height.
+      requestAnimationFrame(() => document.activeElement?.scrollIntoView({ block: 'nearest' }));
+    } else if (!up && before !== null) {
+      snap.value = before;
+      before = null;
+    }
+  });
   // The summary's height changes with its text, and the viewport with the
   // keyboard and the orientation.
   const observer = new ResizeObserver(() => settle());
@@ -89,7 +108,12 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
     measure();
     drag = { id: e.pointerId, y: e.clientY, height: current, moved: false };
     samples = [{ t: e.timeStamp, y: e.clientY }];
-    grab.setPointerCapture(e.pointerId);
+    try {
+      grab.setPointerCapture(e.pointerId);
+    } catch {
+      // The pointer is gone already, or isn't one the browser can hold:
+      // the drag goes on for as long as it stays over the grab area.
+    }
   };
 
   const onMove = (e: PointerEvent): void => {
@@ -177,6 +201,7 @@ export function attachSheet(app: HTMLElement, panel: HTMLElement, grab: HTMLElem
 
   return () => {
     stopEffect();
+    stopKeyboard();
     observer.disconnect();
     cancelAnimationFrame(frame);
     grab.removeEventListener('pointerdown', onDown);

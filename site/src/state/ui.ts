@@ -66,17 +66,38 @@ phoneQuery.addEventListener('change', (e) => {
  */
 export const mapCover = signal(0);
 
+/** True while an on-screen keyboard has taken part of the screen. */
+export const keyboard = signal(false);
+
 // An on-screen keyboard shrinks the visual viewport but, on iOS, not the
 // layout viewport. The app's height follows the visual one.
 const vv = window.visualViewport;
 if (vv) {
+  // The height without a keyboard, for the width the screen has now.
+  let tallest = 0;
+  let width = 0;
   const sync = (): void => {
     const root = document.documentElement.style;
     // A pinch zoom of the page shrinks the visual viewport too. That isn't a
     // keyboard, so leave the layout alone.
-    if (vv.scale === 1) root.setProperty('--vvh', `${Math.round(vv.height)}px`);
-    else root.removeProperty('--vvh');
+    if (vv.scale !== 1) {
+      root.removeProperty('--vvh');
+      return;
+    }
+    root.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    // Turned on its side, the screen has another height to compare with.
+    if (vv.width !== width) tallest = 0;
+    width = vv.width;
+    tallest = Math.max(tallest, vv.height);
+    // A keyboard takes a third of a screen. A browser's bar that hides on
+    // the way down takes 60 px or so.
+    keyboard.value = tallest - vv.height > 150;
+    // iOS also moves the page up under a keyboard, though the page can't
+    // scroll, and leaves it there. The app is as high as what shows, so
+    // its place is the top.
+    if (vv.offsetTop > 0) window.scrollTo(0, 0);
   };
   vv.addEventListener('resize', sync);
+  vv.addEventListener('scroll', sync);
   sync();
 }
