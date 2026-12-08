@@ -177,6 +177,10 @@ export function JsonEditor(props: Props): JSX.Element {
           described.current.of([]),
           EditorView.contentAttributes.of({
             'aria-labelledby': props.labelledBy,
+            // The text is what scrolls, and it takes the keys that scroll
+            // it. Said outright, for tools that don't count an editable
+            // element as one the keyboard reaches.
+            tabindex: '0',
             spellcheck: 'false',
             autocapitalize: 'off',
             autocorrect: 'off',
