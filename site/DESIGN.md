@@ -995,7 +995,7 @@ Most visits never open a file, so the first two are code that those visits no lo
 | `mobile-webkit` | WebKit as an iPhone 13: the sheet, the phone's screens, axe | 37 | 37 | 0 |
 | `mobile-chrome` | Chromium as a Pixel 7: the same | 37 | 37 | 0 |
 
-On this machine, Windows, the same tests pass in the three engines and as both phones, but not every time in one go. The machine was shared all day, and with two projects running side by side a run had from none to five tests that ran out of time or lost a race, different ones each time: axe taking over 30 s on a page, a chunk not there within 5 s, an export done before the test pressed Stop. Each passed when run again with the machine to itself. The one test that failed every time, in WebKit, had found a real fault, and it is below with what else those engines found.
+On this machine, Windows, the same tests pass in the three engines and as both phones, but not every time in one go. The machine was shared all day, and with two projects running side by side a run had from none to five tests that ran out of time or lost a race, different ones each time: axe taking over 30 s on a page, a chunk not there within 5 s, an export done before the test pressed Stop. Each passed when run again with the machine to itself. A last run of each with the machine quiet was clean: 169 passed in Chromium and as the Android phone, 130 in Firefox, 166 in WebKit and as the iPhone, with the same five skipped as in CI. The one test that failed every time, in WebKit, had found a real fault, and it is below with what else those engines found.
 
 What is skipped, and why:
 
