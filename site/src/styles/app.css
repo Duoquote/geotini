@@ -602,7 +602,7 @@
 
 /* Phones: the bar on top, the map under it, the panel as a bottom sheet. */
 
-@media (max-width: 719px) {
+@media (max-width: 559px), (max-width: 719px) and (orientation: portrait) {
   .app {
     /* The sheet is placed in the app, not on the screen: with a keyboard
        up, iOS keeps the screen as high as it was and only the app is

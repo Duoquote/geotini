@@ -804,10 +804,10 @@ test('the table: rows, a cell edited, a property added, a feature deleted', asyn
   await page.mouse.click(on.x, on.y);
   await expect(page.locator('.trow[data-row="1"]')).toHaveAttribute('data-selected', 'true');
   const view = await mapCanvas(page).getAttribute('data-view');
-  await page.getByRole('button', { name: 'Feature 1, Polygon' }).click();
+  await page.getByRole('button', { name: 'Feature 1 Polygon' }).click();
   await expect(mapCanvas(page)).toHaveAttribute('data-selected', '0');
   await expect(mapCanvas(page)).not.toHaveAttribute('data-view', view ?? '');
-  await page.getByRole('button', { name: 'Feature 2, LineString' }).click();
+  await page.getByRole('button', { name: 'Feature 2 LineString' }).click();
   await expect(mapCanvas(page)).toHaveAttribute('data-selected', '1');
   // Delete takes the selected feature out, everywhere.
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
@@ -1077,18 +1077,17 @@ test.describe('the table on a phone', () => {
       expect(box).toEqual(before);
     }).toPass();
     if (!box) throw new Error('no table');
-    const cdp = await page.context().newCDPSession(page);
     const y = box.y + box.height / 2;
     // A slow finger: 60 ms between its moves. Lifted while it still moves
     // fast (20 ms and under, 6 times of 6), headless Chromium never ends a
     // scroll that began with touches from the protocol: no `scrollend`
     // comes, and the table stays where the finger let go. At 40 ms and
     // over, or lifted after a rest, it ended and came to rest every time.
-    await swipe(cdp, { x: box.x + 250, y }, { x: box.x + 120, y }, 720);
+    await swipe(page, { x: box.x + 250, y }, { x: box.x + 120, y }, 720);
     const at = await tableRests(page);
     expect(at.left).toBeGreaterThan(0);
     // And down: the rows move, and the columns stay where they came to rest.
-    await swipe(cdp, { x: box.x + 200, y: y + 100 }, { x: box.x + 200, y: y - 100 }, 720);
+    await swipe(page, { x: box.x + 200, y: y + 100 }, { x: box.x + 200, y: y - 100 }, 720);
     await expect.poll(async () => page.locator('.grid').evaluate((el) => el.scrollTop)).toBeGreaterThan(50); // prettier-ignore
     expect((await tableRests(page)).left).toBe(at.left);
   });

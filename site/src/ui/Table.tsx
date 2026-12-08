@@ -394,11 +394,18 @@ export function Table(): JSX.Element {
           class="tcell tcell--n"
           type="button"
           aria-current={picked ? 'true' : undefined}
-          aria-label={`Feature ${row + 1}${r?.type ? `, ${r.type}` : ''}`}
           onClick={() => select(row, 'list')}
         >
+          {/* The name is made of what is in the button, with the words a
+              reader of the screen needs around it: "Feature 1
+              Polygon". A label over it would leave the number out of the
+              name for someone who speaks to the page. */}
+          <span class="sr-only">Feature </span>
           <span>{row + 1}</span>
-          <span class="tcell__type">{r ? (r.type ? TAG[r.type] : '-') : ''}</span>
+          {r?.type && <span class="sr-only">{r.type}</span>}
+          <span class="tcell__type" aria-hidden="true">
+            {r ? (r.type ? TAG[r.type] : '-') : ''}
+          </span>
         </button>
         {visible.map((key) => {
           const value = props?.[key];

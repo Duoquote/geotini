@@ -359,7 +359,18 @@ const KINDS: Kind[] = [
 // A document of more positions than this is written straight into a file
 // the user picks, where the browser can do that, and never into memory. A
 // smaller one is a plain download, which asks nothing.
-const PICK_ABOVE = 200_000;
+//
+// A download holds the file while it is written and for the minute after:
+// measured with scripts/blob.mjs, the browser had 123 MB more for a 169 MB
+// file (2.2 million positions) and kept 267 MB more afterwards than with
+// the picker, and for 17 MB and 51 MB (0.2 and 0.7 million) the two were
+// within the noise of each other, a few tens of MB. Both take the same
+// time. So the question is asked from a million positions on, where the
+// file is about 75 MB of GeoJSON. DESIGN.md has the table.
+//
+// `?pick=0` in the address asks for every document: the tests and the
+// benchmarks write small files through the picker's path with it.
+const PICK_ABOVE = Number(new URLSearchParams(location.search).get('pick') ?? 1_000_000);
 
 type Picker = (options: object) => Promise<FileSystemFileHandle>;
 

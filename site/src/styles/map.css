@@ -56,7 +56,7 @@
   filter: invert(1);
 }
 
-@media (max-width: 719px) {
+@media (max-width: 559px), (max-width: 719px) and (orientation: portrait) {
   /* Two fingers zoom a map on a phone. The buttons would only cover it. */
   .app .mapview .maplibregl-ctrl-top-right {
     display: none;

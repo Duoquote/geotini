@@ -84,7 +84,9 @@ for (const [name, viewport] of Object.entries(SCREENS)) {
           path: `shots/mobile/${info.project.name}-${name}-${state}.png`,
           animations: 'disabled',
         });
-      const phone = viewport.width < 720;
+      // A sheet when the screen is upright, and under 560 px either way.
+      const phone =
+        viewport.width < 560 || (viewport.width < 720 && viewport.height > viewport.width);
       await page.goto('./');
       await mapSettled(page);
       const shell = ['.bar', '.panel', '.mapview', '.tabs', '.summary'];

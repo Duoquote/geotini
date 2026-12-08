@@ -32,7 +32,9 @@ const only = value('only');
 const format = value('format') ?? 'geojson';
 const port = 4176;
 const base = process.env.SITE_BASE ?? '/geotini/';
-const url = `http://localhost:${port}${base}`;
+// pick=0: the page asks where to put a file of any size, so the picker's
+// path can be measured for the small files too.
+const url = `http://localhost:${port}${base}?pick=0`;
 const dir = fileURLToPath(new URL('../.bench/', import.meta.url));
 
 const FILES = [
@@ -159,9 +161,6 @@ async function once(name, file, picked) {
     const downloading = picked ? null : page.waitForEvent('download', { timeout: 600_000 });
     // If something else fails first, that is the error to see.
     downloading?.catch(() => undefined);
-    // A document under the page's own threshold is a download with the
-    // picker there too. It is the row above, and isn't kept.
-    if (picked) page.on('download', (d) => void d.cancel().catch(() => undefined));
     const t0 = Date.now();
     await page.locator(`.kind[data-format="${format}"]`).click();
     await page.waitForSelector('[data-share="written"], [data-share="not-written"]', {
@@ -183,8 +182,6 @@ async function once(name, file, picked) {
       bytes = statSync(path).size;
       rmSync(path);
     } else {
-      // A document under the page's own threshold isn't asked where to go.
-      if (!(await page.evaluate(() => window.__picked))) return null;
       bytes = await page.evaluate(async () => {
         const root = await navigator.storage.getDirectory();
         const size = (await (await root.getFileHandle(window.__picked)).getFile()).size;
@@ -214,7 +211,6 @@ try {
     for (const name of browsers) {
       for (const picked of name === 'chromium' ? [false, true] : [false]) {
         const r = await once(name, file, picked);
-        if (!r) continue;
         console.log(
           [
             name.padEnd(9),

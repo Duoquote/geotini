@@ -253,7 +253,9 @@ test(`${MB} MB is written straight into a file, with progress, and the page stay
       return root.getFileHandle(o.suggestedName, { create: true });
     };
   });
-  await page.goto('./');
+  // The page asks where to put a document of a million positions or more.
+  // This one has a fifth of that, so the page is told to ask for less.
+  await page.goto('./?pick=200000');
   // Written to disk and picked from there: a test hands the page at most
   // 50 MB any other way.
   const path = test.info().outputPath('mixed.geojson');

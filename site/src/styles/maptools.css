@@ -99,7 +99,9 @@
   color: var(--danger);
 }
 
-@media (max-width: 719px) {
+/* Also where the map is short, whatever its width: a column of nine
+   buttons is 400 px, and a phone on its side has 375. */
+@media (max-width: 559px), (max-width: 719px) and (orientation: portrait), (max-height: 519px) {
   .maptools {
     top: var(--space-2);
     right: var(--space-2);

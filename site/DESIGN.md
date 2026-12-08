@@ -1,6 +1,6 @@
 # geotini playground: design
 
-This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Step 4 added editing: drawing and reshaping on the map, the GeoJSON editor, the table, and undo. Step 5 added export and sharing: downloads in eight formats, the document in the address bar, and a Share dialog with the link, a QR code, an embed and code in nine languages. Step 6 reads this before it starts, and changes it in the same commit when it changes a decision in it. Where a step left the plan of the one before, the section says what changed and why.
+This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Step 4 added editing: drawing and reshaping on the map, the GeoJSON editor, the table, and undo. Step 5 added export and sharing: downloads in eight formats, the document in the address bar, and a Share dialog with the link, a QR code, an embed and code in nine languages. Step 6 was the last: it ran the tests in Firefox and WebKit and on two phones' screens, put axe on every main state, measured everything against its budget again, moved 4.7 kB out of the first load, and added the page's metadata and the workflow that deploys it. Where a step left the plan of the one before, the section says what changed and why. "Step 6: what was checked" near the end has the numbers of the last pass in one place.
 
 The numbers here were measured on 2026-12-07 and 2026-12-08, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. Step 4's are from the evening of the 8th, when the same machine was a third to a half slower at everything: another program had ten of its sixteen threads. Where a step 4 number is compared with step 3's, step 3's code was measured again in the same hour, and the text says so. Step 5's are from the 8th too, with the machine about as slow as it was for step 4: the 100 MB file was on the map after 3.31 s. Firefox 159 and WebKit 27.2 from the same Playwright were used for one thing, how long a link each of them opens. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
 
@@ -46,8 +46,12 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 | Downloads in each format, copy buttons everywhere | 5 | built: GeoJSON, NDJSON, geotini strings, CSV, binary values as hex, WKT, KML and GPX, written in the data worker and handed on a megabyte at a time. No TopoJSON. Copy is on every value the panel and the dialog show. See "Sharing" |
 | Permalinks: the document in the URL fragment | 5 | built: `#g=` and the strings with a dot between them, up to 32,000 characters. The address bar follows the document. See "Links" |
 | QR code, embed snippet, code snippets per language | 5 | built: a QR encoder of our own with PNG and SVG downloads, an embed mode of the page with its iframe to copy, and code in nine languages. Web Share where the browser has it |
-| Mobile and accessibility pass, tests on Firefox and WebKit, perf audit | 6 | |
-| Pages workflow (the deploy waits for the maintainer) | 6 | |
+| Mobile pass | 6 | done: six screens from 360 px to a tablet on its side, a keyboard over the sheet, drawing and Send with a finger. A phone on its side has the panel beside the map. See "Layout" and "Step 6: what was checked" |
+| Accessibility pass | 6 | done: axe on every main state in both themes with nothing serious or critical, the page used with the keyboard alone, the focus drawn and kept in the dialog |
+| Tests on Firefox and WebKit | 6 | done: five projects, Chromium, Firefox, WebKit and two phones. What is skipped where says why |
+| Perf audit, Lighthouse | 6 | done, against every budget below |
+| Page metadata | 6 | built: a description, the tags of a link's preview with a picture of its own, a web manifest with the logo's icons. No robots.txt and no sitemap, see "Visual system" |
+| Pages workflow (the deploy waits for the maintainer) | 6 | built: `.github/workflows/pages.yml`. It builds on every push to main and deploys only once Pages is turned on |
 
 ## Layout
 
@@ -57,7 +61,10 @@ One DOM for every size: `.bar`, `.panel`, `.mapview` inside `.app`, placed by a 
 |---|---|
 | 1024 px and up | Panel column 400 px on the left with the bar on top of it. The map takes the rest, full height. |
 | 720 to 1023 px | The same, with a 340 px panel. |
-| under 720 px | Bar across the top (48 px plus the top safe area), the map under it, the panel as a bottom sheet over the map. |
+| 560 to 719 px, wider than high | The same, with a 320 px panel: a phone on its side. |
+| under 720 px and higher than wide, or under 560 px | Bar across the top (48 px plus the top safe area), the map under it, the panel as a bottom sheet over the map. |
+
+The third row is step 6's. Before it every screen under 720 px had the sheet, and a phone on its side, 667 by 375 px, had a sheet 163 px high at half: the summary, the tabs and one line of the body, with the box to paste into below the fold. Beside the map the panel has 327 px of height for its body there. The query is `(max-width: 559px), (max-width: 719px) and (orientation: portrait)`, the same text in every stylesheet that asks, and `PHONE` in `state/ui.ts` for the scripts. A phone of 844 px or more on its side was a tablet to the page already.
 
 The map has zoom buttons top right on desktop and tablet and none on phones, where two fingers do it. The attribution is bottom right, always: full text when the map is 640 px wide or more, MapLibre's compact form below that. The map is flat and north-up: rotation and tilt are off.
 
@@ -78,7 +85,10 @@ Step 1 planned a panel with a draggable right edge for the table (320 px to 60% 
 - A button inside the grab area (Cancel while a file is read, "Open it") carries `data-no-drag`: a touch on it neither drags nor toggles the sheet.
 - Focus that lands in a body the sheet is hiding opens it to half. So does a file that failed to open, since its reason is in the body.
 - The map pads its view by the part the sheet covers, up to the half height, so a fitted geometry is centered in what you can see. The attribution moves up with the sheet, up to half.
-- The app's height follows the visual viewport, so an on-screen keyboard shrinks the sheet instead of covering it. This part is untested on a real iPhone.
+- The app's height follows the visual viewport, so an on-screen keyboard shrinks the app instead of covering it. The sheet is placed in the app (`position: absolute`), not on the screen. Until step 6 it was `position: fixed`, and that was a bug waiting for an iPhone: iOS keeps the layout viewport as high as it was when the keyboard comes, so a sheet fixed to its bottom has its lower part, and the box that is typed in, under the keys. Chromium on Android shrinks the layout viewport too (`interactive-widget=resizes-content` in `index.html` asks it to), which is why its emulation never showed it.
+- With a keyboard up and the focus in the panel, the sheet takes all of what is left under the bar, and goes back to the height it had when the keyboard goes. Half of half a screen was two lines. A keyboard is told from a browser's bar that hides by its size: the visual viewport is more than 150 px shorter than it has been at this width (`keyboard` in `state/ui.ts`).
+- iOS also scrolls the page up under a keyboard, although the page can't scroll, and leaves it there. When the visual viewport says it is off the top, the page is put back (`scrollTo(0, 0)`).
+- All three are tested by doing to the page what a keyboard does, making the visual viewport shorter (`tests/mobile.spec.ts`), in Chromium, Firefox and WebKit. None of it has been on a real iPhone, and Safari says one line in its console on every load: it doesn't know `interactive-widget`.
 
 `ui/sheet.ts` is all of it. `tests/sheet.spec.ts` drags it with touch events through the DevTools protocol.
 
@@ -177,7 +187,9 @@ There's no `@codemirror/lint`. It brought a tooltip and a panel, 8.7 kB, to draw
 A tab of the panel (`ui/Table.tsx`, 4.2 kB, loaded with the tab). One row per feature: its number, its type in the two letters the list uses, and a cell per property.
 
 - Rows are virtual, like the list: the ones on screen and a few around them, asked from the worker 50 at a time, in a box with the height of all of them.
-- Columns are the union of the features' property names, counted by the worker (`columns`), in the order they first appear. Eight show at a time. "Columns" lists them all with how many features have each, and a tick shows or hides one. The number and the type stay in place while the rest scrolls sideways.
+- Columns are the union of the features' property names, counted by the worker (`columns`), in the order they first appear. Eight show at a time. "Columns" lists them all with how many features have each, and a tick shows or hides one. A column is as wide as its name and the longest value seen so far, at 8 px a character, 88 px at least and 256 px at most. A width only grows: a longer value that scrolls into view makes room for itself, and nothing closes up again. A value or a name that is cut has all of it in its title.
+- The number and the type stay in place while the rest scrolls sideways. The head and the rows take their columns from one value and scroll in one box, so a cell is always under its name. Sideways the table comes to rest at a column's edge (`scroll-snap-type: x mandatory`). Before step 6 it stayed wherever it was put, and a column half under the numbers showed the end of its name over cells whose text was hidden. So that the last columns can rest at an edge too, the table ends in an empty strip, under a column wide. Where there are more columns to the right the cells fade out at that edge, unless the browser draws a scrollbar that takes room, which says the same. Once columns are under the numbers, the numbers' edge is drawn in `--border-strong`.
+- On a phone the facts about the file aren't in the Table tab. They took half the sheet: at 375 by 667 px the table had three rows, and now it has eight.
 - A press on a column's name sorts by it: ascending, descending, then the document's order again. The worker sorts (`order`): numbers before text before everything else, and features without the property, or with null for it, last either way. It's a pass over every feature's properties and then a sort: 0.5 to 0.9 s for the 414,500 features of the 100 MB file, with no main-thread task over 50 ms, since all of it is in the worker. Above 500,000 features it's off, and the table says so. The columns of that file are there 0.6 s after the tab is first opened, and a cell edited in it is in the panel after 18 to 22 ms.
 - A press on a cell edits it, and Enter, Tab or leaving it commits. What is typed says what it is (`ui/cells.ts`): `12` is a number, `true` and `false` booleans, `null` null, text that starts with `{` or `[` is JSON for an object or a list, and anything else is text as typed. Text that would be read as one of the others is typed with quotes, `"12"`, and shown with them when the cell is edited again. An empty cell takes the property off the feature. JSON that doesn't parse is said under the table, and the cell stays open.
 - "Property" asks for a name and opens that cell of the selected feature. A property exists as long as a feature has it, so a new name with nothing typed into it adds nothing.
@@ -206,7 +218,7 @@ Eight formats. The data worker writes each one a few rows at a time and hands th
 |---|---|---|---|
 | GeoJSON | `.geojson` | a FeatureCollection with properties and ids. Indented the way the GeoJSON tab shows it, or a feature to a line with the box unticked | |
 | geotini strings | `.geotini` | the line `#geotini crs=EPSG:4326`, then one string to a line: the file `integrations/gdal/README.md` describes. With a check among the options the first line also says `checksum=required` | properties, ids, features without a string |
-| CSV | `.csv` | a `geotini` column, then a column for each property name, in the order the names first come. Text as it is, numbers and booleans as JSON writes them, objects and arrays as JSON | ids |
+| CSV | `.csv` | a `geotini` column, an `id` column when any feature has an id, then a column for each property name, in the order the names first come. Text as it is, numbers and booleans as JSON writes them, objects and arrays as JSON | |
 | NDJSON | `.ndjson` | the features of the GeoJSON file, one to a line | |
 | Binary values | `-values.txt` | each value as hex, one to a line | properties, ids |
 | WKT | `.wkt` | one geometry to a line, with `Z` or `ZM` and `EMPTY` where they apply | properties, ids, features without a geometry |
@@ -218,11 +230,42 @@ What was decided, and why:
 - Binary values are hex lines and not a file of length-prefixed values. A line of hex can be read, compared and pasted into the box, and the playground has opened such a file since step 2. A length-prefixed file would be a format of ours that nothing else reads. The price is two characters for each byte of a value.
 - No TopoJSON. The plan said "only if cheap", and it isn't. A writer that gives every geometry arcs of its own makes a file bigger than the GeoJSON, and one that finds the shared arcs is more code than the eight writers together, which are 3.6 kB.
 - Every file is written at the current options. The strings, the values and the CSV hold what the list shows. GeoJSON, NDJSON, WKT, KML and GPX hold the document's own coordinates, unless "Coordinates as the strings hold them" is ticked: then each string is decoded and that's what is written, so the file has the rounding of the precision in it. A feature the encoder refuses keeps its own coordinates, and a note says so.
-- A document of more than 200,000 positions is written straight into a file the person picks, where the browser has `showSaveFilePicker`: the page asks, hands the file's handle to the worker, and the worker writes through `createWritable`. That's Chromium on a desktop. A smaller document, and every document in Firefox, Safari and on phones, is collected by the worker as a Blob of the megabyte pieces and saved by the page through a link with `download`. A Blob made of pieces isn't one string, and the browser is free to keep it on disk. The small document doesn't get the picker because a picker is a question, and for a file of 2 kB it's one too many.
+- A document of more than a million positions is written straight into a file the person picks, where the browser has `showSaveFilePicker`: the page asks, hands the file's handle to the worker, and the worker writes through `createWritable`. That's Chromium on a desktop. A smaller document, and every document in Firefox, Safari and on phones, is collected by the worker as a Blob of the megabyte pieces and saved by the page through a link with `download`. A Blob made of pieces isn't one string, and the browser is free to keep it on disk. The small document doesn't get the picker because a picker is a question, and for a file of 2 kB it's one too many. "What a download holds" below has the measurement behind the million. Step 5 had 200,000, which was a guess.
+- A CSV has an `id` column, after the strings, when a feature has an id, and none when no feature has one. A CSV doesn't say which of its columns is an id, so read again the ids are a property named `id`, and that's a difference between the file and the document that I left in. A property that is itself named `id` or `geotini` gets a `_` after its name, since two columns of one name are worse, and a note under the download says which column that is.
 - While a file is written the dialog shows its name, a percentage and Stop. The worker stops after the slice it's in, 30 ms at most. A stopped or failed file that was being written through the picker is given up through `abort`, so a file that was there before keeps what it had. A document that changes while its file is written ends the writing with a message, since the file would be half of each.
-- Every one of the eight opens in the playground again, and `tests/unit/export.test.ts` holds that by sending each through step 2's readers. Two readers changed for it. The list of strings passes over lines that start with `#`, which is the header of a `.geotini` file. And a CSV column named `geotini` is a geometry column: a cell that doesn't decode leaves its row without a geometry, like any other.
+- Every one of the eight opens in the playground again, and `tests/unit/export.test.ts` holds that by sending each through step 2's readers. Two readers changed for it. The list of strings passes over lines that start with `#`, which a comment in a `.geotini` file does. And a CSV column named `geotini` is a geometry column: a cell that doesn't decode leaves its row without a geometry, like any other.
+- The first line of a `.geotini` file is read, since step 6 (`data/header.ts`, by the rules of `integrations/gdal/README.md`, which are the GDAL driver's). `crs` naming anything but WGS84 (`EPSG:4326`, `OGC:CRS84` and their URNs) gets the note the other readers give: the file's header says its coordinates are in that system, the playground expects WGS84 longitude and latitude and doesn't reproject, so the data may be in the wrong place. `checksum=required` is asked of the decoder, so a string without a check is refused with `CHECKSUM` and its line. A header with a key this reader doesn't know, a key twice or a value it can't take is refused whole, as the driver does, so that a file which needs a newer reader isn't read wrong. `#geotinix` is a comment. A header typed into the box is still passed over: the box has no place for a note, and text pasted with a `#` in it takes the file's path anyway. What the playground writes is `crs=EPSG:4326` always, also for a document that was opened from a file naming another system: the model doesn't keep that, and the note on opening is all there is.
 
 Copy is on every value that's shown: the two text boxes, a row of the list, the canonical string, the string at the options, the forms of the binary value, the link, the embed's HTML, each block of code, and the string of an embedded page. Where a value is shown cut, Copy asks the worker for all of it.
+
+That last case is where Safari differs. It gives a page the clipboard only inside the press itself, and a write that comes after an await, when the worker has answered, is refused. So `ui/Copy.tsx` never awaits before it asks: for text that is on its way it calls `clipboard.write` during the press with a `ClipboardItem` made of the promise, and the browser waits for the text. Where that isn't taken (no `ClipboardItem`, or one that takes no promise) it waits itself and writes with `writeText`. Every copy in the page goes through that one component. Playwright's WebKit can't show the rule: on Windows it took a write that came 300 ms after the press. So the test asks the question Safari asks: `tests/helpers.ts` notes for every write whether a click was being handled when the clipboard was asked, and `tests/share.spec.ts` holds that to true for a copy that has to go to the worker, in all three engines. It still wants one press in a real Safari.
+
+### What a download holds
+
+`scripts/blob.mjs` writes a document out as indented GeoJSON both ways and adds up the working sets of every process of the browser, before the press, at their most while the file is written and saved, and after. One run each, on a machine that was doing other things, so differences of a few tens of MB are noise:
+
+| Document | File | Browser | How | Written and saved | Before | Most | After |
+|---|--:|---|---|--:|--:|--:|--:|
+| 225,671 positions | 17 MB | Chromium | Blob | 5.1 s | 726 MB | 801 MB | 797 MB |
+| | | Chromium | picker | 1.9 s | 739 MB | 786 MB | 769 MB |
+| | | Firefox | Blob | 3.0 s | 796 MB | 815 MB | 762 MB |
+| | | WebKit | Blob | 1.7 s | 662 MB | 703 MB | 697 MB |
+| 674,910 positions | 51 MB | Chromium | Blob | 2.7 s | 978 MB | 978 MB | 970 MB |
+| | | Chromium | picker | 1.5 s | 998 MB | 1,085 MB | 929 MB |
+| | | Firefox | Blob | 2.7 s | 851 MB | 974 MB | 923 MB |
+| | | WebKit | Blob | 2.7 s | 741 MB | 907 MB | 907 MB |
+| 2,238,300 positions | 169 MB | Chromium | Blob | 5.2 s | 1,070 MB | 1,193 MB | 1,193 MB |
+| | | Chromium | picker | 5.4 s | 1,034 MB | 1,095 MB | 926 MB |
+| | | Firefox | Blob | 7.1 s | 1,111 MB | 1,400 MB | 1,399 MB |
+| | | WebKit | Blob | 7.4 s | 1,112 MB | 1,481 MB | 1,329 MB |
+
+What I take from it:
+
+- The time is the same either way. The 5.1 s of the first row is the machine, not the path: the same file took 1.0 s an hour before.
+- A Blob costs memory by the size of the file, and keeps it: the page lets go of it a minute after the download. For 169 MB that is 123 MB more in Chromium, which moves a big Blob to disk, and 290 to 370 MB more in Firefox and WebKit. With the picker Chromium had 60 MB more while it wrote and 108 MB less afterwards than before.
+- At 17 and 51 MB the two paths are within the noise of each other, and a tab with that document in it has 700 MB to a gigabyte already.
+
+So the question is worth asking from about a million positions, where the GeoJSON is 75 MB, and not at 200,000, where it is 17 MB. That's `PICK_ABOVE` in `ui/Share.tsx`. A phone has no picker and less memory, and a file of that size there is the Blob path with nothing to choose. `?pick=0` in the address makes the page ask for every document: the tests and the benchmarks write small files through the picker's path with it. WebKit here is Playwright's on Windows and not Safari, so its row says that the path works and roughly what it costs, no more.
 
 ### Links
 
@@ -250,8 +293,8 @@ Three lengths decide what the dialog offers. `share/link.ts` has them, and the l
 
 | Up to | The dialog | The number comes from |
 |---|---|---|
-| 2,000 characters | the link, a QR code | Discord takes 2,000 characters in a message. That's from its help pages, not measured. It's the lowest limit of a chat app I found |
-| 2,953 characters | the link, a QR code, and a note: "A long link. Discord takes 2,000 characters in a message and Telegram 4,096. A file is the safer way." | the most bytes a QR code holds: version 40 at level L, 177 modules a side. Telegram's 4,096 is from its Bot API pages, not measured either |
+| 2,000 characters | the link, a QR code | Discord takes 2,000 characters in a message. Its API reference says so for a message's `content`: "up to 2000 characters" (discord.com/developers/docs/resources/message, read on 2026-12-08). Nothing was sent to check it. It's the lowest limit of a chat app I found |
+| 2,953 characters | the link, a QR code, and a note: "A long link. Discord takes 2,000 characters in a message and Telegram 4,096. A file is the safer way." | the most bytes a QR code holds: version 40 at level L, 177 modules a side. Telegram's 4,096 is what its Bot API says for the text of `sendMessage`: "1-4096 characters after entities parsing" (core.telegram.org/bots/api, read the same day). That's the limit of a bot's message, and I take a person's to be the same. Not measured either |
 | 32,000 characters | the link and that note. No QR code, and the dialog says why | Windows starts no program with a command line of more than 32,767 characters, and a link pressed in a chat or mail program is handed to the browser on its command line. Measured here: Node starts a program with a link of 32,702 characters and fails with `ENAMETOOLONG` at 32,703, the rest being the program's own path |
 | more | no link. "This document is too long for a link", its length, and a button to the Download tab | |
 
@@ -263,7 +306,9 @@ What the browsers take is far above all of that, so they don't set a limit. Meas
 | Firefox 159 | 1,047,992 | 1,048,572: Playwright's Firefox closed on it, and at 1,999,992 it says "Invalid url" |
 | WebKit 27.2 | 39,999,992 opens | at that length `replaceState` throws `QuotaExceededError`. 7,999,992 opens and writes |
 
-One Firefox run of five kept none of a 65,532-character fragment and four kept all of it. I couldn't make it happen again and don't know what it was. The 32,000 is under every one of these by a factor of 30. What isn't measured: a real phone, where the link goes through the operating system's own share and intent paths, and what each chat app does to a long link in its preview. Slack and WhatsApp are said to take 40,000 and 65,536 characters in a message, so for them the Windows limit is the lower one.
+One Firefox run of five kept none of a 65,532-character fragment and four kept all of it. I couldn't make it happen again and don't know what it was. The 32,000 is under every one of these by a factor of 30. What isn't measured: a real phone, where the link goes through the operating system's own share and intent paths, and what each chat app does to a long link in its preview.
+
+Where the two numbers in that table come from, said plainly. Step 5 wrote that Telegram's 4,096 was "from its Bot API pages". It was from the summary of a web search. Step 6 read the pages themselves, and the table now quotes them. Slack's own reference for `chat.postMessage` says to keep a text to 4,000 characters and that it cuts one off above 40,000 (docs.slack.dev, read on 2026-12-08), so for Slack the Windows limit is the lower one, as step 5 said. For WhatsApp step 5 had 65,536 characters, and I found no page of WhatsApp's that says so: take that number as hearsay. All of these are what an API takes from a program. None was tried by sending a long link through the app.
 
 For scale: the README's building is 22 characters. In the test's file of streets, lines of twelve positions each, a street is 46 characters of link. So 2,000 characters are about 43 streets and 32,000 about 700.
 
@@ -294,6 +339,8 @@ The Code tab has the document's string in nine languages: JavaScript, Python, Ru
 `share/snippets.ts` makes them, and each call in it is from that implementation's README. `tests/unit/snippets.test.ts` runs the JavaScript one against the codec in the repository and the Python one against `src/python` when there's a Python 3 on the machine, and checks that each README still has the calls and the versions the snippets name. By hand, once, on 2026-12-08: the Rust, Go, Java, C and SQLite snippets were built and run against the code in the repository, and all five printed the string the JavaScript one prints. The PostgreSQL and DuckDB ones were not run: neither is installed here. Their calls are the ones in the READMEs and in those folders' tests.
 
 The comment with the expected string is in every JavaScript snippet. In the other languages it's there only with the size encoder, which is the one encoder every implementation writes the same way. A string over 240 characters is shown by its first 40 in the code, and Copy takes the code with all of it.
+
+A line too long for the box goes on under itself, four characters further in than it began. It breaks at a space where there is one. The indent stays with the character after it, a word of up to 24 characters with a hyphen in it (`--libs`, `pkg-config`) stays whole, and a longer one, the string, breaks where the line ends. Each line is an element with its line end inside it, and nothing is put into the text: no soft hyphen and no extra line end. So the text in the page is the code exactly, and a selection of it differs only by the line ends Windows gives it and by one line end at the very end. `tests/share.spec.ts` checks that for the nine languages at 375, 390, 412 and 1,280 px. On a phone a block is as tall as its code, and the sheet scrolls, not a box in it. Before step 6 the lines ran off the right edge of a phone. What's still not pretty: a string over 24 characters can break after one of its own hyphens, and a lone `;` now and then has a row to itself.
 
 Versions that a snippet has to name (Maven's, the PostgreSQL and DuckDB extension's, the C library's release) are constants at the top of the file, and the test compares them with the READMEs, so a release that isn't followed here fails a test.
 
@@ -361,7 +408,13 @@ The basemaps are OpenFreeMap's `positron` (light) and `dark`. They're quiet on p
 
 Icons are inline SVG in `ui/Icon.tsx`: a 24 px grid, 1.75 px round strokes, drawn at 14 to 18 px. The stroke icons are Lucide's (ISC), copied in one by one. No icon font and no icon package.
 
-The logo is the one in `assets/`. Step 1's martini glass is gone. `public/favicon.ico` and `public/apple-touch-icon.png` are copies of the files there, and the bar has `public/logo.webp`: the logo at 72 px for a 24 px mark, 3.6 kB, made from `assets/logo-128.png` with Chromium's WebP encoder at quality 0.8. The 64 px PNG was 8.6 kB, and on the phone profile the picture shares the connection with the data worker. There's no web manifest, so there's no manifest icon. Step 6 should add both if the playground is to be installable.
+The logo is the one in `assets/`. Step 1's martini glass is gone. `public/favicon.ico` and `public/apple-touch-icon.png` are copies of the files there, and the bar has `public/logo.webp`: the logo at 72 px for a 24 px mark, 3.6 kB, made from `assets/logo-128.png` with Chromium's WebP encoder at quality 0.8. The 64 px PNG was 8.6 kB, and on the phone profile the picture shares the connection with the data worker. Step 6 added the rest of what a page says about itself, all in `index.html` and `public/`:
+
+- A web manifest (`manifest.webmanifest`): the name, `display: standalone`, the light theme's background color, and three icons made from the logo, 192 and 512 px as it is and 512 px at 68% on cream for a launcher that cuts its icons to a shape. Its paths are relative, so it holds under any base. There's no service worker: the playground needs the network for its basemap anyway, and installed it is the same page in a window of its own.
+- The tags of a link's preview: Open Graph and `twitter:card`, with `public/social.png`, 1,200 by 630 px, the logo beside "geotini playground" in the layout of the repository's own `assets/social.png`. `scripts/social.mjs` makes that picture and the icons from `assets/logo.png`.
+- A canonical link. It and the picture have to be whole addresses, which a build can't know from its base path alone. `vite.config.ts` puts `SITE_ORIGIN` (default `https://duoquote.github.io`) and `SITE_BASE` together for them, and the Pages workflow sets both from where Pages says the site is served.
+- `theme-color` was there: the bar's color, `#fffdf8` or `#1b2238`, set with the theme.
+- No `robots.txt` and no sitemap. A crawler reads `robots.txt` at the root of a host, and under `duoquote.github.io/geotini/` the root isn't this repository's. A sitemap of one address says nothing the address doesn't.
 
 ## Architecture
 
@@ -550,7 +603,7 @@ Each reader is a file in `data/formats/`, written here, loaded by the data worke
 | Format | Recognized by | Reads | Doesn't |
 |---|---|---|---|
 | GeoJSON | `{` or `[` | a geometry, a Feature, a FeatureCollection, an array of them, one per line (NDJSON, RFC 8142 sequences) | |
-| geotini | text made of the alphabet only | strings one per line, or separated by commas or spaces; binary values as hex or base64, through `fromValue`. Since step 5 a line that starts with `#` is passed over: the header of a `.geotini` file | the settings in that header |
+| geotini | text made of the alphabet only | strings one per line, or separated by commas or spaces; binary values as hex or base64, through `fromValue`. A line that starts with `#` is a comment, and since step 6 the first line of a file is read as the header of a `.geotini` file: its `crs` and `checksum` | another coordinate system: it's named in a note, and the numbers stay as they are |
 | WKT | a geometry keyword | the seven types with Z, M and ZM, `EMPTY`, PostGIS's `SRID=4326;` in front, any number of geometries | curves |
 | WKB | hex that starts with a byte order, `.wkb` | both byte orders, ISO and EWKB type codes, Z and M, as hex lines or as bytes one after another | curves |
 | KML, KMZ | `<kml`, `.kmz` | Placemarks with Point, LineString, LinearRing, Polygon, MultiGeometry, `gx:Track`; name, description and ExtendedData as properties | styles, network links, overlays |
@@ -619,9 +672,12 @@ Points don't. The points of the selected feature are drawn again, from its geome
 |---|---|---|
 | entry | first | Preact, signals, the shell, the store, the worker's client |
 | data worker | started by the entry's first lines, in parallel | the codec (`src/js/src/geotini.js`), the model, the GeoJSON and string-list readers, sizes |
-| map | after the first frame | MapLibre, its CSS, its worker file |
+| map | after the first frame | MapLibre, its CSS, its worker file, and since step 6 the styles of its controls in our colors (`styles/map.css`), which were in the first stylesheet |
 | tiler worker | with the first document | geojson-vt, vt-pbf, the point tiler |
 | tools | when the data worker has answered once, or with the first document | `ui/Tools.tsx` and its stylesheet: the list, the options, Sizes, Binary value, the note about pasted strings |
+| refusal | with the tools | `ui/Refusal.tsx` and its stylesheet: where a refusal is, with the string around the place. Until it is there a refusal is its code and its sentence. The files chunk shares it |
+| files | with the first file, a drag over the page, or the press on Open | `ui/Files.tsx` and its stylesheet: reading a file and its progress, the question before a big one on a phone, the facts about an opened file, why one didn't open, the card of a drop. A link that didn't open asks for it too, since it's reported the same way |
+| open, scan | inside the data worker, with the first file. `scan` also with the first text in the GeoJSON box that isn't one JSON value | `data/open.ts`, `data/detect.ts`, `data/header.ts` and the file reader of lists: what a file is, and its reader. `data/scan.ts`: the scanner that reads GeoJSON a piece at a time |
 | inspect | inside the data worker, with the first refusal or the first string looked at closely | `data/inspect.ts`: where a refusal is, a string's settings, its canonical string, its value |
 | a format's reader | inside the data worker, when a file of that format first comes | `data/formats/*.ts`, one chunk each, plus one for XML and one for zip |
 | maptools | when the map is there | `ui/MapTools.tsx`: the drawing tools' buttons, 2.1 kB. With it a chunk of 1.5 kB that the table shares: the icons, `state/edits.ts` and `state/drawing.ts` |
@@ -911,7 +967,7 @@ For the steps that follow:
 - The position of a refusal. The playground works it out by decoding prefixes ("Where a refusal is"), which is exact for where the decoder stops and says nothing about which field was wrong. An index on `GeotiniError`, or the reference codec's `inspect` in the playground, would do better. Both are the library's to give.
 - Strings that look like base64. A pasted token with `+`, `/` or `=` in it is read as a binary value in base64, since step 2. So a string with one of those typed into it by mistake is reported as a bad value and not as `BAD_CHARACTER` at that character.
 - Several strings in a URL. Settled in step 5: a dot between them, and a file above 32,000 characters ("Links"). Not a GeometryCollection: one string for a whole collection would be shorter by the headers, a few characters each, and it would open as one feature where the document had many.
-- The limits of a link are a desktop's. The 32,000 comes from Windows, the 2,000 and 4,096 from the help pages of Discord and Telegram, and nothing was sent through a chat app or opened on a phone. If iOS or Android cut a link earlier on the way from one app to the browser, the playground would write links that don't arrive, and the reader would see "The link didn't open" with the place it was cut.
+- The limits of a link are a desktop's. The 32,000 comes from Windows, the 2,000 and 4,096 from the API references of Discord and Telegram ("Links" says which pages), and nothing was sent through a chat app or opened on a phone. If iOS or Android cut a link earlier on the way from one app to the browser, the playground would write links that don't arrive, and the reader would see "The link didn't open" with the place it was cut.
 - The header of a `.geotini` file. The playground writes `crs=EPSG:4326` and `checksum=required` and reads neither back: a line that starts with `#` is passed over. A file whose header names another CRS opens as if it were WGS84, without the note the other readers give. Reading the header belongs with the GDAL driver's rules for it, and the JavaScript library has no function for those.
 - CSV has no column for a feature's id, and a property named `geotini` would be a second column of that name. Neither has come up in a real file yet.
 - PostgreSQL and DuckDB snippets haven't been run ("Code"). Step 6, or the maintainer, should run both once against a real install.

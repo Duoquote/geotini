@@ -363,7 +363,7 @@ button.tcell:focus-visible {
 
 /* On a phone the table has the sheet to itself. The facts about the file
    took half of it, and they are in the other two tabs. */
-@media (max-width: 719px) {
+@media (max-width: 559px), (max-width: 719px) and (orientation: portrait) {
   .panel__body:has(.table) .facts {
     display: none;
   }
@@ -371,7 +371,7 @@ button.tcell:focus-visible {
 
 /* The Wide button: the panel takes more of the window while the table is
    open. Not on a phone, where the panel is the sheet. */
-@media (min-width: 720px) {
+@media (min-width: 720px), (min-width: 560px) and (orientation: landscape) {
   .app.app--wide {
     --panel-w: min(62vw, 1040px);
   }

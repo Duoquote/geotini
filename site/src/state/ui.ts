@@ -52,8 +52,13 @@ export function mapColors(): Colors {
   return { data: token('--data'), selected: token('--data-selected'), halo: token('--bg') };
 }
 
-// The same breakpoint as app.css: below it the panel is a bottom sheet.
-const phoneQuery = matchMedia('(max-width: 719px)');
+// The same as the media queries of the stylesheets: below 720 px of width
+// the panel is a bottom sheet when the screen is upright, and below 560 px
+// either way. A phone on its side is 568 to 930 px wide and under 430 px
+// high, and a sheet at half of that is two lines of the panel. So there the
+// panel is beside the map, as on a tablet.
+export const PHONE = '(max-width: 559px), (max-width: 719px) and (orientation: portrait)';
+const phoneQuery = matchMedia(PHONE);
 export const isPhone = signal(phoneQuery.matches);
 phoneQuery.addEventListener('change', (e) => {
   isPhone.value = e.matches;

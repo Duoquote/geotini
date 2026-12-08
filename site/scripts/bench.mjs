@@ -58,7 +58,8 @@ const only = value('only');
 const whole = flag('whole');
 const port = 4175;
 const base = process.env.SITE_BASE ?? '/geotini/';
-const url = `http://localhost:${port}${base}${whole ? '?parse=whole' : ''}`;
+// pick=0: every export goes through the picker's path, whatever the size.
+const url = `http://localhost:${port}${base}?pick=0${whole ? '&parse=whole' : ''}`;
 const dir = fileURLToPath(new URL('../.bench/', import.meta.url));
 
 const FILES = [

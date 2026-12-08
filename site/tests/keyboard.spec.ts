@@ -171,7 +171,7 @@ test('the table is edited with the keys: a cell opened, typed into and kept', as
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'Table' })).toHaveAttribute('aria-selected', 'true');
-  const cell = page.locator('.trow').first().locator('.cell').first();
+  const cell = page.locator('.trow[data-row="0"] .tcell:not(.tcell--n)').first();
   await expect(cell).toBeVisible();
   await tabTo(page, cell);
   await ringed(page);
@@ -182,7 +182,7 @@ test('the table is edited with the keys: a cell opened, typed into and kept', as
   await page.keyboard.type('typed with keys');
   await page.keyboard.press('Enter');
   await expect(input).toHaveCount(0);
-  await expect(page.locator('.trow').first().locator('.cell').first()).toHaveText(
+  await expect(page.locator('.trow[data-row="0"] .tcell:not(.tcell--n)').first()).toHaveText(
     'typed with keys',
   );
 });

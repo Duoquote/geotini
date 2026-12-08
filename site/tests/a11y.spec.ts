@@ -100,12 +100,21 @@ for (const theme of THEMES) {
       await check(page);
     });
 
+    test('the GeoJSON editor', async ({ page }) => {
+      await building(page);
+      await page.getByRole('tab', { name: 'GeoJSON' }).click();
+      await expect(page.locator('.editor .cm-content')).toBeVisible();
+      await check(page);
+    });
+
+    // A test of its own, and not a second look at the page above: Firefox's
+    // page crashed, every time, when the editor was typed in after axe had
+    // been through it. Typed in without axe before, it never did.
     test('the GeoJSON editor, with text that is not JSON', async ({ page }) => {
       await building(page);
       await page.getByRole('tab', { name: 'GeoJSON' }).click();
       const box = page.locator('.editor .cm-content');
       await expect(box).toBeVisible();
-      await check(page);
       await box.click();
       await page.keyboard.press('ControlOrMeta+End');
       await page.keyboard.type(' x');
@@ -118,11 +127,12 @@ for (const theme of THEMES) {
       await page.getByRole('tab', { name: 'Table' }).click();
       await expect(page.locator('.trow').first()).toBeVisible();
       await check(page);
-      await page.locator('.trow').first().locator('.cell').first().click();
+      await page.locator('.trow[data-row="0"] .tcell:not(.tcell--n)').first().click();
       await expect(page.locator('.trow input')).toBeFocused();
       await check(page);
       await page.keyboard.press('Escape');
-      await page.getByRole('button', { name: 'Columns' }).click();
+      await page.locator('.picker > summary').click();
+      await expect(page.locator('.picker__list')).toBeVisible();
       await check(page);
     });
 
