@@ -1,0 +1,166 @@
+// Accessibility: axe-core on every main state of the page, in both themes,
+// with nothing serious or critical allowed. Then what axe can't see: the
+// whole page used with the keyboard alone, the focus drawn and kept inside
+// the dialog, and motion turned off when the system asks for that.
+//
+// The desktop projects run this at their own size, and the phone projects
+// with a phone's screen and touch, where the panel is a sheet.
+
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import { BUILDING_STRING, fixture, mapSettled, pick, stubBasemap } from './helpers.ts';
+
+const THEMES = ['light', 'dark'] as const;
+
+/** Fails with what axe found, if any of it is serious or critical. */
+async function check(page: Page): Promise<void> {
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  const bad = violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map(
+      (v) =>
+        `${v.id} (${v.impact}): ${v.help}\n${v.nodes
+          .map(
+            (n) => `    ${n.target.join(' ')}\n      ${n.failureSummary?.replace(/\n\s*/g, ' ')}`,
+          )
+          .join('\n')}`,
+    );
+  expect(bad, bad.join('\n\n')).toEqual([]);
+}
+
+const phone = (page: Page): boolean => (page.viewportSize()?.width ?? 1280) < 720;
+
+/** The page with the README's building in it, and the panel's tools loaded. */
+async function building(page: Page): Promise<void> {
+  await page.goto(`./#g=${BUILDING_STRING}`);
+  await expect(page.locator('.summary__title')).toHaveText('Polygon');
+  await expect(page.locator('[data-fold="sizes"]')).toBeVisible();
+  await mapSettled(page);
+}
+
+/** The lakes of the fixtures: 24 features with properties. */
+async function lakes(page: Page): Promise<void> {
+  await page.goto('./');
+  await pick(page, 'ne_110m_lakes.geojson', await fixture('ne_110m_lakes.geojson'));
+  await expect(page.locator('.summary__title')).toHaveText('24 features');
+  await expect(page.locator('[data-fold="sizes"]')).toBeVisible();
+  await mapSettled(page);
+}
+
+for (const theme of THEMES) {
+  test.describe(`axe, ${theme}`, () => {
+    test.use({ colorScheme: theme });
+    test.beforeEach(async ({ page }) => {
+      await stubBasemap(page);
+    });
+
+    test('the empty page', async ({ page }) => {
+      await page.goto('./');
+      await mapSettled(page);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await check(page);
+    });
+
+    test('a geometry, with its options, sizes and binary value open', async ({ page }) => {
+      await building(page);
+      for (const fold of ['limits', 'binary']) {
+        const summary = page.locator(`[data-fold="${fold}"] > summary`);
+        await summary.scrollIntoViewIfNeeded();
+        await summary.click();
+      }
+      await expect(page.locator('[data-form="hex"]')).toBeVisible();
+      await check(page);
+    });
+
+    test('a string that is refused, with its place marked', async ({ page }) => {
+      await page.goto('./');
+      await page.getByLabel('geotini string').fill('U6-Egwyp*YOSOLEubRTJXU');
+      await expect(page.locator('#problem .message__code')).toHaveText('BAD_CHARACTER');
+      await check(page);
+    });
+
+    test('a file as a list of strings, one of them selected and shown whole', async ({ page }) => {
+      await lakes(page);
+      await page.getByRole('button', { name: 'List', exact: true }).click();
+      const row = page.locator('[data-row="2"]');
+      await row.click();
+      await expect(row).toHaveAttribute('data-selected', 'true');
+      await page.getByRole('button', { name: 'Show all of string 3' }).click();
+      await check(page);
+    });
+
+    test('a file that did not open', async ({ page }) => {
+      await page.goto('./');
+      await pick(
+        page,
+        'broken.geojson',
+        '{"type":"FeatureCollection","features":[{"type":"Feature"',
+      );
+      await expect(page.locator('[data-load-error]')).toBeVisible();
+      await check(page);
+    });
+
+    test('the GeoJSON editor, with text that is not JSON', async ({ page }) => {
+      await building(page);
+      await page.getByRole('tab', { name: 'GeoJSON' }).click();
+      const box = page.locator('.editor .cm-content');
+      await expect(box).toBeVisible();
+      await check(page);
+      await box.click();
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.type(' x');
+      await expect(page.locator('#problem')).toBeVisible();
+      await check(page);
+    });
+
+    test('the table, with a cell being edited and the columns listed', async ({ page }) => {
+      await lakes(page);
+      await page.getByRole('tab', { name: 'Table' }).click();
+      await expect(page.locator('.trow').first()).toBeVisible();
+      await check(page);
+      await page.locator('.trow').first().locator('.cell').first().click();
+      await expect(page.locator('.trow input')).toBeFocused();
+      await check(page);
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Columns' }).click();
+      await check(page);
+    });
+
+    test('the Share dialog, each of its tabs', async ({ page }) => {
+      await building(page);
+      await page.getByRole('button', { name: 'Share' }).click();
+      const dialog = page.locator('dialog.share');
+      await expect(dialog).toBeVisible();
+      await expect(dialog.locator('.qr__code')).toBeVisible();
+      await check(page);
+      for (const tab of ['file', 'embed', 'code']) {
+        await dialog.locator(`#share-tab-${tab}`).click();
+        await expect(dialog.locator(`#share-tab-${tab}`)).toHaveAttribute('aria-selected', 'true');
+        await check(page);
+      }
+    });
+
+    test('the map tools, with a shape under way and with a feature held', async ({ page }) => {
+      await building(page);
+      const canvas = page.locator('.mapview__canvas');
+      await page.getByRole('button', { name: 'Edit the selected feature' }).click();
+      await expect(canvas).toHaveAttribute('data-draw', 'select');
+      await check(page);
+      await page.getByRole('button', { name: 'Draw a line' }).click();
+      await expect(canvas).toHaveAttribute('data-draw', 'linestring');
+      // On a phone the sheet covers the lower half of the map.
+      const box = (await canvas.boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
+      const y = box.y + box.height * (phone(page) ? 0.3 : 0.5);
+      await page.mouse.click(box.x + box.width * 0.5, y);
+      await page.mouse.click(box.x + box.width * 0.6, y + 20);
+      await check(page);
+    });
+
+    test('an embedded page', async ({ page }) => {
+      await page.goto(`./#g=${BUILDING_STRING}&embed=1`);
+      await expect(page.locator('.embed__string')).toHaveText(BUILDING_STRING);
+      await mapSettled(page);
+      await check(page);
+    });
+  });
+}

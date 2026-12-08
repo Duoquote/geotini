@@ -9,7 +9,7 @@ import {
   editorText,
   BUILDING,
   BUILDING_STRING,
-  SIZES,
+  AS_PHONE,
   drawn,
   drop,
   fact,
@@ -478,7 +478,7 @@ test('the files of a Shapefile dropped together are one document', async ({ page
 });
 
 test.describe('on a phone', () => {
-  test.use({ viewport: SIZES.phone, hasTouch: true, isMobile: true });
+  test.use(AS_PHONE);
 
   test('a file over 50 MB waits for a yes', async ({ page }) => {
     await page.getByRole('button', { name: 'Building' }).tap();

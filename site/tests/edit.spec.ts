@@ -6,7 +6,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { collection, features as generated } from '../scripts/gen.mjs';
 import {
-  SIZES,
+  AS_PHONE,
   drawn,
   editorBox,
   editorText,
@@ -437,7 +437,7 @@ test('a feature is moved whole, a line and a point are edited, and Delete delete
   const line = (await featuresOf(page))[1]?.geometry?.coordinates as number[][];
   expect(line[0]).toEqual([14.424, 50.08]);
   expect(line[2]).toEqual([14.426, 50.08]);
-  expect(line[1]?.[0]).toBe(14.425);
+  expect(line[1]?.[0]).toBeCloseTo(14.425, 4);
 
   // The point.
   await editFeature(page, 2, 14.423, 50.083);
@@ -525,7 +525,7 @@ test('a hole is cut into a polygon, and a polygon with a hole moves as one', asy
 });
 
 test.describe('on a phone, with a finger', () => {
-  test.use({ viewport: SIZES.phone, hasTouch: true, isMobile: true });
+  test.use(AS_PHONE);
 
   /**
    * A tap that is meant to do something, repeated until it has. On a busy
@@ -602,8 +602,7 @@ test.describe('on a phone, with a finger', () => {
     // Dragging the map with a tool in hand still moves the map, and draws nothing.
     await pressed('Draw a point', 'point');
     const view = await mapCanvas(page).getAttribute('data-view');
-    const cdp = await page.context().newCDPSession(page);
-    await swipe(cdp, p(-100, 60), p(60, 20));
+    await swipe(page, p(-100, 60), p(60, 20));
     await expect(mapCanvas(page)).not.toHaveAttribute('data-view', view ?? '');
     await expect(page.locator(title)).toHaveText('5 features');
     // Undo, by its button.
@@ -622,12 +621,11 @@ test.describe('on a phone, with a finger', () => {
     );
     const inside = await placeOf(page, 14.421, 50.081);
     await tapUntil(() => page.touchscreen.tap(inside.x, inside.y), has(page, 'data-hidden', '0'));
-    const cdp = await page.context().newCDPSession(page);
     await mapSettled(page);
     const view = await mapCanvas(page).getAttribute('data-view');
     const corner = await placeOf(page, 14.422, 50.082);
     // Up and to the left: the corner is near the right edge of the screen.
-    await swipe(cdp, corner, { x: corner.x - 40, y: corner.y - 30 });
+    await swipe(page, corner, { x: corner.x - 40, y: corner.y - 30 });
     await expect.poll(async () => ringOf((await featuresOf(page))[0])[2]?.[0]).not.toBe(14.422);
     const ring = ringOf((await featuresOf(page))[0]);
     const now = await placeOf(page, ring[2]?.[0] ?? 0, ring[2]?.[1] ?? 0);

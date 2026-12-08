@@ -1,9 +1,10 @@
-// The bottom sheet, dragged with real touch input through the DevTools
-// protocol: touches become the pointer events the sheet listens to, the way
-// they do on a phone.
+// The bottom sheet, dragged with a finger: real touch input through the
+// DevTools protocol in Chromium, and the events of a touch made in the page
+// in the other browsers (`swipe` in helpers.ts).
 
 import { expect, test, type Page } from '@playwright/test';
 import {
+  AS_PHONE,
   SIZES,
   drawn,
   failOnErrors,
@@ -13,7 +14,7 @@ import {
   swipe,
 } from './helpers.ts';
 
-test.use({ viewport: SIZES.phone, hasTouch: true, isMobile: true });
+test.use(AS_PHONE);
 
 const BAR = 48;
 const FULL = SIZES.phone.height - BAR;
@@ -36,22 +37,21 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('the sheet starts half open and snaps to its three heights', async ({ page }) => {
-  const cdp = await page.context().newCDPSession(page);
   expect(await sheetHeight(page)).toBe(HALF);
 
   // Up to full.
   let at = await handle(page);
-  await swipe(cdp, at, { x: at.x, y: 80 });
+  await swipe(page, at, { x: at.x, y: 80 });
   await expect.poll(() => sheetHeight(page)).toBe(FULL);
 
   // Down to half: let go nearer to half than to anything else.
   at = await handle(page);
-  await swipe(cdp, at, { x: at.x, y: at.y + FULL / 2 + 20 }, 1500);
+  await swipe(page, at, { x: at.x, y: at.y + FULL / 2 + 20 }, 1500);
   await expect.poll(() => sheetHeight(page)).toBe(HALF);
 
   // Down to the peek, where only the handle and the summary show.
   at = await handle(page);
-  await swipe(cdp, at, { x: at.x, y: SIZES.phone.height - 10 });
+  await swipe(page, at, { x: at.x, y: SIZES.phone.height - 10 });
   const grab = await page.locator('.panel__grab').boundingBox();
   await expect.poll(() => sheetHeight(page)).toBe(Math.round(grab?.height ?? 0));
   await expect(page.locator('.summary__title')).toBeInViewport();
@@ -59,7 +59,7 @@ test('the sheet starts half open and snaps to its three heights', async ({ page 
 
   // A short flick up goes one step, by its speed and not its distance.
   at = await handle(page);
-  await swipe(cdp, at, { x: at.x, y: at.y - 90 }, 0, 3);
+  await swipe(page, at, { x: at.x, y: at.y - 90 }, 0, 3);
   await expect.poll(() => sheetHeight(page)).toBe(HALF);
 });
 
@@ -79,18 +79,17 @@ test('a tap on the handle closes and opens the sheet, and so do the keys', async
 });
 
 test('the sheet and the map each keep their own gestures', async ({ page }) => {
-  const cdp = await page.context().newCDPSession(page);
   const view = () => mapCanvas(page).getAttribute('data-view');
 
   // Dragging the sheet doesn't move the map under it.
   const before = await view();
   const at = await handle(page);
-  await swipe(cdp, at, { x: at.x + 40, y: at.y + 100 }, 600);
+  await swipe(page, at, { x: at.x + 40, y: at.y + 100 }, 600);
   await expect.poll(() => sheetHeight(page)).toBe(HALF);
   expect(await view()).toBe(before);
 
   // Dragging the map pans it and leaves the sheet where it is.
-  await swipe(cdp, { x: 195, y: 200 }, { x: 95, y: 300 }, 300);
+  await swipe(page, { x: 195, y: 200 }, { x: 95, y: 300 }, 300);
   await expect.poll(view).not.toBe(before);
   expect(await sheetHeight(page)).toBe(HALF);
 

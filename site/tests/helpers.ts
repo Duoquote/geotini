@@ -7,6 +7,20 @@ export const SIZES = {
   desktop: { width: 1440, height: 900 },
 } as const;
 
+/**
+ * A phone, for `test.use`: its screen, touch, and what else a browser does
+ * as one. Playwright's Firefox has no phone to be and refuses `isMobile`,
+ * so there it is the screen and the touch.
+ */
+export const AS_PHONE = {
+  viewport: SIZES.phone,
+  hasTouch: true,
+  isMobile: async (
+    { browserName }: { browserName: string },
+    use: (value: boolean) => Promise<void>,
+  ): Promise<void> => use(browserName !== 'firefox'),
+};
+
 // The building of the repository README, and the string it encodes to at
 // precision 6.
 export const BUILDING = {
@@ -58,6 +72,10 @@ export async function stubBasemap(page: Page): Promise<void> {
 /** Fails the test on any console error or uncaught exception from here on. */
 export function failOnErrors(page: Page): void {
   page.on('console', (m) => {
+    // WebKit says this about index.html on every load, as an error.
+    // `interactive-widget` is for Chromium on Android, where it makes the
+    // keyboard shrink the page and not cover it. Safari has no such key.
+    if (m.text().includes('"interactive-widget" not recognized')) return;
     if (m.type() === 'error') throw new Error(`console error: ${m.text()}`);
   });
   page.on('pageerror', (e) => {
@@ -97,14 +115,20 @@ export interface TestFeature {
 }
 
 /** The document's features, asked of the data worker: whichever tab is open. */
-export const featuresOf = async (page: Page): Promise<TestFeature[]> =>
-  (
+export const featuresOf = async (page: Page): Promise<TestFeature[]> => {
+  // The canvas gets `features` with the map chunk, which a slow machine has
+  // a moment after the panel.
+  await expect(page.locator('.mapview')).toHaveAttribute('data-state', 'ready', {
+    timeout: 30_000,
+  });
+  return (
     JSON.parse(
       await mapCanvas(page).evaluate((el) =>
         (el as HTMLElement & { features: () => Promise<string> }).features(),
       ),
     ) as { features: TestFeature[] }
   ).features;
+};
 
 /** All of the text in the GeoJSON tab's editor, also the lines that aren't drawn. */
 export async function editorText(page: Page): Promise<string> {
@@ -195,18 +219,83 @@ export async function drawn(page: Page, timeout = 30_000): Promise<number[]> {
   );
 }
 
+/** The engine a page runs in. */
+export const engine = (page: Page): string =>
+  page.context().browser()?.browserType().name() ?? 'chromium';
+
 /**
- * A finger put down in one place, moved to another and lifted, through the
- * DevTools protocol: touches become the pointer events the page listens
- * to, the way they do on a phone.
+ * A finger put down in one place, moved to another and lifted.
+ *
+ * In Chromium it goes through the DevTools protocol: real touches, which
+ * become the pointer events the page listens to, the way they do on a
+ * phone. The other browsers have no such door, so there the events a touch
+ * makes are made in the page: the pointer events, then the touch events,
+ * all at the element the finger went down on, as a touch has them.
  */
 export async function swipe(
-  cdp: CDPSession,
+  page: Page,
   from: { x: number; y: number },
   to: { x: number; y: number },
   ms = 240,
   steps = 12,
 ): Promise<void> {
+  if (engine(page) !== 'chromium') {
+    await page.evaluate(
+      async ({ from, to, ms, steps }) => {
+        const target = document.elementFromPoint(from.x, from.y) ?? document.body;
+        const fire = (kind: 'start' | 'move' | 'end', x: number, y: number): void => {
+          const pointer = { start: 'pointerdown', move: 'pointermove', end: 'pointerup' }[kind];
+          target.dispatchEvent(
+            new PointerEvent(pointer, {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              pointerId: 7,
+              pointerType: 'touch',
+              isPrimary: true,
+              clientX: x,
+              clientY: y,
+              button: kind === 'move' ? -1 : 0,
+              buttons: kind === 'end' ? 0 : 1,
+            }),
+          );
+          if (typeof TouchEvent !== 'function') return;
+          // WebKit has the old way to make a touch and refuses the new one.
+          type Old = {
+            createTouch?: (view: Window, target: EventTarget, id: number, pageX: number, pageY: number, screenX: number, screenY: number) => Touch; // prettier-ignore
+            createTouchList?: (...touches: Touch[]) => TouchList;
+          };
+          const old = document as unknown as Old;
+          const touch = old.createTouch
+            ? old.createTouch(window, target, 7, x, y, x, y)
+            : new Touch({ identifier: 7, target, clientX: x, clientY: y, pageX: x, pageY: y });
+          const list = (touches: Touch[]): Touch[] =>
+            old.createTouchList ? (old.createTouchList(...touches) as unknown as Touch[]) : touches;
+          const down = list(kind === 'end' ? [] : [touch]);
+          target.dispatchEvent(
+            new TouchEvent(`touch${kind}`, {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              touches: down,
+              targetTouches: down,
+              changedTouches: list([touch]),
+            }),
+          );
+        };
+        fire('start', from.x, from.y);
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          fire('move', from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+          await new Promise((r) => setTimeout(r, ms / steps));
+        }
+        fire('end', to.x, to.y);
+      },
+      { from, to, ms, steps },
+    );
+    return;
+  }
+  const cdp: CDPSession = await page.context().newCDPSession(page);
   const point = (x: number, y: number) => [{ x: Math.round(x), y: Math.round(y) }];
   await cdp.send('Input.dispatchTouchEvent', {
     type: 'touchStart',
@@ -221,4 +310,75 @@ export async function swipe(
     await new Promise((r) => setTimeout(r, ms / steps));
   }
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+}
+
+/** A write to the clipboard, as the page asked for it. */
+export interface Copied {
+  /** The text, once the page has given it. */
+  text: string | null;
+  /** True when the clipboard was asked while the press was still being handled. */
+  inPress: boolean;
+  /** `write` takes text that is still on its way, `writeText` doesn't. */
+  how: 'write' | 'writeText';
+}
+
+/**
+ * Notes every write to the clipboard from here on: what, how, and whether
+ * it was asked for inside the press. Safari gives the clipboard only then,
+ * and Playwright's WebKit doesn't hold a page to that, so the test has to.
+ *
+ * In WebKit the write stops here. Playwright's WebKit has no clipboard of
+ * its own to read back, and the one of the machine isn't a test's to use.
+ * Chromium and Firefox write to theirs as well, and `clipboard` reads it.
+ */
+export async function watchCopies(page: Page): Promise<void> {
+  await page.addInitScript(
+    (real) => {
+      const copies: { text: string | null; inPress: boolean; how: string }[] = [];
+      (window as unknown as { __copies: typeof copies }).__copies = copies;
+      const proto = Clipboard.prototype;
+      /* eslint-disable @typescript-eslint/unbound-method, @typescript-eslint/no-deprecated --
+         the two are called with their clipboard below, and window.event is
+         the one way to ask whether a press is being handled right now */
+      const write = proto.write;
+      const writeText = proto.writeText;
+      // The event that is being handled right now, if one is.
+      const pressed = (): boolean => window.event?.type === 'click';
+      /* eslint-enable @typescript-eslint/unbound-method, @typescript-eslint/no-deprecated */
+      proto.write = function (items: ClipboardItem[]): Promise<void> {
+        const entry = { text: null as string | null, inPress: pressed(), how: 'write' };
+        copies.push(entry);
+        const item = items[0];
+        const read = item
+          ? item
+              .getType('text/plain')
+              .then((blob) => blob.text())
+              .then((text) => void (entry.text = text))
+          : Promise.resolve();
+        return real ? write.call(this, items).then(() => read) : read;
+      };
+      proto.writeText = function (text: string): Promise<void> {
+        copies.push({ text, inPress: pressed(), how: 'writeText' });
+        return real ? writeText.call(this, text) : Promise.resolve();
+      };
+    },
+    engine(page) !== 'webkit',
+  );
+}
+
+/** The writes `watchCopies` has seen. */
+export const copies = (page: Page): Promise<Copied[]> =>
+  page.evaluate(() => (window as unknown as { __copies?: Copied[] }).__copies ?? []);
+
+/**
+ * What is on the clipboard. Windows hands text back with its own line ends.
+ * In WebKit it is what the page last gave it, which needs `watchCopies`.
+ */
+export async function clipboard(page: Page): Promise<string> {
+  const text =
+    engine(page) === 'webkit'
+      ? ((await copies(page)).at(-1)?.text ?? '')
+      : await page.evaluate(() => navigator.clipboard.readText());
+  return text.replace(/\r\n/g, '\n');
 }

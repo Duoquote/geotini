@@ -11,6 +11,8 @@ import {
   BUILDING,
   BUILDING_STRING,
   SIZES,
+  clipboard,
+  copies,
   drawn,
   failOnErrors,
   featuresOf,
@@ -19,6 +21,7 @@ import {
   mapSettled,
   pick,
   stubBasemap,
+  watchCopies,
 } from './helpers.ts';
 import { codec } from './unit/helpers.ts';
 
@@ -35,10 +38,6 @@ const share = (page: Page) => page.getByRole('button', { name: 'Share', exact: t
 const dialog = (page: Page) => page.locator('dialog.share');
 const tab = (page: Page, name: string) => dialog(page).getByRole('tab', { name, exact: true });
 const fragment = (page: Page): string => new URL(page.url()).hash;
-
-/** What is on the clipboard. Windows hands text back with its own line ends. */
-const clipboard = async (page: Page): Promise<string> =>
-  (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
 
 /** Opens the dialog on one of its tabs. */
 async function open(page: Page, name = 'Link'): Promise<void> {
@@ -234,8 +233,13 @@ const MB = Number(process.env.SHARE_MB ?? 10);
 
 test(`${MB} MB is written straight into a file, with progress, and the page stays free`, async ({
   page,
+  browserName,
 }) => {
   test.slow();
+  test.skip(
+    browserName === 'webkit',
+    'WebKit has no createWritable, so a picked file is written in Chromium and Firefox only. Safari has no picker either, and downloads',
+  );
   // The file picker can't be driven from a test. In its place: a file of
   // the browser's own private file system, which is a handle like any other.
   await page.addInitScript(() => {
@@ -477,7 +481,11 @@ test('the link, its QR code and what a link leaves out', async ({ page }) => {
 });
 
 test.describe('with the clipboard', () => {
-  test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
+  // The projects give the page its clipboard (playwright.config.ts), and
+  // every write is noted on its way there.
+  test.beforeEach(async ({ page }) => {
+    await watchCopies(page);
+  });
 
   test('the link is copied, and handed to the system where it shares', async ({ page }) => {
     // A phone has a sheet of apps. Here it is a function that notes what it got.
@@ -597,6 +605,10 @@ test.describe('with the clipboard', () => {
     await expect
       .poll(() => clipboard(page))
       .toContain(`const geometry = decode('${strings[long]}');`);
+    // The clipboard was asked inside the press, with the text still on its
+    // way, and not when the worker had answered: Safari refuses a write
+    // that comes after the press is over.
+    expect((await copies(page)).at(-1)).toMatchObject({ inPress: true, how: 'write' });
   });
 
   test('an embedded page: the map and the string, and nothing to edit with', async ({ page }) => {

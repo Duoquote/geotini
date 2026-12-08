@@ -1,12 +1,45 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test';
 
-// Two projects against the built site, served like GitHub Pages serves it:
-//   smoke  the tests in tests/*.spec.ts. No network: the basemap is stubbed.
-//          (tests/unit/ is not Playwright's: `npm run test:unit` runs it in Node.)
-//   shots  screenshots into shots/ at three sizes and both themes, with the
-//          real basemap. For looking at, not for asserting.
+// The tests run against the built site, served like GitHub Pages serves it.
+// No network: the basemap is stubbed. (tests/unit/ is not Playwright's:
+// `npm run test:unit` runs it in Node.)
+//
+//   smoke           every spec in Chromium. The name is from when it was
+//                   the only project, and CI and the docs call it that.
+//   firefox         the same specs in Firefox
+//   webkit          the same in WebKit, the engine of Safari
+//   mobile-webkit   the phone's specs with an iPhone's screen, touch and
+//                   user agent, in WebKit
+//   mobile-chrome   the same with a mid-size Android phone's, in Chromium
+//   shots           screenshots into shots/ at three sizes and both themes,
+//                   with the real basemap. For looking at, not for asserting.
 const port = Number(process.env.PORT ?? 4173);
 const base = process.env.SITE_BASE ?? '/geotini/';
+
+const ALL = /(smoke|sheet|files|panel|edit|share|a11y|keyboard|mobile)\.spec\.ts/;
+// What is about a phone: the sheet, touch, the keyboard, and the checks of
+// every main state for accessibility, which the small screen has its own
+// answers to.
+const PHONE = /(sheet|mobile|a11y)\.spec\.ts/;
+
+// A CI machine has no GPU. Chromium only falls back to drawing WebGL in
+// software when it is told to, and the flag is Chromium's alone. So is the
+// permission to read the clipboard back, which the tests of Copy do.
+const chromium = {
+  launchOptions: { args: ['--enable-unsafe-swiftshader'] },
+  permissions: ['clipboard-read', 'clipboard-write'],
+};
+// Firefox reads its clipboard for a test with these two set, and asks a
+// person otherwise. WebKit has neither: tests/helpers.ts notes what a page
+// gives the clipboard there.
+const firefox = {
+  launchOptions: {
+    firefoxUserPrefs: {
+      'dom.events.asyncClipboard.readText': true,
+      'dom.events.testing.asyncClipboard': true,
+    },
+  },
+};
 
 export default defineConfig({
   testDir: 'tests',
@@ -18,9 +51,6 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${port}${base}`,
     trace: 'retain-on-failure',
-    // A CI machine has no GPU. Chromium only falls back to drawing WebGL in
-    // software when it is told to.
-    launchOptions: { args: ['--enable-unsafe-swiftshader'] },
   },
   webServer: {
     // The npm scripts build first, so this only serves.
@@ -31,11 +61,15 @@ export default defineConfig({
     env: { PORT: String(port), SITE_BASE: base },
   },
   projects: [
+    { name: 'smoke', testMatch: ALL, use: { browserName: 'chromium', ...chromium } },
+    { name: 'firefox', testMatch: ALL, use: { browserName: 'firefox', ...firefox } },
+    { name: 'webkit', testMatch: ALL, use: { browserName: 'webkit' } },
+    { name: 'mobile-webkit', testMatch: PHONE, use: { ...devices['iPhone 13'] } },
+    { name: 'mobile-chrome', testMatch: PHONE, use: { ...devices['Pixel 7'], ...chromium } },
     {
-      name: 'smoke',
-      testMatch: /(smoke|sheet|files|panel|edit|share)\.spec\.ts/,
-      use: { browserName: 'chromium' },
+      name: 'shots',
+      testMatch: /shots\.spec\.ts/,
+      use: { browserName: 'chromium', ...chromium },
     },
-    { name: 'shots', testMatch: /shots\.spec\.ts/, use: { browserName: 'chromium' } },
   ],
 });

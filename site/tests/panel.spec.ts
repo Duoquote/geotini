@@ -7,7 +7,9 @@ import { collection } from '../scripts/gen.mjs';
 import {
   BUILDING,
   BUILDING_STRING,
+  AS_PHONE,
   SIZES,
+  clipboard,
   drawn,
   editorText,
   failOnErrors,
@@ -15,12 +17,14 @@ import {
   mapSettled,
   pick,
   stubBasemap,
+  watchCopies,
 } from './helpers.ts';
 import { codec } from './unit/helpers.ts';
 
 test.beforeEach(async ({ page }) => {
   failOnErrors(page);
   await stubBasemap(page);
+  await watchCopies(page);
   await page.goto('./');
 });
 
@@ -279,9 +283,7 @@ test('the list has only the rows on screen, wherever it is scrolled to', async (
 
 test('a long string is one line in the list, opens whole, and is copied whole', async ({
   page,
-  context,
 }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const line = { type: 'LineString', coordinates: [] as number[][] };
   for (let i = 0; i < 300; i++) line.coordinates.push([10 + i * 0.0013, 50 + Math.sin(i) * 0.02]);
   const point = { type: 'Point', coordinates: [13.40495, 52.52001] };
@@ -309,7 +311,7 @@ test('a long string is one line in the list, opens whole, and is copied whole', 
   const next = await page.locator('[data-row="1"]').boundingBox();
   expect(Math.round(next?.y ?? 0)).toBe(Math.round((full?.y ?? 0) + (full?.height ?? 0)));
   await row.getByRole('button', { name: 'Copy string 1' }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(long);
+  await expect.poll(() => clipboard(page)).toBe(long);
   await row.getByRole('button', { name: 'Hide all of string 1' }).click();
   await expect(row.locator('.row__full')).toHaveCount(0);
 });
@@ -529,7 +531,7 @@ test('the binary form: a value as hex and base64, and back in through the box', 
   const value = codec.toValue(BUILDING_STRING);
   await expect(fold).toContainText('for a database column or a binary message');
   await expect(fold).toContainText(`${value.length} bytes against 22 characters as a string, 77%.`);
-  const shown = (form: string) => fold.locator(`[data-form="${form}"] dd`);
+  const shown = (form: string) => fold.locator(`[data-form="${form}"] .form__value`);
   await expect(shown('hex')).toHaveText(hex(value));
   await expect(shown('base64')).toHaveText(Buffer.from(value).toString('base64'));
   await expect(shown('string')).toHaveText(BUILDING_STRING);
@@ -556,20 +558,22 @@ test('the binary view is of the selected feature', async ({ page }) => {
   await fold.locator('summary').click();
   const point = codec.encode({ type: 'Point', coordinates: [-100, 40] }, 6);
   await expect(fold).toContainText('Feature 1 of 4');
-  await expect(fold.locator('[data-form="string"] dd')).toHaveText(point);
+  await expect(fold.locator('[data-form="string"] .form__value')).toHaveText(point);
   await expect(fold).toContainText('Select a feature in the list or on the map');
   await page.getByRole('button', { name: 'List' }).click();
   await page.locator('[data-row="3"] .row__main').click();
   await expect(fold).toContainText('Feature 4 of 4');
   const polygon = await page.locator('[data-row="3"] .row__string').textContent();
-  await expect(fold.locator('[data-form="hex"] dd')).toHaveText(hex(codec.toValue(polygon ?? '')));
+  await expect(fold.locator('[data-form="hex"] .form__value')).toHaveText(
+    hex(codec.toValue(polygon ?? '')),
+  );
   // The one without a geometry has nothing to show.
   await page.locator('[data-row="1"] .row__main').click();
   await expect(fold).toContainText('Feature 2 has no string.');
 });
 
 test.describe('on a phone', () => {
-  test.use({ viewport: SIZES.phone, hasTouch: true, isMobile: true });
+  test.use(AS_PHONE);
 
   test('the options sit under the string, one row wide, and nothing is wider than the screen', async ({
     page,
