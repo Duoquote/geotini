@@ -6,10 +6,15 @@ import './data/client.ts';
 import { render } from 'preact';
 import { bounds } from './data/client.ts';
 import { App } from './ui/App.tsx';
-import { loadTools } from './ui/lazy.ts';
+import { embedded } from './state/ui.ts';
+import { loadEmbed, loadTools, loadUrl } from './ui/lazy.ts';
 
 const root = document.getElementById('app');
 if (root) render(<App />, root);
+
+// A link names a document in its fragment: what opens it comes now.
+if (location.hash.length > 1) loadUrl();
+if (embedded) loadEmbed();
 
 // The first text in the monospace font costs a phone's main thread about
 // 10 ms of font lookup at 4 times slowdown. Paid here, when the page first
@@ -25,7 +30,7 @@ const warm = (): void => {
   // a document asks for them. Not before the data worker has answered,
   // though: on a slow connection the two would share the line, and a string
   // typed at once would wait for both. The question itself means nothing.
-  void bounds(0).then(loadTools);
+  if (!embedded) void bounds(0).then(loadTools);
 };
 // Safari has no requestIdleCallback.
 if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 2000 });

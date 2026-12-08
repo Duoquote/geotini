@@ -29,6 +29,16 @@ export function toggleTheme(): void {
   }
 }
 
+/**
+ * True when the page was opened as an embed, `embed=1` in its fragment:
+ * the map and the string, and nothing to edit with. index.html has set it
+ * before the first paint.
+ */
+export const embedded = 'embed' in document.documentElement.dataset;
+
+/** True while the dialog of Share is open. */
+export const sharing = signal(false);
+
 /** The map, once it is there: the drawing tools work on it. */
 export const mapEngine = signal<MapEngine | null>(null);
 

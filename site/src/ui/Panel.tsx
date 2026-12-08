@@ -37,7 +37,7 @@ import {
 import { Copy } from './Copy.tsx';
 import { bytes, count, n, share, short } from './format.ts';
 import { Icon } from './Icon.tsx';
-import { editor, loadEditor, loadTable, loadTools, table, tools } from './lazy.ts';
+import { editor, loadEditor, loadTable, loadTools, loadUrl, table, tools } from './lazy.ts';
 import { attachSheet, snap } from './sheet.ts';
 
 const TABS: { id: Tab; label: string }[] = [
@@ -567,8 +567,11 @@ export function Panel(): JSX.Element {
   const d = doc.value;
   // The tools come with the first document, if the idle page hasn't
   // fetched them by then.
+  // So does what keeps the address bar a link to the document.
   useEffect(() => {
-    if (d) loadTools();
+    if (!d) return;
+    loadTools();
+    loadUrl();
   }, [d !== null]);
 
   return (

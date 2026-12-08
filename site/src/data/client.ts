@@ -98,7 +98,16 @@ function start(): Worker {
   return w;
 }
 
-const ANSWERS = new Set(['feature', 'bounds', 'inspect', 'form', 'columns', 'order', 'pick']);
+const ANSWERS = new Set([
+  'feature',
+  'bounds',
+  'inspect',
+  'form',
+  'columns',
+  'order',
+  'pick',
+  'export',
+]);
 
 let dead = false;
 const worker = start();
@@ -174,9 +183,12 @@ export const form = (row: number, which: Form): Promise<string | null> =>
 export const text = (format: TextFormat, start: number, end: number): Promise<string> =>
   ask({ t: 'text', id: nextId++, format, start, end });
 
-/** Any other request: the edits and the table have theirs in state/edits.ts. */
-export const send = <T>(request: object): Promise<T> =>
-  ask({ ...request, id: nextId++ } as Request & { id: number });
+/**
+ * Any other request: the edits and the table have theirs in state/edits.ts,
+ * and an export, which says how far it is, in ui/Share.tsx.
+ */
+export const send = <T>(request: object, progress?: (p: Progress) => void): Promise<T> =>
+  ask({ ...request, id: nextId++ } as Request & { id: number }, progress);
 
 /** Gives the data worker its line to the tiler worker. */
 export const connectTiler = (port: MessagePort): void =>

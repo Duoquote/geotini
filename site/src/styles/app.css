@@ -97,6 +97,26 @@
   background: var(--bg-hover);
 }
 
+/* Share comes with a document, and then the bar has no room for the word
+   next to the name. In a short bar Share is its icon. */
+.bar:has(.bar-button--share) .brand__what {
+  display: none;
+}
+
+.bar-button + .bar-button {
+  margin-left: 0;
+}
+
+@container (max-width: 359px) {
+  .bar-button--share {
+    padding: 0 var(--space-2);
+  }
+
+  .bar-button--share span {
+    display: none;
+  }
+}
+
 /* Panel */
 
 .panel {
@@ -794,6 +814,16 @@ button.excerpt:hover {
 
 :root[data-theme='dark'] .app .mapview .maplibregl-ctrl-attrib-button {
   filter: invert(1);
+}
+
+/* An embedded page: the map, and a strip under it that arrives with
+   ui/Embed.tsx. Its row is kept from the start, so the map doesn't move. */
+.app--embed {
+  grid-template: minmax(0, 1fr) calc(var(--bar-h) + env(safe-area-inset-bottom)) / minmax(0, 1fr);
+}
+
+.app--embed .mapview {
+  grid-area: 1 / 1;
 }
 
 /* Phones: the bar on top, the map under it, the panel as a bottom sheet. */

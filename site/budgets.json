@@ -1,5 +1,5 @@
 {
-  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, tools, tools-css and inspect from what step 3 measured, and the chunks of editing (edit, edit-ui, maptools, draw, editor, table and their stylesheets) from what step 4 measured, about 5% over. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
+  "note": "Gzipped bytes (level 9) of the built files, checked by scripts/size.mjs. The budgets of entry, css, the totals and the map are those of the finished playground, from DESIGN.md, not the sizes today. The workers and the format readers were set from what step 2 measured, tools, tools-css and inspect from what step 3 measured, the chunks of editing (edit, edit-ui, maptools, draw, editor, table and their stylesheets) from what step 4 measured, and the chunks of sharing (share, url, embed, export and their stylesheets) from what step 5 measured, about 5% over. A new chunk needs a group of its own here. Raise a number only on purpose, in the same commit, and say why.",
   "groups": {
     "entry": {
       "match": "^assets/index-[^/]+\\.js$",
@@ -28,6 +28,10 @@
     "edit": {
       "match": "^assets/edit-[^/]+\\.js$",
       "budget": 4650
+    },
+    "export": {
+      "match": "^assets/export-[^/]+\\.js$",
+      "budget": 3850
     },
     "tiler-worker": {
       "match": "^assets/tiler\\.worker-[^/]+\\.js$",
@@ -64,6 +68,26 @@
     "table-css": {
       "match": "^assets/Table-[^/]+\\.css$",
       "budget": 1400
+    },
+    "share": {
+      "match": "^assets/Share-[^/]+\\.js$",
+      "budget": 10700
+    },
+    "share-css": {
+      "match": "^assets/Share-[^/]+\\.css$",
+      "budget": 1600
+    },
+    "url": {
+      "match": "^assets/url-[^/]+\\.js$",
+      "budget": 1400
+    },
+    "embed": {
+      "match": "^assets/Embed-[^/]+\\.js$",
+      "budget": 700
+    },
+    "embed-css": {
+      "match": "^assets/Embed-[^/]+\\.css$",
+      "budget": 450
     },
     "format-wkt": {
       "match": "^assets/wkt-[^/]+\\.js$",

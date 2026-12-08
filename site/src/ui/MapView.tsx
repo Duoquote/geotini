@@ -10,7 +10,7 @@ import type { MapEngine } from '../map/engine.ts';
 import { requestTile, tiles, tilesRevision } from '../map/tiles.ts';
 import { doc, fitRequest, focusRequest, select, selected } from '../state/store.ts';
 import { timings } from '../state/timings.ts';
-import { mapColors as colors, mapCover, mapEngine, theme } from '../state/ui.ts';
+import { mapColors as colors, embedded, mapCover, mapEngine, theme } from '../state/ui.ts';
 import { loadMapTools, mapTools } from './lazy.ts';
 
 // The types that have points to draw, and the most positions a selected
@@ -46,6 +46,9 @@ export function MapView(): JSX.Element {
           tile: requestTile,
           maxZoom: MAX_ZOOM,
           pick: (row) => select(row, 'map'),
+          // An embed is in somebody's page, which scrolls: there the wheel
+          // zooms the map only with Ctrl, and one finger scrolls the page.
+          cooperative: embedded && self !== top,
         });
       } catch (e) {
         console.error(e);
@@ -55,8 +58,9 @@ export function MapView(): JSX.Element {
       const map = engine;
       state.value = 'ready';
       mapEngine.value = map;
-      // The drawing tools' buttons come with the map: they are on it.
-      loadMapTools();
+      // The drawing tools' buttons come with the map: they are on it. An
+      // embed has none.
+      if (!embedded) loadMapTools();
       map.onDrawn((revision) => {
         // For the benchmark: when the map had drawn the last edit.
         timings.drawn = [revision, performance.now()];

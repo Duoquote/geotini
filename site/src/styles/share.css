@@ -1,0 +1,360 @@
+/* The dialog of the Share button. This stylesheet arrives with ui/Share.tsx.
+   The dialog is a box in the middle of a wide screen, and a sheet from the
+   bottom of a phone's. */
+
+.share {
+  width: min(560px, calc(100vw - 2 * var(--space-4)));
+  max-width: none;
+  max-height: min(720px, calc(100dvh - 2 * var(--space-4)));
+  padding: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  overflow: hidden;
+}
+
+.share::backdrop {
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+}
+
+.share[open] {
+  display: flex;
+}
+
+.share__box {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.share__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--bar-h);
+  padding: 0 var(--space-2) 0 var(--space-4);
+}
+
+.share__title {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-tight);
+}
+
+.share__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.share__hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.share__hint a {
+  color: var(--accent);
+}
+
+.share__field {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* A link or a line of HTML in a box: all of it shows, and it isn't typed in. */
+.share__text {
+  flex: none;
+  height: auto;
+  min-height: 0;
+  max-height: calc(6 * var(--row-h));
+  field-sizing: content;
+}
+
+.share__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.share__actions .text-button,
+.share__row .text-button {
+  margin-right: 0;
+}
+
+a.text-button {
+  text-decoration: none;
+}
+
+/* The QR code. It is dark on white in both themes, on a card of its own. */
+.qr {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  margin: 0;
+}
+
+.qr__code {
+  flex: none;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.qr__paper {
+  fill: #fff;
+}
+
+.qr__ink {
+  fill: #000;
+}
+
+.qr__about {
+  display: flex;
+  flex: 1 1 calc(8 * var(--space-5));
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The formats a document is written in: a row each, pressed to download. */
+.kinds {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.kinds li + li {
+  border-top: 1px solid var(--border);
+}
+
+.kind {
+  display: grid;
+  grid-template-columns: calc(7 * var(--space-4)) minmax(0, 1fr) auto;
+  column-gap: var(--space-3);
+  align-items: center;
+  width: 100%;
+  min-height: var(--row-h);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+  text-align: left;
+  transition: background var(--fast);
+}
+
+.kind svg {
+  color: var(--text-muted);
+}
+
+.kind:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.kind:hover:not(:disabled) svg {
+  color: var(--accent);
+}
+
+.kind:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.kind:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.kind__label {
+  font-weight: var(--weight-medium);
+}
+
+.kind__what {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+/* How far a file is, with the button that stops it. */
+.share__progress {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-sunken);
+  border-radius: var(--radius-md);
+}
+
+.share__progress .text-button {
+  margin-right: calc(-1 * var(--space-1));
+}
+
+.share__status {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share__bar {
+  grid-column: 1 / -1;
+  height: var(--space-1);
+  background: var(--border);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.share__bar > div {
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform var(--fast) linear;
+}
+
+.share__ticks {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.share__tick {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.share__tick input {
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-4);
+  margin: var(--space-0) 0 0;
+  accent-color: var(--accent);
+}
+
+/* The embed's one setting, with the link that tries the frame out. */
+.share__row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.share__label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+.share__select {
+  position: relative;
+  display: block;
+  margin-right: auto;
+}
+
+.share__select select {
+  height: var(--control-h);
+  padding: 0 var(--space-6) 0 var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  appearance: none;
+  cursor: pointer;
+}
+
+.share__select::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: var(--space-3);
+  width: calc(var(--space-1) + var(--space-0));
+  height: calc(var(--space-1) + var(--space-0));
+  border-right: var(--space-0) solid var(--text-muted);
+  border-bottom: var(--space-0) solid var(--text-muted);
+  transform: translateY(-75%) rotate(45deg);
+  pointer-events: none;
+}
+
+/* The language that is picked, among the chips. */
+.chip[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.share__code {
+  max-height: calc(9 * var(--row-h));
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  tab-size: 2;
+  overflow: auto;
+}
+
+.share__code:focus-visible {
+  outline-offset: -1px;
+}
+
+/* iOS zooms the page when a focused control's text is under 16 px. */
+@media (pointer: coarse) {
+  .share__select select {
+    font-size: var(--text-lg);
+  }
+}
+
+/* A phone: a sheet from the bottom, as wide as the screen. */
+@media (max-width: 719px) {
+  .share {
+    width: 100%;
+    max-height: calc(100dvh - var(--bar-h) - env(safe-area-inset-top));
+    margin: auto 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    border-width: 1px 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+
+  .kind {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .kind__label {
+    grid-column: 1;
+  }
+
+  .kind__what {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .kind svg {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+}

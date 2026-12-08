@@ -84,10 +84,19 @@ const PREFIX = /^(?:0x|\\x)/i;
 // Quotes around a token come from lists copied out of code or a CSV.
 const unwrap = (token: string): string => token.replace(/^["']|["']$/g, '');
 
+/**
+ * A line that starts with # is a comment, as in a .geotini file
+ * (integrations/gdal/README.md), and the first line of one may be a header
+ * that starts that way. They are blanked and not cut out, so that every
+ * string stays where it was in the text.
+ */
+const plain = (text: string): string =>
+  text.includes('#') ? text.replace(/^[ \t]*#.*$/gm, (line) => ' '.repeat(line.length)) : text;
+
 /** True when every token at the start of a text could be a string or a value. */
 export function looksLikeList(text: string): boolean {
   let any = false;
-  for (const raw of text.split(/[\s,;]+/, 40)) {
+  for (const raw of plain(text).split(/[\s,;]+/, 40)) {
     const token = unwrap(raw);
     if (token === '') continue;
     if (!BASE64.test(token.replace(PREFIX, ''))) return false;
@@ -199,7 +208,7 @@ function readAt(ctx: ListContext, raw: string, at: number, line: number | undefi
  * feature keeps its string: the one given, or the string of the value given.
  */
 export function readListText(text: string, ctx: ListContext): string {
-  const found = [...text.matchAll(/[^\s,;]+/g)].filter((m) => unwrap(m[0]) !== '');
+  const found = [...plain(text).matchAll(/[^\s,;]+/g)].filter((m) => unwrap(m[0]) !== '');
   if (found.length === 0) throw new ImportError('There is nothing in this.');
   const kinds = new Set<Kind>();
   found.forEach((m, i) => {
@@ -210,7 +219,7 @@ export function readListText(text: string, ctx: ListContext): string {
 
 /** The same for a file, with progress. */
 export async function readList(blob: Blob, ctx: ImportContext): Promise<string> {
-  const text = await blob.text();
+  const text = plain(await blob.text());
   const kinds = new Set<Kind>();
   // Token by token, so a file of a million strings doesn't become an array
   // of a million strings first.

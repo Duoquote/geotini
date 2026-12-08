@@ -46,6 +46,7 @@
     "@types/node": "^24.0.0",
     "eslint": "^10.16.0",
     "globals": "^17.0.0",
+    "jsqr": "^1.4.0",
     "pbf": "^5.2.1",
     "prettier": "^3.10.2",
     "typescript": "~6.0.2",

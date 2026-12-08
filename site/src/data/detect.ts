@@ -21,7 +21,8 @@ export const WKT_START =
 // Column names that hold a coordinate, the way people write them.
 export const LAT = /^(?:lat|latitude|y|ycoord|y_coord|lat_?dd|point_y|latitud)$/i;
 export const LON = /^(?:lon|lng|long|longitude|x|xcoord|x_coord|lon_?dd|point_x|longitud)$/i;
-export const GEOMETRY_COLUMN = /^(?:wkt|geom|geometry|the_geom|shape|wkb|wkb_geometry|geojson)$/i;
+export const GEOMETRY_COLUMN =
+  /^(?:wkt|geom|geometry|the_geom|shape|wkb|wkb_geometry|geojson|geotini)$/i;
 
 /** The character that separates the cells of a line: the one there is most of. */
 export function delimiterOf(line: string): string {

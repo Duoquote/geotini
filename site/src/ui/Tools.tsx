@@ -602,14 +602,21 @@ function Limits(): JSX.Element {
   );
 }
 
-/** A string in a box of its own, with something to do with it. */
-function Strip(props: { text: string; children: JSX.Element }): JSX.Element {
+/** A string in a box of its own, with a button that copies it and something to do with it. */
+function Strip(props: {
+  text: string;
+  /** All of the string, when `text` is only its start. */
+  all: () => Promise<string | null>;
+  children: JSX.Element;
+}): JSX.Element {
+  const cut = props.text.length >= FORM_TEXT;
   return (
     <span class="strip">
       <code class="strip__text">
         {props.text}
-        {props.text.length >= FORM_TEXT && '...'}
+        {cut && '...'}
       </code>
+      <Copy text={cut ? props.all : props.text} label="this string" />
       {props.children}
     </span>
   );
@@ -634,7 +641,7 @@ function Given({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Elemen
               : "It isn't the canonical string for its geometry at those settings. An encoder has a few choices to make, and the canonical one makes them this way:"}
           </p>
           {seen.canonical !== undefined && (
-            <Strip text={seen.canonical}>
+            <Strip text={seen.canonical} all={() => data.form(seen.row, 'canonical')}>
               <button class="text-button text-button--go" type="button" onClick={useCanonical}>
                 Use the canonical string
               </button>
@@ -643,7 +650,7 @@ function Given({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Elemen
           {seen.atOptions !== undefined && (
             <>
               <p>At the options below it would be:</p>
-              <Strip text={seen.atOptions}>
+              <Strip text={seen.atOptions} all={() => data.form(seen.row, 'atOptions')}>
                 <button class="text-button text-button--go" type="button" onClick={writeAgain}>
                   Write it at the options
                 </button>

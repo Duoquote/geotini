@@ -24,11 +24,17 @@ export default tseslint.config(
     },
   },
   {
-    // The model, the readers and the tiler index typed arrays and bytes
-    // by offsets they have just computed. With noUncheckedIndexedAccess
+    // The model, the readers, the tiler and the QR encoder index typed
+    // arrays and bytes by offsets they have just computed. With noUncheckedIndexedAccess
     // every such read is `number | undefined`, and a `!` is the honest way
     // to say the index is in range.
-    files: ['src/data/**/*.ts', 'src/map/tiler.ts', 'src/map/leaves.ts', 'tests/unit/**/*.ts'],
+    files: [
+      'src/data/**/*.ts',
+      'src/map/tiler.ts',
+      'src/map/leaves.ts',
+      'src/share/qr.ts',
+      'tests/unit/**/*.ts',
+    ],
     rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
   },
   {

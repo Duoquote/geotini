@@ -236,7 +236,42 @@ export type Request =
   /** The rows in the order of one property's values. */
   | { t: 'order'; id: number; key: string; desc: boolean }
   /** These rows, for a list that isn't in the document's order. */
-  | { t: 'pick'; id: number; rows: number[] };
+  | { t: 'pick'; id: number; rows: number[] }
+  /** The document written as a file (data/export.ts). With `stop`, the one being written is given up. */
+  | ({ t: 'export'; id: number; stop?: boolean } & Partial<ExportJob>);
+
+/** The formats a document is written in. */
+export type ExportFormat =
+  'geojson' | 'ndjson' | 'geotini' | 'csv' | 'values' | 'wkt' | 'kml' | 'gpx';
+
+/** One file to write. */
+export interface ExportJob {
+  format: ExportFormat;
+  /** GeoJSON with an indent, as the GeoJSON tab has it. */
+  pretty?: boolean;
+  /** Coordinates as the strings hold them, and not as the document has them. */
+  rounded?: boolean;
+  /**
+   * Where the File System Access API said to write. Without one the file
+   * comes back as a Blob.
+   */
+  handle?: FileSystemFileHandle;
+}
+
+/** What became of an export. */
+export type Exported =
+  | {
+      ok: true;
+      /** The file, when it wasn't written to a handle. */
+      blob: Blob | null;
+      bytes: number;
+      /** How many features are in the file. */
+      written: number;
+      /** What was left out and why, one sentence each. */
+      notes: string[];
+      ms: number;
+    }
+  | { ok: false; message: string; cancelled?: boolean };
 
 /** One change to the document, as the page asks for it. */
 export type EditOp =

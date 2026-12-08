@@ -1,8 +1,9 @@
 import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';
-import { openFiles } from '../state/store.ts';
-import { theme, toggleTheme } from '../state/ui.ts';
+import { doc, openFiles } from '../state/store.ts';
+import { sharing, theme, toggleTheme } from '../state/ui.ts';
 import { Icon } from './Icon.tsx';
+import { loadShare } from './lazy.ts';
 
 const REPO = 'https://github.com/Duoquote/geotini';
 
@@ -52,6 +53,25 @@ export function Bar(): JSX.Element {
         <Icon name="open" size={16} />
         Open
       </button>
+      {/* With a document there is something to share. The dialog is a chunk
+          that comes with the first press. */}
+      {doc.value && (
+        <button
+          class="bar-button bar-button--share"
+          type="button"
+          // The word gives way in a short bar, and the name must not.
+          aria-label="Share"
+          title="Share this document, or download it"
+          aria-haspopup="dialog"
+          onClick={() => {
+            loadShare();
+            sharing.value = true;
+          }}
+        >
+          <Icon name="share" size={16} />
+          <span>Share</span>
+        </button>
+      )}
       <a class="icon-button" href={REPO} aria-label="Source on GitHub" title="Source on GitHub">
         <Icon name="github" size={18} />
       </a>

@@ -1,0 +1,59 @@
+/* The strip under the map of an embedded page. app.css keeps its row for
+   it, so the map doesn't move when this arrives with ui/Embed.tsx. */
+
+.embed {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+
+.embed__brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--hit);
+  font-weight: var(--weight-bold);
+  text-decoration: none;
+}
+
+.embed__brand:hover {
+  color: var(--accent);
+}
+
+.embed__said {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.embed__string {
+  font-family: var(--font-mono);
+  color: var(--text);
+  user-select: all;
+}
+
+.embed__said--error {
+  color: var(--danger);
+}
+
+.embed .icon-button[data-copied] {
+  color: var(--ok);
+}
+
+/* A frame narrower than a phone: the name gives way to the string. */
+@media (max-width: 359px) {
+  .embed__name {
+    display: none;
+  }
+}

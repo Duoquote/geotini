@@ -1,7 +1,7 @@
 // CSV and TSV. The first line names the columns. The geometry is a pair of
 // columns named like lat and lon, or one column named like wkt or geom that
-// holds WKT, hex WKB or a GeoJSON geometry. Every other column is a
-// property, kept as the text it was.
+// holds WKT, hex WKB or a GeoJSON geometry, or one named geotini that holds
+// geotini strings. Every other column is a property, kept as the text it was.
 //
 // A row whose coordinates can't be read stays, as a feature without a
 // geometry: tables from real life have a few of those, and losing the rest
@@ -62,9 +62,10 @@ export function* rows(text: string, delimiter: string): Generator<string[]> {
   }
 }
 
-function cellGeometry(cell: string): Geometry | null {
+function cellGeometry(cell: string, strings: ImportContext | null): Geometry | null {
   const t = cell.trim();
   if (t === '') return null;
+  if (strings) return strings.codec.decode(t, strings.decode);
   if (t.startsWith('{')) return JSON.parse(t) as Geometry;
   const hex = t.replace(/^(?:0x|\\x)/i, '');
   if (/^0[01][0-9a-fA-F]+$/.test(hex)) {
@@ -90,6 +91,8 @@ export async function readCsv(blob: Blob, ctx: ImportContext, name = ''): Promis
   const lon = find(LON);
   const shape = find(GEOMETRY_COLUMN);
   const pair = lat >= 0 && lon >= 0;
+  // A column of geotini strings: what the playground's own CSV has.
+  const strings = /^geotini$/i.test(columns[shape] ?? '') ? ctx : null;
   if (!pair && shape < 0) {
     throw new ImportError(
       `${label}: no column holds coordinates. It needs two columns named like lat and lon (or latitude and longitude, or y and x), or one named wkt or geometry. The columns here are: ${columns.join(', ')}.`,
@@ -117,9 +120,11 @@ export async function readCsv(blob: Blob, ctx: ImportContext, name = ''): Promis
         geometry = { type: 'Point', coordinates: [x, y] };
     } else {
       try {
-        geometry = cellGeometry(row[shape] ?? '');
+        geometry = cellGeometry(row[shape] ?? '', strings);
       } catch (e) {
-        if (!(e instanceof ImportError || e instanceof SyntaxError)) throw e;
+        // A refused string is a row without a geometry, like any other
+        // cell that can't be read.
+        if (!(strings || e instanceof ImportError || e instanceof SyntaxError)) throw e;
       }
     }
     const properties: Record<string, string> = {};

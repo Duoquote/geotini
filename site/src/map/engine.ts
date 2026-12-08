@@ -336,6 +336,11 @@ export interface MapOptions {
   tile: TileLoader;
   /** The deepest zoom the tiler cuts tiles for. */
   maxZoom: number;
+  /**
+   * For a map inside another page: the wheel zooms it only with Ctrl held,
+   * and it takes two fingers to move it, so the page around it still scrolls.
+   */
+  cooperative?: boolean;
 }
 
 /**
@@ -399,6 +404,7 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     touchPitch: false,
     maxPitch: 0,
     attributionControl: false,
+    cooperativeGestures: options.cooperative === true,
   });
   map.touchZoomRotate.disableRotation();
   map.keyboard.disableRotation();

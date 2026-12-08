@@ -183,6 +183,8 @@ export class Host {
         this.tiler = m.port;
         this.feedTiler();
         return;
+      case 'export':
+        return (await import('./export.ts')).exportTo(this, m);
       default: {
         const { edit } = await import('./edit.ts');
         return edit(this, m);

@@ -8,6 +8,11 @@
 //   table     the table of features, with its tab
 //   mapTools  the drawing tools' buttons, once the map is there. What draws
 //             is another chunk again, asked for by the first tool picked.
+//   share     the dialog of the Share button: links, the QR code, files,
+//             the embed and the code, when the button is first pressed
+//   url       the document in the address bar, with the first document or
+//             at once when the page was opened with a link
+//   embed     the strip under the map of an embedded page
 
 import { signal, type Signal } from '@preact/signals';
 
@@ -34,3 +39,6 @@ export const [tools, loadTools] = lazy(() => import('./Tools.tsx'));
 export const [editor, loadEditor] = lazy(() => import('./Editor.tsx'));
 export const [table, loadTable] = lazy(() => import('./Table.tsx'));
 export const [mapTools, loadMapTools] = lazy(() => import('./MapTools.tsx'));
+export const [share, loadShare] = lazy(() => import('./Share.tsx'));
+export const [, loadUrl] = lazy(() => import('../state/url.ts'));
+export const [embed, loadEmbed] = lazy(() => import('./Embed.tsx'));

@@ -19,11 +19,17 @@
     <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
     <script>
       // Set the theme before the first paint, so a dark page never flashes
-      // white. The stored choice wins over the system setting.
+      // white. A link can name one (theme=dark in its fragment). Otherwise
+      // the stored choice wins over the system setting, except in an embed
+      // (embed=1), which follows the page it is in.
       (function () {
-        var t = null;
+        var h = location.hash;
+        var m = /[#&]theme=(light|dark)(&|$)/.exec(h);
+        var t = m && m[1];
+        var embed = /[#&]embed=1(&|$)/.test(h);
+        if (embed) document.documentElement.dataset.embed = '';
         try {
-          t = localStorage.getItem('geotini:theme');
+          if (!t && !embed) t = localStorage.getItem('geotini:theme');
         } catch (e) {}
         if (t !== 'light' && t !== 'dark')
           t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
