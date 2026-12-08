@@ -675,9 +675,13 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     },
     fit(bounds, feature = false) {
       // Room around what is fitted, and more where the drawing tools are:
-      // a row or two along the top on a phone, a column on the left elsewhere.
+      // a row or two along the top on a phone and where the map is short,
+      // a column on the left elsewhere. The query is the one of
+      // styles/maptools.css.
       const room = () =>
-        matchMedia('(max-width: 719px)').matches
+        matchMedia(
+          '(max-width: 559px), (max-width: 719px) and (orientation: portrait), (max-height: 519px)',
+        ).matches
           ? { top: 116, right: 32, bottom: 32, left: 32 }
           : { top: 56, right: 56, bottom: 56, left: 76 };
       // Web mercator ends at 85.05 degrees, and numbers that aren't degrees
