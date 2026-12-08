@@ -176,16 +176,23 @@ export async function drop(
   if (!hover) await page.dispatchEvent('.app', 'drop', { dataTransfer: data });
 }
 
-/** Pastes text into the box that has the focus, the way Ctrl+V does. */
+/**
+ * Pastes text into a box, the way Ctrl+V does with the focus in it, or
+ * onto any other part of the page.
+ */
 export async function paste(page: Page, selector: string, text: string): Promise<void> {
   await page.locator(selector).evaluate((el, value) => {
     const data = new DataTransfer();
     data.setData('text/plain', value);
     const event = new ClipboardEvent('paste', {
       clipboardData: data,
+      // Firefox makes the event's clipboard from these two, and leaves the
+      // one above out.
+      dataType: 'text/plain',
+      data: value,
       bubbles: true,
       cancelable: true,
-    });
+    } as ClipboardEventInit);
     // What the browser does itself when nobody stopped the paste.
     if (el.dispatchEvent(event) && el instanceof HTMLTextAreaElement && !el.readOnly) {
       el.setRangeText(value, el.selectionStart, el.selectionEnd, 'end');
@@ -261,16 +268,25 @@ export async function swipe(
           );
           if (typeof TouchEvent !== 'function') return;
           // WebKit has the old way to make a touch and refuses the new one.
+          // Firefox has both, and its old one puts the touch at 0, 0.
           type Old = {
             createTouch?: (view: Window, target: EventTarget, id: number, pageX: number, pageY: number, screenX: number, screenY: number) => Touch; // prettier-ignore
             createTouchList?: (...touches: Touch[]) => TouchList;
           };
           const old = document as unknown as Old;
-          const touch = old.createTouch
-            ? old.createTouch(window, target, 7, x, y, x, y)
-            : new Touch({ identifier: 7, target, clientX: x, clientY: y, pageX: x, pageY: y });
+          let touch: Touch;
+          let made = true;
+          try {
+            touch = new Touch({ identifier: 7, target, clientX: x, clientY: y, pageX: x, pageY: y }); // prettier-ignore
+          } catch {
+            if (!old.createTouch) return;
+            touch = old.createTouch(window, target, 7, x, y, x, y);
+            made = false;
+          }
           const list = (touches: Touch[]): Touch[] =>
-            old.createTouchList ? (old.createTouchList(...touches) as unknown as Touch[]) : touches;
+            !made && old.createTouchList
+              ? (old.createTouchList(...touches) as unknown as Touch[])
+              : touches;
           const down = list(kind === 'end' ? [] : [touch]);
           target.dispatchEvent(
             new TouchEvent(`touch${kind}`, {
@@ -287,7 +303,9 @@ export async function swipe(
         for (let i = 1; i <= steps; i++) {
           const t = i / steps;
           fire('move', from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
-          await new Promise((r) => setTimeout(r, ms / steps));
+          // Never in no time at all: a flick has a speed, which is asked of
+          // the times of its events.
+          await new Promise((r) => setTimeout(r, Math.max(4, ms / steps)));
         }
         fire('end', to.x, to.y);
       },

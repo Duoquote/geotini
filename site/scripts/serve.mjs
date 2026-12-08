@@ -47,7 +47,11 @@ async function load(path, mtime) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (!url.pathname.startsWith(base)) {
-    res.writeHead(302, { location: base }).end();
+    // The root leads to the site, for a person who typed the port alone.
+    // Anything else outside the base isn't ours, as on Pages: /robots.txt
+    // there is the host's, not this repository's.
+    if (url.pathname === '/') res.writeHead(302, { location: base }).end();
+    else res.writeHead(404, { 'content-type': 'text/plain' }).end('Not found');
     return;
   }
   let rel = decodeURIComponent(url.pathname.slice(base.length));

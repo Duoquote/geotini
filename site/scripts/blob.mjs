@@ -36,7 +36,6 @@ const url = `http://localhost:${port}${base}`;
 const dir = fileURLToPath(new URL('../.bench/', import.meta.url));
 
 const FILES = [
-  { name: 'mixed-1mb', make: { kind: 'mixed', bytes: 1e6 } },
   { name: 'mixed-10mb', make: { kind: 'mixed', bytes: 10e6 } },
   { name: 'mixed-30mb', make: { kind: 'mixed', bytes: 30e6 } },
   { name: 'mixed-100mb', make: { kind: 'mixed', bytes: 100e6 } },
@@ -62,43 +61,38 @@ const server = spawn(process.execPath, [fileURLToPath(new URL('./serve.mjs', imp
 });
 await new Promise((resolve) => server.stdout.once('data', resolve));
 
-// The working set of a process and everything it started, in bytes.
-function treeBytes(root) {
+// The working set of every process of the browser, in bytes. The browser
+// is a child of this script, and so are the server and whatever lists the
+// processes: those two are left out.
+function browserBytes() {
   try {
-    if (process.platform === 'win32') {
-      const out = execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-Command',
-          'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize)" }',
-        ],
-        { encoding: 'utf8', maxBuffer: 1 << 26 },
-      );
-      const rows = out
-        .trim()
-        .split(/\r?\n/)
-        .map((line) => line.split(' ').map(Number));
-      const inTree = new Set([root]);
-      // Parents come before their children often, not always: go until
-      // nothing new is found.
-      for (let grew = true; grew;) {
-        grew = false;
-        for (const [pid, parent] of rows) {
-          if (inTree.has(parent) && !inTree.has(pid)) {
-            inTree.add(pid);
-            grew = true;
-          }
-        }
-      }
-      return rows.reduce((sum, [pid, , bytes]) => sum + (inTree.has(pid) ? bytes : 0), 0);
+    const rows =
+      process.platform === 'win32'
+        ? execFileSync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-Command',
+              // Without the shell that is asking: it is a child of this script too.
+              'Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize)" }',
+            ],
+            { encoding: 'utf8', maxBuffer: 1 << 26 },
+          )
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => line.split(' ').map(Number))
+        : execFileSync('ps', ['-eo', 'pid=,ppid=,rss='], { encoding: 'utf8' })
+            .trim()
+            .split('\n')
+            .map((line) => line.trim().split(/\s+/).map(Number))
+            .map(([pid, parent, kb]) => [pid, parent, kb * 1024]);
+    // Every child of this script but the server, and all that they started.
+    const inTree = new Set();
+    for (const [pid, parent] of rows) {
+      if (parent === process.pid && pid !== server.pid) inTree.add(pid);
     }
-    const out = execFileSync('ps', ['-eo', 'pid=,ppid=,rss='], { encoding: 'utf8' });
-    const rows = out
-      .trim()
-      .split('\n')
-      .map((line) => line.trim().split(/\s+/).map(Number));
-    const inTree = new Set([root]);
+    // Parents come before their children often, not always: go until
+    // nothing new is found.
     for (let grew = true; grew;) {
       grew = false;
       for (const [pid, parent] of rows) {
@@ -108,7 +102,7 @@ function treeBytes(root) {
         }
       }
     }
-    return rows.reduce((sum, [pid, , kb]) => sum + (inTree.has(pid) ? kb * 1024 : 0), 0);
+    return rows.reduce((sum, [pid, , bytes]) => sum + (inTree.has(pid) ? bytes : 0), 0);
   } catch {
     return NaN;
   }
@@ -118,11 +112,9 @@ const mb = (bytes) => `${Math.round(bytes / 1e6)} MB`;
 const s = (ms) => `${(ms / 1000).toFixed(2)} s`;
 
 async function once(name, file, picked) {
-  const launched = await BROWSERS[name].launchServer({
+  const browser = await BROWSERS[name].launch({
     args: name === 'chromium' ? ['--enable-unsafe-swiftshader'] : [],
   });
-  const pid = launched.process().pid;
-  const browser = await BROWSERS[name].connect(launched.wsEndpoint());
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
@@ -153,12 +145,12 @@ async function once(name, file, picked) {
     await page.locator('button[aria-label="Share"]').click();
     await page.locator('#share-tab-file').click();
 
-    const before = treeBytes(pid);
+    const before = browserBytes();
     let most = before;
     let sampling = true;
     const sampler = (async () => {
       while (sampling) {
-        const now = treeBytes(pid);
+        const now = browserBytes();
         if (now > most) most = now;
         await new Promise((r) => setTimeout(r, 150));
       }
@@ -167,6 +159,9 @@ async function once(name, file, picked) {
     const downloading = picked ? null : page.waitForEvent('download', { timeout: 600_000 });
     // If something else fails first, that is the error to see.
     downloading?.catch(() => undefined);
+    // A document under the page's own threshold is a download with the
+    // picker there too. It is the row above, and isn't kept.
+    if (picked) page.on('download', (d) => void d.cancel().catch(() => undefined));
     const t0 = Date.now();
     await page.locator(`.kind[data-format="${format}"]`).click();
     await page.waitForSelector('[data-share="written"], [data-share="not-written"]', {
@@ -201,14 +196,13 @@ async function once(name, file, picked) {
     await new Promise((r) => setTimeout(r, 600));
     sampling = false;
     await sampler;
-    const after = treeBytes(pid);
+    const after = browserBytes();
     const positions = await page.evaluate(
       () => document.querySelector('.summary__sub')?.textContent ?? '',
     );
     return { bytes, written, saved, before, most, after, positions };
   } finally {
     await browser.close();
-    await launched.close();
   }
 }
 

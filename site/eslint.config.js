@@ -56,7 +56,7 @@ export default tseslint.config(
   },
   {
     // It has functions that run in the page.
-    files: ['scripts/perf.mjs', 'scripts/bench.mjs'],
+    files: ['scripts/perf.mjs', 'scripts/bench.mjs', 'scripts/blob.mjs', 'scripts/social.mjs'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 );

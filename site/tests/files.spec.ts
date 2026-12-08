@@ -412,22 +412,14 @@ test('text too long for the box, or in another format, is read like a file', asy
   // 300 kB of GeoJSON with the focus outside any box: over the limit of a
   // box, so it never becomes its text.
   const text = collection({ bytes: 300_000 });
-  await page.locator('.bar').evaluate((el, value) => {
-    const data = new DataTransfer();
-    data.setData('text/plain', value);
-    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
-  }, text);
+  await paste(page, '.bar', text);
   const features = (text.match(/"type":"Feature"/g) ?? []).length;
   await expect(page.locator(title)).toHaveText(`${features.toLocaleString('en-US')} features`);
   await expect(fact(page, 'Source')).toContainText(/GeoJSON, 30\d kB/);
   expect((await drawn(page)).length).toBeGreaterThan(100);
 
   // Small GeoJSON pasted over that goes into its tab, as text to edit.
-  await page.locator('.bar').evaluate((el, value) => {
-    const data = new DataTransfer();
-    data.setData('text/plain', value);
-    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
-  }, JSON.stringify(BUILDING));
+  await paste(page, '.bar', JSON.stringify(BUILDING));
   await expect(page.locator(title)).toHaveText('Polygon');
   await expect(page.getByRole('tab', { name: 'GeoJSON' })).toHaveAttribute('aria-selected', 'true');
   await expect.poll(() => editorText(page)).toBe(JSON.stringify(BUILDING));
