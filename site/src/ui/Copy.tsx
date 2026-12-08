@@ -19,19 +19,57 @@ interface Props {
   tabIndex?: number;
 }
 
+/**
+ * Writes text that is still on its way. Safari takes the clipboard only
+ * inside the press itself: a write that comes after an await, when the
+ * worker has answered, is refused there. So the clipboard is given the
+ * promise during the press, as a ClipboardItem, and waits for it itself.
+ * A browser that doesn't take that waits for the text and writes it then.
+ */
+function write(text: Promise<string>): Promise<void> {
+  const late = (): Promise<void> => text.then((t) => navigator.clipboard.writeText(t));
+  try {
+    const blob = text.then((t) => new Blob([t], { type: 'text/plain' }));
+    return navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).catch(late);
+  } catch {
+    // No ClipboardItem, or one that takes no promise.
+    return late();
+  }
+}
+
 export function Copy(props: Props): JSX.Element {
   const copied = useSignal(false);
-  const copy = async (): Promise<void> => {
+  // Not an async function: nothing may be awaited before the clipboard is
+  // asked, or the press is over by then.
+  const copy = (): void => {
+    const source = props.text;
+    let nothing = false;
+    let done: Promise<void>;
     try {
-      const text = typeof props.text === 'string' ? props.text : await props.text();
-      if (text === null) return;
-      await navigator.clipboard.writeText(text);
-      copied.value = true;
-      setTimeout(() => (copied.value = false), 1500);
-    } catch {
-      // No clipboard access.
-      props.fallback?.();
+      done =
+        typeof source === 'string'
+          ? navigator.clipboard.writeText(source)
+          : write(
+              source().then((t) => {
+                if (t !== null) return t;
+                nothing = true;
+                throw new Error('nothing to copy');
+              }),
+            );
+    } catch (e) {
+      // No clipboard at all: a page that isn't served securely.
+      done = Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }
+    done.then(
+      () => {
+        copied.value = true;
+        setTimeout(() => (copied.value = false), 1500);
+      },
+      () => {
+        // No clipboard access.
+        if (!nothing) props.fallback?.();
+      },
+    );
   };
   return (
     <button
