@@ -7,23 +7,28 @@
 // inside it, at most one per 2 by 2 pixels below zoom 16. A circle is 5 to
 // 10 px wide, so a tile looks the same with the rest left out.
 //
-// A point that is kept says how crowded its surroundings are, in a property
-// `d`: the map draws crowded points small and faint and lone ones big, so a
-// hundred thousand points read as more and less dense, not as one slab.
+// A point that is kept is told how to look, from two things about its
+// surroundings: how crowded the kept points are there, and how many points
+// of the document each of them stands for. Crowded points are small and
+// faint, less faint the more they stand for, and lone ones are big and
+// solid, so a hundred thousand points read as more and less dense, not as
+// one slab. `look` below has the numbers.
 //
 // A tile has two layers: `shape` (what geojson-vt made) and its points, in
 // `point0` for a tile of an even zoom and `point1` for one of an odd zoom.
-// The points a thinned tile kept are 2 px apart at the tile's zoom and 4 px
-// apart just before the next one, and the map sizes them by how far in it
-// is from there. A style can't ask a tile its zoom, so the two kinds get a
-// layer each (map/engine.ts). Every feature's id is its row in the model.
+// A tile is on the map from its own zoom to the next, at up to twice its
+// size, and its points drift apart on the way. So each point has its radius
+// and its haze twice, for the tile's zoom and for the next one, and the map
+// draws what is between (map/engine.ts). A style can't ask a tile its zoom,
+// which is why the two kinds get a layer each. Every feature's id is its
+// row in the model.
 
 import { GeoJSONVT } from '@maplibre/geojson-vt';
 import { fromGeojsonVt } from '@maplibre/vt-pbf';
 import { geometryAt } from '../data/model.ts';
 import type { ModelArrays } from '../data/types.ts';
 
-import { BUFFER, DENSITY_MAX, EXTENT, MAX_ZOOM } from './constants.ts';
+import { BUFFER, EXTENT, MAX_ZOOM } from './constants.ts';
 // From this zoom on a tile has every point. One tile of zoom 16 is about
 // 600 m wide.
 const THIN_BELOW = 16;
@@ -35,6 +40,7 @@ const CELLS = Math.ceil((EXTENT + 2 * BUFFER) / CELL);
 // of ground and count the same points.
 const BLOCK_SHIFT = 7;
 const BLOCKS = (EXTENT + 2 * BUFFER) >> BLOCK_SHIFT;
+const BLOCKS2 = BLOCKS * BLOCKS;
 
 const POINT = 1;
 const MULTIPOINT = 2;
@@ -52,6 +58,30 @@ function mercatorY(lat: number): number {
   return y < 0 ? 0 : y > 1 ? 1 : y;
 }
 
+// What a point of a tile carries: its radius in px and its haze, each at the
+// tile's zoom and at the next. All four are steps of 1/32, and the values of
+// a layer are those steps, 0 to 255 of them as floats. A property is then
+// one or two bytes, and the map reads a number it can use as it is. The
+// paint has no arithmetic in it for that reason: MapLibre sends a layer's
+// expressions along with every tile, and reading them back is main-thread
+// time. With the classes worked out in the style, a tile cost 5 times what
+// it costs now.
+const STEPS = 32;
+const KEYS = ['r0', 'r1', 'h0', 'h1'].flatMap((key) => [
+  0x1a,
+  2,
+  key.charCodeAt(0),
+  key.charCodeAt(1),
+]);
+// values: field 4 of a layer, each a Value with its float_value (field 2).
+const VALUES = new Uint8Array(256 * 7);
+for (let step = 0; step < 256; step++) {
+  VALUES.set([0x22, 5, 0x15], step * 7);
+  new DataView(VALUES.buffer).setFloat32(step * 7 + 3, step / STEPS, true);
+}
+// The look of the point being written: r0, r1, h0, h1, in steps.
+const LOOK = new Uint8Array(4);
+
 // The few bytes of a vector tile that hold one layer of points, written
 // by hand: no object per point on the way.
 class PointLayer {
@@ -59,9 +89,9 @@ class PointLayer {
   private length = 0;
   count = 0;
 
-  /** `d` is the point's density class, 0 to DENSITY_MAX. */
-  add(id: number, x: number, y: number, d: number): void {
-    if (this.length + 28 > this.bytes.length) {
+  /** A point, with the look that is in LOOK. */
+  add(id: number, x: number, y: number): void {
+    if (this.length + 40 > this.bytes.length) {
       const bigger = new Uint8Array(this.bytes.length * 2);
       bigger.set(this.bytes);
       this.bytes = bigger;
@@ -79,12 +109,20 @@ class PointLayer {
       v = Math.floor(v / 128);
     }
     b[n++] = v;
-    // tags: field 2, the index of the key "d" and of its value. The values
-    // are the numbers from 0 up, so a number is its own index.
+    // tags: field 2, the index of each key and of its value. A value's
+    // index is its number of steps.
     b[n++] = 0x12;
-    b[n++] = 2;
-    b[n++] = 0;
-    b[n++] = d;
+    const tagsAt = n++;
+    for (let key = 0; key < 4; key++) {
+      b[n++] = key;
+      v = LOOK[key]!;
+      if (v > 0x7f) {
+        b[n++] = v | 0x80;
+        v = 1;
+      }
+      b[n++] = v;
+    }
+    b[tagsAt] = n - tagsAt - 1;
     // type: field 3, POINT.
     b[n++] = 0x18;
     b[n++] = 1;
@@ -114,23 +152,17 @@ class PointLayer {
   finish(odd: boolean): Uint8Array {
     const name = [0x70, 0x6f, 0x69, 0x6e, 0x74, odd ? 0x31 : 0x30];
     const head = [0x78, 0x02, 0x0a, name.length, ...name];
-    // keys: field 3, the one key. values: field 4, the numbers 0 to
-    // DENSITY_MAX, each a Value with its uint_value (field 5) set.
-    const tail = [0x1a, 0x01, 0x64];
-    for (let d = 0; d <= DENSITY_MAX; d++) tail.push(0x22, 0x02, 0x28, d);
-    tail.push(0x28, ...varint(EXTENT));
-    const body = head.length + this.length + tail.length;
+    // keys: field 3. Then the values, and the extent: field 5.
+    const tail = [0x28, ...varint(EXTENT)];
+    const body = head.length + this.length + KEYS.length + VALUES.length + tail.length;
     const size = varint(body);
     const out = new Uint8Array(1 + size.length + body);
     let n = 0;
     out[n++] = 0x1a;
-    out.set(size, n);
-    n += size.length;
-    out.set(head, n);
-    n += head.length;
-    out.set(this.bytes.subarray(0, this.length), n);
-    n += this.length;
-    out.set(tail, n);
+    for (const part of [size, head, this.bytes.subarray(0, this.length), KEYS, VALUES, tail]) {
+      out.set(part, n);
+      n += part.length;
+    }
     return out;
   }
 }
@@ -145,27 +177,114 @@ function varint(value: number): number[] {
   return out;
 }
 
-/**
- * How crowded it is around a place of a tile: twice the binary logarithm
- * of the points per block there, so 0 for one point in 16 by 16 px, 12 for
- * 64 (one in every 2 by 2 px, which is all a thinned tile keeps), and 2
- * more for each doubling. The count is read between the centers of the four
- * nearest blocks, so the classes don't change in squares.
- */
-function density(blocks: Float64Array, tx: number, ty: number): number {
+// Twice the binary logarithm of a count or a ratio: 0 up to 1, 12 at most.
+// As a count of kept points per block it says how crowded they are: 0 is
+// one in 16 by 16 px, and 12 is 64 of them, one in every 2 by 2 px, which
+// is all a thinned tile keeps. As a ratio of all points to kept ones it
+// says how many each kept one stands for: 4 is four, and 12 is 64.
+const FULL = 12;
+const classOf = (v: number): number => (v <= 1 ? 0 : Math.min(FULL, 2 * Math.log2(v)));
+// Kept points this crowded or more are a filled patch and not a few points.
+const FILLED = 11;
+
+// The kept points per block around a place of a tile, and the points per
+// kept point there. Both are read between the centers of the four nearest
+// blocks, so they don't change in squares. Blocks with nothing in them are
+// left out of that: the points on the edge of a field are as crowded as the
+// ones inside it, and with the empty ground beyond it counted in, a field
+// had a frame of bigger points.
+let crowd = 0;
+let over = 0;
+function around(blocks: Float64Array, tx: number, ty: number): void {
   const fx = Math.min(BLOCKS - 1, Math.max(0, (tx + BUFFER) / (1 << BLOCK_SHIFT) - 0.5));
   const fy = Math.min(BLOCKS - 1, Math.max(0, (ty + BUFFER) / (1 << BLOCK_SHIFT) - 0.5));
   const x0 = Math.floor(fx);
   const y0 = Math.floor(fy);
-  const x1 = Math.min(BLOCKS - 1, x0 + 1);
-  const y1 = Math.min(BLOCKS - 1, y0 + 1);
-  const wx = fx - x0;
-  const wy = fy - y0;
-  const count =
-    (blocks[y0 * BLOCKS + x0]! * (1 - wx) + blocks[y0 * BLOCKS + x1]! * wx) * (1 - wy) +
-    (blocks[y1 * BLOCKS + x0]! * (1 - wx) + blocks[y1 * BLOCKS + x1]! * wx) * wy;
-  if (count <= 1) return 0;
-  return Math.min(DENSITY_MAX, Math.round(2 * Math.log2(count)));
+  let all = 0;
+  let kept = 0;
+  let weight = 0;
+  for (let corner = 0; corner < 4; corner++) {
+    const x = Math.min(BLOCKS - 1, x0 + (corner & 1));
+    const y = Math.min(BLOCKS - 1, y0 + (corner >> 1));
+    const w = (corner & 1 ? fx - x0 : 1 - fx + x0) * (corner >> 1 ? fy - y0 : 1 - fy + y0);
+    const k = blocks[BLOCKS2 + y * BLOCKS + x]!;
+    if (k > 0) {
+      all += w * blocks[y * BLOCKS + x]!;
+      kept += w * k;
+      weight += w;
+    }
+  }
+  crowd = kept > 0 ? classOf(kept / weight) : 0;
+  over = kept > 0 ? classOf(all / kept) : 0;
+}
+
+// The radius of a lone point: the size a finger can find once zoomed in.
+const lone = (zoom: number): number =>
+  zoom <= 5 ? 3 : zoom <= 9 ? 3 + (zoom - 5) / 8 : zoom >= 13 ? 5 : 3.5 + ((zoom - 9) * 3) / 8;
+
+/**
+ * A value by a class: `stops` are classes with the value at each, a line
+ * from one to the next, and the first and the last value beyond them.
+ */
+function by(x: number, stops: number[]): number {
+  let i = 2;
+  while (i < stops.length - 2 && x > stops[i]!) i += 2;
+  const t = (x - stops[i - 2]!) / (stops[i]! - stops[i - 2]!);
+  return stops[i - 1]! + (stops[i + 1]! - stops[i - 1]!) * Math.min(1, Math.max(0, t));
+}
+
+// How a point looks, by the two classes around it.
+//
+// A point alone has the radius of a lone point and is solid. One that
+// stands apart and for many others is a little bigger, half as big again for
+// 64 of them: a town seen from far away is then more than one point, without
+// a number on it. Points that still stand apart get smaller as they get
+// closer, two thirds of a lone point at class 4 and dots of 1.2 px at class
+// 8, where they are 4 px apart, and a little hazy. So the ink on a patch of
+// the map grows slowly with the points on it: about a tenth of the color for
+// one point per 16 by 16 px, a sixth for 4 to 16. From there on the dots
+// touch, down to 1.05 px where a thinned tile has one in every 2 by 2 px,
+// which covers most of the ground between them. There the haze carries the
+// density: all of it where the tile shows every point there is, and less the
+// more each one stands for. The map turns haze into opacity, more of it on
+// the dark map than on the light one.
+//
+// The share of a lone point's radius that a point has, and what it has in
+// px whatever a lone point is, both by how crowded it is.
+const SHARE = [1, 1, 4, 0.67, 8, 0];
+const DOT = [4, 0, 8, 1.2, FULL, 1.05];
+const HAZE = [1, 0, 4, 0.1, 8, 0.5, FULL, 1];
+// How much of the haze is left, by how many points each one stands for.
+const LEFT = [0, 1, 8, 0.5, FULL, 0];
+// At the end of a tile's zoom, the radius that covers the 4 by 4 px of a
+// point that stood for four or more, and the dot of one that stood alone.
+const COVER = [0, 1.2, 4, 2.1];
+// With every point in the tile, points on top of each other add up by
+// themselves, and need less haze for it.
+const WHOLE = [1, 0, FULL, 0.6];
+
+const steps = (v: number): number => Math.min(255, Math.round(v * STEPS));
+
+/**
+ * Fills LOOK for a place of a tile of zoom `z`: how its point looks at that
+ * zoom, and at the next, where the tile is drawn at twice its size. There
+ * the kept points are twice as far apart. Ones that each stood for four or
+ * more are still all that the next tile will show, 2 by 2 px each, and
+ * stand for a quarter of what they did. Ones that stood for fewer are less
+ * crowded. So a tile at the end of its zoom looks like the tile that takes
+ * over from it, and a dense patch neither pulses nor jumps on the way in.
+ */
+function look(z: number): void {
+  const thinned = z < THIN_BELOW;
+  const cover = by(over, COVER);
+  for (let end = 0; end < 2; end++) {
+    const radius = lone(z + end) * (thinned ? by(crowd, SHARE) * (1 + over / 24) : 1);
+    LOOK[end] = steps(Math.max(radius + (thinned ? by(crowd, DOT) : 0), end * cover));
+    LOOK[2 + end] = steps(thinned ? by(crowd, HAZE) * by(over, LEFT) : by(crowd, WHOLE));
+    // What the two classes are at the next zoom.
+    crowd -= Math.max(0, 4 - over);
+    over = Math.max(0, over - 4);
+  }
 }
 
 export class Tiler {
@@ -185,9 +304,10 @@ export class Tiler {
   private order = new Uint32Array(0);
   private shapes: GeoJSONVT | null = null;
   private seen = new Uint8Array(CELLS * CELLS);
-  // How many points each block of the tile being made has, and the points
-  // kept for it: id, place and block, until their classes are known.
-  private blocks = new Float64Array(BLOCKS * BLOCKS);
+  // How many points each block of the tile being made has, then how many
+  // of them were kept, and the kept points: id and place, until their
+  // classes are known.
+  private blocks = new Float64Array(2 * BLOCKS2);
   private kept = new Int32Array(4 * 1024);
   private nKept = 0;
   // After an edit: where each row given at the start is now, -1 for one
@@ -410,9 +530,13 @@ export class Tiler {
           if (thin) {
             const cell =
               Math.floor((ty + BUFFER) / CELL) * CELLS + Math.floor((tx + BUFFER) / CELL);
-            if (seen[cell] === 1) continue;
+            if (seen[cell] !== 0) {
+              seen[cell] = 2;
+              continue;
+            }
             seen[cell] = 1;
           }
+          blocks[BLOCKS2 + by * BLOCKS + bx]!++;
           if (n + 3 > kept.length) {
             const bigger = new Int32Array(kept.length * 2);
             bigger.set(kept);
@@ -439,11 +563,28 @@ export class Tiler {
     extra?.gather(this, z, x, y, null);
     this.gather(this, z, x, y, this.remap);
     const layer = new PointLayer();
-    const kept = this.kept;
+    const { kept, seen } = this;
     for (let k = 0; k < this.nKept; k += 3) {
-      const tx = kept[k + 1]!;
-      const ty = kept[k + 2]!;
-      layer.add(kept[k]!, tx, ty, density(blocks, tx, ty));
+      let tx = kept[k + 1]!;
+      let ty = kept[k + 2]!;
+      around(blocks, tx, ty);
+      if (z < THIN_BELOW && crowd >= FILLED) {
+        // In a filled patch, a point that stands for others too is drawn in
+        // the middle of its 2 by 2 px: it is the square that is full, and
+        // the place of one of its points says nothing. Left where they
+        // were, a million points were a weave, because which point a square
+        // keeps depends on the order they are looked at. Only where each
+        // point stands for several was tried too, and then a field that is
+        // just full was a patchwork of the two.
+        const cx = Math.floor((tx + BUFFER) / CELL);
+        const cy = Math.floor((ty + BUFFER) / CELL);
+        if (seen[cy * CELLS + cx] === 2) {
+          tx = cx * CELL - BUFFER + CELL / 2;
+          ty = cy * CELL - BUFFER + CELL / 2;
+        }
+      }
+      look(z);
+      layer.add(kept[k]!, tx, ty);
     }
     return layer.count > 0 ? layer.finish(z % 2 === 1) : null;
   }

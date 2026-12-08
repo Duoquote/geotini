@@ -7,9 +7,3 @@ export const EXTENT = 4096;
 export const BUFFER = 64;
 /** The deepest tiles made. The map stretches these when it zooms in further. */
 export const MAX_ZOOM = 18;
-/**
- * The highest density class a point of a tile can have. A class is twice
- * the binary logarithm of the points per 16 by 16 px around the point: 24
- * is 4,096 of them.
- */
-export const DENSITY_MAX = 24;

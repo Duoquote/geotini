@@ -59,7 +59,7 @@
     },
     "tiler-worker": {
       "match": "^assets/tiler\\.worker-[^/]+\\.js$",
-      "budget": 17000
+      "budget": 17750
     },
     "edit-ui": {
       "match": "^assets/Glyph-[^/]+\\.js$",

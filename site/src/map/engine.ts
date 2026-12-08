@@ -18,11 +18,13 @@ import {
   type ExpressionSpecification,
   type GeoJSONSource,
   type LayerSpecification,
+  type MapSourceDataEvent,
   type StyleSpecification,
 } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import '../styles/map.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { MAX_ZOOM } from './constants.ts';
 
 setWorkerUrl(workerUrl);
 
@@ -108,10 +110,11 @@ const STYLES: Record<Theme, string> = {
 const SOURCE = 'doc';
 const MARKER = 'doc-selected';
 const PENDING = 'doc-pending';
+const WARM = 'doc-warm';
 // What terra-draw's sources and layers start with.
 const DRAWN = 'td-';
 const PROTOCOL = 'geotini-doc';
-// The points of a tile are in one of two layers, by its zoom: see pointRadius.
+// The points of a tile are in one of two layers, by its zoom: see overZoom.
 const LAYERS = ['doc-fill', 'doc-line', 'doc-point-0', 'doc-point-1'];
 // The layer of the tiles whose features know that they are selected.
 const STATE_LAYER = 'shape';
@@ -134,82 +137,118 @@ const SELECTED: Expression = ['boolean', ['feature-state', 'selected'], false];
 // whose change the tiles don't have yet from a source of its own.
 const HIDDEN: Expression = ['boolean', ['feature-state', 'hidden'], false];
 
-// A point's density class, from the tiler: twice the binary logarithm of
-// the points per 16 by 16 px around it. 0 is a point on its own, and 12 is
-// one in every 2 by 2 px, which is every point a thinned tile keeps.
-const DENSITY: Expression = ['coalesce', ['get', 'd'], 0];
-const ALONE = 1;
-const PACKED = 12;
+// How a point looks is worked out by the tiler, which knows its tile's zoom
+// and what is around the point: `r0` and `h0` are its radius in px and its
+// haze at the tile's zoom, `r1` and `h1` at the next (map/tiler.ts). Haze is
+// 0 for a point that is drawn solid and 1 for one of a field that is just
+// full. The paint below only reads them. Every tile comes with the paint's
+// expressions, and reading those back takes the main thread a time that
+// grows with their size: with the same arithmetic in the style, the tiles of
+// a file cost the main thread 5 times what they cost now.
 
-/** A number that goes from `alone` for a lone point to `packed` for packed ones. */
-const byDensity = (alone: number, packed: number): Expression =>
-  alone === packed
-    ? ['literal', alone]
-    : ['interpolate', ['linear'], DENSITY, ALONE, alone, PACKED, packed];
+// How much of the color a point has at no haze, and at all of it. Less on
+// the dark map: coral on black is 8:1 where coral on the light basemap is
+// 3.4:1, so the same share of the color was a much heavier slab there, and
+// on the dark map it is drawn over the names.
+const SOLID = 0.95;
+const HAZY: Record<Theme, number> = { light: 0.46, dark: 0.3 };
 
-// The radius of a lone point: the size a finger can find once zoomed in.
-const lone = (zoom: number): number =>
-  zoom <= 5 ? 3 : zoom <= 9 ? 3 + (zoom - 5) / 8 : zoom >= 13 ? 5 : 3.5 + ((zoom - 9) * 3) / 8;
-
-// A thinned tile keeps one point per 2 by 2 px, and it is drawn up to twice
-// its size before the tiles of the next zoom take over: its points are 2 px
-// apart at its own zoom and 4 px apart at the end. Packed points are sized
-// by that, so a dense patch stays covered and doesn't pulse on the way in.
-// From THIN_ZOOM on a tile has every point, and they are all full size.
-const PACKED_RADIUS = 1.05;
-const THIN_ZOOM = 16;
-const MAX_MAP_ZOOM = 24;
-
-// MapLibre works a size that depends on both the zoom and the feature out
-// at the tile's own zoom and at the next one, and draws what is between.
-// A tile of zoom 4 wants its packed points small at 4 and twice that at 5,
-// and a tile of zoom 5 wants them small at 5: one expression can't say
-// both. So the tiler puts the points of even and odd zooms in two layers,
-// and `odd` says which of them this is the size for.
-function pointRadius(odd: boolean): Expression {
+// MapLibre works a paint that depends on both the zoom and the feature out
+// at the tile's own zoom and at the next one, and draws what is between. A
+// tile of zoom 4 wants its own look at zoom 4 and its grown one at 5, and a
+// tile of zoom 5 wants its own at 5. One expression can't say both, and a
+// style can't ask a tile its zoom. So the tiler puts the points of even and
+// odd zooms in two layers, and `odd` says which of them a paint is for.
+function overZoom(odd: boolean, own: Expression, grown: Expression): Expression {
   const stops: (number | Expression)[] = [];
-  for (let zoom = 0; zoom <= MAX_MAP_ZOOM; zoom++) {
-    const own = (zoom % 2 === 1) === odd;
-    const packed = zoom >= THIN_ZOOM ? lone(zoom) : own ? PACKED_RADIUS : 2 * PACKED_RADIUS;
-    // The last thinned tile, at the zoom where the next one has every point.
-    const end = zoom === THIN_ZOOM && !own ? 2 * PACKED_RADIUS : packed;
-    stops.push(zoom, byDensity(lone(zoom), end));
+  // One past the deepest tiles: those are stretched from there on, and
+  // their points look the same at both ends.
+  for (let zoom = 0; zoom <= MAX_ZOOM + 1; zoom++) {
+    stops.push(zoom, (zoom % 2 === 1) === odd ? own : grown);
   }
   return ['interpolate', ['linear'], ['zoom'], ...stops] as Expression;
 }
 
-// How much of its color a point has. Lone points are solid. Packed points
-// cover the ground between them, so there the opacity is what carries the
-// density: 60% of the color where a thinned tile has kept every point it
-// can, down from 95% for a point on its own, and up again to 95% where
-// there are many times more points than that. The radius shrinks faster
-// than the opacity falls, so the ink on a patch of the map only ever
-// grows with the points on it.
-const THINNED_OPACITY: Expression = [
+const opacityOf = (haze: string, theme: Theme): Expression => [
   'interpolate',
   ['linear'],
-  DENSITY,
-  ALONE,
-  0.95,
-  6,
-  0.7,
-  10,
-  0.6,
-  PACKED,
-  0.6,
-  16,
-  0.66,
-  20,
-  0.8,
-  24,
-  0.95,
+  ['get', haze],
+  0,
+  SOLID,
+  1,
+  HAZY[theme],
 ];
-// With every point drawn, points on top of each other add up by themselves.
-const FULL_OPACITY: Expression = ['interpolate', ['linear'], DENSITY, ALONE, 0.95, 16, 0.5];
+
+// The ring around a point sets it off from the map. Only a point that
+// stands apart has one, which is one drawn big: around crowded points a
+// hundred thousand rings were a field of ring with no point showing.
+const ring = (width: number): Expression => [
+  'interpolate',
+  ['linear'],
+  ['get', 'r0'],
+  1.5,
+  0,
+  2.8,
+  width,
+];
+
+// WebGL makes a layer's program the first time the layer has something to
+// draw, and waits for it: 20 ms of the main thread for the four programs of
+// a document's fill, outline, line and circles, with the CPU slowed 4 times.
+// That was in the frame that first drew a file's tiles, which is the frame
+// that also takes their buffers. So the map starts with the same layers once
+// more over two features of its own, and makes the programs while nothing
+// else wants the frame. Nothing shows of the two: the polygon is hidden the
+// way an edited feature is, and the point has no size.
+const WARM_DATA: GeoJSON.FeatureCollection = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      id: 1,
+      properties: {},
+      // Most of the world, so that it is in view wherever the map is.
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [-179, -84],
+            [179, -84],
+            [179, 84],
+            [-179, 84],
+            [-179, -84],
+          ],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      id: 2,
+      properties: { r0: 0, r1: 0, h0: 0, h1: 0 },
+      geometry: { type: 'Point', coordinates: [0, 0] },
+    },
+  ],
+};
+const WARM_LAYERS = ['fill', 'line', 'circle'].map((type) => `${WARM}-${type}`);
+
+/**
+ * The first three of the document's layers, over the source above. A program
+ * is kept by the kind of each paint property (the same for every feature,
+ * by feature, by feature and zoom), so these have the paints of the layers
+ * they stand in for, to the letter.
+ */
+const warmLayers = (ours: LayerSpecification[]): LayerSpecification[] =>
+  ours.slice(0, 3).map((layer) => {
+    const copy = { ...layer, id: `${WARM}-${layer.type}`, source: WARM } as Record<string, unknown>;
+    delete copy['source-layer'];
+    // The corners of a polygon are points to a circle layer.
+    if (layer.type === 'circle') copy.filter = ['==', '$type', 'Point'];
+    return copy as unknown as LayerSpecification;
+  });
 
 // The layers of the tiler: lines and polygons in `shape`, points in `point0`
 // and `point1`.
-function dataLayers(colors: Colors, hiddenPoints: number[]): LayerSpecification[] {
+function dataLayers(theme: Theme, colors: Colors, hiddenPoints: number[]): LayerSpecification[] {
   const { data, selected, halo } = colors;
   // The point layers ask nothing of a feature's state (see below), so a
   // hidden point is filtered out. That lays the tiles on screen out again,
@@ -218,9 +257,6 @@ function dataLayers(colors: Colors, hiddenPoints: number[]): LayerSpecification[
     hiddenPoints.length > 0
       ? { filter: ['!', ['in', ['id'], ['literal', hiddenPoints]]] as Expression }
       : {};
-  // The ring around a point: none zoomed out or among many, where a
-  // hundred thousand rings were a field of ring with no point showing.
-  const ring = (width: number): Expression => byDensity(width, 0);
   return [
     {
       id: 'doc-fill',
@@ -250,21 +286,22 @@ function dataLayers(colors: Colors, hiddenPoints: number[]): LayerSpecification[
       'source-layer': `point${odd}`,
       ...shown,
       paint: {
-        'circle-radius': pointRadius(odd === 1),
+        'circle-radius': overZoom(odd === 1, ['get', 'r0'], ['get', 'r1']),
         'circle-color': data,
         // Nothing here asks whether the point is selected. With that in
         // the paint, the frame that first showed a million points was 35 ms
         // of the main thread on desktop and 45 to 54 ms with the CPU slowed
         // 4 times, and it is 11 to 38 ms without. The selected point is
         // drawn by the layer after this one.
-        'circle-opacity': ['step', ['zoom'], THINNED_OPACITY, THIN_ZOOM, FULL_OPACITY],
+        'circle-opacity': overZoom(odd === 1, opacityOf('h0', theme), opacityOf('h1', theme)),
         'circle-stroke-color': halo,
+        // No ring zoomed out, where it would be most of a point.
         'circle-stroke-width': [
           'interpolate',
           ['linear'],
           ['zoom'],
           7,
-          ring(0),
+          0,
           10,
           ring(1),
           13,
@@ -473,6 +510,20 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     else map.removeFeatureState(feature, key);
   };
 
+  // The layers that are there to have their programs made (WARM_DATA) go
+  // once a frame has drawn them.
+  let warmed = false;
+  const onWarm = (e: MapSourceDataEvent): void => {
+    if (e.sourceId !== WARM || !map.isSourceLoaded(WARM)) return;
+    map.off('sourcedata', onWarm);
+    void map.once('render', () => {
+      warmed = true;
+      for (const id of WARM_LAYERS) if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource(WARM)) map.removeSource(WARM);
+    });
+  };
+  map.on('sourcedata', onWarm);
+
   // Our source and layers ride along with every basemap, so a theme switch
   // doesn't have to add them again after the new style has loaded. So do
   // the drawing tools' own, which a new style would otherwise drop in the
@@ -482,6 +533,7 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     void map.once('style.load', () => {
       flag(selectedRow, 'selected', true);
       for (const row of hidden) flag(row, 'hidden', true);
+      if (!warmed) map.setFeatureState({ source: WARM, id: 1 }, { hidden: true });
     });
     map.setStyle(STYLES[theme], {
       transformStyle: (previous, next): StyleSpecification => {
@@ -489,12 +541,14 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
         const drawnSources = Object.fromEntries(
           Object.entries(previous?.sources ?? {}).filter(([id]) => id.startsWith(DRAWN)),
         );
-        const ours = dataLayers(colors, hiddenPoints);
+        const ours = dataLayers(theme, colors, hiddenPoints);
+        if (!warmed) drawn.push(...warmLayers(ours));
         return {
           ...next,
           sources: {
             ...next.sources,
             ...drawnSources,
+            ...(warmed ? {} : { [WARM]: { type: 'geojson', data: WARM_DATA } }),
             [SOURCE]: {
               type: 'vector',
               tiles: [`${PROTOCOL}://{z}/{x}/{y}`],
@@ -553,16 +607,42 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
   }
   if (options.cover > 0) map.setPadding({ top: 0, right: 0, bottom: options.cover, left: 0 });
 
+  // Going to a document and asking for its tiles are each a task of their
+  // own, run when the page has a moment, or after 200 ms. They used to run
+  // where they were asked for: the first in the task that puts a new
+  // document into the panel, 12 ms of its 40 with the CPU slowed 4 times,
+  // and the second in whichever frame the tiler's answer fell into.
+  const jobs: (() => void)[] = [];
+  let gone = false;
+  const whenIdle = (run: () => void): void => {
+    // Safari has no requestIdleCallback.
+    if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 200 });
+    else setTimeout(run, 0);
+  };
+  const next = (): void => {
+    const job = jobs.shift();
+    if (gone || !job) return;
+    job();
+    // A frame follows, and tells whoever waits that the map is at rest
+    // again if the job moved nothing.
+    map.triggerRepaint();
+    if (jobs.length > 0) whenIdle(next);
+  };
+  const later = (job: () => void): void => {
+    if (jobs.push(job) === 1) whenIdle(next);
+  };
+
   // The map can be used as soon as it exists. Waiting for the basemap's
   // tiles here would hold the data back on a slow connection.
   return {
     refresh(revision, reload = true) {
-      awaited = revision;
-      // Before the first style is in there is no source yet, and its tiles
-      // will be asked for when there is. After that the tiles on screen
-      // are asked for again, and stay up until the new ones are in.
-      if (reload && map.getSource(SOURCE)) map.refreshTiles(SOURCE);
-      map.triggerRepaint();
+      later(() => {
+        awaited = revision;
+        // Before the first style is in there is no source yet, and its tiles
+        // will be asked for when there is. After that the tiles on screen
+        // are asked for again, and stay up until the new ones are in.
+        if (reload && map.getSource(SOURCE)) map.refreshTiles(SOURCE);
+      });
     },
     raw: () => map,
     hide(rows, points) {
@@ -608,17 +688,22 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
       // All of it beyond the edge of the world: there is nowhere to go.
       if (w === e && s === n && (w !== bounds[0] || s !== bounds[1])) return;
       const duration = still ? 0 : 450;
-      if (w === e && s === n) {
-        map.easeTo({ center: [w, s], zoom: Math.max(map.getZoom(), feature ? 15 : 13), duration });
-        return;
-      }
-      map.fitBounds(
-        [
-          [w, s],
-          [e, n],
-        ],
-        { padding: room(), maxZoom: 18, duration },
-      );
+      // The map is about to move: whoever waits for it to be at rest, waits.
+      mark(false);
+      later(() => {
+        if (w === e && s === n) {
+          const zoom = Math.max(map.getZoom(), feature ? 15 : 13);
+          map.easeTo({ center: [w, s], zoom, duration });
+        } else {
+          map.fitBounds(
+            [
+              [w, s],
+              [e, n],
+            ],
+            { padding: room(), maxZoom: 18, duration },
+          );
+        }
+      });
     },
     setTheme(theme, next) {
       colors = next;
@@ -656,6 +741,7 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
         .sort((a, b) => a - b);
     },
     destroy() {
+      gone = true;
       unfold();
       loader = null;
       map.remove();

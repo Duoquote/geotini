@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import { Builder } from '../../src/data/model.ts';
-import { DENSITY_MAX, EXTENT, MAX_ZOOM } from '../../src/map/constants.ts';
+import { BUFFER, EXTENT, MAX_ZOOM } from '../../src/map/constants.ts';
 import { Tiler } from '../../src/map/tiler.ts';
 
 interface Read {
@@ -14,8 +14,11 @@ interface Read {
   type: number;
   /** Tile coordinates, one list per ring or line. */
   geometry: { x: number; y: number }[][];
-  /** A point's density class. */
-  d?: number;
+  /**
+   * How a point looks: its radius in px at the tile's zoom and at the next,
+   * and its haze at the two, 0 for solid.
+   */
+  look: [number, number, number, number];
 }
 
 function layers(bytes: Uint8Array | null): Record<string, Read[]> {
@@ -28,9 +31,13 @@ function layers(bytes: Uint8Array | null): Record<string, Read[]> {
     for (let i = 0; i < layer.length; i++) {
       const f = layer.feature(i);
       const geometry = f.loadGeometry().map((ring) => ring.map((p) => ({ x: p.x, y: p.y })));
-      const read: Read = { id: f.id ?? -1, type: f.type, geometry };
-      if (typeof f.properties.d === 'number') read.d = f.properties.d;
-      features.push(read);
+      const { r0, r1, h0, h1 } = f.properties;
+      features.push({
+        id: f.id ?? -1,
+        type: f.type,
+        geometry,
+        look: [Number(r0), Number(r1), Number(h0), Number(h1)],
+      });
     }
     // The points of a tile are in `point0` or `point1`, by the tile's zoom.
     out[name.startsWith('point') ? 'point' : name] = features;
@@ -152,8 +159,8 @@ test('a world of points makes a small world tile', () => {
   const world = layers(bytes).point ?? [];
   // 264 by 264 cells at most, whatever the document holds.
   assert.ok(world.length <= 264 * 264 && world.length > 30_000, `${world.length} points`);
-  // 15 bytes a point: its id, its place and its density class.
-  assert.ok(bytes.length < 1_100_000, `${bytes.length} bytes`);
+  // 19 bytes a point: its id, its place and how it looks.
+  assert.ok(bytes.length < 1_400_000, `${bytes.length} bytes`);
   // The ids are real rows, each at most once per place.
   assert.ok(world.every((f) => f.id >= 0 && f.id < 300_000));
 });
@@ -291,7 +298,7 @@ test('an empty document has no tiles', () => {
   assert.equal(tilerOf([null, { type: 'Point', coordinates: [] }]).tile(0, 0, 0), null);
 });
 
-test('a point says how crowded it is around it: 0 alone, more for each doubling', () => {
+test('a point is told how to look by what is around it', () => {
   // One point far from any other, and a field of points around Berlin: a
   // grid of 200 by 200 over 2 degrees, about 3 a pixel in the world tile.
   const points: unknown[] = [{ type: 'Point', coordinates: [-100, 40] }];
@@ -303,55 +310,126 @@ test('a point says how crowded it is around it: 0 alone, more for each doubling'
   }
   const tiler = tilerOf(points);
   const world = layers(tiler.tile(0, 0, 0)).point ?? [];
+  // A point alone: 3 px at this zoom and the next, and solid.
   const alone = world.find((f) => f.id === 0);
-  assert.equal(alone?.d, 0);
+  assert.deepEqual(alone?.look, [3, 3, 0, 0]);
   const field = world.filter((f) => f.id !== 0);
-  // 2 degrees are under 3 px there: one block, and every point of it kept
-  // says the same of it, 2 * log2 of thousands.
+  // 2 degrees are under 3 px there. The few points kept of it stand apart,
+  // and each stands for thousands: solid, and bigger than a point alone.
   assert.ok(field.length > 0 && field.length < 10);
-  for (const f of field) assert.ok((f.d ?? 0) >= 20 && (f.d ?? 0) <= DENSITY_MAX, String(f.d));
+  for (const f of field) {
+    const [r0, , h0] = f.look;
+    assert.ok(r0 > 3 && r0 <= 4.5 && h0 === 0, String(f.look));
+  }
   // The points of a tile that are well inside the field, away from its edges.
-  const inside = (z: number, x: number, y: number): number[] => {
+  const inside = (z: number, x: number, y: number): Read[] => {
     const [x0, y0] = inTile(12.9, 52.9, z, x, y);
     const [x1, y1] = inTile(13.9, 52.1, z, x, y);
-    return (layers(tiler.tile(z, x, y)).point ?? [])
-      .filter((f) => {
-        const p = f.geometry[0]?.[0];
-        return p && p.x > x0 && p.x < x1 && p.y > y0 && p.y < y1 && p.x >= 0 && p.x < EXTENT;
-      })
-      .map((f) => f.d ?? -1);
+    return (layers(tiler.tile(z, x, y)).point ?? []).filter((f) => {
+      const p = f.geometry[0]?.[0];
+      return p && p.x > x0 && p.x < x1 && p.y > y0 && p.y < y1 && p.x >= 0 && p.x < EXTENT;
+    });
   };
-  // At zoom 6 the field is 180 by 210 px, about 270 points a block: 2 * log2(270) is 16.
+  const near = (v: number, from: number, to: number): boolean => v >= from && v <= to;
+  // At zoom 6 the field is 180 by 210 px, about 270 points a block. A block
+  // keeps 64, one in every 2 by 2 px, so each stands for four. They are
+  // packed dots with three quarters of the haze, and at the next zoom, twice
+  // as far apart and each all there is for its 4 by 4 px, twice as big with
+  // all of it.
   const z6 = inside(6, 34, 20);
   assert.ok(z6.length > 20);
-  for (const d of z6) assert.ok(d >= 15 && d <= 17, String(d));
-  // Two levels in, the same ground is 16 times the pixels: 8 classes down.
+  for (const f of z6) {
+    const [r0, r1, h0, h1] = f.look;
+    assert.ok(near(r0, 1, 1.1) && near(r1, 1.9, 2.15), String(f.look));
+    assert.ok(near(h0, 0.65, 0.85) && near(h1, 0.9, 1), String(f.look));
+    // A point that stands for others is in the middle of its 2 by 2 px.
+    const p = f.geometry[0]?.[0];
+    assert.ok(p && (p.x + BUFFER) % 16 === 8 && (p.y + BUFFER) % 16 === 8, JSON.stringify(p));
+  }
+  // Two levels in, the same ground is 16 times the pixels: 17 points a
+  // block, every one of them kept and where it is. Small dots with half the
+  // haze, and bigger and nearly solid at the next zoom.
   const z8 = inside(8, 137, 83);
   assert.ok(z8.length > 20);
-  for (const d of z8) assert.ok(d >= 7 && d <= 9, String(d));
-  // And at zoom 10 the points are 7 px apart, one or two a block.
+  for (const f of z8) {
+    const [r0, r1, h0, h1] = f.look;
+    assert.ok(near(r0, 1.1, 1.6) && near(r1, 1.9, 2.9), String(f.look));
+    assert.ok(near(h0, 0.35, 0.65) && near(h1, 0, 0.25), String(f.look));
+  }
+  assert.ok(z8.some((f) => ((f.geometry[0]?.[0]?.x ?? 0) + BUFFER) % 16 !== 8));
+  // And at zoom 10 the points are 7 px apart, one or two a block: nearly
+  // the size of a point alone, which is what they are at the next zoom.
   const z10 = inside(10, 550, 335);
   assert.ok(z10.length > 20);
-  for (const d of z10) assert.ok(d >= 0 && d <= 3, String(d));
+  for (const f of z10) {
+    const [r0, r1, h0, h1] = f.look;
+    assert.ok(near(r0, 2.5, 3.9) && r1 === 4.25, String(f.look));
+    assert.ok(near(h0, 0, 0.1) && h1 === 0, String(f.look));
+  }
+  // From zoom 16 on a tile has every point, at the size of a point alone.
+  const sin = Math.sin((52.5 * Math.PI) / 180);
+  const x16 = Math.floor((13.4 / 360 + 0.5) * 2 ** 16);
+  const y16 = Math.floor((0.5 - (0.25 * Math.log((1 + sin) / (1 - sin))) / Math.PI) * 2 ** 16);
+  const z16 = layers(tiler.tile(16, x16, y16)).point ?? [];
+  assert.ok(z16.length > 0);
+  for (const f of z16) assert.deepEqual(f.look, [5, 5, 0, 0]);
+});
+
+test('the points on the edge of a field look like the ones inside it', () => {
+  // A field that ends in the middle of a tile: 31,250 points over 2.5 by
+  // 1.25 degrees, and nothing east of 15 degrees.
+  const points: unknown[] = [];
+  for (let i = 0; i < 31_250; i++) {
+    points.push({
+      type: 'Point',
+      coordinates: [12.5 + (i % 250) * 0.01, 51.5 + Math.floor(i / 250) * 0.01],
+    });
+  }
+  const tiler = tilerOf(points);
+  // At zoom 6 a hundredth of a degree is 0.9 px: every 2 by 2 px is full.
+  const tile = layers(tiler.tile(6, 34, 21)).point ?? [];
+  const [edge] = inTile(14.99, 52, 6, 34, 21);
+  const [, top] = inTile(13, 52.7, 6, 34, 21);
+  const [, bottom] = inTile(13, 51.6, 6, 34, 21);
+  const row = tile.filter((f) => {
+    const p = f.geometry[0]?.[0];
+    return p && p.y > top && p.y < bottom && p.x > edge - 400 && p.x <= edge;
+  });
+  assert.ok(row.length > 100, String(row.length));
+  // Packed dots, all of them: 1.05 px, in steps of 1/32.
+  for (const f of row) assert.equal(f.look[0], 34 / 32, JSON.stringify(f));
 });
 
 test('two tiles say the same about the points on the edge between them', () => {
-  // A dense patch across the line between tiles 5/17/10 and 5/18/10, which
-  // is at 22.5 degrees east.
+  // A dense field across the line between tiles 5/17/10 and 5/18/10, which
+  // is at 22.5 degrees east: 90 px wide there, so several blocks each way.
   const points: unknown[] = [];
-  for (let i = 0; i < 20_000; i++) {
+  for (let i = 0; i < 40_000; i++) {
     points.push({
       type: 'Point',
-      coordinates: [22.3 + (i % 200) * 0.002, 52.0 + Math.floor(i / 200) * 0.002],
+      coordinates: [21.5 + (i % 200) * 0.01, 51.0 + Math.floor(i / 200) * 0.01],
     });
   }
   const tiler = tilerOf(points);
   const west = layers(tiler.tile(5, 17, 10)).point ?? [];
   const east = layers(tiler.tile(5, 18, 10)).point ?? [];
-  // The margin of each holds points of the other. A point that both have is
-  // in the same class in both: the blocks of the two tiles are the same ground.
-  const byId = new Map(west.map((f) => [f.id, f.d]));
-  const shared = east.filter((f) => byId.has(f.id));
+  // The margin of each holds points of the other. A point that both have
+  // looks the same and is at the same place in both: the blocks and the
+  // 2 by 2 px of the two tiles are the same ground. Away from the field's
+  // own edges, that is, where a block's neighbours are like it.
+  const [, top] = inTile(22.5, 52.6, 5, 18, 10);
+  const [, bottom] = inTile(22.5, 51.4, 5, 18, 10);
+  const byId = new Map(west.map((f) => [f.id, f]));
+  const shared = east.filter((f) => {
+    const y = f.geometry[0]?.[0]?.y ?? 0;
+    return byId.has(f.id) && y > top && y < bottom;
+  });
   assert.ok(shared.length > 10, String(shared.length));
-  for (const f of shared) assert.equal(f.d, byId.get(f.id), `row ${f.id}`);
+  for (const f of shared) {
+    const other = byId.get(f.id);
+    assert.deepEqual(f.look, other?.look, `row ${f.id}`);
+    const here = f.geometry[0]?.[0];
+    const there = other?.geometry[0]?.[0];
+    assert.deepEqual([here?.x, here?.y], [(there?.x ?? 0) - EXTENT, there?.y], `row ${f.id}`);
+  }
 });
