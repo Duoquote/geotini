@@ -12,6 +12,7 @@ import {
   editorText,
   failOnErrors,
   featuresOf,
+  fixture,
   mapCanvas,
   mapSettled,
   pick,
@@ -863,6 +864,234 @@ test('the table of a big document has only the rows on screen, and edits one in 
   await page.locator('.tcell--head', { hasText: 'value' }).click();
   await expect(page.locator('.tcell--head', { hasText: 'value' })).toHaveAttribute('data-sort', 'descending'); // prettier-ignore
   await expect(page.locator('.grid__space .trow').first().locator('.tcell--number').last()).toHaveText('1000', { timeout: 30_000 }); // prettier-ignore
+  // Rows that have just arrived are under the same names as the first ones.
+  const at = await tableAt(page);
+  expect(at.rows.length).toBeGreaterThan(5);
+  expect(at.rows.every((row) => String(row) === String(at.head))).toBe(true);
+});
+
+/** Where the table's columns are: the head's and each row's, as left edge and width. */
+const tableAt = (page: Page) =>
+  page.locator('.grid').evaluate((el) => {
+    const half = (v: number): number => Math.round(v * 2) / 2;
+    const cells = (row: Element): number[][] =>
+      [...row.querySelectorAll('.tcell')].map((c) => {
+        const r = c.getBoundingClientRect();
+        return [half(r.left), half(r.width)];
+      });
+    const row = el.querySelector('.trow--head');
+    const head = row ? cells(row) : [];
+    const numbers = row?.querySelector('.tcell--n')?.getBoundingClientRect();
+    return {
+      head,
+      rows: [...el.querySelectorAll('.grid__space .trow')].map(cells),
+      /** How wide each column is, the numbers left out. */
+      widths: head.slice(1).map((c) => c[1] ?? 0),
+      /** Where the numbers begin, and where they end and the columns begin. */
+      start: half(numbers?.left ?? 0),
+      edge: half(numbers?.right ?? 0),
+      left: el.scrollLeft,
+      max: el.scrollWidth - el.clientWidth,
+      /** A scrollbar that takes room says there is more sideways, and nothing else does. */
+      bar: el.getBoundingClientRect().height - el.clientHeight > 4,
+    };
+  });
+
+/**
+ * The table has come to rest, with every cell under its name, a column's
+ * edge at the numbers and no column half under them.
+ */
+async function tableRests(page: Page): Promise<Awaited<ReturnType<typeof tableAt>>> {
+  let at = await tableAt(page);
+  await expect(async () => {
+    const before = await tableAt(page);
+    await page.waitForTimeout(120);
+    at = await tableAt(page);
+    expect(at.left).toBe(before.left);
+    const columns = at.head.slice(1) as [number, number][];
+    expect(columns.some(([left]) => Math.abs(left - at.edge) <= 1)).toBe(true);
+    for (const [left, width] of columns) {
+      expect(left >= at.edge - 1 || left + width <= at.edge + 1).toBe(true);
+    }
+    expect(at.rows.length).toBeGreaterThan(0);
+    for (const row of at.rows) expect(row).toEqual(at.head);
+  }).toPass({ timeout: 10_000 });
+  return at;
+}
+
+const STATIONS = JSON.stringify({
+  type: 'FeatureCollection',
+  features: Array.from({ length: 30 }, (_, i) => ({
+    type: 'Feature',
+    properties: {
+      name: `Station ${i}`,
+      a_property_with_a_very_long_name_indeed: i,
+      description: `A description that goes on for much longer than a cell is wide, of feature ${i}`,
+      operator: 'Dopravní podnik',
+      open: i % 2 === 0,
+      lines: ['A', 'B'],
+      height: 200 + i,
+    },
+    geometry: { type: 'Point', coordinates: [14.4 + i * 0.001, 50.08] },
+  })),
+});
+
+test('the table in a narrow panel: cells under their names, and no column half under the numbers', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('./');
+  await load(page, STATIONS);
+  await page.getByRole('tab', { name: 'Table' }).click();
+  const scroll = (left: number | 'end'): Promise<void> =>
+    page
+      .locator('.grid')
+      .evaluate((el, to) => void (el.scrollLeft = to === 'end' ? el.scrollWidth : to), left);
+  await expect(page.locator('.trow[data-row="5"]')).toContainText('Station 5');
+  let at = await tableRests(page);
+  expect(at.left).toBe(0);
+  // A column is as wide as what is in it, between a least and a most.
+  const widths = at.widths;
+  expect(Math.min(...widths)).toBeGreaterThanOrEqual(88);
+  expect(Math.max(...widths)).toBeLessThanOrEqual(256);
+  expect(new Set(widths).size).toBeGreaterThan(2);
+  // What doesn't fit is cut, and all of it is in the title.
+  const long = page.locator('.trow[data-row="3"]').getByRole('button', { name: /^description of/ });
+  expect(await long.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expect(long).toHaveAttribute('title', /^A description that goes on .* of feature 3$/);
+  const name = page.locator('.tcell--head', { hasText: 'a_property_with' });
+  await expect(name).toHaveAttribute('title', 'Sort by a_property_with_a_very_long_name_indeed');
+  // More columns than fit: the edge says so, unless a scrollbar does.
+  if (at.bar) await expect(page.locator('.gridbox')).not.toHaveAttribute('data-right');
+  else await expect(page.locator('.gridbox')).toHaveAttribute('data-right', '2');
+  await expect(page.locator('.gridbox')).not.toHaveAttribute('data-left');
+
+  // A cell that is edited leaves the columns as wide as they were.
+  await page
+    .locator('.trow[data-row="3"]')
+    .getByRole('button', { name: /^operator of/ })
+    .click();
+  const input = page.locator('.tcell__input');
+  await expect(input).toBeFocused();
+  expect((await tableRests(page)).widths).toEqual(widths);
+  // Scrolled sideways with the cell open, to the middle of a column: the
+  // table comes to rest at a column's edge. It used to stay where it was
+  // put, with the end of a name over cells whose text was under the numbers.
+  await scroll((widths[0] ?? 0) + 40);
+  at = await tableRests(page);
+  expect(at.left).toBeGreaterThan(0);
+  await expect(page.locator('.gridbox')).toHaveAttribute('data-left', '1');
+  // The numbers stay, and nothing shows through them, in either theme.
+  for (const theme of ['Switch to the dark theme', 'Switch to the light theme']) {
+    const solid = await page.locator('.tcell--n').evaluateAll((cells, start) =>
+      cells.every((c) => {
+        const alpha = /^rgba\(.*, ([\d.]+)\)$/.exec(getComputedStyle(c).backgroundColor)?.[1];
+        return Math.abs(c.getBoundingClientRect().left - start) < 1 && (alpha ?? '1') === '1';
+      }),
+    at.start); // prettier-ignore
+    expect(solid).toBe(true);
+    await page.getByRole('button', { name: theme }).click();
+  }
+  // To the end: the last column is whole too, and nothing is left to say.
+  await scroll('end');
+  at = await tableRests(page);
+  expect(at.left).toBe(at.max);
+  await expect(page.locator('.gridbox')).not.toHaveAttribute('data-right');
+  await scroll(0);
+  await tableRests(page);
+
+  // A longer value makes its column wider, and never past the most.
+  await page
+    .locator('.trow[data-row="3"]')
+    .getByRole('button', { name: /^operator of/ })
+    .click();
+  await input.fill('Dopravní podnik hlavního města Prahy, akciová společnost');
+  await input.press('Enter');
+  // The operator is the fourth column.
+  await expect.poll(async () => (await tableAt(page)).widths[3]).toBeGreaterThan(widths[3] ?? 0);
+  expect((await tableRests(page)).widths[3]).toBeLessThanOrEqual(256);
+  // Fewer columns, another order, a wider panel: still under their names.
+  await page.locator('.picker summary').click();
+  await page.getByRole('checkbox', { name: /^description/ }).uncheck();
+  await page.locator('.picker summary').click();
+  await scroll(120);
+  await tableRests(page);
+  await page.locator('.tcell--head', { hasText: 'height' }).click();
+  await page.locator('.tcell--head', { hasText: 'height' }).click();
+  await expect(page.locator('.grid__space .trow').first()).toHaveAttribute('data-row', '29');
+  await tableRests(page);
+  await page.getByRole('button', { name: 'Make the panel wide' }).click();
+  await expect.poll(async () => (await page.locator('.grid').boundingBox())?.width).toBeGreaterThan(600); // prettier-ignore
+  await tableRests(page);
+  await scroll('end');
+  await tableRests(page);
+  await page.getByRole('button', { name: 'Make the panel narrow again' }).click();
+  await expect.poll(async () => (await page.locator('.grid').boundingBox())?.width).toBeLessThan(400); // prettier-ignore
+  await tableRests(page);
+
+  // Another document starts at its first column.
+  await scroll(300);
+  await tableRests(page);
+  await pick(page, 'lakes.geojson', await fixture('ne_110m_lakes.geojson'));
+  await expect(page.locator('#table-label')).toContainText('24 features');
+  await expect(page.locator('.trow[data-row="5"]')).toContainText('Lake');
+  expect((await tableRests(page)).left).toBe(0);
+});
+
+test.describe('the table on a phone', () => {
+  test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+
+  /** The lakes, in the table. */
+  async function lakes(page: Page): Promise<void> {
+    await page.goto('./');
+    await pick(page, 'lakes.geojson', await fixture('ne_110m_lakes.geojson'));
+    await expect(page.locator(title)).toHaveText('24 features');
+    await page.getByRole('tab', { name: 'Table' }).click();
+    await expect(page.locator('.trow[data-row="5"]')).toContainText('Lake');
+  }
+
+  test('it has the sheet to itself, and room for more than one column', async ({ page }) => {
+    await lakes(page);
+    // The facts about the file are in the other tabs: here they'd take half the sheet.
+    await expect(page.locator('.facts')).toBeHidden();
+    expect((await page.locator('.grid').boundingBox())?.height).toBeGreaterThan(300);
+    const at = await tableRests(page);
+    expect(at.left).toBe(0);
+    // Two columns and the start of a third fit beside the numbers.
+    const shown = at.head.slice(1).filter(([left]) => (left ?? 0) < 375 - 16);
+    expect(shown.length).toBeGreaterThanOrEqual(3);
+    // The facts are back in the tab beside it.
+    await page.getByRole('tab', { name: 'geotini' }).click();
+    await expect(page.locator('.facts')).toBeVisible();
+  });
+
+  test('a finger moves it a column at a time', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'the finger is the DevTools protocol, and only Chromium has it'); // prettier-ignore
+    await lakes(page);
+    // The sheet is on its way up to full height for a moment.
+    let box = await page.locator('.grid').boundingBox();
+    await expect(async () => {
+      const before = box;
+      await page.waitForTimeout(100);
+      box = await page.locator('.grid').boundingBox();
+      expect(box).toEqual(before);
+    }).toPass();
+    if (!box) throw new Error('no table');
+    const cdp = await page.context().newCDPSession(page);
+    const y = box.y + box.height / 2;
+    // A slow finger: 60 ms between its moves. Lifted while it still moves
+    // fast (20 ms and under, 6 times of 6), headless Chromium never ends a
+    // scroll that began with touches from the protocol: no `scrollend`
+    // comes, and the table stays where the finger let go. At 40 ms and
+    // over, or lifted after a rest, it ended and came to rest every time.
+    await swipe(cdp, { x: box.x + 250, y }, { x: box.x + 120, y }, 720);
+    const at = await tableRests(page);
+    expect(at.left).toBeGreaterThan(0);
+    // And down: the rows move, and the columns stay where they came to rest.
+    await swipe(cdp, { x: box.x + 200, y: y + 100 }, { x: box.x + 200, y: y - 100 }, 720);
+    await expect.poll(async () => page.locator('.grid').evaluate((el) => el.scrollTop)).toBeGreaterThan(50); // prettier-ignore
+    expect((await tableRests(page)).left).toBe(at.left);
+  });
 });
 
 test('an edit of a 10 MB document is on the map at once, and the tiler builds nothing again', async ({

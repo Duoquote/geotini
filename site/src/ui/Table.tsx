@@ -48,11 +48,20 @@ export const wide = signal(false);
 const chosen = signal<string[] | null>(null);
 const added = signal<string[]>([]);
 const sort = signal<{ key: string; desc: boolean } | null>(null);
+// How wide each column is, in px, once rows of it have been seen. A width
+// only grows: a longer value that scrolls into view makes room for itself,
+// and the columns never close up again under the hand.
+const widths = new Map<string, number>();
+// A column fits its name and the longest value seen so far, at 8 px a
+// character, which is what the widest of the monospace fonts takes at
+// 13 px. Text over 30 characters is cut, and all of it is in the title.
+const widthOf = (chars: number): number => Math.min(256, Math.max(88, 8 * chars + 16));
 // Another document: its columns are others.
 loads.subscribe(() => {
   chosen.value = null;
   added.value = [];
   sort.value = null;
+  widths.clear();
 });
 wide.subscribe((on) => document.querySelector('.app')?.classList.toggle('app--wide', on));
 
@@ -93,6 +102,11 @@ export function Table(): JSX.Element {
   const rowHeight = useSignal(matchMedia('(pointer: coarse)').matches ? 44 : 36);
   const viewHeight = useSignal(400);
   const arrived = useSignal(0);
+  // Which sides have columns out of sight: 1 under the numbers, 2 past the
+  // right edge.
+  const more = useSignal(0);
+  // How many px of the columns show at a time, beside the numbers.
+  const room = useSignal(0);
   const keys = useSignal<[string, number][] | null>(null);
   // The rows in the order of a column, and which column and way that is.
   const ordered = useSignal<{ by: string; rows: Uint32Array } | null>(null);
@@ -173,17 +187,36 @@ export function Table(): JSX.Element {
   const first = Math.max(0, Math.floor(offset / h) - OVERSCAN);
   const last = Math.min(features, Math.floor((offset + view) / h) + 1 + OVERSCAN);
 
+  const edges = (): void => {
+    const el = scroller.current;
+    if (!el) return;
+    const left = el.scrollLeft;
+    // A scrollbar that takes room of its own says there is more that way,
+    // and the fade would lie over it.
+    const bar = el.offsetHeight - el.clientHeight > 4;
+    more.value = (left > 1 ? 1 : 0) | (!bar && left + el.clientWidth < el.scrollWidth - 1 ? 2 : 0);
+    room.value =
+      el.clientWidth - (el.querySelector('.tcell--n')?.getBoundingClientRect().width ?? 0);
+  };
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
     const measure = (): void => {
       viewHeight.value = el.clientHeight;
       rowHeight.value = parseFloat(getComputedStyle(el).getPropertyValue('--row-h')) || 36;
+      edges();
     };
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, [d !== null]);
+  // Other columns, or rows that made one wider: other edges. After every
+  // render, since each one changed the table and it is laid out before the
+  // next frame either way.
+  useLayoutEffect(edges);
+  // Another document starts at its first row and its first column.
+  const loaded = loads.value;
+  useLayoutEffect(() => scroller.current?.scrollTo(0, 0), [loaded]);
 
   // The rows that show, in pages.
   useEffect(() => {
@@ -340,11 +373,15 @@ export function Table(): JSX.Element {
   };
 
   const rows: JSX.Element[] = [];
+  // How long the longest value of each column is, among the rows that are here.
+  const longest = new Map<string, number>();
+  let here = false;
   for (let place = first; place < last; place++) {
     const r = rowAt(place);
     const row = r?.row ?? (order ? (order[place] ?? place) : place);
     const picked = current === row;
     const props = r ? propsOf(pages.current, r) : null;
+    if (r) here = true;
     rows.push(
       <div
         key={place}
@@ -365,6 +402,8 @@ export function Table(): JSX.Element {
         </button>
         {visible.map((key) => {
           const value = props?.[key];
+          const text = shown(value);
+          if (text.length > (longest.get(key) ?? 0)) longest.set(key, text.length);
           const editing = cell.value?.row === row && cell.value.key === key ? cell.value : null;
           return editing ? (
             <span class="tcell tcell--edit" key={key}>
@@ -397,10 +436,12 @@ export function Table(): JSX.Element {
               class={`tcell tcell--${kind(value)}`}
               type="button"
               disabled={!r}
-              aria-label={`${key} of feature ${row + 1}: ${value === undefined ? 'none' : shown(value)}`}
+              aria-label={`${key} of feature ${row + 1}: ${value === undefined ? 'none' : text}`}
+              // All of a value that may be cut.
+              title={text.length > 9 ? text : undefined}
               onClick={() => begin(row, key, value)}
             >
-              {shown(value)}
+              {text}
             </button>
           );
         })}
@@ -410,9 +451,27 @@ export function Table(): JSX.Element {
 
   const error = cell.value?.error ?? refused.value;
   const lead = `${String(features).length}ch + 64px`;
-  const columnsStyle = `calc(${lead}) repeat(${visible.length}, var(--col-w))`;
+  // The rows that are here say how wide a column is, if it wasn't wider yet.
+  let sum = 0;
+  const sized = visible.map((key) => {
+    // Two more than the name, for the arrow of a sort.
+    const fits = widthOf(Math.max(key.length + 2, longest.get(key) ?? 0));
+    const w = Math.max(fits, widths.get(key) ?? 0);
+    if (here) widths.set(key, w);
+    sum += w;
+    return w;
+  });
+  // The head and every row take their columns from this one value, so a
+  // cell is always under its name.
+  const columnsStyle = `calc(${lead}) ${sized.map((w) => `${w}px`).join(' ')}`;
+  // Scrolled to its end, the table would stop with a column half under the
+  // numbers. So it ends in an empty strip, under a column wide, that takes
+  // the end to the next column's edge.
+  const over = sum - room.value;
+  let end = 0;
+  for (const w of sized) if (end < over) end += w;
   // The rows are placed, so they give their box no width: it is told.
-  const rowWidth = `calc(${lead} + ${visible.length} * var(--col-w))`;
+  const rowWidth = `calc(${lead} + ${over > 0 && room.value > 0 ? sum + end - over : sum}px)`;
   return (
     <div class="table" data-arrived={arrived.value}>
       <p class="field__label" id="table-label">
@@ -507,42 +566,57 @@ export function Table(): JSX.Element {
           </button>
         </form>
       )}
+      {/* The box around the rows doesn't scroll, so it can say at its edges
+          that there are more columns that way. */}
       <div
-        class="grid"
-        ref={scroller}
-        role="group"
-        aria-labelledby="table-label"
+        class="gridbox"
+        data-left={more.value & 1 || undefined}
+        data-right={more.value & 2 || undefined}
         style={{ '--cols': columnsStyle, '--row-w': rowWidth, '--n-w': 'calc(' + lead + ')' }}
-        onScroll={(e) => (top.value = e.currentTarget.scrollTop)}
-        onKeyDown={onKey}
       >
-        <div class="trow trow--head">
-          <span class="tcell tcell--n">
-            <span>#</span>
-            <span class="tcell__type">Type</span>
-          </span>
-          {visible.map((key) => {
-            const by = sorting?.key === key ? sorting : null;
-            return (
-              <button
-                key={key}
-                class="tcell tcell--head"
-                type="button"
-                data-sort={by ? (by.desc ? 'descending' : 'ascending') : undefined}
-                disabled={!sortable}
-                title={
-                  sortable ? `Sort by ${key}` : `Sorting is off above ${n(SORT_LIMIT)} features`
-                }
-                onClick={() => sortBy(key)}
-              >
-                <span class="tcell__name">{key}</span>
-                {by && <Glyph name={by.desc ? 'down' : 'up'} size={12} />}
-              </button>
-            );
-          })}
-        </div>
-        <div class="grid__space" style={{ height: `${space}px` }}>
-          {rows}
+        <div
+          class="grid"
+          ref={scroller}
+          role="group"
+          aria-labelledby="table-label"
+          onScroll={(e) => {
+            top.value = e.currentTarget.scrollTop;
+            edges();
+          }}
+          onKeyDown={onKey}
+        >
+          <div class="trow trow--head">
+            <span class="tcell tcell--n">
+              <span>#</span>
+              <span class="tcell__type">Type</span>
+            </span>
+            {visible.map((key) => {
+              const by = sorting?.key === key ? sorting : null;
+              // No key: a browser that has come to rest at a column stays
+              // with its element when the columns change. Kept by its name,
+              // a column that others are put in front of took the view along.
+              return (
+                <button
+                  class="tcell tcell--head"
+                  type="button"
+                  data-sort={by ? (by.desc ? 'descending' : 'ascending') : undefined}
+                  disabled={!sortable}
+                  title={
+                    sortable
+                      ? `Sort by ${key}`
+                      : `${key}. Sorting is off above ${n(SORT_LIMIT)} features`
+                  }
+                  onClick={() => sortBy(key)}
+                >
+                  <span class="tcell__name">{key}</span>
+                  {by && <Glyph name={by.desc ? 'down' : 'up'} size={12} />}
+                </button>
+              );
+            })}
+          </div>
+          <div class="grid__space" style={{ height: `${space}px` }}>
+            {rows}
+          </div>
         </div>
       </div>
       {error !== null && (
@@ -550,7 +624,8 @@ export function Table(): JSX.Element {
           <span class="message__text">{error}</span>
         </p>
       )}
-      {all.length === 0 && (
+      {/* Not before the names are counted: a big file takes a moment. */}
+      {keys.value && all.length === 0 && (
         <p class="table__note">
           These features have no properties. Property adds one to the feature that is selected.
         </p>

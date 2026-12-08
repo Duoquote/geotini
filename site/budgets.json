@@ -87,11 +87,11 @@
     },
     "table": {
       "match": "^assets/Table-[^/]+\\.js$",
-      "budget": 4400
+      "budget": 4720
     },
     "table-css": {
       "match": "^assets/Table-[^/]+\\.css$",
-      "budget": 1400
+      "budget": 1575
     },
     "share": {
       "match": "^assets/Share-[^/]+\\.js$",

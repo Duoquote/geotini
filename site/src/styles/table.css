@@ -151,17 +151,39 @@
   color: var(--text-muted);
 }
 
+/* The box the rows scroll in. It stays where it is, so its right edge can
+   say that there are more columns that way: they fade out there. Where the
+   browser draws a scrollbar that stays, that says it, and nothing fades. */
+.gridbox {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.gridbox[data-right]::after {
+  content: '';
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  width: var(--space-6);
+  background: linear-gradient(to right, transparent, var(--bg-sunken));
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  pointer-events: none;
+}
+
 /* The rows. Only the ones on screen are in the page: each is placed by a
    transform inside a box as tall as all of them. */
 .grid {
-  --col-w: 148px;
   position: relative;
   flex: 1;
-  min-height: 0;
+  min-width: 0;
   overflow: auto;
   /* A cell that is scrolled to stops clear of the header and of the
      numbers, which stay where they are. */
   scroll-padding: var(--row-h) 0 0 var(--n-w);
+  /* Sideways it comes to rest with a column's edge at the numbers, so no
+     column is left half under them with the front of its text cut. */
+  scroll-snap-type: x mandatory;
   overscroll-behavior: contain;
   background: var(--bg-sunken);
   border: 1px solid var(--border);
@@ -198,6 +220,10 @@
   position: sticky;
   top: 0;
   z-index: 2;
+  /* Over the empty strip the table ends in, too. */
+  min-width: max(100%, var(--row-w));
+  background: var(--bg);
+  box-shadow: inset 0 -1px var(--border);
 }
 
 .tcell {
@@ -275,6 +301,7 @@ button.tcell:focus-visible {
   justify-content: space-between;
   gap: var(--space-1);
   font-family: var(--font-mono);
+  scroll-snap-align: start;
 }
 
 .tcell--head:disabled {
@@ -299,6 +326,11 @@ button.tcell:focus-visible {
 .trow[data-selected] .tcell--n {
   font-weight: var(--weight-bold);
   color: var(--accent);
+}
+
+/* With columns under them, the numbers get a stronger edge. */
+.gridbox[data-left] .tcell--n {
+  border-right-color: var(--border-strong);
 }
 
 .tcell--edit {
@@ -326,6 +358,14 @@ button.tcell:focus-visible {
   .tcell__input,
   .table__new input {
     font-size: var(--text-lg);
+  }
+}
+
+/* On a phone the table has the sheet to itself. The facts about the file
+   took half of it, and they are in the other two tabs. */
+@media (max-width: 719px) {
+  .panel__body:has(.table) .facts {
+    display: none;
   }
 }
 
