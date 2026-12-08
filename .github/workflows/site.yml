@@ -1,6 +1,6 @@
 # CI for the playground in site/. It runs when the playground changes, or the
 # JavaScript codec it imports from src/js/src. Nothing here deploys: that is
-# pages.yml, and it waits for Pages to be turned on.
+# pages.yml, on main.
 name: site
 
 on:

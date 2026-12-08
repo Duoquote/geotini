@@ -2,7 +2,7 @@
 
 A map and a panel for trying geotini in the browser. Paste GeoJSON and you get its geotini string; paste a string and you get the geometry on the map and as GeoJSON. Open or drop a file and you get the same for all of it, or draw something on the map. Everything runs in the browser, and nothing is uploaded.
 
-It isn't deployed yet. The workflow that deploys it is here, and it waits for GitHub Pages to be turned on ("Deploy" below). What it has:
+It's deployed from `main` to https://duoquote.github.io/geotini/ ("Deploy it" below). What it has:
 
 - The paste box, for GeoJSON or strings, with the result as you type.
 - Files: GeoJSON of any size (also one feature per line), lists of geotini strings and `.geotini` files with their header, binary values as hex or base64, WKT, WKB, KML and KMZ, GPX, TopoJSON, CSV with coordinates, FlatGeobuf and Shapefiles.
@@ -60,15 +60,11 @@ The budgets for all of these are in [DESIGN.md](DESIGN.md), with what each step 
 
 ## Deploy it
 
-`.github/workflows/pages.yml` builds the site on every push to `main` that touches `site/` or `src/js/src`, and when it's started by hand. It deploys only if GitHub Pages is on for the repository with GitHub Actions as its source. Until then the deploy job is skipped, and the built site is kept as an artifact of the run.
+`.github/workflows/pages.yml` builds the site and deploys it to GitHub Pages on every push to `main` that touches `site/` or `src/js/src`, and when it's started by hand on `main`. The site is at https://duoquote.github.io/geotini/.
 
-To turn it on, once:
+Started by hand on another branch, it builds the site, keeps it as an artifact of the run and deploys nothing. The `github-pages` environment takes deploys from `main` only.
 
-1. On GitHub, open the repository's Settings, then Pages.
-2. Under "Build and deployment", set Source to "GitHub Actions".
-3. Start the workflow: Actions, "pages", "Run workflow" on `main`. Or push something under `site/`.
-
-The site is then at https://duoquote.github.io/geotini/. GitHub makes the `github-pages` environment itself when the source is set, and lets only `main` deploy to it.
+Pages is on for the repository, with GitHub Actions as its source. If that is ever changed, the deploy job fails and says so. To set it again: the repository's Settings, Pages, "Build and deployment", Source: "GitHub Actions".
 
 The workflow asks GitHub where Pages serves the site and builds for that address, so a custom domain needs nothing changed here: set it under Settings, Pages, and the next run builds with base `/` and that domain in the page's canonical link. To build for another address by hand: `SITE_BASE=/ SITE_ORIGIN=https://geotini.example npm run build`.
 

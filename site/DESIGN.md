@@ -51,7 +51,7 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 | Tests on Firefox and WebKit | 6 | done: five projects, Chromium, Firefox, WebKit and two phones. What is skipped where says why |
 | Perf audit, Lighthouse | 6 | done, against every budget below |
 | Page metadata | 6 | built: a description, the tags of a link's preview with a picture of its own, a web manifest with the logo's icons. No robots.txt and no sitemap, see "Visual system" |
-| Pages workflow (the deploy waits for the maintainer) | 6 | built: `.github/workflows/pages.yml`. It builds on every push to main and deploys only once Pages is turned on |
+| Pages workflow | 6 | built: `.github/workflows/pages.yml`. It builds and deploys on every push to main that touches the site. Pages was turned on at the end of step 6, with GitHub Actions as its source, and the first deploy comes when this branch is on main |
 
 ## Layout
 
@@ -1079,7 +1079,7 @@ The other finding it has, without weight: the built files have no source maps. I
 
 ### What a person still has to do
 
-- Turn Pages on, and look at the first deploy (`site/README.md`, "Deploy it").
+- Look at the first deploy at https://duoquote.github.io/geotini/ once this is on main. Pages is on, and the workflow's build job ran on this branch four times. Its deploy job has never run: only main may deploy.
 - Open the playground on a real iPhone and a real Android phone: the keyboard over the sheet, the safe areas, drawing, Send.
 - Press Copy on a cut value in a real Safari.
 - Run the PostgreSQL and DuckDB snippets against a real install.
