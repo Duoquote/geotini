@@ -590,8 +590,37 @@ function Block(props: {
           <Copy text={props.full ?? props.text} label={`the ${props.label.toLowerCase()}`} />
         </div>
       </div>
+      {/* A line too long for the box goes on under itself, four characters
+          in from where it began, so code reads as code on a phone too. Each
+          line is a box with its own line break at its end: the text in the
+          page is the text exactly, and so is a selection of it that is
+          copied. */}
       <pre class="share__code" tabIndex={0}>
-        <code>{props.text}</code>
+        <code>
+          {props.text.split('\n').map((line, i, all) => {
+            // A tab is two characters wide here (tab-size).
+            const hang = /^\s*/.exec(line)?.[0].replaceAll('\t', '  ').length ?? 0;
+            return (
+              <span
+                class="share__line"
+                style={{ paddingLeft: `${hang + 4}ch`, textIndent: `-${hang + 4}ch` }}
+              >
+                {/* Two things stay in one piece. The indent with the first
+                    character after it: a long string at the start of a line
+                    otherwise went to the next row and left this one empty.
+                    And a short word with a hyphen in it, which a browser
+                    may break after: `--libs` is no good as `--` and `libs`.
+                    A long one, the string itself, may break anywhere. */}
+                {line
+                  .split(/(^\s*\S|\S*-\S*)/)
+                  .map((part, j) =>
+                    j % 2 && part.length < 25 ? <span class="share__word">{part}</span> : part,
+                  )}
+                {i < all.length - 1 && '\n'}
+              </span>
+            );
+          })}
+        </code>
       </pre>
     </div>
   );

@@ -6,7 +6,9 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { expect, test, type Download, type Page } from '@playwright/test';
 import { collection, features as generated, write } from '../scripts/gen.mjs';
+import { DEFAULTS } from '../src/data/options.ts';
 import { parseLink } from '../src/share/link.ts';
+import { snippets } from '../src/share/snippets.ts';
 import {
   BUILDING,
   BUILDING_STRING,
@@ -818,3 +820,138 @@ for (const [name, size] of Object.entries(SIZES)) {
     }
   });
 }
+
+// Code in a narrow dialog: a long line goes on under itself, and nothing is
+// put into the text to make it.
+for (const [name, size] of Object.entries({
+  'a small phone': { width: 375, height: 667 },
+  'a phone': SIZES.phone,
+  'a wide phone': { width: 412, height: 915 },
+  'a desktop': { width: 1280, height: 800 },
+})) {
+  test(`code fits the dialog on ${name}, and a selection of it is the code`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await page.goto(`./#g=${BUILDING_STRING}`);
+    await expect(page.locator(title)).toHaveText('Polygon');
+    await open(page, 'Code');
+    const wanted = snippets({
+      string: BUILDING_STRING,
+      encoded: BUILDING_STRING,
+      options: DEFAULTS,
+      type: 'Polygon',
+      positions: 6,
+    });
+    /** How each block of code lies in the dialog, and what a selection of it holds. */
+    const blocks = () =>
+      dialog(page).evaluate((el) => {
+        const body = el.querySelector('.share__body');
+        return {
+          sideways:
+            el.scrollWidth > el.clientWidth || (body?.scrollWidth ?? 0) > (body?.clientWidth ?? 0),
+          blocks: [...el.querySelectorAll('.share__code')].map((pre) => {
+            const box = pre.getBoundingClientRect();
+            const code = pre.querySelector('code');
+            const lines = [...pre.querySelectorAll('.share__line')];
+            const selection = getSelection();
+            if (code) selection?.selectAllChildren(code);
+            const selected = selection?.toString() ?? '';
+            selection?.removeAllRanges();
+            // How much further in the second row of a line that wraps begins.
+            const hangs = lines.flatMap((line) => {
+              const range = document.createRange();
+              range.selectNodeContents(line);
+              const rows = new Map<number, number>();
+              for (const r of range.getClientRects()) {
+                if (r.width === 0) continue;
+                const top = Math.round(r.top);
+                rows.set(top, Math.min(rows.get(top) ?? Infinity, r.left));
+              }
+              const [first, second] = [...rows.values()];
+              return first !== undefined && second !== undefined ? [second - first] : [];
+            });
+            return {
+              text: code?.textContent ?? '',
+              selected,
+              scrolls: pre.scrollWidth > pre.clientWidth + 1,
+              out: lines.some((line) => line.getBoundingClientRect().right > box.right + 0.5),
+              cut: box.left < 0 || box.right > innerWidth + 0.5,
+              hangs,
+            };
+          }),
+        };
+      });
+    // Windows gives a selection its own line ends, and the end of the last
+    // line is a browser's to keep or not.
+    const plain = (text: string): string => text.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    let wrapped = 0;
+    for (const snippet of wanted) {
+      await dialog(page).getByRole('button', { name: snippet.label, exact: true }).click();
+      await expect(dialog(page).locator('.share__code').nth(1)).toContainText(BUILDING_STRING);
+      const seen = await blocks();
+      expect(seen.sideways, snippet.label).toBe(false);
+      expect(seen.blocks.map((b) => b.text)).toEqual([snippet.install, snippet.code]);
+      for (const block of seen.blocks) {
+        expect(block, snippet.label).toMatchObject({ scrolls: false, out: false, cut: false });
+        // Not a character more or less: no line end and no soft hyphen where a line wraps.
+        expect(plain(block.selected), snippet.label).toBe(plain(block.text));
+        // A line that wraps goes on further in than it began.
+        for (const hang of block.hangs) expect(hang, snippet.label).toBeGreaterThan(8);
+        wrapped += block.hangs.length;
+      }
+    }
+    // On a phone some line of every language wraps.
+    if (size.width < 720) expect(wrapped).toBeGreaterThan(wanted.length);
+  });
+}
+
+test('code that wraps on a phone, selected by hand and copied with the keyboard, is the code', async ({
+  page,
+  browserName,
+  context,
+}) => {
+  test.skip(browserName !== 'chromium', 'only Chromium lets a test read the clipboard');
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto(`./#g=${BUILDING_STRING}`);
+  await expect(page.locator(title)).toHaveText('Polygon');
+  await open(page, 'Code');
+  await dialog(page).getByRole('button', { name: 'C', exact: true }).click();
+  const code = dialog(page).locator('.share__code code').nth(1);
+  await expect(code).toContainText('geotini_decode_geojson(');
+  await code.evaluate((el) => getSelection()?.selectAllChildren(el));
+  await page.keyboard.press('ControlOrMeta+c');
+  // The end of the last line is a browser's to keep or not.
+  const text = ((await code.textContent()) ?? '').replace(/\n+$/, '');
+  expect(text).toContain(`"${BUILDING_STRING}"`);
+  await expect.poll(async () => (await clipboard(page)).replace(/\n+$/, '')).toBe(text);
+});
+
+test('code with a long string on a small phone: its start in the code, and no line past the edge', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const line = {
+    type: 'LineString',
+    coordinates: Array.from({ length: 120 }, (_, i) => [
+      14.4 + i * 0.00137,
+      50.08 + (i % 7) * 0.0004,
+    ]),
+  };
+  const string = codec.encode(line as G, { precision: 6 });
+  expect(string.length).toBeGreaterThan(240);
+  await page.goto(`./#g=${string}`);
+  await expect(page.locator(title)).toHaveText('LineString');
+  await open(page, 'Code');
+  for (const language of ['JavaScript', 'Go', 'C', 'SQLite']) {
+    await dialog(page).getByRole('button', { name: language, exact: true }).click();
+    const code = dialog(page).locator('.share__code').nth(1);
+    await expect(code).toContainText(`${string.slice(0, 40)}...`);
+    const fits = await dialog(page).evaluate((el) => ({
+      sideways: el.scrollWidth > el.clientWidth,
+      scrolls: [...el.querySelectorAll('.share__code')].some(
+        (pre) => pre.scrollWidth > pre.clientWidth + 1,
+      ),
+    }));
+    expect(fits, language).toEqual({ sideways: false, scrolls: false });
+  }
+});

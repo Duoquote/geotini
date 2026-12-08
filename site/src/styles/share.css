@@ -326,6 +326,19 @@ a.text-button {
   overflow: auto;
 }
 
+/* A line of code. It breaks at a space where it has to, and a string with
+   no space in it breaks anywhere. Nothing is put into the text for it. */
+.share__line {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A piece of a line that doesn't break. */
+.share__word {
+  white-space: pre;
+}
+
 .share__code:focus-visible {
   outline-offset: -1px;
 }
@@ -346,6 +359,13 @@ a.text-button {
     padding-bottom: env(safe-area-inset-bottom);
     border-width: 1px 0 0;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+
+  /* All of the code, in the sheet's own scroll: a finger has one thing to
+     move, and not a box inside a box. */
+  .share__code {
+    max-height: none;
+    overflow: visible;
   }
 
   .kind {
