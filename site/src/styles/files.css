@@ -1,0 +1,129 @@
+/* Opening a file: what the summary shows while one is read, why one didn't
+   open, what it held, and the card of a drop. It comes with ui/Files.tsx,
+   at the first file. */
+
+/* Cancel while a file is read, and the yes and no before a big one. */
+.summary__actions {
+  display: flex;
+  gap: var(--space-1);
+  margin-right: calc(-1 * var(--space-2));
+}
+
+.summary__actions .text-button {
+  margin-right: 0;
+}
+
+/* How far reading a file is, along the summary's bottom edge. */
+.summary__progress {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.summary__progress-bar {
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform var(--fast) linear;
+}
+
+.message__close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -2px calc(-1 * var(--space-1)) -2px auto;
+  border-radius: var(--radius-sm);
+  color: inherit;
+}
+
+@media (pointer: coarse) {
+  .message__close {
+    width: 32px;
+    height: 32px;
+    margin: -6px calc(-1 * var(--space-2)) -6px auto;
+  }
+}
+
+.message__close:hover {
+  background: color-mix(in srgb, currentcolor 14%, transparent);
+}
+
+/* What an opened file held: a label and a value on each line. */
+.facts {
+  display: grid;
+  flex: none;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-4);
+  row-gap: var(--space-1);
+  padding: var(--space-3);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+}
+
+.facts dt {
+  color: var(--text-muted);
+}
+
+.facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.facts__more {
+  display: block;
+  color: var(--text-muted);
+}
+
+.facts__bounds {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+/* Over the whole page while a file is dragged across it. The events go
+   through to what is under it, so the overlay never ends its own drag. */
+.drop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--space-5);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  pointer-events: none;
+}
+
+.drop__box {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  max-width: var(--panel-w);
+  padding: var(--space-6) var(--space-5);
+  background: var(--bg);
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  color: var(--accent);
+  text-align: center;
+}
+
+.drop__title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-tight);
+  color: var(--text);
+}
+
+.drop__sub {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}

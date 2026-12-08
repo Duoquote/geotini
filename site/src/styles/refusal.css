@@ -1,0 +1,48 @@
+/* Where a refusal is: the line and the characters, and the string around
+   the place with the place marked. It comes with ui/Refusal.tsx. */
+
+.message__head {
+  display: block;
+}
+
+.message__where {
+  margin-left: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.excerpt {
+  display: block;
+  width: 100%;
+  margin: var(--space-1) 0;
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--text);
+  text-align: left;
+  word-break: break-all;
+}
+
+button.excerpt:hover {
+  border-color: var(--danger);
+}
+
+.excerpt__mark {
+  padding: 0 var(--space-0);
+  background: var(--danger);
+  border-radius: var(--space-0);
+  color: var(--bg);
+}
+
+/* A place between two characters, or after the last one: a bar. */
+.excerpt__mark--end {
+  display: inline-block;
+  width: var(--space-1);
+  height: 1.2em;
+  margin-left: var(--space-0);
+  padding: 0;
+  vertical-align: text-bottom;
+}

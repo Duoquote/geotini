@@ -217,9 +217,9 @@ export function readListText(text: string, ctx: ListContext): string {
   return label(kinds, found.length);
 }
 
-/** The same for a file, with progress. */
-export async function readList(blob: Blob, ctx: ImportContext): Promise<string> {
-  const text = plain(await blob.text());
+/** The same for the text of a file, with progress. */
+export async function readList(whole: string, ctx: ImportContext): Promise<string> {
+  const text = plain(whole);
   const kinds = new Set<Kind>();
   // Token by token, so a file of a million strings doesn't become an array
   // of a million strings first.

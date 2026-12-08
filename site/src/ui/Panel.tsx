@@ -4,12 +4,10 @@
 
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { TYPE_NAMES, type Problem } from '../data/types.ts';
+import { TYPE_NAMES } from '../data/types.ts';
 import { examples } from '../state/examples.ts';
 import {
-  answer,
   asking,
-  cancelLoad,
   doc,
   edit,
   load,
@@ -35,9 +33,19 @@ import {
   type Tab,
 } from '../state/store.ts';
 import { Copy } from './Copy.tsx';
-import { bytes, count, n, share, short } from './format.ts';
+import { count, n, share, short } from './format.ts';
 import { Icon } from './Icon.tsx';
-import { editor, loadEditor, loadTable, loadTools, loadUrl, table, tools } from './lazy.ts';
+import {
+  editor,
+  files,
+  loadEditor,
+  wantFiles,
+  loadTable,
+  loadTools,
+  loadUrl,
+  table,
+  tools,
+} from './lazy.ts';
 import { attachSheet, snap } from './sheet.ts';
 
 const TABS: { id: Tab; label: string }[] = [
@@ -68,55 +76,11 @@ function describe(d: Doc): string {
 }
 
 function Summary(): JSX.Element {
-  const a = asking.value;
-  const l = loading.value;
   const d = doc.value;
-  if (a) {
-    return (
-      <div class="summary">
-        <p class="summary__title">
-          {a.name} is {bytes(a.blob.size)}
-        </p>
-        <p class="summary__actions" data-no-drag>
-          <button class="text-button text-button--go" type="button" onClick={() => answer(true)}>
-            Open it
-          </button>
-          <button class="text-button" type="button" onClick={() => answer(false)}>
-            Cancel
-          </button>
-        </p>
-        <p class="summary__sub summary__sub--wide">That may be more than a phone can hold.</p>
-      </div>
-    );
-  }
-  if (l) {
-    const share = l.total > 0 ? Math.min(1, l.done / l.total) : 0;
-    return (
-      <div class="summary" data-loading>
-        <p class="summary__title" role="status">
-          {l.cancelling ? 'Stopping' : `Reading ${l.name || 'the pasted text'}`}
-        </p>
-        <p class="summary__actions" data-no-drag>
-          <button class="text-button" type="button" disabled={l.cancelling} onClick={cancelLoad}>
-            Cancel
-          </button>
-        </p>
-        <p class="summary__sub summary__sub--wide">
-          {bytes(l.done)} of {bytes(l.total)}
-          {l.features > 0 && `, ${count(l.features, 'feature')} so far`}
-        </p>
-        <div
-          class="summary__progress"
-          role="progressbar"
-          aria-label="Reading the file"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(share * 100)}
-        >
-          <div class="summary__progress-bar" style={{ transform: `scaleX(${share})` }} />
-        </div>
-      </div>
-    );
+  // A file that is being read, or waits for a yes: ui/Files.tsx says so.
+  const Files = files.value;
+  if (asking.value || loading.value) {
+    return Files ? <Files.Reading /> : <div class="summary" />;
   }
   if (!d) {
     return (
@@ -177,126 +141,6 @@ function Tabs(): JSX.Element {
         </button>
       ))}
     </div>
-  );
-}
-
-const degrees = (v: number): string => v.toFixed(5);
-
-/** What a file held, once it is open. */
-function Facts({ d }: { d: Doc }): JSX.Element {
-  const types = TYPE_NAMES.filter((t) => d.types[t]).map((t) => `${n(d.types[t] ?? 0)} ${t}`);
-  return (
-    <>
-      <dl class="facts">
-        <dt>{d.name === null ? 'Source' : 'File'}</dt>
-        <dd>
-          {d.name ?? 'Pasted text'}
-          <span class="facts__more">
-            {d.format}, {bytes(d.bytes)}
-          </span>
-        </dd>
-        <dt>Features</dt>
-        <dd>
-          {n(d.features)}
-          {d.empty > 0 && <span class="facts__more">{n(d.empty)} without a geometry</span>}
-        </dd>
-        {types.length > 0 && (
-          <>
-            <dt>Geometry</dt>
-            <dd>{types.join(', ')}</dd>
-          </>
-        )}
-        <dt>Positions</dt>
-        <dd>
-          {n(d.positions)}
-          {d.hasZ && (
-            <span class="facts__more">{d.hasM ? 'some with Z and M' : 'some with Z'}</span>
-          )}
-        </dd>
-        {d.bounds && (
-          <>
-            <dt>Bounds</dt>
-            <dd class="facts__bounds">
-              {degrees(d.bounds[0])}, {degrees(d.bounds[1])}
-              <br />
-              {degrees(d.bounds[2])}, {degrees(d.bounds[3])}
-            </dd>
-          </>
-        )}
-      </dl>
-      {d.notes.map((note) => (
-        <p class="message" key={note}>
-          <Icon name="info" />
-          <span class="message__text">{note}</span>
-        </p>
-      ))}
-    </>
-  );
-}
-
-/**
- * What a refusal says: which string, the code of SPEC.md section 14, the
- * place in the string when the worker found one, and a sentence in plain
- * words. `onSelect` selects the place in the text it came from.
- */
-function Refusal({
-  p,
-  onSelect,
-}: {
-  p: Problem;
-  onSelect?: (start: number, end: number) => void;
-}): JSX.Element {
-  const e = p.excerpt;
-  const where: string[] = [];
-  if (p.line !== undefined) where.push(`Line ${n(p.line)}`);
-  if (e) {
-    const marked = e.select ? e.select[1] - e.select[0] : e.marked.length;
-    where.push(
-      marked === 0
-        ? `after character ${n(e.length)}`
-        : marked === 1
-          ? `character ${n(e.position)} of ${n(e.length)}`
-          : `characters ${n(e.position)} to ${n(e.position + marked - 1)} of ${n(e.length)}`,
-    );
-  }
-  const select = e?.select;
-  const text = e && (
-    <>
-      {e.cutBefore && '...'}
-      {e.before}
-      <mark
-        class={e.marked === '' ? 'excerpt__mark excerpt__mark--end' : 'excerpt__mark'}
-        title={e.label}
-      >
-        {e.marked}
-      </mark>
-      {e.after}
-      {e.cutAfter && '...'}
-    </>
-  );
-  return (
-    <>
-      {(p.code !== undefined || where.length > 0) && (
-        <span class="message__head">
-          {p.code && <span class="message__code">{p.code}</span>}
-          {where.length > 0 && <span class="message__where">{where.join(', ')}</span>}
-        </span>
-      )}
-      {e &&
-        (onSelect && select ? (
-          <button
-            class="excerpt"
-            type="button"
-            aria-label={`Select the marked place in the text: ${e.label}`}
-            onClick={() => onSelect(select[0], select[1])}
-          >
-            {text}
-          </button>
-        ) : (
-          <span class="excerpt">{text}</span>
-        ))}
-      <span class="message__why">{p.message}</span>
-    </>
   );
 }
 
@@ -461,7 +305,15 @@ function Field({ format }: { format: Format }): JSX.Element {
         <p class="message message--error" id="problem" role="alert">
           <Icon name="alert" />
           <span class="message__text">
-            <Refusal p={p} onSelect={selectIn} />
+            {Tools ? (
+              <Tools.Refusal p={p} onSelect={selectIn} />
+            ) : (
+              // The place of it comes with the tools, a moment later.
+              <>
+                {p.code && <span class="message__code">{p.code} </span>}
+                {p.message}
+              </>
+            )}
           </span>
         </p>
       )}
@@ -497,32 +349,6 @@ function Field({ format }: { format: Format }): JSX.Element {
         </>
       )}
     </>
-  );
-}
-
-/** Why a file didn't open. The document that was there is still there. */
-function LoadError(): JSX.Element | null {
-  const e = loadError.value;
-  if (!e) return null;
-  const p = e.problem;
-  return (
-    <p class="message message--error" role="alert" data-load-error>
-      <Icon name="alert" />
-      <span class="message__text">
-        <strong class="message__title">
-          {e.name ? `${e.name} didn't open.` : "The pasted text didn't open."}
-        </strong>{' '}
-        <Refusal p={p} />
-      </span>
-      <button
-        class="message__close"
-        type="button"
-        aria-label="Dismiss"
-        onClick={() => (loadError.value = null)}
-      >
-        <Icon name="close" size={14} />
-      </button>
-    </p>
   );
 }
 
@@ -565,6 +391,14 @@ export function Panel(): JSX.Element {
   }, []);
 
   const d = doc.value;
+  // What says that a file didn't open, or what one held, is with the code
+  // that opens files. A link that didn't open says it the same way, and
+  // then nothing has asked for that chunk yet.
+  const Files = files.value;
+  const filed = failed !== null || (d !== null && opened.value);
+  useEffect(() => {
+    if (filed) wantFiles();
+  }, [filed]);
   // The tools come with the first document, if the idle page hasn't
   // fetched them by then.
   // So does what keeps the address bar a link to the document.
@@ -595,16 +429,17 @@ export function Panel(): JSX.Element {
         tabIndex={-1}
         onScroll={() => (scrolled.current = true)}
       >
-        <LoadError />
+        {Files && <Files.LoadError />}
         {d &&
           opened.value &&
+          Files &&
           // A frame after the summary, when the tools are there to count it.
           (Tools ? (
             <Tools.Later key={loaded} after={1}>
-              <Facts d={d} />
+              <Files.Facts d={d} />
             </Tools.Later>
           ) : (
-            <Facts d={d} />
+            <Files.Facts d={d} />
           ))}
         {open === 'table' ? Table && <Table.Table /> : <Field key={open} format={open} />}
       </div>

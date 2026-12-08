@@ -21,6 +21,7 @@ import type {
   Texts,
 } from '../data/types.ts';
 import { ensureTiler } from '../map/tiles.ts';
+import { loadFiles } from '../ui/lazy.ts';
 import { timings } from './timings.ts';
 
 export type Format = TextFormat;
@@ -125,8 +126,6 @@ export const loadError = signal<{ name: string; problem: Problem } | null>(null)
 // Text over this many characters doesn't go into a text box. It is wrapped
 // in a Blob and read the way a file is.
 export const BOX_LIMIT = 200_000;
-// On a phone, ask before reading a file bigger than this.
-const ASK_ABOVE = 50_000_000;
 
 /**
  * How the geotini tab shows the strings: as text in a box, or as a list of
@@ -225,7 +224,7 @@ function show(
 }
 
 // Every answer about the document says what can be undone.
-function seen(result: data.Done): void {
+export function seen(result: data.Done): void {
   if (result.ok && result.history) history.value = result.history;
 }
 
@@ -524,92 +523,45 @@ export interface Source {
   after?: string;
 }
 
-function read(source: Source): void {
-  const { blob, name } = source;
+/**
+ * For ui/Files.tsx, before it reads a file: whatever was being read is
+ * stopped, and text that waited to be converted is dropped.
+ */
+export function reading(): void {
   cancelLoad();
   next = null;
-  const extra: Parameters<typeof data.open>[4] = {};
-  if (source.parts) extra.parts = source.parts;
-  // For the benchmarks: ?parse=whole reads GeoJSON with one JSON.parse.
-  if (new URLSearchParams(location.search).get('parse') === 'whole') extra.whole = true;
-  const { id, done } = data.open(
-    blob,
-    name,
-    options.peek(),
-    (p) => {
-      const l = loading.peek();
-      if (l?.id === id)
-        loading.value = { ...l, done: p.done, total: p.total, features: p.features };
-    },
-    extra,
-  );
-  batch(() => {
-    loadError.value = null;
-    loading.value = { id, name, done: 0, total: blob.size, features: 0, cancelling: false };
-  });
-  void done.then((result) => {
-    batch(() => {
-      seen(result);
-      if (loading.peek()?.id === id) loading.value = null;
-      if (!result.ok) {
-        if (!result.cancelled) loadError.value = { name, problem: result.problem };
-        return;
-      }
-      // A file that finished before its cancel arrived is the document
-      // anyway: the worker has it.
-      timings.read = result.ms;
-      opened.value = true;
-      loads.value++;
-      viewChoice.value = null;
-      problem.value = null;
-      const shown = tab.peek();
-      notice.value = source.after
-        ? { format: shown === 'table' ? 'geotini' : shown, message: source.after }
-        : null;
-      show(result.summary, result.texts, null, true);
-    });
+}
+
+/** For ui/Files.tsx: a file was read, and the worker has its document. */
+export function wasRead(result: data.Done & { ok: true }, after?: string): void {
+  timings.read = result.ms;
+  opened.value = true;
+  loads.value++;
+  viewChoice.value = null;
+  problem.value = null;
+  const shown = tab.peek();
+  notice.value = after ? { format: shown === 'table' ? 'geotini' : shown, message: after } : null;
+  show(result.summary, result.texts, null, true);
+}
+
+// What reads a file and shows it being read is a chunk of its own, which
+// comes with the first file: ui/Files.tsx.
+function files(then: (m: typeof import('../ui/Files.tsx')) => void): void {
+  void loadFiles().then(then, () => {
+    const shown = tab.peek();
+    notice.value = {
+      format: shown === 'table' ? 'geotini' : shown,
+      message:
+        "The part of the page that opens files didn't load. Check the connection and try again.",
+    };
   });
 }
 
 /** Opens a file, or text too long or too foreign for a box. */
-export function open(source: Source): void {
-  if (source.blob.size > ASK_ABOVE && matchMedia('(pointer: coarse)').matches) {
-    cancelLoad();
-    asking.value = source;
-    return;
-  }
-  read(source);
-}
-
-/** The answer to `asking`. */
-export function answer(yes: boolean): void {
-  const source = asking.peek();
-  asking.value = null;
-  if (source && yes) read(source);
-}
+export const open = (source: Source): void => files((m) => m.open(source));
 
 /** Opens what a file picker or a drop gave. One document at a time. */
-export function openFiles(files: File[]): void {
-  const [first] = files;
-  if (!first) return;
-  // The files of a Shapefile dropped together are one document.
-  const shp = files.find((f) => /\.shp$/i.test(f.name));
-  if (shp) {
-    const stem = shp.name.slice(0, -4).toLowerCase();
-    const parts: Record<string, Blob> = {};
-    for (const f of files) {
-      const m = /^(.*)\.(dbf|prj|cpg)$/i.exec(f.name);
-      if (m?.[1]?.toLowerCase() === stem && m[2]) parts[m[2].toLowerCase()] = f;
-    }
-    open({ blob: shp, name: shp.name, parts });
-    return;
-  }
-  const source: Source = { blob: first, name: first.name };
-  if (files.length > 1) {
-    source.after = `This is ${first.name}, the first of the ${files.length} files. The playground holds one document at a time.`;
-  }
-  open(source);
-}
+export const openFiles = (list: File[]): void => files((m) => m.openFiles(list));
 
 /**
  * Text pasted into an empty box. Returns true when it was taken from here:

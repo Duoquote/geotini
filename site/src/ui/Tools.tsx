@@ -40,6 +40,8 @@ import {
   type Summary,
 } from '../state/store.ts';
 import '../styles/tools.css';
+
+export { Refusal } from './Refusal.tsx';
 import { Copy } from './Copy.tsx';
 import { count, n, share } from './format.ts';
 import { Icon } from './Icon.tsx';
@@ -826,20 +828,20 @@ function Binary({ d, seen }: { d: Summary; seen: Inspection | null }): JSX.Eleme
               {count(seen.bytes, 'byte')} against {count(seen.chars, 'character')} as a string,{' '}
               {share(seen.bytes, seen.chars)}.
             </p>
-            <dl class="forms">
+            <ul class="forms">
               {FORMS.map((f) => (
-                <div class="form" key={f.form} data-form={f.form}>
-                  <dt>{f.label}</dt>
-                  <dd>{f.of(seen)}</dd>
+                <li class="form" key={f.form} data-form={f.form}>
+                  <span class="form__label">{f.label}</span>
+                  <code class="form__value">{f.of(seen)}</code>
                   <Copy
                     bare
                     class="row__act"
                     label={`Copy the ${f.label.toLowerCase()}`}
                     text={seen.cut ? () => data.form(seen.row, f.form) : f.of(seen)}
                   />
-                </div>
+                </li>
               ))}
-            </dl>
+            </ul>
             <p class="hint">
               {seen.cut && 'Only the start of each is shown. Copy takes all of it. '}
               {d.features > 1 &&

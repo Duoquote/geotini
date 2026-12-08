@@ -109,6 +109,8 @@
 
 @container (max-width: 359px) {
   .bar-button--share {
+    justify-content: center;
+    min-width: var(--control-h);
     padding: 0 var(--space-2);
   }
 
@@ -197,35 +199,6 @@
   color: var(--text-muted);
 }
 
-/* Cancel while a file is read, and the yes and no before a big one. */
-.summary__actions {
-  display: flex;
-  gap: var(--space-1);
-  margin-right: calc(-1 * var(--space-2));
-}
-
-.summary__actions .text-button {
-  margin-right: 0;
-}
-
-/* How far reading a file is, along the summary's bottom edge. */
-.summary__progress {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 3px;
-  background: var(--border);
-  overflow: hidden;
-}
-
-.summary__progress-bar {
-  height: 100%;
-  background: var(--accent);
-  transform-origin: left;
-  transition: transform var(--fast) linear;
-}
-
 .tabs {
   display: flex;
   flex: none;
@@ -236,6 +209,8 @@
 
 .tab {
   position: relative;
+  /* A short word is still something a finger can hit. */
+  min-width: var(--hit);
   height: 40px;
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
@@ -490,53 +465,6 @@
   overflow-wrap: anywhere;
 }
 
-/* A refusal: its code and where, the place in the string, then why. */
-.message__head {
-  display: block;
-}
-
-.message__where {
-  margin-left: var(--space-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.excerpt {
-  display: block;
-  width: 100%;
-  margin: var(--space-1) 0;
-  padding: var(--space-1) var(--space-2);
-  background: var(--bg);
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: 1.55;
-  color: var(--text);
-  text-align: left;
-  word-break: break-all;
-}
-
-button.excerpt:hover {
-  border-color: var(--danger);
-}
-
-.excerpt__mark {
-  padding: 0 var(--space-0);
-  background: var(--danger);
-  border-radius: var(--space-0);
-  color: var(--bg);
-}
-
-/* A place between two characters, or after the last one: a bar. */
-.excerpt__mark--end {
-  display: inline-block;
-  width: var(--space-1);
-  height: 1.2em;
-  margin-left: var(--space-0);
-  padding: 0;
-  vertical-align: text-bottom;
-}
-
 /* A note of several paragraphs, with something to press in it. */
 .message--stack .message__text {
   display: flex;
@@ -606,103 +534,6 @@ button.excerpt:hover {
   font-weight: var(--weight-bold);
 }
 
-.message__close {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  margin: -2px calc(-1 * var(--space-1)) -2px auto;
-  border-radius: var(--radius-sm);
-  color: inherit;
-}
-
-@media (pointer: coarse) {
-  .message__close {
-    width: 32px;
-    height: 32px;
-    margin: -6px calc(-1 * var(--space-2)) -6px auto;
-  }
-}
-
-.message__close:hover {
-  background: color-mix(in srgb, currentcolor 14%, transparent);
-}
-
-/* What an opened file held: a label and a value on each line. */
-.facts {
-  display: grid;
-  flex: none;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: var(--space-4);
-  row-gap: var(--space-1);
-  padding: var(--space-3);
-  background: var(--bg-sunken);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  font-size: var(--text-sm);
-}
-
-.facts dt {
-  color: var(--text-muted);
-}
-
-.facts dd {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-
-.facts__more {
-  display: block;
-  color: var(--text-muted);
-}
-
-.facts__bounds {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: 1.55;
-}
-
-/* Over the whole page while a file is dragged across it. The events go
-   through to what is under it, so the overlay never ends its own drag. */
-.drop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: var(--space-5);
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  pointer-events: none;
-}
-
-.drop__box {
-  display: grid;
-  justify-items: center;
-  gap: var(--space-2);
-  max-width: var(--panel-w);
-  padding: var(--space-6) var(--space-5);
-  background: var(--bg);
-  border: 2px dashed var(--accent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow);
-  color: var(--accent);
-  text-align: center;
-}
-
-.drop__title {
-  font-size: var(--text-xl);
-  font-weight: var(--weight-bold);
-  line-height: var(--leading-tight);
-  color: var(--text);
-}
-
-.drop__sub {
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-}
-
 /* Map */
 
 .mapview {
@@ -758,64 +589,6 @@ button.excerpt:hover {
   }
 }
 
-/* MapLibre's controls, in our colors. Its stylesheet arrives with the map
-   chunk, after this one, so these selectors carry .app and .mapview to
-   outweigh its own. */
-
-.app .mapview .maplibregl-map {
-  font: inherit;
-}
-
-.app .mapview .maplibregl-ctrl-group {
-  overflow: hidden;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: none;
-}
-
-.app .mapview .maplibregl-ctrl-group button {
-  width: var(--hit);
-  height: var(--hit);
-}
-
-.app .mapview .maplibregl-ctrl-group button + button {
-  border-top-color: var(--border);
-}
-
-.app .mapview .maplibregl-ctrl-group button:not(:disabled):hover {
-  background: var(--bg-hover);
-}
-
-:root[data-theme='dark'] .app .mapview .maplibregl-ctrl-icon {
-  filter: invert(1);
-}
-
-.app .mapview .maplibregl-ctrl-top-right .maplibregl-ctrl {
-  margin: var(--space-3) var(--space-3) 0 0;
-}
-
-.app .mapview .maplibregl-ctrl-attrib {
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  line-height: var(--leading);
-}
-
-.app .mapview .maplibregl-ctrl-attrib a {
-  color: inherit;
-}
-
-.app .mapview .maplibregl-ctrl-attrib.maplibregl-compact {
-  margin: 0 var(--space-2) var(--space-2) 0;
-  background: var(--bg);
-  border: 1px solid var(--border);
-}
-
-:root[data-theme='dark'] .app .mapview .maplibregl-ctrl-attrib-button {
-  filter: invert(1);
-}
-
 /* An embedded page: the map, and a strip under it that arrives with
    ui/Embed.tsx. Its row is kept from the start, so the map doesn't move.
    Two classes, to outweigh the phone's layout further down. */
@@ -831,6 +604,10 @@ button.excerpt:hover {
 
 @media (max-width: 719px) {
   .app {
+    /* The sheet is placed in the app, not on the screen: with a keyboard
+       up, iOS keeps the screen as high as it was and only the app is
+       shorter, and a sheet at the bottom of the screen is under the keys. */
+    position: relative;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: calc(var(--bar-h) + env(safe-area-inset-top)) minmax(0, 1fr);
   }
@@ -848,7 +625,7 @@ button.excerpt:hover {
   }
 
   .panel {
-    position: fixed;
+    position: absolute;
     right: 0;
     bottom: 0;
     left: 0;
@@ -919,27 +696,5 @@ button.excerpt:hover {
   .mapview__busy {
     bottom: calc(var(--sheet-cover, 0px) + var(--space-2));
     left: var(--space-2);
-  }
-
-  /* Two fingers zoom a map on a phone. The buttons would only cover it. */
-  .app .mapview .maplibregl-ctrl-top-right {
-    display: none;
-  }
-
-  .app .mapview .maplibregl-ctrl-attrib.maplibregl-compact {
-    margin: 0 var(--space-2) var(--space-2);
-  }
-
-  /* The attribution and the controls stay above the sheet while it is at
-     its peek or half height. */
-  .app .mapview .maplibregl-ctrl-bottom-right,
-  .app .mapview .maplibregl-ctrl-bottom-left {
-    bottom: var(--sheet-cover, 0px);
-    transition: bottom var(--slow) var(--ease);
-  }
-
-  .app.app--dragging .mapview .maplibregl-ctrl-bottom-right,
-  .app.app--dragging .mapview .maplibregl-ctrl-bottom-left {
-    transition: none;
   }
 }

@@ -17,9 +17,33 @@
       "match": "^assets/Tools-[^/]+\\.css$",
       "budget": 1850
     },
+    "refusal": {
+      "match": "^assets/Refusal-[^/]+.js$",
+      "budget": 600
+    },
+    "refusal-css": {
+      "match": "^assets/Refusal-[^/]+.css$",
+      "budget": 400
+    },
+    "files": {
+      "match": "^assets/Files-[^/]+.js$",
+      "budget": 2000
+    },
+    "files-css": {
+      "match": "^assets/Files-[^/]+.css$",
+      "budget": 800
+    },
     "data-worker": {
       "match": "^assets/data\\.worker-[^/]+\\.js$",
       "budget": 43000
+    },
+    "open": {
+      "match": "^assets/open-[^/]+.js$",
+      "budget": 2650
+    },
+    "scan": {
+      "match": "^assets/scan-[^/]+.js$",
+      "budget": 2060
     },
     "inspect": {
       "match": "^assets/inspect-[^/]+\\.js$",

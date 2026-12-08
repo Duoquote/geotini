@@ -1,0 +1,81 @@
+/* MapLibre's controls, in our colors. This sheet comes with the map chunk,
+   after MapLibre's own. The selectors carry .app and .mapview so that they
+   outweigh it whatever the order. */
+
+.app .mapview .maplibregl-map {
+  font: inherit;
+}
+
+.app .mapview .maplibregl-ctrl-group {
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+
+.app .mapview .maplibregl-ctrl-group button {
+  width: var(--hit);
+  height: var(--hit);
+}
+
+.app .mapview .maplibregl-ctrl-group button + button {
+  border-top-color: var(--border);
+}
+
+.app .mapview .maplibregl-ctrl-group button:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+
+:root[data-theme='dark'] .app .mapview .maplibregl-ctrl-icon {
+  filter: invert(1);
+}
+
+.app .mapview .maplibregl-ctrl-top-right .maplibregl-ctrl {
+  margin: var(--space-3) var(--space-3) 0 0;
+}
+
+.app .mapview .maplibregl-ctrl-attrib {
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading);
+}
+
+.app .mapview .maplibregl-ctrl-attrib a {
+  color: inherit;
+}
+
+.app .mapview .maplibregl-ctrl-attrib.maplibregl-compact {
+  margin: 0 var(--space-2) var(--space-2) 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+:root[data-theme='dark'] .app .mapview .maplibregl-ctrl-attrib-button {
+  filter: invert(1);
+}
+
+@media (max-width: 719px) {
+  /* Two fingers zoom a map on a phone. The buttons would only cover it. */
+  .app .mapview .maplibregl-ctrl-top-right {
+    display: none;
+  }
+
+  .app .mapview .maplibregl-ctrl-attrib.maplibregl-compact {
+    margin: 0 var(--space-2) var(--space-2);
+  }
+
+  /* The attribution and the controls stay above the sheet while it is at
+     its peek or half height. */
+  .app .mapview .maplibregl-ctrl-bottom-right,
+  .app .mapview .maplibregl-ctrl-bottom-left {
+    bottom: var(--sheet-cover, 0px);
+    transition: bottom var(--slow) var(--ease);
+  }
+
+  .app.app--dragging .mapview .maplibregl-ctrl-bottom-right,
+  .app.app--dragging .mapview .maplibregl-ctrl-bottom-left {
+    transition: none;
+  }
+}

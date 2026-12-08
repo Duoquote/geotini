@@ -13,6 +13,8 @@
 //   url       the document in the address bar, with the first document or
 //             at once when the page was opened with a link
 //   embed     the strip under the map of an embedded page
+//   files     what opens a file and shows it being read, with the first
+//             file, a drag over the page or the press on Open
 
 import { signal, type Signal } from '@preact/signals';
 
@@ -42,3 +44,11 @@ export const [mapTools, loadMapTools] = lazy(() => import('./MapTools.tsx'));
 export const [share, loadShare] = lazy(() => import('./Share.tsx'));
 export const [, loadUrl] = lazy(() => import('../state/url.ts'));
 export const [embed, loadEmbed] = lazy(() => import('./Embed.tsx'));
+
+/** What opens files. A promise, since a file waits for it. */
+export const files = signal<typeof import('./Files.tsx') | null>(null);
+export const loadFiles = (): Promise<typeof import('./Files.tsx')> =>
+  import('./Files.tsx').then((m) => (files.value = m));
+
+/** The same, asked for ahead of a file: a failure shows when one is opened. */
+export const wantFiles = (): void => void loadFiles().catch(() => undefined);

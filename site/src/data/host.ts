@@ -17,7 +17,6 @@ import {
   typeAt,
   type Model,
 } from './model.ts';
-import { open } from './open.ts';
 import type { Entry } from './edit.ts';
 import { DEFAULTS, decodeOptions, type Options } from './options.ts';
 import {
@@ -258,7 +257,7 @@ export class Host {
       } else {
         try {
           const sink = new GeoJsonSink(builder, note);
-          root = readGeoJsonText(m.text, sink);
+          root = await readGeoJsonText(m.text, sink);
           format = sink.lines ? 'newline-delimited GeoJSON' : 'GeoJSON';
         } catch (e) {
           if (!(e instanceof Topology)) throw e;
@@ -308,6 +307,8 @@ export class Host {
     let model: Model;
     let format: string;
     try {
+      // What reads a file is a chunk of its own, and comes with the first one.
+      const { open } = await import('./open.ts');
       const opened = await open(m.blob, m.name, ctx);
       if (this.cancelled.has(m.id)) throw new Cancelled();
       format = opened.format;

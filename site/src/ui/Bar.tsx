@@ -3,7 +3,7 @@ import { useRef } from 'preact/hooks';
 import { doc, openFiles } from '../state/store.ts';
 import { sharing, theme, toggleTheme } from '../state/ui.ts';
 import { Icon } from './Icon.tsx';
-import { loadShare } from './lazy.ts';
+import { loadShare, wantFiles } from './lazy.ts';
 
 const REPO = 'https://github.com/Duoquote/geotini';
 
@@ -12,7 +12,7 @@ export function Bar(): JSX.Element {
   const picker = useRef<HTMLInputElement>(null);
   return (
     <header class="bar">
-      <a class="brand" href={REPO} aria-label="geotini on GitHub">
+      <a class="brand" href={REPO} aria-label="geotini playground, the source on GitHub">
         {/* The logo at 72 px, for screens that draw 24 px with two or three
             device pixels each. As WebP it is 3.6 kB where the 64 px PNG was
             8.6, and on the phone profile it shares the line with the data
@@ -26,8 +26,7 @@ export function Bar(): JSX.Element {
           fetchpriority="low"
           decoding="async"
         />
-        <span class="brand__name">geotini</span>
-        <span class="brand__what">playground</span>
+        <span class="brand__name">geotini</span> <span class="brand__what">playground</span>
       </a>
       {/* No `accept`: the format is told from the content, and a phone's
           picker greys out files whose extension it doesn't know. */}
@@ -48,7 +47,11 @@ export function Bar(): JSX.Element {
         class="bar-button"
         type="button"
         title="Open a file. You can also drop one anywhere on the page."
-        onClick={() => picker.current?.click()}
+        onClick={() => {
+          // What reads the file comes while the picker is open.
+          wantFiles();
+          picker.current?.click();
+        }}
       >
         <Icon name="open" size={16} />
         Open
@@ -63,7 +66,10 @@ export function Bar(): JSX.Element {
           aria-label="Share"
           title="Share this document, or download it"
           aria-haspopup="dialog"
-          onClick={() => {
+          onClick={(e) => {
+            // Safari gives a button no focus for a click. With it here, the
+            // dialog hands the focus back to this button when it closes.
+            e.currentTarget.focus();
             loadShare();
             sharing.value = true;
           }}

@@ -6,7 +6,7 @@ import { useSignal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { openFiles, replaceWith } from '../state/store.ts';
-import { Icon } from './Icon.tsx';
+import { files, wantFiles } from './lazy.ts';
 
 const hasFiles = (e: DragEvent): boolean => e.dataTransfer?.types.includes('Files') ?? false;
 
@@ -22,6 +22,9 @@ export function Drop(): JSX.Element | null {
       e.preventDefault();
       depth++;
       over.value = true;
+      // What opens the file, and the card that says so, come now: before
+      // the drop, most of the time.
+      wantFiles();
     };
     const move = (e: DragEvent): void => {
       if (!hasFiles(e) || !e.dataTransfer) return;
@@ -64,18 +67,6 @@ export function Drop(): JSX.Element | null {
       document.removeEventListener('paste', paste);
     };
   }, []);
-
-  if (!over.value) return null;
-  return (
-    <div class="drop" role="status">
-      <div class="drop__box">
-        <Icon name="file" size={32} />
-        <p class="drop__title">Drop it to open it</p>
-        <p class="drop__sub">
-          GeoJSON, geotini strings, WKT, WKB, KML, GPX, TopoJSON, CSV, FlatGeobuf or a zipped
-          Shapefile. The file stays in your browser.
-        </p>
-      </div>
-    </div>
-  );
+  const Files = files.value;
+  return over.value && Files ? <Files.DropCard /> : null;
 }

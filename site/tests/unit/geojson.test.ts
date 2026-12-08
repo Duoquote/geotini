@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ImportError } from '../../src/data/context.ts';
-import { Scanner, type JsonSink } from '../../src/data/geojson.ts';
+import type { JsonSink } from '../../src/data/geojson.ts';
+import { Scanner } from '../../src/data/scan.ts';
 import { context, readFixture, readText } from './helpers.ts';
 
 const POINT = { type: 'Point', coordinates: [13.40495, 52.52001] };

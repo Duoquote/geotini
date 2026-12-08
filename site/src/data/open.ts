@@ -5,7 +5,9 @@
 
 import { ImportError, type ImportContext } from './context.ts';
 import { READS, detect } from './detect.ts';
-import { GeoJsonSink, Topology, readGeoJson } from './geojson.ts';
+import { GeoJsonSink, Topology } from './geojson.ts';
+import { parseHeader, readHeader } from './header.ts';
+import { readGeoJson } from './scan.ts';
 import { Refused, readList } from './list.ts';
 import type { Root } from './types.ts';
 
@@ -35,18 +37,25 @@ export async function open(blob: Blob, name: string, ctx: ImportContext): Promis
         readTopology(e.value, ctx);
         return { format: 'TopoJSON', root: 'collection' };
       }
-    case 'list':
+    case 'list': {
+      const text = await blob.text();
+      // A .geotini file may say in its first line which coordinate system
+      // its strings are in, and that each of them has a check.
+      const decode = readHeader(text, ctx.note, ctx.decode);
       try {
-        return { format: await readList(blob, ctx), root: listRoot(ctx) };
+        const format = await readList(text, decode ? { ...ctx, decode } : ctx);
+        return { format, root: listRoot(ctx) };
       } catch (e) {
         // Any text of letters and digits looks like a list of strings. When
         // its very first one is refused, it probably isn't one, and the
-        // decoder's reason alone would be a riddle.
-        if (!(e instanceof Refused) || (e.problem.line ?? 1) > 1) throw e;
+        // decoder's reason alone would be a riddle. A file with the header
+        // is a list of strings for sure.
+        if (!(e instanceof Refused) || (e.problem.line ?? 1) > 1 || parseHeader(text)) throw e;
         throw new ImportError(
           `Can't tell what this is. Read as a geotini string, its start is refused${e.problem.code ? ` (${e.problem.code})` : ''}. The playground reads ${READS}.`,
         );
       }
+    }
     case 'wkt': {
       const { readWkt } = await import('./formats/wkt.ts');
       await readWkt(blob, ctx);
