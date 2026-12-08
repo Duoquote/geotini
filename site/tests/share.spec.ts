@@ -504,7 +504,7 @@ test.describe('with the clipboard', () => {
       { title: 'A geometry in the geotini playground', url: link },
     ]);
     await dialog(page).getByRole('button', { name: 'Copy the link' }).click();
-    expect(await clipboard(page)).toBe(link);
+    await expect.poll(() => clipboard(page)).toBe(link);
   });
 
   test('where the system has nothing to share with, the link is copied', async ({ page }) => {
@@ -518,7 +518,9 @@ test.describe('with the clipboard', () => {
     await expect(dialog(page).locator('[data-share="send"]')).toHaveCount(0);
     await dialog(page).getByRole('button', { name: 'Copy the link' }).click();
     await expect(dialog(page).getByRole('button', { name: 'Copied the link' })).toBeVisible();
-    expect(await clipboard(page)).toBe(`${page.url().split('#')[0]}#g=${BUILDING_STRING}`);
+    await expect
+      .poll(() => clipboard(page))
+      .toBe(`${page.url().split('#')[0]}#g=${BUILDING_STRING}`);
   });
 
   test('the code of each language, for the string and the options that are set', async ({
@@ -541,11 +543,11 @@ test.describe('with the clipboard', () => {
     await expect(blocks.nth(1)).toContainText(`// '${string}'`);
     // Copied, it is all of the code and nothing else.
     await dialog(page).getByRole('button', { name: 'Copy the code' }).click();
-    const copied = await clipboard(page);
-    expect(copied).toBe(await blocks.nth(1).locator('code').textContent());
-    expect(copied.startsWith("import { decode, encode } from '@duoquote/geotini';\n")).toBe(true);
+    const code = (await blocks.nth(1).locator('code').textContent()) ?? '';
+    expect(code.startsWith("import { decode, encode } from '@duoquote/geotini';\n")).toBe(true);
+    await expect.poll(() => clipboard(page)).toBe(code);
     await dialog(page).getByRole('button', { name: 'Copy the install' }).click();
-    expect(await clipboard(page)).toBe('npm i @duoquote/geotini'); // prettier-ignore
+    await expect.poll(() => clipboard(page)).toBe('npm i @duoquote/geotini');
 
     const languages = ['JavaScript', 'Python', 'Rust', 'Go', 'Java', 'C', 'PostgreSQL', 'SQLite', 'DuckDB']; // prettier-ignore
     await expect(dialog(page).locator('.chip')).toHaveText(languages);
@@ -591,8 +593,10 @@ test.describe('with the clipboard', () => {
     await expect(dialog(page)).toContainText(`This is feature ${long + 1} of 24.`);
     await expect(dialog(page)).toContainText('so the code shows its start. Copy takes all of it.');
     await dialog(page).getByRole('button', { name: 'Copy the code' }).click();
-    const copied = await clipboard(page);
-    expect(copied).toContain(`const geometry = decode('${strings[long]}');`);
+    // All of it comes from the worker, so the clipboard has it a moment later.
+    await expect
+      .poll(() => clipboard(page))
+      .toContain(`const geometry = decode('${strings[long]}');`);
   });
 
   test('an embedded page: the map and the string, and nothing to edit with', async ({ page }) => {
@@ -607,7 +611,7 @@ test.describe('with the clipboard', () => {
     // The address is what the frame was given, and stays that.
     expect(fragment(page)).toBe(`#g=${BUILDING_STRING}&embed=1&theme=dark`);
     await page.getByRole('button', { name: 'Copy the string' }).click();
-    expect(await clipboard(page)).toBe(BUILDING_STRING);
+    await expect.poll(() => clipboard(page)).toBe(BUILDING_STRING);
     // The way out leads to the playground, with the same document.
     await expect(page.locator('.embed__brand')).toHaveAttribute(
       'href',

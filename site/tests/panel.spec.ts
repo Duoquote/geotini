@@ -309,7 +309,7 @@ test('a long string is one line in the list, opens whole, and is copied whole', 
   const next = await page.locator('[data-row="1"]').boundingBox();
   expect(Math.round(next?.y ?? 0)).toBe(Math.round((full?.y ?? 0) + (full?.height ?? 0)));
   await row.getByRole('button', { name: 'Copy string 1' }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(long);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(long);
   await row.getByRole('button', { name: 'Hide all of string 1' }).click();
   await expect(row.locator('.row__full')).toHaveCount(0);
 });
