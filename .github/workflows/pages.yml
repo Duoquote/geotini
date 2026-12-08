@@ -12,7 +12,9 @@ name: pages
 
 on:
   push:
-    branches: [main]
+    # The second branch is here for one run, to see the build job work before
+    # this file is on main. The commit after this one takes it out.
+    branches: [main, playground-6-polish]
     paths: ['site/**', 'src/js/src/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
