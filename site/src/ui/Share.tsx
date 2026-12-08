@@ -348,7 +348,7 @@ interface Kind {
 const KINDS: Kind[] = [
   { id: 'geojson', label: 'GeoJSON', what: 'A FeatureCollection, with the properties', name: (s) => `${s}.geojson`, mime: 'application/geo+json' }, // prettier-ignore
   { id: 'geotini', label: 'geotini strings', what: 'One string to a line', name: (s) => `${s}.geotini`, mime: 'text/plain' }, // prettier-ignore
-  { id: 'csv', label: 'CSV', what: 'A geotini column, then a column for each property', name: (s) => `${s}.csv`, mime: 'text/csv' }, // prettier-ignore
+  { id: 'csv', label: 'CSV', what: 'A geotini column, an id column if features have ids, then a column for each property', name: (s) => `${s}.csv`, mime: 'text/csv' }, // prettier-ignore
   { id: 'ndjson', label: 'NDJSON', what: 'GeoJSON, one feature to a line', name: (s) => `${s}.ndjson`, mime: 'application/x-ndjson' }, // prettier-ignore
   { id: 'values', label: 'Binary values', what: 'As hex, one value to a line', name: (s) => `${s}-values.txt`, mime: 'text/plain' }, // prettier-ignore
   { id: 'wkt', label: 'WKT', what: 'One geometry to a line', name: (s) => `${s}.wkt`, mime: 'text/plain' }, // prettier-ignore

@@ -275,17 +275,43 @@ async function csv(run: Run): Promise<void> {
   const { out, model } = run;
   // The columns are every property name there is, in the order they first
   // come: a pass of its own, since the first line of the file has them.
-  const columns = new Map<string, number>();
+  // The same pass finds out whether any feature has an id: then the file
+  // has an `id` column after the strings, and without one it doesn't.
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  const has = { ids: false };
   await rows(run, (row) => {
+    if (model.ids?.get(row)) has.ids = true;
     if (model.props.get(row) === '') return;
     for (const key of Object.keys(propertiesOf(run, row))) {
-      if (!columns.has(key)) columns.set(key, columns.size + 1);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
     }
   });
-  out.add(`${['geotini', ...columns.keys()].map(cell).join(',')}\n`);
+  // The file's own columns come first. A property with the name of one of
+  // them gets a `_` after its name, so that no two columns are called the
+  // same, and a note says so.
+  const own = has.ids ? ['geotini', 'id'] : ['geotini'];
+  const names = [...own];
+  const columns = new Map<string, number>();
+  for (const key of keys) {
+    let name = key;
+    while (names.includes(name) || (name !== key && seen.has(name))) name += '_';
+    if (name !== key) {
+      run.notes.push(
+        `The property "${key}" is the column "${name}": the file has a column "${key}" of its own.`,
+      );
+    }
+    columns.set(key, names.length);
+    names.push(name);
+  }
+  out.add(`${names.map(cell).join(',')}\n`);
   await rows(run, (row) => {
-    const cells = new Array<string>(columns.size + 1).fill('');
+    const cells = new Array<string>(names.length).fill('');
     cells[0] = stringOf(run, row) ?? '';
+    const id = model.ids?.get(row);
+    if (id) cells[1] = cell(JSON.parse(id));
     if (model.props.get(row) !== '') {
       const properties = propertiesOf(run, row);
       for (const key of Object.keys(properties)) cells[columns.get(key)!] = cell(properties[key]);

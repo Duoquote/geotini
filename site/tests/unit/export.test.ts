@@ -195,14 +195,16 @@ test('CSV: a geotini column and a column for each property, read back', async ()
   const h = await opened();
   const { text, result } = await written(h, 'csv');
   const lines = text.split('\n');
-  assert.equal(lines[0], 'geotini,name,height,open,note,ele,tags,more,desc,type,nothing,number,"a,b"'); // prettier-ignore
+  // An id column, since features have ids: text as it is, a number as JSON.
+  assert.equal(lines[0], 'geotini,id,name,height,open,note,ele,tags,more,desc,type,nothing,number,"a,b"'); // prettier-ignore
   assert.equal(result.written, FEATURES.length);
   // Quotes doubled, a line break kept inside its quotes, JSON for what isn't text.
-  assert.ok(text.includes(',"Matterhorn, ""the horn""",,,"two\nlines",4478,'));
-  assert.ok(text.includes(',A & B <stops>,,,,,"[""bus"",""tram""]","{""lines"":3}",'));
+  assert.ok(lines[1]?.includes(',a,Brandenburg Gate,26,true,'));
+  assert.ok(text.includes(',7,"Matterhorn, ""the horn""",,,"two\nlines",4478,'));
+  assert.ok(text.includes(',,A & B <stops>,,,,,"[""bus"",""tram""]","{""lines"":3}",'));
   assert.ok(text.includes('," padded "\n'));
   // The feature without a geometry is a row with an empty first cell.
-  assert.ok(text.endsWith('\n,Nowhere,,,,,,,,,,,\n'));
+  assert.ok(text.endsWith('\n,,Nowhere,,,,,,,,,,,\n'));
   const back = await readText(text, 'out.csv');
   assert.equal(back.format, 'CSV');
   assert.deepEqual(
@@ -210,7 +212,10 @@ test('CSV: a geotini column and a column for each property, read back', async ()
     FEATURES.map((f) => f.geometry && held(f.geometry)),
   );
   // A table has text and nothing else: every cell comes back as it was written.
+  // The id too: a CSV doesn't say which of its columns is one, so it is a
+  // property named id when the file is read again.
   assert.deepEqual(back.geojson.features[1]?.properties, {
+    id: '7',
     name: 'Matterhorn, "the horn"',
     height: '',
     open: '',
@@ -593,7 +598,7 @@ test('with a handle the file is written into it piece by piece, and no Blob come
 
 test('a file with comments, as a .geotini file may have them, is read', async () => {
   const text = [
-    '#geotini crs=EPSG:4326 checksum=required',
+    '#geotini crs=EPSG:4326',
     'U6-EgwypdYOSOLEubRTJXU',
     '',
     '  # a comment, indented',
@@ -617,4 +622,47 @@ test('a file with comments, as a .geotini file may have them, is read', async ()
   assert.equal(done.problem.line, 2);
   // The star is the 9th character of the third line, 24 characters in.
   assert.deepEqual(done.problem.excerpt?.select, [32, 33]);
+});
+
+test('CSV has an id column only when a feature has an id, and no two columns of one name', async () => {
+  const point = { type: 'Point', coordinates: [1, 2] };
+  // No ids: the file is as it was before there was an id column.
+  const plain = await opened({
+    type: 'FeatureCollection',
+    features: [{ type: 'Feature', properties: { name: 'a' }, geometry: point }],
+  });
+  assert.equal((await written(plain, 'csv')).text.split('\n')[0], 'geotini,name');
+  // A property with the name of one of the file's own columns moves aside,
+  // past a property that already has the name it would get.
+  const h = await opened({
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', id: 12, properties: { id: 'x', geotini: 'y', id_: 'z' }, geometry: point },
+      { type: 'Feature', id: 'b,c', properties: {}, geometry: point },
+      { type: 'Feature', properties: { id: 'none' }, geometry: point },
+    ],
+  });
+  const { text, result } = await written(h, 'csv');
+  const string = codec.encode(point as Geometry, { precision: 6 });
+  assert.deepEqual(text.split('\n'), [
+    'geotini,id,id__,geotini_,id_',
+    `${string},12,x,y,z`,
+    `${string},"b,c",,,`,
+    `${string},,none,,`,
+    '',
+  ]);
+  assert.deepEqual(result.notes, [
+    'The property "id" is the column "id__": the file has a column "id" of its own.',
+    'The property "geotini" is the column "geotini_": the file has a column "geotini" of its own.',
+  ]);
+  // Read again, the strings are the geometry and the rest are properties.
+  const back = await readText(text, 'out.csv');
+  assert.equal(back.model.count, 3);
+  assert.deepEqual(back.geojson.features[0]?.geometry, point);
+  assert.deepEqual(back.geojson.features[0]?.properties, {
+    id: '12',
+    id__: 'x',
+    geotini_: 'y',
+    id_: 'z',
+  });
 });
