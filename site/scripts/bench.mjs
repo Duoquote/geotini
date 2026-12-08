@@ -23,6 +23,13 @@
 //             worker's and the tiler's share of that, until the map has
 //             drawn it from its tiles, and the longest main-thread task
 //             and frame gap of the three. Then the same for an undo
+//   export    the document written as a file through the Share dialog:
+//             indented GeoJSON, its strings and a CSV, each from the press
+//             until the dialog says it is written, with the size of the
+//             file, the reports of progress, and the longest main-thread
+//             task and frame gap in that time. The file is one of the
+//             browser's private file system, in the place of the one a
+//             person would pick, so the worker writes it the same way
 //
 // The basemap is stubbed, as in the smoke tests, so the numbers are ours
 // and not the tile server's. Every run is a fresh browser, so a peak is one
@@ -33,6 +40,7 @@
 //   node scripts/bench.mjs --whole            GeoJSON read with one JSON.parse
 //   node scripts/bench.mjs --runs 3           more runs each (default 1), median reported
 //   node scripts/bench.mjs --headed           with a window, on the real GPU
+//   node scripts/bench.mjs --no-edit --no-export   without those phases
 
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -295,6 +303,75 @@ async function editing(page, file) {
   };
 }
 
+// Runs in the page: presses a format in the dialog and waits for its file.
+function exportOnce(format) {
+  return new Promise((resolve) => {
+    const dialog = document.querySelector('dialog.share');
+    const reports = new Set();
+    let seen = false;
+    const t0 = performance.now();
+    window.__bench.longest = 0;
+    window.__bench.gap = 0;
+    window.__bench.last = t0;
+    const observer = new MutationObserver(() => {
+      const status = dialog.querySelector('[data-share="writing"] .share__status');
+      if (status) {
+        seen = true;
+        reports.add(status.textContent);
+        return;
+      }
+      const done = dialog.querySelector('[data-share="written"], [data-share="not-written"]');
+      if (!seen || !done) return;
+      observer.disconnect();
+      const ms = performance.now() - t0;
+      const text = done.textContent;
+      // A frame more, so that a task that ended with the message is counted.
+      requestAnimationFrame(() =>
+        setTimeout(
+          () =>
+            resolve({
+              ms,
+              text,
+              reports: reports.size,
+              longest: window.__bench.longest,
+              gap: window.__bench.gap,
+            }),
+          60,
+        ),
+      );
+    });
+    observer.observe(dialog, { subtree: true, childList: true, characterData: true });
+    dialog.querySelector(`.kind[data-format="${format}"]`).click();
+  });
+}
+
+async function exporting(page) {
+  // A file of the browser's own file system stands in for the picked one.
+  await page.evaluate(() => {
+    window.showSaveFilePicker = async (options) => {
+      const root = await navigator.storage.getDirectory();
+      window.__picked = options.suggestedName;
+      return root.getFileHandle(options.suggestedName, { create: true });
+    };
+  });
+  await page.locator('button[aria-label="Share"]').click();
+  await page.locator('#share-tab-file').click();
+  const out = {};
+  for (const format of ['geojson', 'geotini', 'csv']) {
+    const result = await page.evaluate(exportOnce, format);
+    if (!/is written/.test(result.text)) throw new Error(`${format}: ${result.text}`);
+    result.bytes = await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const size = (await (await root.getFileHandle(window.__picked)).getFile()).size;
+      await root.removeEntry(window.__picked);
+      return size;
+    });
+    out[format] = result;
+  }
+  await page.keyboard.press('Escape');
+  return out;
+}
+
 async function run(file, profile, withFrames) {
   const browser = await chromium.launch({
     headless: !flag('headed'),
@@ -487,9 +564,11 @@ async function run(file, profile, withFrames) {
       };
     }
     const edit = flag('no-edit') ? null : await editing(page, file);
+    const written = flag('no-export') ? null : await exporting(page);
     return {
       ...result.marks,
       edit,
+      written,
       work: result.work,
       longest: result.longest,
       gap: result.gap,
@@ -546,6 +625,7 @@ try {
         },
         frames: all[0].frames,
         edit: all[0].edit,
+        written: all[0].written,
         gpu: all[0].gpu,
       };
       results.push(row);
@@ -564,6 +644,15 @@ try {
         const one = (ms) => `${ms.toFixed(ms < 10 ? 1 : 0)} ms`;
         console.log(
           `  an edit of feature ${e.row + 1}: in the panel after ${one(e.panel)} (${one(e.worker)} in the data worker, ${one(e.tiler)} in the tiler), drawn from its tiles after ${one(e.drawn)}, longest task ${Math.round(e.longest)} ms, longest frame gap ${Math.round(e.gap)} ms. Undo: ${one(e.undo.panel)} and ${one(e.undo.drawn)}, longest task ${Math.round(e.undo.longest)} ms`,
+        );
+      }
+      const w = row.written;
+      if (w) {
+        const one = (name, r) =>
+          `${name} ${mb(r.bytes).trim()} in ${s(r.ms).trim()} (${r.reports} reports)`;
+        const all = Object.values(w);
+        console.log(
+          `  written as a file: ${one('indented GeoJSON', w.geojson)}, ${one('strings', w.geotini)}, ${one('CSV', w.csv)}. Longest task ${Math.round(Math.max(...all.map((r) => r.longest)))} ms, longest frame gap ${Math.round(Math.max(...all.map((r) => r.gap)))} ms`,
         );
       }
       if (profile.cpu > 1) {

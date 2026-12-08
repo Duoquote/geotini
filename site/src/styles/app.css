@@ -817,8 +817,9 @@ button.excerpt:hover {
 }
 
 /* An embedded page: the map, and a strip under it that arrives with
-   ui/Embed.tsx. Its row is kept from the start, so the map doesn't move. */
-.app--embed {
+   ui/Embed.tsx. Its row is kept from the start, so the map doesn't move.
+   Two classes, to outweigh the phone's layout further down. */
+.app.app--embed {
   grid-template: minmax(0, 1fr) calc(var(--bar-h) + env(safe-area-inset-bottom)) / minmax(0, 1fr);
 }
 

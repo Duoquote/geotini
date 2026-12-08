@@ -5,7 +5,7 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { expect, test, type Download, type Page } from '@playwright/test';
-import { collection } from '../scripts/gen.mjs';
+import { collection, features as generated, write } from '../scripts/gen.mjs';
 import { parseLink } from '../src/share/link.ts';
 import {
   BUILDING,
@@ -112,6 +112,7 @@ test('Share comes with a document, and its code with the first press', async ({ 
   await expect(share(page)).toBeFocused();
   // So does a press beside it.
   await share(page).click();
+  await expect(dialog(page)).toBeVisible();
   await page.mouse.click(5, 5);
   await expect(dialog(page)).toBeHidden();
   // The keyboard moves between its tabs.
@@ -247,9 +248,11 @@ test(`${MB} MB is written straight into a file, with progress, and the page stay
     };
   });
   await page.goto('./');
-  const source = collection({ bytes: MB * 1e6 });
-  const count = (source.match(/"type":"Feature"/g) ?? []).length;
-  await pick(page, 'mixed.geojson', source);
+  // Written to disk and picked from there: a test hands the page at most
+  // 50 MB any other way.
+  const path = test.info().outputPath('mixed.geojson');
+  const count = write(path, { bytes: MB * 1e6 }).features;
+  await page.locator('input[type=file]').setInputFiles(path);
   await expect(page.locator('.summary__big')).toContainText('characters', { timeout: 120_000 });
   await drawn(page, 120_000);
   await open(page, 'Download');
@@ -321,8 +324,8 @@ test(`${MB} MB is written straight into a file, with progress, and the page stay
   expect(strings.name).toBe('mixed.geotini');
   const lines = strings.body.toString().split('\n');
   expect(lines).toHaveLength(count + 2);
-  const [first] = (JSON.parse(source) as { features: { geometry: G }[] }).features;
-  expect(lines[1]).toBe(first && codec.encode(first.geometry, { precision: 6 }));
+  const first = (generated('mixed', 1).next().value as { geometry: G }).geometry;
+  expect(lines[1]).toBe(codec.encode(first, { precision: 6 }));
   await expect(done).toContainText('mixed.geotini is in your downloads');
   let downloads = 0;
   page.on('download', () => downloads++);
@@ -603,11 +606,6 @@ test.describe('with the clipboard', () => {
     await expect(page.locator('.bar, .panel, .maptools, .field__input, dialog.share')).toHaveCount(0); // prettier-ignore
     // The address is what the frame was given, and stays that.
     expect(fragment(page)).toBe(`#g=${BUILDING_STRING}&embed=1&theme=dark`);
-    // The strip is one line under the map, and the map has the rest.
-    const strip = await page.locator('.embed').boundingBox();
-    const map = await page.locator('.mapview').boundingBox();
-    expect(strip?.height).toBe(48);
-    expect((map?.height ?? 0) + (strip?.height ?? 0)).toBe(page.viewportSize()?.height);
     await page.getByRole('button', { name: 'Copy the string' }).click();
     expect(await clipboard(page)).toBe(BUILDING_STRING);
     // The way out leads to the playground, with the same document.
@@ -696,7 +694,7 @@ test('a long link says where it may be cut, and one too long is a file instead',
   await open(page);
   await expect(dialog(page).getByLabel(/^Link to this document/)).toHaveValue(link);
   await expect(dialog(page).locator('[data-share="long-link"]')).toHaveText(
-    'A long link. Discord and Signal take 2,000 characters in a message and Telegram 4,096, so it may be cut there. A file is the safer way.',
+    'A long link. Discord takes 2,000 characters in a message and Telegram 4,096. A file is the safer way.',
   );
   // It still fits a QR code, a dense one, and the code reads back.
   const code = dialog(page).locator('.qr__code');
@@ -744,6 +742,25 @@ test('a long link says where it may be cut, and one too long is a file instead',
   // The address had a link before, and must not keep it for another document.
   expect(fragment(page)).toBe('');
 });
+
+for (const [name, size] of Object.entries({ ...SIZES, frame: { width: 300, height: 240 } })) {
+  test(`an embedded page is the map over one line of strip at ${name} size`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await page.goto(`./#g=${BUILDING_STRING}&embed=1`);
+    await expect(page.locator('.embed__string')).toHaveText(BUILDING_STRING);
+    await drawn(page);
+    const strip = await page.locator('.embed').boundingBox();
+    const map = await page.locator('.mapview').boundingBox();
+    expect(strip).toMatchObject({ x: 0, height: 48, width: size.width });
+    expect(map).toMatchObject({ x: 0, y: 0, width: size.width, height: size.height - 48 });
+    // Nothing of the strip is wider than it, and the string gives way first.
+    const inside = await page.locator('.embed').evaluate((el) => el.scrollWidth <= el.clientWidth);
+    expect(inside).toBe(true);
+    // The building is in view: the map went to it.
+    const view = (await mapCanvas(page).getAttribute('data-view'))?.split(',').map(Number);
+    expect(view?.[0]).toBeCloseTo(14.4227, 3);
+  });
+}
 
 for (const [name, size] of Object.entries(SIZES)) {
   test(`Share fits the bar and the screen at ${name} size`, async ({ page }) => {

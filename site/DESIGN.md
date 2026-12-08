@@ -1,8 +1,8 @@
 # geotini playground: design
 
-This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Step 4 added editing: drawing and reshaping on the map, the GeoJSON editor, the table, and undo. Steps 5 and 6 read this before they start, and change it in the same commit when they change a decision in it. Where a step left the plan of the one before, the section says what changed and why.
+This is the spec the playground is built against. It's built in six steps, and step 1 wrote this file together with the shell. Step 2 added the data core: the two workers, the model, the importers and opening files. Step 3 added the geotini panel: options, the list of strings, sizes, refusals with their place, the canonical string and the binary form, and with it the logo and the colors that come from it. Step 4 added editing: drawing and reshaping on the map, the GeoJSON editor, the table, and undo. Step 5 added export and sharing: downloads in eight formats, the document in the address bar, and a Share dialog with the link, a QR code, an embed and code in nine languages. Step 6 reads this before it starts, and changes it in the same commit when it changes a decision in it. Where a step left the plan of the one before, the section says what changed and why.
 
-The numbers here were measured on 2026-12-07 and 2026-12-08, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. Step 4's are from the evening of the 8th, when the same machine was a third to a half slower at everything: another program had ten of its sixteen threads. Where a step 4 number is compared with step 3's, step 3's code was measured again in the same hour, and the text says so. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
+The numbers here were measured on 2026-12-07 and 2026-12-08, on a Ryzen 7 5800X with an RTX 3080 and Chromium from Playwright 1.65. Step 4's are from the evening of the 8th, when the same machine was a third to a half slower at everything: another program had ten of its sixteen threads. Where a step 4 number is compared with step 3's, step 3's code was measured again in the same hour, and the text says so. Step 5's are from the 8th too, with the machine about as slow as it was for step 4: the 100 MB file was on the map after 3.31 s. Firefox 159 and WebKit 27.2 from the same Playwright were used for one thing, how long a link each of them opens. "Phone profile" always means Lighthouse's mobile settings: CPU slowed 4 times, 1.6 Mbit/s down, 750 kbit/s up, 150 ms round trip, nothing cached. I don't have numbers from a real phone yet. The throwaway benchmarks behind the stack tables aren't in the repository; `npm run perf`, `npm run bench` and `npm run size` are what's kept.
 
 ## What it is
 
@@ -17,6 +17,7 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 - The box takes either format. The text goes to the tab it belongs to, and the tab you're on shows the result.
 - A file dropped anywhere on the window opens, and so does one picked with Open in the bar or pasted as text. The drawing tools are a column of buttons at the top left of the map. None of it needs anything opened first.
 - Everything else (options, sizes, binary, table, export) is one tap away in a tab or a menu, and nothing covers the map until it's asked for. The empty panel has none of it: the options and the folds come with the first document, under its string.
+- Share is one button in the bar, and it comes with the first document too. The link, the files, the embed and the code are all behind it.
 
 ## Feature map
 
@@ -42,9 +43,9 @@ It's fully client-side. No uploads, no analytics, no keys. Tiles come from OpenF
 | Feature table, virtual, with property editing | 4 | built: a tab of the panel, eight columns at a time with a picker, sorting up to 500,000 features, cells edited in place, properties added, features deleted |
 | Undo and redo | 4 | built, for every change of the document, kept as the rows that changed |
 | Edits of a big document without building its tiles again | 4 | built: the 100 MB file has a dragged position in the panel after 15 ms and in its tiles after 30 ms. See "Edits" |
-| Downloads in each format, copy buttons everywhere | 5 | Copy on the two text boxes |
-| Permalinks: the document in the URL fragment | 5 | |
-| QR code, embed snippet, code snippets per language | 5 | |
+| Downloads in each format, copy buttons everywhere | 5 | built: GeoJSON, NDJSON, geotini strings, CSV, binary values as hex, WKT, KML and GPX, written in the data worker and handed on a megabyte at a time. No TopoJSON. Copy is on every value the panel and the dialog show. See "Sharing" |
+| Permalinks: the document in the URL fragment | 5 | built: `#g=` and the strings with a dot between them, up to 32,000 characters. The address bar follows the document. See "Links" |
+| QR code, embed snippet, code snippets per language | 5 | built: a QR encoder of our own with PNG and SVG downloads, an embed mode of the page with its iframe to copy, and code in nine languages. Web Share where the browser has it |
 | Mobile and accessibility pass, tests on Firefox and WebKit, perf audit | 6 | |
 | Pages workflow (the deploy waits for the maintainer) | 6 | |
 
@@ -61,6 +62,8 @@ One DOM for every size: `.bar`, `.panel`, `.mapview` inside `.app`, placed by a 
 The map has zoom buttons top right on desktop and tablet and none on phones, where two fingers do it. The attribution is bottom right, always: full text when the map is 640 px wide or more, MapLibre's compact form below that. The map is flat and north-up: rotation and tilt are off.
 
 The compact form used to stay open, and on a phone it took two lines over the map. Now it's "OpenFreeMap © OpenMapTiles Data from OpenStreetMap", shown when the map appears and folded into its (i) button after five seconds or at the first use of the map. That text is one line at 390 px in Segoe UI, and should be in Roboto and San Francisco, which aren't wider. In the wide font of the Linux machine CI runs on it's still two lines for those five seconds. A tap on the button opens it, and then it stays open. OpenStreetMap's attribution guidelines allow exactly this: the credit may collapse on its own after five seconds or on interaction, as long as it's visible at first without anyone asking. The "MapLibre" link is left out on phones, where it was what made the second line. Its license doesn't ask for a credit on the map.
+
+With a document the bar has two buttons, Open and Share. The word "playground" next to the name leaves the bar then, at every size, and where the bar is under 359 px wide, which is the tablet's 340 px panel, Share is its icon alone with the word as its label for a screen reader. On a 390 px phone the bar holds the logo, the name, both buttons with their words, GitHub and the theme switch. `tests/share.spec.ts` checks at the three sizes that nothing in the bar is cut or wider than it.
 
 The drawing tools are a column at the top left of the map, and on phones a row along its top, under the bar. A view fitted to a document leaves them room: 76 px on the left, or 116 px at the top on a phone. The "Drawing" pill that was at the top left is at the bottom left now. The drop target is the whole window: while a file is dragged over it, a card in the middle says "Drop it to open it" and which formats are read.
 
@@ -189,9 +192,114 @@ Two buttons in the tools on the map, and Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y (Cmd on
 
 A step undone selects the feature it put back, so it's the one the Edit tool holds. 200 steps are kept, or 32 MB, whichever is less. "Edits" says what a step holds, and the one case that can't be undone: a document of more than 125,000 positions that is replaced whole.
 
+## Sharing
+
+Share opens a dialog with four tabs: Link, Download, Embed and Code. Step 1 planned "Share / Export" as menus. It's one button with the files as a tab of it, because a phone's bar has room for one more button and not for two, and because sending a document and saving it start from the same question: in what form?
+
+The dialog is a `<dialog>` opened with `showModal`, so the browser keeps the focus inside it and Escape closes it. A press beside it closes it too. On desktop and tablet it's a card 560 px wide whose top is 48 px under the window's. It was centered at first, and then the tabs moved under the pointer every time one tab was taller than the last. On a phone it's a sheet from the bottom, as wide as the screen, and at most as high as what's under the bar. All of it is the `share` chunk, asked for at the first press of the button.
+
+### Downloads
+
+Eight formats. The data worker writes each one a few rows at a time and hands the text on in pieces of about a megabyte (`data/export.ts`, a chunk inside the worker that comes with the first file). The page never holds the text of a file, and never one string of it.
+
+| Format | File | In it | Not in it |
+|---|---|---|---|
+| GeoJSON | `.geojson` | a FeatureCollection with properties and ids. Indented the way the GeoJSON tab shows it, or a feature to a line with the box unticked | |
+| geotini strings | `.geotini` | the line `#geotini crs=EPSG:4326`, then one string to a line: the file `integrations/gdal/README.md` describes. With a check among the options the first line also says `checksum=required` | properties, ids, features without a string |
+| CSV | `.csv` | a `geotini` column, then a column for each property name, in the order the names first come. Text as it is, numbers and booleans as JSON writes them, objects and arrays as JSON | ids |
+| NDJSON | `.ndjson` | the features of the GeoJSON file, one to a line | |
+| Binary values | `-values.txt` | each value as hex, one to a line | properties, ids |
+| WKT | `.wkt` | one geometry to a line, with `Z` or `ZM` and `EMPTY` where they apply | properties, ids, features without a geometry |
+| KML | `.kml` | a Placemark for each feature. `name` and `description` are its own elements when they're text, and the other properties are its ExtendedData | a fourth number of a position, and a note says how many features had one |
+| GPX | `.gpx` | points as waypoints and lines as tracks, a third number as `ele`, and the properties GPX has an element for (`name`, `desc`, `cmt`, `type`, `sym`, `src`, `time`, `number`) | polygons and collections, and a note counts them |
+
+What was decided, and why:
+
+- Binary values are hex lines and not a file of length-prefixed values. A line of hex can be read, compared and pasted into the box, and the playground has opened such a file since step 2. A length-prefixed file would be a format of ours that nothing else reads. The price is two characters for each byte of a value.
+- No TopoJSON. The plan said "only if cheap", and it isn't. A writer that gives every geometry arcs of its own makes a file bigger than the GeoJSON, and one that finds the shared arcs is more code than the eight writers together, which are 3.6 kB.
+- Every file is written at the current options. The strings, the values and the CSV hold what the list shows. GeoJSON, NDJSON, WKT, KML and GPX hold the document's own coordinates, unless "Coordinates as the strings hold them" is ticked: then each string is decoded and that's what is written, so the file has the rounding of the precision in it. A feature the encoder refuses keeps its own coordinates, and a note says so.
+- A document of more than 200,000 positions is written straight into a file the person picks, where the browser has `showSaveFilePicker`: the page asks, hands the file's handle to the worker, and the worker writes through `createWritable`. That's Chromium on a desktop. A smaller document, and every document in Firefox, Safari and on phones, is collected by the worker as a Blob of the megabyte pieces and saved by the page through a link with `download`. A Blob made of pieces isn't one string, and the browser is free to keep it on disk. The small document doesn't get the picker because a picker is a question, and for a file of 2 kB it's one too many.
+- While a file is written the dialog shows its name, a percentage and Stop. The worker stops after the slice it's in, 30 ms at most. A stopped or failed file that was being written through the picker is given up through `abort`, so a file that was there before keeps what it had. A document that changes while its file is written ends the writing with a message, since the file would be half of each.
+- Every one of the eight opens in the playground again, and `tests/unit/export.test.ts` holds that by sending each through step 2's readers. Two readers changed for it. The list of strings passes over lines that start with `#`, which is the header of a `.geotini` file. And a CSV column named `geotini` is a geometry column: a cell that doesn't decode leaves its row without a geometry, like any other.
+
+Copy is on every value that's shown: the two text boxes, a row of the list, the canonical string, the string at the options, the forms of the binary value, the link, the embed's HTML, each block of code, and the string of an embedded page. Where a value is shown cut, Copy asks the worker for all of it.
+
+### Links
+
+A link is the page's address with the document's strings in its fragment:
+
+```
+https://host/geotini/#g=U6-EgwypdYOSOLEubRTJXU
+https://host/geotini/#g=U6-EgwypdYOSOLEubRTJXU.DZqSC6hPP
+https://host/geotini/#g=U6-EgwypdYOSOLEubRTJXU&embed=1&theme=dark
+```
+
+- `g` is the strings, with a dot between them. The alphabet of a string is A-Z, a-z, 0-9, `-` and `_`, and all of those and the dot are allowed in a fragment as they are, so nothing is escaped and the link is as long as its strings plus `#g=` and the dots. A dot at the very end is passed over, since that's what a sentence leaves on a link.
+- `embed=1` is the embed mode, and `theme=light` or `theme=dark` sets the theme for that visit, over what's stored and what the system says. `index.html` reads both before the first paint.
+- A fragment never goes to a server. So the "nothing is uploaded" of the first screen holds for links too, and GitHub's logs never have a geometry in them.
+- The strings are what the list shows: the document at the current options. Each string carries its precision, so the options aren't in the link. A link is opened by the path a pasted text takes (`replaceWith`), so it's one step of undo, and strings from a link are kept as given like pasted ones.
+- A link holds geometry and nothing else. No properties, no ids, no feature without a string. The dialog says so under every link and under the embed, and names GeoJSON as the way to keep them.
+
+Step 1 left open whether a comma or a dot separates the strings. It's the dot, because a comma in a link is escaped as `%2C` by some programs and a dot by none that I know.
+
+The address bar follows the document. 400 ms after the document last changed, the page writes its link with `history.replaceState`: the same entry of the history, so Back still leaves the playground, and a reload or a copied address has the document. It's written only when the strings are counted and the link is within the limit below. A document that's too long leaves no fragment, and not the one of the document before it. A cleared document clears it. Safari throws at the hundredth `replaceState` in 30 seconds, which the 400 ms keep it far from, and the page catches it anyway and writes at the next change. A link put into the address bar of the open page (`hashchange`) opens like a cold one. An embedded page never writes its address. All of this is `state/url.ts`, the `url` chunk: it comes with the first document, or at once when the page is opened with a fragment.
+
+A link that can't be read doesn't break anything. A character outside the alphabet gives "The link didn't open. Character 9 of the string in the link is "\*", and a geotini string has only A-Z, a-z, 0-9, - and \_. The link was probably cut or changed on its way here." in the panel, where a file that didn't open is reported, and the page is otherwise as it would be without a link. A string that has the alphabet right and is refused by the decoder is in the box with its code and its place marked, like a pasted one. The link stays in the address bar to be looked at.
+
+Three lengths decide what the dialog offers. `share/link.ts` has them, and the lengths count the whole link, the address included:
+
+| Up to | The dialog | The number comes from |
+|---|---|---|
+| 2,000 characters | the link, a QR code | Discord takes 2,000 characters in a message. That's from its help pages, not measured. It's the lowest limit of a chat app I found |
+| 2,953 characters | the link, a QR code, and a note: "A long link. Discord takes 2,000 characters in a message and Telegram 4,096. A file is the safer way." | the most bytes a QR code holds: version 40 at level L, 177 modules a side. Telegram's 4,096 is from its Bot API pages, not measured either |
+| 32,000 characters | the link and that note. No QR code, and the dialog says why | Windows starts no program with a command line of more than 32,767 characters, and a link pressed in a chat or mail program is handed to the browser on its command line. Measured here: Node starts a program with a link of 32,702 characters and fails with `ENAMETOOLONG` at 32,703, the rest being the program's own path |
+| more | no link. "This document is too long for a link", its length, and a button to the Download tab | |
+
+What the browsers take is far above all of that, so they don't set a limit. Measured with `page.goto` on the built site, a link of N characters opened cold, the document checked, then written again by `replaceState`:
+
+| Browser | Opens and writes | Refuses |
+|---|--:|---|
+| Chromium 159 | 2,097,142 characters | 2,199,992: the navigation is aborted |
+| Firefox 159 | 1,047,992 | 1,048,572: Playwright's Firefox closed on it, and at 1,999,992 it says "Invalid url" |
+| WebKit 27.2 | 39,999,992 opens | at that length `replaceState` throws `QuotaExceededError`. 7,999,992 opens and writes |
+
+One Firefox run of five kept none of a 65,532-character fragment and four kept all of it. I couldn't make it happen again and don't know what it was. The 32,000 is under every one of these by a factor of 30. What isn't measured: a real phone, where the link goes through the operating system's own share and intent paths, and what each chat app does to a long link in its preview. Slack and WhatsApp are said to take 40,000 and 65,536 characters in a message, so for them the Windows limit is the lower one.
+
+For scale: the README's building is 22 characters. In the test's file of streets, lines of twelve positions each, a street is 46 characters of link. So 2,000 characters are about 43 streets and 32,000 about 700.
+
+### The QR code
+
+`share/qr.ts` is an encoder of our own, 2.7 kB gzipped: byte mode, versions 1 to 40, the four levels, the eight masks with their penalties. A link needs none of the other modes (numeric, alphanumeric, kanji), and I didn't measure a library against it. The encoder takes the smallest version the link fits at level L and then the highest level that still fits that version, so a short link gets the error correction for free.
+
+The code is drawn as one SVG path, at three pixels to a module and never under 176 px, black on white in both themes with a quiet zone of four modules. A dark code on a dark page is what many cameras refuse, so this is the one place with raw colors (`#000` and `#fff` in `styles/share.css` and in the downloaded files). Over 101 modules a side the dialog adds "A code this dense wants a good camera, held close."
+
+PNG and SVG download the same code. The SVG is 512 px with the path in it. The PNG is drawn on a canvas at a whole number of pixels to a module: about 1,024 px a side, and never under 4 px a module, so the biggest code is 740 px. `tests/unit/qr.test.ts` decodes codes of every version boundary with jsQR, and `tests/share.spec.ts` decodes the one on screen, the PNG and the SVG in the page. jsQR is a dev dependency for that, and it has one bug the tests step around: its table has the last alignment pattern of version 23 at 74 where the standard has 78, so it can't read a version 23 code at level L. The unit test reads version 23 with a copy of jsQR whose table is corrected, and checks our positions against the standard's on their own.
+
+### Web Share
+
+Where `navigator.share` exists the Link tab has a third button, Send, which hands the link to the system's share sheet with the title "A geometry in the geotini playground". Closing the sheet without choosing isn't an error. A share that fails says so and leaves Copy. Where the API isn't there the button isn't there either. The test stubs `navigator.share`, so the sheet of a real phone has never been seen with it.
+
+### The embed
+
+`#g=...&embed=1` is the playground as a frame for someone else's page: the map with the geometry, and under it a strip 48 px high with the logo, the string and a Copy button. No bar, no panel, no tools, no editing. The logo opens the playground with the same document in a new tab. Several geometries show "3 geometries, 41 characters of geotini" in the string's place, and a link that didn't open shows the code and the sentence there, in two lines where the frame is narrow.
+
+It's the same page and the same build, not a second entry. `index.html` sets `data-embed` on `<html>` before the first paint, `ui/App.tsx` renders the map and `ui/Embed.tsx` (the `embed` chunk, 0.6 kB) and nothing else, and none of `tools`, `maptools`, `draw`, `editor` or `table` is asked for. Inside a frame the map takes MapLibre's `cooperativeGestures`: a page scrolls past it with one finger or the wheel, and the map moves with two fingers or Ctrl and the wheel. Opened in a tab of its own it moves like any map.
+
+The Embed tab gives the HTML: an iframe at 100% width and 400 px, `loading="lazy"`, a title, and `allow="clipboard-write"` so that Copy works inside the frame. A select sets the theme: the reader's own (no `theme` in the link, so the frame follows the reader's system), light or dark. "Try it" opens the frame's address in a tab. The limit of a link is the limit of an embed.
+
+### Code
+
+The Code tab has the document's string in nine languages: JavaScript, Python, Rust, Go, Java, C, PostgreSQL, SQLite and DuckDB. Each has what to install, and code that decodes the string and encodes the geometry again at the current options. With several features it's the selected one, or the first.
+
+`share/snippets.ts` makes them, and each call in it is from that implementation's README. `tests/unit/snippets.test.ts` runs the JavaScript one against the codec in the repository and the Python one against `src/python` when there's a Python 3 on the machine, and checks that each README still has the calls and the versions the snippets name. By hand, once, on 2026-12-08: the Rust, Go, Java, C and SQLite snippets were built and run against the code in the repository, and all five printed the string the JavaScript one prints. The PostgreSQL and DuckDB ones were not run: neither is installed here. Their calls are the ones in the READMEs and in those folders' tests.
+
+The comment with the expected string is in every JavaScript snippet. In the other languages it's there only with the size encoder, which is the one encoder every implementation writes the same way. A string over 240 characters is shown by its first 40 in the code, and Copy takes the code with all of it.
+
+Versions that a snippet has to name (Maven's, the PostgreSQL and DuckDB extension's, the C library's release) are constants at the top of the file, and the test compares them with the READMEs, so a release that isn't followed here fails a test.
+
 ## Visual system
 
-All of it is custom properties in `styles/tokens.css`. Components use the tokens and nothing else: no raw pixel values for spacing, type or radius, and no raw colors. If something needs a value that isn't there, add a token.
+All of it is custom properties in `styles/tokens.css`. Components use the tokens and nothing else: no raw pixel values for spacing, type or radius, and no raw colors. If something needs a value that isn't there, add a token. The one exception is the QR code, which is black on white in both themes ("The QR code").
 
 - Spacing, a 4 px grid: `--space-0` 2, `--space-1` 4, `--space-2` 8, `--space-3` 12, `--space-4` 16, `--space-5` 24, `--space-6` 32, `--space-7` 48. The panel's horizontal padding is `--space-4` everywhere, so every left edge in it lines up at 16 px.
 - Type, one scale: `--text-xs` 12, `--text-sm` 13, `--text-md` 14 (the base), `--text-lg` 16, `--text-xl` 20. Three weights: 400, 500, 600. Line height 1.45, and 1.25 for single lines.
@@ -442,13 +550,13 @@ Each reader is a file in `data/formats/`, written here, loaded by the data worke
 | Format | Recognized by | Reads | Doesn't |
 |---|---|---|---|
 | GeoJSON | `{` or `[` | a geometry, a Feature, a FeatureCollection, an array of them, one per line (NDJSON, RFC 8142 sequences) | |
-| geotini | text made of the alphabet only | strings one per line, or separated by commas or spaces; binary values as hex or base64, through `fromValue` | |
+| geotini | text made of the alphabet only | strings one per line, or separated by commas or spaces; binary values as hex or base64, through `fromValue`. Since step 5 a line that starts with `#` is passed over: the header of a `.geotini` file | the settings in that header |
 | WKT | a geometry keyword | the seven types with Z, M and ZM, `EMPTY`, PostGIS's `SRID=4326;` in front, any number of geometries | curves |
 | WKB | hex that starts with a byte order, `.wkb` | both byte orders, ISO and EWKB type codes, Z and M, as hex lines or as bytes one after another | curves |
 | KML, KMZ | `<kml`, `.kmz` | Placemarks with Point, LineString, LinearRing, Polygon, MultiGeometry, `gx:Track`; name, description and ExtendedData as properties | styles, network links, overlays |
 | GPX | `<gpx` | waypoints, routes and tracks, with elevation as Z when every point has one; name, desc, cmt, type, sym, time, src and number as properties | the time of each track point, extensions |
 | TopoJSON | `"type":"Topology"` | every object, arcs with or without a transform; a GeometryCollection becomes features | |
-| CSV, TSV | a header row with columns named like `lat` and `lon`, or one named like `wkt` or `geom` | comma, tab, semicolon or pipe, quoted fields; a geometry column of WKT, hex WKB or GeoJSON; the other columns as properties, kept as text. A row whose coordinates can't be read stays, without a geometry | addresses |
+| CSV, TSV | a header row with columns named like `lat` and `lon`, or one named like `wkt` or `geom` | comma, tab, semicolon or pipe, quoted fields; a geometry column of WKT, hex WKB or GeoJSON, and since step 5 one named `geotini` with strings; the other columns as properties, kept as text. A row whose coordinates can't be read stays, without a geometry | addresses |
 | FlatGeobuf | its magic bytes | every geometry type but curves, properties of every column type, files with or without an index or a feature count | |
 | Shapefile | `.zip` with a `.shp` in it, or a `.shp` with its `.dbf`, `.prj` and `.cpg` dropped together | Point, PolyLine, Polygon, MultiPoint, with Z; `.dbf` attributes; `.cpg` for the encoding | M values, MultiPatch |
 
@@ -521,13 +629,16 @@ Points don't. The points of the selected feature are drawn again, from its geome
 | edit | inside the data worker, with the first edit or the first table | `data/edit.ts`: splices, undo, the table's columns and order |
 | editor | when the GeoJSON tab first opens | `ui/Editor.tsx`: CodeMirror |
 | table | when the Table tab first opens | `ui/Table.tsx` |
-| share | step 5, when Share opens | QR, snippets |
+| url | with the first document, or at once when the address has a fragment | `state/url.ts` and `share/link.ts`: a link opened, and the address written |
+| share | when Share is first pressed | `ui/Share.tsx` with its stylesheet, `share/qr.ts` and `share/snippets.ts` |
+| export | inside the data worker, with the first file written | `data/export.ts`: the eight writers |
+| embed | at once, in a page opened with `embed=1` | `ui/Embed.tsx` and its stylesheet. Such a page asks for none of tools, maptools, draw, editor, table or share |
 
-The panel never waits for the map: `tests/smoke.spec.ts` holds the map chunk back and converts a string while it's held. The codec isn't in the entry any more, so a string typed before the data worker has started waits for it. On the phone profile a string put in the moment the box appears shows its result 0.9 s after the page was asked for, the same as when the codec was a chunk of the page. Anything a person doesn't see on the first screen is a dynamic import. `tests/edit.spec.ts` holds that for step 4: a page that has converted a string and drawn it has asked for none of `draw`, `Editor`, `Table` or `edit`, and each arrives with the first use of its part. `scripts/size.mjs` fails on a built file that has no budget group, so a new chunk can't arrive unnoticed.
+The panel never waits for the map: `tests/smoke.spec.ts` holds the map chunk back and converts a string while it's held. The codec isn't in the entry any more, so a string typed before the data worker has started waits for it. On the phone profile a string put in the moment the box appears shows its result 0.9 s after the page was asked for, the same as when the codec was a chunk of the page. Anything a person doesn't see on the first screen is a dynamic import. `tests/edit.spec.ts` holds that for step 4: a page that has converted a string and drawn it has asked for none of `draw`, `Editor`, `Table` or `edit`, and each arrives with the first use of its part. `tests/share.spec.ts` holds it for step 5: `Share` comes with the press of the button and `export` with the first file. `scripts/size.mjs` fails on a built file that has no budget group, so a new chunk can't arrive unnoticed.
 
 ## Stack
 
-Vite 8, Preact 11 with `@preact/signals`, TypeScript 6 in strict mode, plain CSS, MapLibre GL JS 6. Five runtime dependencies on the first screen and the map: Preact, signals, MapLibre, and `@maplibre/geojson-vt` and `@maplibre/vt-pbf` for the tiler, which MapLibre depends on anyway. Step 4 added two for drawing, `terra-draw` and `terra-draw-maplibre-gl-adapter`, and six for the editor: `@codemirror/state`, `view`, `commands`, `language` and `lang-json`, and `@lezer/highlight`. Each set is in one lazy chunk.
+Vite 8, Preact 11 with `@preact/signals`, TypeScript 6 in strict mode, plain CSS, MapLibre GL JS 6. Five runtime dependencies on the first screen and the map: Preact, signals, MapLibre, and `@maplibre/geojson-vt` and `@maplibre/vt-pbf` for the tiler, which MapLibre depends on anyway. Step 4 added two for drawing, `terra-draw` and `terra-draw-maplibre-gl-adapter`, and six for the editor: `@codemirror/state`, `view`, `commands`, `language` and `lang-json`, and `@lezer/highlight`. Each set is in one lazy chunk. Step 5 added no runtime dependency: the writers, the QR encoder and the snippets are written here. It added one dev dependency, `jsqr`, which the tests read our QR codes with.
 
 ### UI library
 
@@ -592,29 +703,37 @@ Sizes of what later steps will add, bundled alone, so the budgets below aren't g
 
 ## Budgets
 
-Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `budgets.json`. The budgets of the entry, the stylesheet, the totals and the map are for the finished playground, not for today. The budgets of the workers and the readers were set from what step 2 measured, those of `tools`, `tools-css` and `inspect` from what step 3 measured, and those of the nine chunks of editing from what step 4 measured.
+Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `budgets.json`. The budgets of the entry, the stylesheet, the totals and the map are for the finished playground, not for today. The budgets of the workers and the readers were set from what step 2 measured, those of `tools`, `tools-css` and `inspect` from what step 3 measured, those of the nine chunks of editing from what step 4 measured, and those of the six chunks of sharing from what step 5 measured.
 
-| Group | Budget | Step 1 | Step 2 | Step 3 | Step 4 | What it is |
-|---|--:|--:|--:|--:|--:|---|
-| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | 22,218 B | the shell: everything in the first script |
-| data-worker | 43,000 B | | 40,674 B | 42,137 B | 42,466 B | the codec, the model, the GeoJSON and string readers, options, sizes |
-| css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | 3,904 B | the first stylesheet |
-| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | 68,588 B | entry, data worker and css: what the panel needs to convert a string |
-| tools | 5,750 B | | | 5,489 B | 5,482 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
-| tools-css | 1,850 B | | | 1,737 B | 1,737 B | their stylesheet |
-| inspect | 2,250 B | | | 2,145 B | 2,145 B | `data/inspect.ts`, in the data worker |
-| edit | 4,650 B | | | | 4,343 B | `data/edit.ts`, in the data worker: splices, undo, the table's columns and order |
-| tiler-worker | 17,000 B | | 16,108 B | 16,397 B | 16,707 B | geojson-vt, vt-pbf, the point tiler, and patches |
-| edit-ui | 1,550 B | | | | 1,493 B | what the map tools and the table share: `ui/Glyph.tsx`, `state/edits.ts`, `state/drawing.ts` |
-| maptools, maptools-css | 2,200 B, 700 B | | | | 2,083 B, 644 B | `ui/MapTools.tsx`: the buttons on the map |
-| draw | 43,750 B | | | | 41,692 B | `map/draw.ts` and `map/leaves.ts` with terra-draw and its MapLibre adapter |
-| editor, editor-css | 105,750 B, 600 B | | | | 100,723 B, 499 B | `ui/Editor.tsx` with CodeMirror |
-| table, table-css | 4,400 B, 1,400 B | | | | 4,174 B, 1,317 B | `ui/Table.tsx` and `ui/cells.ts` |
-| ten format readers, total | 16,000 B | | 13,835 B | 13,836 B | 13,848 B | each has its own group too, 1,000 to 3,000 B |
-| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | 296,189 B | MapLibre and `map/engine.ts` |
-| map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
-| map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | MapLibre's stylesheet |
-| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | |
+| Group | Budget | Step 1 | Step 2 | Step 3 | Step 4 | Step 5 | What it is |
+|---|--:|--:|--:|--:|--:|--:|---|
+| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | 22,218 B | 22,686 B | the shell: everything in the first script |
+| data-worker | 43,000 B | | 40,674 B | 42,137 B | 42,466 B | 42,559 B | the codec, the model, the GeoJSON and string readers, options, sizes |
+| css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | 3,904 B | 3,975 B | the first stylesheet |
+| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | 68,588 B | 69,220 B | entry, data worker and css: what the panel needs to convert a string |
+| tools | 5,750 B | | | 5,489 B | 5,482 B | 5,505 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
+| tools-css | 1,850 B | | | 1,737 B | 1,737 B | 1,737 B | their stylesheet |
+| inspect | 2,250 B | | | 2,145 B | 2,145 B | 2,144 B | `data/inspect.ts`, in the data worker |
+| edit | 4,650 B | | | | 4,343 B | 4,358 B | `data/edit.ts`, in the data worker: splices, undo, the table's columns and order |
+| export | 3,850 B | | | | | 3,644 B | `data/export.ts`, in the data worker: the eight writers |
+| tiler-worker | 17,000 B | | 16,108 B | 16,397 B | 16,707 B | 16,707 B | geojson-vt, vt-pbf, the point tiler, and patches |
+| edit-ui | 1,550 B | | | | 1,493 B | 1,492 B | what the map tools and the table share: `ui/Glyph.tsx`, `state/edits.ts`, `state/drawing.ts` |
+| maptools, maptools-css | 2,200 B, 700 B | | | | 2,083 B, 644 B | 2,079 B, 644 B | `ui/MapTools.tsx`: the buttons on the map |
+| draw | 43,750 B | | | | 41,692 B | 41,693 B | `map/draw.ts` and `map/leaves.ts` with terra-draw and its MapLibre adapter |
+| editor, editor-css | 105,750 B, 600 B | | | | 100,723 B, 499 B | 100,720 B, 499 B | `ui/Editor.tsx` with CodeMirror |
+| table, table-css | 4,400 B, 1,400 B | | | | 4,174 B, 1,317 B | 4,168 B, 1,317 B | `ui/Table.tsx` and `ui/cells.ts` |
+| share, share-css | 10,750 B, 1,600 B | | | | | 10,225 B, 1,509 B | `ui/Share.tsx` with `share/qr.ts` and `share/snippets.ts` |
+| url | 1,350 B | | | | | 1,280 B | `state/url.ts` and `share/link.ts` |
+| embed, embed-css | 650 B, 460 B | | | | | 621 B, 436 B | `ui/Embed.tsx`: the strip of an embedded page |
+| ten format readers, total | 16,000 B | | 13,835 B | 13,836 B | 13,848 B | 13,874 B | each has its own group too, 1,000 to 3,000 B |
+| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | 296,189 B | 296,208 B | MapLibre and `map/engine.ts` |
+| map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
+| map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | MapLibre's stylesheet |
+| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | 457,861 B | |
+
+Step 5 put 0.6 kB into the first load: 69,220 B of the 70,000. 0.47 kB is in the entry: the Share button with its icon, the doors to the three chunks, the embed's branch in `ui/App.tsx`, and a progress callback in the worker's client. 0.09 kB is in the worker, the door to `export.ts` and the `#` lines of a list. 0.07 kB is CSS for the bar and the embed's grid. Everything else it built is 17.7 kB in six chunks that come later. The first load has 0.8 kB left, which is one small feature. Step 6 should move something out before it adds anything: what step 3 says below about the refusal's view still holds.
+
+The share chunk is 10.2 kB where step 1 allowed 25. Built alone with the same settings, the QR encoder is 2.7 kB of it and the snippets are 2.7 kB, and the rest is the dialog. `share/link.ts` is 0.9 kB and sits in the `url` chunk, which the dialog shares.
 
 Step 4 put 1.2 kB into the first load, and everything else it built into chunks that come later: 157 kB of them, none asked for before its part is used. The 1.2 kB is the third tab, `history` and `applied` in the store, the editor's place in the panel with the plain box it falls back to, and in the worker the door to `edit.ts`, the steps kept for a replaced document and `history` in every answer. The first load has 1.4 kB left of its 70 kB, and step 5 adds a Share button to it. What the paragraph below says about running out still holds, and the data worker has 0.5 kB of its own budget left: anything more for it is a chunk.
 
@@ -651,21 +770,23 @@ Step 1 had a `codec` group of 33,000 B for geotini.js as a chunk of the page. Th
 
 The reader budgets are well over 5% above their sizes, because 5% of 1 kB is a rename. They're still a twentieth of the 40 kB step 1 allowed each.
 
-For chunks that don't exist yet, the step that adds one sets its budget in `budgets.json`, about 5% over what it measures, and no higher than: share 25 kB. The editor came in at 100.7 kB against the 110 kB allowed here, and draw over its 40 kB (above).
+For chunks that don't exist yet, the step that adds one sets its budget in `budgets.json`, about 5% over what it measures. Step 1's last ceiling was 25 kB for share, and it came in at 10.2 kB. The editor came in at 100.7 kB against the 110 kB allowed here, and draw over its 40 kB (above).
 
 Times, as medians from `npm run perf`:
 
-| What | Budget | Step 1 | Step 2 | Step 3 | Step 3 again, on step 4's evening | Step 4 |
-|---|--:|--:|--:|--:|--:|--:|
-| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s | 0.70 s | 0.74 s | 0.76 s |
-| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s | 0.95 s | 0.95 s | 0.95 s |
-| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s | 2.73 s | 2.77 s | 2.83 s |
-| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s | 7.5 s | 7.5 s | 7.7 s |
-| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms | 45 ms | 66 ms | 59 ms |
-| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms | 101 ms | 151 ms | 143 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms | 5 ms | 6 ms | 5 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms | 21 ms | 23 ms | 24 ms on one line, 16 ms over many |
-| The same in 947 kB, the most the editor takes: desktop, and CPU slowed 4 times | 16 ms, 50 ms | | | | | 5 ms, 44 ms |
+| What | Budget | Step 1 | Step 2 | Step 3 | Step 3 again, on step 4's evening | Step 4 | Step 5 |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s | 0.70 s | 0.74 s | 0.76 s | 0.76 s |
+| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s | 0.95 s | 0.95 s | 0.95 s | 0.96 s |
+| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s | 2.73 s | 2.77 s | 2.83 s | 2.84 s |
+| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s | 7.5 s | 7.5 s | 7.7 s | 7.7 s |
+| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms | 45 ms | 66 ms | 59 ms | 63 ms |
+| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms | 101 ms | 151 ms | 143 ms | 144 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms | 5 ms | 6 ms | 5 ms | 5 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms | 21 ms | 23 ms | 24 ms on one line, 16 ms over many | 24 ms and 13 ms |
+| The same in 947 kB, the most the editor takes: desktop, and CPU slowed 4 times | 16 ms, 50 ms | | | | | 5 ms, 44 ms | 5 ms, 39 ms |
+
+Step 5's column is the same as step 4's within the noise of one run. Nothing it built is asked for on the first screen, and the 0.6 kB it put into the first load is a few milliseconds on the phone profile's line.
 
 Step 4's map is 0.07 s later on the phone profile: the buttons of the drawing tools, their stylesheet and what they share with the table are 4.2 kB more on the line, asked for when the map is there. On desktop the two columns of that evening are the same within their noise.
 
@@ -678,6 +799,8 @@ Step 3's first try had the string's result at 1.10 s on the phone profile, 0.18 
 Typing: no keystroke holds the main thread for more than 50 ms at any size. The conversion runs in the data worker, and the box stays live while it runs. Step 1's keystroke numbers had the conversion in them; step 2's are the box alone, and the answer follows as "Workers" above says.
 
 Big files, from `npm run bench` (median of 3 runs each). The files come from `scripts/gen.mjs`: `mixed-10mb` (41,795 features) and `mixed-100mb` (414,500) are points, lines and polygons with holes over Europe, with three properties each, and `points-1m` is a million points in 144 MB.
+
+Step 5 measured the 100 MB file only, one run, and its rows are after the table.
 
 | What | Budget | Step 2 | Step 3 | Step 4 |
 |---|--:|--:|--:|--:|
@@ -706,7 +829,22 @@ Big files, from `npm run bench` (median of 3 runs each). The files come from `sc
 
 Step 4's column is one run of each file, not the median of three, and it's from an evening when the machine was slower: step 3's code, built and run in between step 4's runs, took 3.09 to 3.58 s to put the 100 MB file on the map where it had taken 2.27 s the day before, and step 4's took 3.34 to 3.42 s in the same four runs. So step 4 didn't make opening a file slower, and the load times of its column are a third to a half higher than they'd be on the day step 3 was measured. The edit rows are new and have nothing to be compared with. They're small enough that a third doesn't matter.
 
-The edit is `npm run bench`'s last phase: feature 7 of the mixed files, a line of twelve positions, is picked in the list, the Edit tool is turned on, and the middle position is dragged 30 px and let go, three times. The time is from the edit being sent, which is the pointer going up, to the answer being in the page. Then one undo. For the million points it's feature 1.
+Writing the 100 MB file out again, from the press in the Download tab until the dialog says the file is written. Step 5, one run of `npm run bench -- --only mixed-100mb`:
+
+| What | Desktop | CPU slowed 4 times |
+|---|--:|--:|
+| Indented GeoJSON, 169 MB | 5.9 s, 94 reports of progress | 6.3 s, 96 |
+| The strings, 8 MB | 0.54 s, 17 reports | 0.57 s, 18 |
+| CSV with the three properties, 18 MB | 2.1 s, 63 reports | 2.5 s, 71 |
+| Main-thread tasks over 50 ms while they're written | 0. The longest was under the 50 ms a long task starts at | 0 |
+| Longest gap between two frames | 55 ms | 27 ms |
+| The same run: the file on the map, and an option's change written | 3.31 s, 1.07 s | 3.34 s, 1.22 s |
+| The same run: a dragged position in the panel, and drawn from its tiles | 14 ms, 29 ms | 13 ms, 89 ms |
+| The same run: peak memory of the tab | 848 MB | 824 MB |
+
+The file is written through the picker's path: the benchmark puts a file of the browser's private file system in the place of the one a person would pick, so the worker writes with `createWritable` as it would to disk. `tests/share.spec.ts` does the same with 10 MB on every run, and with 100 MB when `SHARE_MB=100` is set: 168.6 MB in 6.2 s, 99 reports, no long task. The 55 ms gap between frames isn't a long task of ours: no task of the page was over 50 ms in that time, so a frame came late for another reason, and I haven't found which. The Blob path, which Firefox, Safari and phones take, is tested for small documents and not timed for big ones. The worker holds the file's megabyte pieces as Blobs until it's done, so its memory there is the browser's business, and a 169 MB download on a phone is one more thing a real phone has to show.
+
+The edit is the phase before that: feature 7 of the mixed files, a line of twelve positions, is picked in the list, the Edit tool is turned on, and the middle position is dragged 30 px and let go, three times. The time is from the edit being sent, which is the pointer going up, to the answer being in the page. Then one undo. For the million points it's feature 1.
 
 "On the map" is from the moment the file is given to the page until the map has drawn that document and is idle. Memory is the most the tab's process ever had, asked from the operating system, so it has the page, both workers, MapLibre's workers and the GPU buffers the renderer holds in it. Step 3's memory is measured until the gzipped sizes are in, which is later than step 2 stopped looking, and the two columns are a day apart on a machine that was doing other things: differences of a tenth between them are noise.
 
@@ -739,6 +877,8 @@ npm run perf       # the load and typing times above
 npm run bench      # the big-file numbers above; writes its files into .bench/
 ```
 
+`SHARE_MB=100 npx playwright test --project=smoke share.spec.ts -g "is written"` runs the export test with the 100 MB document instead of 10 MB.
+
 `SITE_BASE=/ npm run build` builds for a domain of its own. The default base is `/geotini/`.
 
 For the steps that follow:
@@ -747,6 +887,10 @@ For the steps that follow:
 - The smoke tests stub the basemap and need no network. The map marks itself for them: `data-state` on `.mapview` (`loading`, `ready`, `failed`) and `data-revision` (the document's), and `data-idle`, `data-view` (lng, lat, zoom) and `data-drawn` (the revision the map has drawn) on `.mapview__canvas`. The canvas element also has `rowsAt(area?)`, the rows of the features drawn at a point, in a box or anywhere. `drawn(page)` in `tests/helpers.ts` waits until the map has drawn the current document and returns them. For selection the canvas has `data-selected` (the row), `data-marked` (the type of the geometry whose points are drawn again) and `project(lng, lat)`, the pixel to press for a place. The panel has `data-row` and `data-selected` on a row of the list, `data-fold` on each fold (`limits`, `sizes`, `binary`), `data-form` on each form of a value, `data-given` on the note about pasted strings and `data-refused` on the encoder's refusal.
 - For editing the canvas has `data-draw` (terra-draw's mode: `static`, `select`, `point`, `linestring`, `polygon`, `rectangle`, `circle`; absent until the drawing code has loaded), `data-hidden` (the rows the tiles don't draw because the tools do) and `data-pending` (how many features the page draws while their tiles are on the way). Its `features()` gives the whole document as GeoJSON text, for a test to compare with. The editor's element, `.editor`, has `text()` and `data-invalid`. The table has `data-row` and `data-selected` on `.trow`, `data-sort` on a column's name and `data-table-error` on its message. `tests/helpers.ts` has `placeOf(page, lng, lat)`, `featuresOf(page)`, `editorText(page)` and `swipe`, a touch drag through the DevTools protocol.
 - `window.__timings` has for the last edit: `edit` (from the request until the page has the answer), `editWorker` (the data worker's share), `tiler` (the tiler's) and `editDrawn` (until the map has drawn that revision from its tiles).
+- For sharing: the dialog is `dialog.share`, its tabs are `#share-tab-link`, `-file`, `-embed` and `-code`, and its parts carry `data-share`: `long-link`, `too-long`, `no-qr`, `geometry-only`, `send`, `embed-open`, `writing` (with `.share__status` for the percentage), `written` and `not-written`. A format's button is `.kind[data-format]`. The QR code is `.qr__code` with `data-modules`, `data-version` and `data-level`. The link is `#share-link` and the embed's HTML `#share-embed`. An embedded page has `.embed`, `.embed__string` and `.embed__said--error`, and `data-embed` on `<html>`.
+- A test can't press a real file picker. `tests/share.spec.ts` and `scripts/bench.mjs` put a function in the place of `showSaveFilePicker` that returns a file of the browser's private file system (`navigator.storage.getDirectory()`), and read the file back from there. The worker's side of the path is the real one. The dialog of the operating system is the part no test sees.
+- A new format to download is a writer in `data/export.ts` with its number of passes in `WRITERS`, a line in `KINDS` in `ui/Share.tsx`, and a case in `tests/unit/export.test.ts` that reads the file back with the format's reader.
+- A new language for the Code tab is an entry in `share/snippets.ts`. Take every call from that implementation's README, and add the README to the test that looks for those calls in it.
 - A new kind of edit is a new `EditOp` in `data/types.ts` that `splicesOf` in `data/edit.ts` turns into splices. Undo, the sizes, the tiler's patch and the table's columns follow from the splices, so there's nothing else to write.
 - The unit tests run the worker's code in Node without a worker: `Host` in `data/host.ts` takes the codec, a `post` function and a `pause` function, and `tests/unit/helpers.ts` gives it those. A new importer gets a small hand-made case for each thing it reads and refuses, and one real file from somewhere else, listed in `tests/fixtures/SOURCES.md`.
 - Node runs the TypeScript in `src/data` and `src/map` as it is, so that code has no enums, no parameter properties and no namespaces (`erasableSyntaxOnly` in `tsconfig.json`), and imports end in `.ts`.
@@ -762,11 +906,17 @@ For the steps that follow:
 ## Open questions
 
 - Precision. The control is there since step 3, and it starts at 6 decimals, since most GeoJSON has 6 or 7 and the README's first example uses 6. The library's default is 5. Which one the playground starts with is the maintainer's call: it's `DEFAULTS` in `data/options.ts`.
-- Feature properties. geotini holds geometry only. The model keeps properties for the table and for GeoJSON export, and the string list ignores them. A permalink of strings loses them, and the share dialog has to say so.
+- Feature properties. geotini holds geometry only. The model keeps properties for the table and for the files that have a place for them, and the string list ignores them. A link loses them, and since step 5 the dialog says so under every link and every embed. A link that kept them would need a second thing in the fragment, GeoJSON squeezed somehow, and then it's no longer a link made of geotini strings. I left it out.
 - What the size comparison counts. Settled in step 3: characters of the strings against the same geometries as minified GeoJSON with the numbers the strings hold, the way the README measures, and both through gzip. Sizes says so under its table. What it doesn't have is the file's own size next to it. A file's GeoJSON has properties and often more decimals, so that comparison would flatter geotini, and I left it out.
 - The position of a refusal. The playground works it out by decoding prefixes ("Where a refusal is"), which is exact for where the decoder stops and says nothing about which field was wrong. An index on `GeotiniError`, or the reference codec's `inspect` in the playground, would do better. Both are the library's to give.
 - Strings that look like base64. A pasted token with `+`, `/` or `=` in it is read as a binary value in base64, since step 2. So a string with one of those typed into it by mistake is reported as a bad value and not as `BAD_CHARACTER` at that character.
-- Several strings in a URL. The alphabet has no `.` or `,`, so either can separate strings in a fragment. Step 5 decides, and sets a length above which it offers a GeometryCollection or a file instead.
+- Several strings in a URL. Settled in step 5: a dot between them, and a file above 32,000 characters ("Links"). Not a GeometryCollection: one string for a whole collection would be shorter by the headers, a few characters each, and it would open as one feature where the document had many.
+- The limits of a link are a desktop's. The 32,000 comes from Windows, the 2,000 and 4,096 from the help pages of Discord and Telegram, and nothing was sent through a chat app or opened on a phone. If iOS or Android cut a link earlier on the way from one app to the browser, the playground would write links that don't arrive, and the reader would see "The link didn't open" with the place it was cut.
+- The header of a `.geotini` file. The playground writes `crs=EPSG:4326` and `checksum=required` and reads neither back: a line that starts with `#` is passed over. A file whose header names another CRS opens as if it were WGS84, without the note the other readers give. Reading the header belongs with the GDAL driver's rules for it, and the JavaScript library has no function for those.
+- CSV has no column for a feature's id, and a property named `geotini` would be a second column of that name. Neither has come up in a real file yet.
+- PostgreSQL and DuckDB snippets haven't been run ("Code"). Step 6, or the maintainer, should run both once against a real install.
+- The file picker starts at 200,000 positions, which is a guess at where a Blob in memory starts to matter. I didn't measure the Blob path's memory.
+- The Share dialog on a phone is a sheet that the keyboard never opens over, since nothing in it is typed into. It's tested in Chromium's emulation only, like the rest. The QR code of a long link is wider than a phone at three pixels to a module, so there it's drawn as wide as the sheet, at about two.
 - A real phone. Everything about phones here is Chromium's emulation. iOS Safari with the keyboard open is the part I trust least. Since step 2, also: how much memory a phone's tab really gets. The question before a file over 50 MB is a guess at that.
 - Reprojection. Files that aren't WGS84 are read as numbers and get a note. Reprojecting properly means proj4 and a table of EPSG definitions, which is far more than every reader together. I'd leave it out unless people ask.
 - Replacing a big document can't be undone. Undo keeps a replaced document whole only up to 250,000 coordinate numbers ("Edits"). Opening a second file over a 100 MB one, or Clear, is final, and nothing asks first. A question before it, or keeping the one last document whatever its size, are the two ways out. The second doubles the memory of the biggest case.

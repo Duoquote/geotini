@@ -43,8 +43,15 @@
   user-select: all;
 }
 
+/* What went wrong takes two lines in a narrow frame, and then gives way. */
 .embed__said--error {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  line-height: var(--leading-tight);
   color: var(--danger);
+  white-space: normal;
 }
 
 .embed .icon-button[data-copied] {

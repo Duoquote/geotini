@@ -71,7 +71,7 @@
     },
     "share": {
       "match": "^assets/Share-[^/]+\\.js$",
-      "budget": 10700
+      "budget": 10750
     },
     "share-css": {
       "match": "^assets/Share-[^/]+\\.css$",
@@ -79,15 +79,15 @@
     },
     "url": {
       "match": "^assets/url-[^/]+\\.js$",
-      "budget": 1400
+      "budget": 1350
     },
     "embed": {
       "match": "^assets/Embed-[^/]+\\.js$",
-      "budget": 700
+      "budget": 650
     },
     "embed-css": {
       "match": "^assets/Embed-[^/]+\\.css$",
-      "budget": 450
+      "budget": 460
     },
     "format-wkt": {
       "match": "^assets/wkt-[^/]+\\.js$",

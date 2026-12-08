@@ -5,7 +5,10 @@
 .share {
   width: min(560px, calc(100vw - 2 * var(--space-4)));
   max-width: none;
-  max-height: min(720px, calc(100dvh - 2 * var(--space-4)));
+  /* From a fixed place down, so the tabs stay under the pointer when one
+     tab is taller than another. */
+  max-height: calc(100dvh - 2 * var(--space-7));
+  margin-top: var(--space-7);
   padding: 0;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -92,6 +95,11 @@
 .share__actions .text-button,
 .share__row .text-button {
   margin-right: 0;
+}
+
+/* The words of the first button line up with the text above them. */
+.qr__about .share__actions {
+  margin-left: calc(-1 * var(--space-2));
 }
 
 a.text-button {

@@ -139,8 +139,9 @@ function TooLong({ length, what }: { length: number; what: string }): JSX.Elemen
       <div class="message__text">
         <p>
           <strong class="message__title">This document is too long for {what}.</strong> Its link
-          would be {n(length)} characters, and the playground stops at {n(LINK_LIMIT)}: past that, a
-          link can't be opened from another program on Windows, and no chat app takes it whole.
+          would be {n(length)} characters, and the playground stops at {n(LINK_LIMIT)}. A browser
+          opens a longer one, but Windows starts no program with more than 32,767 characters, so a
+          longer link can't be opened there from a chat or a mail.
         </p>
         <p>Send it as a file instead. Whoever gets it drops it on the playground.</p>
         <p class="share__actions">
@@ -322,8 +323,8 @@ function LinkTab({ d, link }: { d: Summary; link: Linked }): JSX.Element {
         <p class="message" role="status" data-share="long-link">
           <Icon name="info" />
           <span class="message__text">
-            A long link. Discord and Signal take {n(SHORT_LINK)} characters in a message and
-            Telegram 4,096, so it may be cut there. A file is the safer way.
+            A long link. Discord takes {n(SHORT_LINK)} characters in a message and Telegram 4,096. A
+            file is the safer way.
           </span>
         </p>
       )}

@@ -402,6 +402,130 @@ for (const [size, viewport] of Object.entries(SIZES)) {
         }
       });
 
+      // Sharing. The dialog is a box on a wide screen and a sheet on a phone.
+      const shareTab = async (page: Page, name: string): Promise<void> => {
+        if (!(await page.locator('dialog.share').isVisible())) {
+          await page.getByRole('button', { name: 'Share', exact: true }).click();
+        }
+        await page.locator('dialog.share').getByRole('tab', { name, exact: true }).click();
+        await rest(page);
+      };
+
+      // The end of what the dialog holds, when that is more than it shows.
+      const toEnd = (page: Page): Promise<void> =>
+        page.locator('.share__body').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+
+      test('Share: the link with its QR code, the embed and the code', async ({ page }) => {
+        await page.goto('./');
+        await page.getByRole('button', { name: 'Polygon with a hole' }).click();
+        await settled(page);
+        await shot(page, `${size}-${theme}-40-share-button`);
+        await shareTab(page, 'Link');
+        await expect(page.locator('.qr__code')).toBeVisible();
+        await shot(page, `${size}-${theme}-41-share-link`);
+        await shareTab(page, 'Embed');
+        await shot(page, `${size}-${theme}-43-share-embed`);
+        await shareTab(page, 'Code');
+        await expect(page.locator('.share__code').nth(1)).toBeVisible();
+        await shot(page, `${size}-${theme}-44-share-code`);
+        // A language whose lines are longer, and whose install is several.
+        await page
+          .locator('dialog.share')
+          .getByRole('button', { name: 'Java', exact: true })
+          .click();
+        await toEnd(page);
+        await rest(page);
+        await shot(page, `${size}-${theme}-44-share-code-java`);
+      });
+
+      test('Share: the formats to download, and a file that was written', async ({ page }) => {
+        await page.goto('./');
+        await pick(page, 'ne_110m_lakes.geojson', await fixture('ne_110m_lakes.geojson'));
+        await expect(page.locator('.summary__title')).toHaveText('24 features');
+        await drawn(page, 60_000);
+        await shareTab(page, 'Download');
+        await shot(page, `${size}-${theme}-42-share-download`);
+        const download = page.waitForEvent('download');
+        await page.locator('.kind[data-format="gpx"]').click();
+        await download;
+        await expect(page.locator('[data-share="written"]')).toBeVisible();
+        await toEnd(page);
+        await rest(page);
+        await shot(page, `${size}-${theme}-42-share-download-written`);
+      });
+
+      test('Share: a long link, and a document too long for one', async ({ page }) => {
+        await page.goto('./');
+        await pick(page, 'streets.geojson', collection({ count: 70, kind: 'lines', seed: 5 }));
+        await expect(page.locator('.summary__title')).toHaveText('70 features');
+        await drawn(page, 60_000);
+        await shareTab(page, 'Link');
+        await expect(page.locator('[data-share="long-link"]')).toBeVisible();
+        await shot(page, `${size}-${theme}-45-share-long-link`);
+        await page.keyboard.press('Escape');
+        // A code as dense as a link under 2,953 characters makes it.
+        await pick(page, 'streets.geojson', collection({ count: 55, kind: 'lines', seed: 5 }));
+        await expect(page.locator('.summary__title')).toHaveText('55 features');
+        await drawn(page, 60_000);
+        await shareTab(page, 'Link');
+        await expect(page.locator('.qr__code')).toBeVisible();
+        await toEnd(page);
+        await rest(page);
+        await shot(page, `${size}-${theme}-45-share-dense-qr`);
+        await page.keyboard.press('Escape');
+        await pick(page, 'streets.geojson', collection({ count: 700, kind: 'lines', seed: 5 }));
+        await expect(page.locator('.summary__title')).toHaveText('700 features');
+        await drawn(page, 60_000);
+        await shareTab(page, 'Link');
+        await expect(page.locator('[data-share="too-long"]')).toBeVisible();
+        await shot(page, `${size}-${theme}-46-share-too-long`);
+      });
+
+      test('an embedded page', async ({ page }) => {
+        await page.goto('./#g=XKx5ziTD2tRwALAzGAFkBtpJCPlSk9cLvAgaA8AbA&embed=1');
+        await expect(page.locator('.embed__string')).toBeVisible();
+        await settled(page);
+        await drawn(page, 60_000);
+        await shot(page, `${size}-${theme}-47-embed`);
+        // Several geometries, and a link that doesn't open.
+        await page.goto('about:blank');
+        await page.goto('./#g=U6-EgwypdYOSOLEubRTJXU.DZqSC6hPP.HAZGCClk6a&embed=1');
+        await expect(page.locator('.embed__said')).toContainText('3 geometries');
+        await settled(page);
+        await shot(page, `${size}-${theme}-47-embed-several`);
+        await page.goto('about:blank');
+        await page.goto('./#g=U6-EgwypdYOSO&embed=1');
+        await expect(page.locator('.embed__said--error')).toBeVisible();
+        await settled(page);
+        await shot(page, `${size}-${theme}-47-embed-error`);
+        if (!phone) {
+          // In a page of somebody's, at the size the snippet gives it.
+          await page.goto('about:blank');
+          await page.goto('./');
+          await page.evaluate((dark) => {
+            document.body.innerHTML = `<div style="max-width: 720px; margin: 40px auto; font: 16px/1.5 Georgia, serif; color: ${dark ? '#ddd' : '#222'}"><h1 style="font-size: 28px">A walk around the block</h1><p>The building is the one on the corner. Its outline, as one short string:</p><iframe src="${location.href.split('#')[0]}#g=U6-EgwypdYOSOLEubRTJXU&embed=1${dark ? '&theme=dark' : ''}" width="100%" height="400" style="border: 0" title="A map of a geotini geometry" allow="clipboard-write"></iframe><p>The frame is the playground with nothing to edit with.</p></div>`;
+            document.body.style.background = dark ? '#111' : '#fff';
+            document.body.style.overflow = 'auto';
+          }, theme === 'dark');
+          const frame = page.frameLocator('iframe');
+          await expect(frame.locator('.mapview')).toHaveAttribute('data-state', 'ready', {
+            timeout: 60_000,
+          });
+          await expect(frame.locator('.mapview__canvas')).toHaveAttribute('data-idle', 'true', {
+            timeout: 60_000,
+          });
+          await rest(page);
+          await shot(page, `${size}-${theme}-47-embed-in-a-page`);
+        }
+      });
+
+      test('a link that does not open', async ({ page }) => {
+        await page.goto('./#g=U6-Egwyp*YOSOLEubRTJXU');
+        await expect(page.locator('[data-load-error]')).toBeVisible();
+        await settled(page);
+        await shot(page, `${size}-${theme}-48-link-error`);
+      });
+
       if (!phone) {
         test('a file dragged over the page', async ({ page }) => {
           await page.goto('./');

@@ -505,7 +505,10 @@ test.describe('on a phone', () => {
     await big();
     await page.getByRole('button', { name: 'Open it' }).tap();
     // It is read, and it is 60 MB of zero bytes.
-    await expect(page.getByRole('alert')).toContainText("huge.geojson didn't open.");
+    // On a machine that is busy with the other tests, that takes a while.
+    await expect(page.getByRole('alert')).toContainText("huge.geojson didn't open.", {
+      timeout: 30_000,
+    });
     await expect(page.locator(title)).toHaveText('Polygon');
   });
 
