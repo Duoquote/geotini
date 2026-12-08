@@ -768,12 +768,12 @@ Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `bu
 
 | Group | Budget | Step 1 | Step 2 | Step 3 | Step 4 | Step 5 | Step 6 | What it is |
 | --- | --: | --: | --: | --: | --: | --: | --: | --- |
-| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | 22,218 B | 22,686 B | 21,586 B | the shell: everything in the first script |
+| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | 22,218 B | 22,686 B | 21,585 B | the shell: everything in the first script |
 | data-worker | 43,000 B |  | 40,674 B | 42,137 B | 42,466 B | 42,559 B | 39,627 B | the codec, the model, the GeoJSON and string readers, options, sizes |
 | open | 2,650 B | | | | | | 2,516 B | `data/open.ts`, `data/detect.ts`, `data/header.ts`, in the data worker: what a file is. Out of the worker's first file in step 6 |
 | scan | 2,060 B | | | | | | 1,962 B | `data/scan.ts`, in the data worker: GeoJSON read a piece at a time. Out of the worker's first file in step 6 |
 | css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | 3,904 B | 3,975 B | 3,326 B | the first stylesheet |
-| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | 68,588 B | 69,220 B | 64,539 B | entry, data worker and css: what the panel needs to convert a string |
+| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | 68,588 B | 69,220 B | 64,538 B | entry, data worker and css: what the panel needs to convert a string |
 | tools | 5,750 B |  |  | 5,489 B | 5,482 B | 5,505 B | 5,551 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
 | tools-css | 1,850 B |  |  | 1,737 B | 1,737 B | 1,737 B | 1,742 B | their stylesheet |
 | refusal, refusal-css | 600 B, 400 B | | | | | | 557 B, 363 B | `ui/Refusal.tsx`: where a refusal is. Out of the entry in step 6 |
@@ -783,20 +783,20 @@ Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `bu
 | export | 3,850 B |  |  |  |  | 3,644 B | 3,788 B | `data/export.ts`, in the data worker: the eight writers |
 | tiler-worker | 17,750 B |  | 16,108 B | 16,397 B | 16,707 B | 16,707 B | 17,249 B | geojson-vt, vt-pbf, the point tiler, and patches |
 | edit-ui | 1,550 B |  |  |  | 1,493 B | 1,492 B | 1,497 B | what the map tools and the table share: `ui/Glyph.tsx`, `state/edits.ts`, `state/drawing.ts` |
-| maptools, maptools-css | 2,200 B, 700 B |  |  |  | 2,083 B, 644 B | 2,079 B, 644 B | 2,079 B, 673 B | `ui/MapTools.tsx`: the buttons on the map |
-| draw | 43,750 B |  |  |  | 41,692 B | 41,693 B | 41,696 B | `map/draw.ts` and `map/leaves.ts` with terra-draw and its MapLibre adapter |
+| maptools, maptools-css | 2,200 B, 700 B |  |  |  | 2,083 B, 644 B | 2,079 B, 644 B | 2,080 B, 673 B | `ui/MapTools.tsx`: the buttons on the map |
+| draw | 43,750 B |  |  |  | 41,698 B | 41,693 B | 41,696 B | `map/draw.ts` and `map/leaves.ts` with terra-draw and its MapLibre adapter |
 | editor, editor-css | 105,750 B, 600 B |  |  |  | 100,723 B, 499 B | 100,720 B, 499 B | 100,734 B, 499 B | `ui/Editor.tsx` with CodeMirror |
 | table, table-css | 4,720 B, 1,575 B |  |  |  | 4,174 B, 1,317 B | 4,168 B, 1,317 B | 4,515 B, 1,534 B | `ui/Table.tsx` and `ui/cells.ts` |
 | share, share-css | 10,750 B, 1,600 B |  |  |  |  | 10,225 B, 1,509 B | 10,451 B, 1,567 B | `ui/Share.tsx` with `share/qr.ts` and `share/snippets.ts` |
 | url | 1,350 B |  |  |  |  | 1,280 B | 1,282 B | `state/url.ts` and `share/link.ts` |
 | embed, embed-css | 650 B, 460 B |  |  |  |  | 621 B, 436 B | 619 B, 436 B | `ui/Embed.tsx`: the strip of an embedded page |
 | ten format readers, total | 16,000 B |  | 13,835 B | 13,836 B | 13,848 B | 13,874 B | 13,888 B | each has its own group too, 1,000 to 3,000 B |
-| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | 296,189 B | 296,208 B | 296,486 B | MapLibre and `map/engine.ts` |
+| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | 296,189 B | 296,208 B | 296,590 B | MapLibre and `map/engine.ts` |
 | map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
 | map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | 10,446 B | MapLibre's stylesheet, and since step 6 the styles of its controls in our colors |
-| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | 457,861 B | 458,521 B | |
+| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | 457,861 B | 458,625 B | |
 
-Step 6 took the first load from 69,220 B to 64,539 B, which leaves 5,461 B of the 70,000. It moved four things out, the refusal's view that step 3 had named among them, and "Where the first load went" under "Step 6: what was checked" says which and what it costs. The tiler's budget went from 17,000 to 17,750 B: the look of a point is worked out there now, 542 B ("Dense points"). The table's went from 4,400 and 1,400 B to 4,720 and 1,575 B for the columns that stay in place and the names of the rows.
+Step 6 took the first load from 69,220 B to 64,538 B, which leaves 5,462 B of the 70,000. It moved four things out, the refusal's view that step 3 had named among them, and "Where the first load went" under "Step 6: what was checked" says which and what it costs. The tiler's budget went from 17,000 to 17,750 B: the look of a point is worked out there now, 542 B ("Dense points"). The table's went from 4,400 and 1,400 B to 4,720 and 1,575 B for the columns that stay in place and the names of the rows.
 
 Step 5 put 0.6 kB into the first load: 69,220 B of the 70,000. 0.47 kB is in the entry: the Share button with its icon, the doors to the three chunks, the embed's branch in `ui/App.tsx`, and a progress callback in the worker's client. 0.09 kB is in the worker, the door to `export.ts` and the `#` lines of a list. 0.07 kB is CSS for the bar and the embed's grid. Everything else it built is 17.7 kB in six chunks that come later. The first load had 0.8 kB left then, which is one small feature.
 
@@ -929,13 +929,160 @@ Step 3 put a list, a form and two folds into that frame, and it was one task of 
 
 The task that went over after that was the map's own: the frame in which MapLibre first draws the new tiles. It was 33 to 36 ms on the phone profile for the 10 MB file in step 3, and in about one run of four something else landed on it and it was 50 to 70 ms. Taking `feature-state` out of the point layers brought it down from 45 to 54 ms for the million points (see "Selecting on the map").
 
-Step 6 profiled that frame. It was 31 to 51 ms on the phone profile for the 10 MB file, and about 20 ms of that was `getProgramParameter`: WebGL makes a layer's program the first time the layer has something to draw, and the page waits for the four of a document (fill, its outline, line, circle). 2 to 7 ms was `bufferData`, and the rest, about 10 ms, MapLibre's frame. So the map now makes those programs when it starts, with the same layers once more over a polygon and a point that nothing shows of, and takes them out after a frame. Going to a new document and asking for its tiles are tasks of their own, run when the page has a moment or after 200 ms. The first used to be 12 ms of the 40 ms task that puts a document into the panel.
+Step 6 profiled that frame. It was 31 to 51 ms on the phone profile for the 10 MB file, and about 20 ms of that was `getProgramParameter`: WebGL makes a layer's program the first time the layer has something to draw, and the page waits for the four of a document (fill, its outline, line, circle). 2 to 7 ms was `bufferData`, and the rest, about 10 ms, MapLibre's frame. So the map now makes those programs when it starts, with the same layers once more over a polygon and a point that nothing shows of, and takes them out after a frame. Going to a new document and asking for its tiles are tasks of their own, run when the page has a moment or after 200 ms. The map says it isn't at rest while one of them waits, and a request for tiles that falls between a change to a filter and its frame waits for that frame ("Browsers" under "Step 6: what was checked" has why). The first used to be 12 ms of the 40 ms task that puts a document into the panel.
 
 Twenty loads of the 10 MB file each, before and after in turns, on a machine that was doing other things: the map's longest frame was 41 ms at the median before (32 to 70) and is 13 ms (8 to 51). A task over 50 ms was in 7 runs of 20 before and in 3 after, 51 to 85 ms, all three while the machine was busy. Two of those were the panel's, a part of the tools being laid out and the task of the data worker's answer, and one was the map's frame. For the million points the frame went from 38 ms to 12 ms in six loads each. For the 100 MB file it isn't shown: that session was too noisy to say more than 47 ms before and 25 to 41 ms after.
 
 So the map's frame is no longer what goes over, and "under 50 ms reliably" is still not what a busy machine shows. What is left is the panel: the parts of `useFrames` are 25 to 45 ms each on the phone profile and 55 to 85 ms when the machine has other work, and the task that takes the data worker's answer is 40 ms with its layout. Splitting those further is the next thing to try. A page opened with a link goes to its document at once, and if that is before the warm-up has drawn, the circles' program is made late as before.
 
 On a phone a 100 MB file isn't promised. Above 50 MB on a coarse-pointer device the summary asks first: "name is 104 MB. That may be more than a phone can hold.", with "Open it" and "Cancel".
+
+## Step 6: what was checked
+
+The last pass, on 2026-12-08, on the same machine as the rest. Three agents shared it for most of the day, so times taken then are marked as noisy where they are.
+
+### The budgets, one more time
+
+| What | Budget | Measured | |
+|---|--:|--:|---|
+| First load: entry, data worker and first stylesheet, gzipped | 70,000 B | 64,538 B | 5,462 B left. Step 5 ended with 780 B left |
+| The map: MapLibre, its worker and its stylesheet | 470,000 B | 458,625 B | |
+| Every other chunk against its own budget in `budgets.json` | | all inside | 41 groups, `npm run size` |
+| Phone profile: the text box is on screen | 1.0 s | 0.76 s | |
+| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.94 s | |
+| Phone profile: the map exists and takes gestures | 3.5 s | 2.86 s | |
+| Phone profile: the basemap is drawn | 9 s | 7.7 s | mostly OpenFreeMap's tiles on a slow line |
+| Desktop: the text box is on screen | 100 ms | 61 ms | |
+| Desktop: the map takes gestures | 300 ms | 134 ms | |
+| A keystroke in 100 kB of GeoJSON holds the main thread | 16 ms, and 50 ms with the CPU slowed 4 times | 5 ms, and 24 ms | |
+| The same in 947 kB, the most the editor takes | 16 ms, 50 ms | 11 ms, 40 ms | |
+| 10 MB of GeoJSON on the map | 1.5 s | 0.55 s | |
+| The same with the CPU slowed 4 times | 6 s | 0.69 s | about 1.7 s if the workers were slowed too |
+| 100 MB on the map | 8 s | 3.45 s | |
+| A million points on the map | 8 s | 3.22 s | |
+| 100 MB and a million points: counts and sizes complete | 20 s | 3.50 s, 3.75 s | |
+| A position dragged in the 100 MB file, until the panel has it | 300 ms | 16 ms | 47 ms until the map has drawn it from its tiles |
+| Frame time while zooming and panning, 95th percentile | 33 ms | 17.7 ms and 17.9 ms | 18.6 and 18.7 ms with the CPU slowed |
+| Peak memory of the tab | 1.5 GB | 790 MB and 617 MB | |
+| Main-thread tasks over 50 ms: typing, an option's change, edits, exports | 0 | 0 | also with the CPU slowed |
+| Main-thread tasks over 50 ms while a file opens | 0 | 0 on desktop. On the phone profile 0 in most runs, and one of 51 to 85 ms in 3 loads of 20 | the one budget that isn't held every time. "Budgets" above has the profile and what was done |
+| The 100 MB file written out as 169 MB of GeoJSON | | 5.9 s | no long task. The strings in 0.5 s, the CSV in 1.8 s |
+
+Everything is inside its budget but the last task row, and that one is closer than it was: the map's own frame went from 41 ms to 13 ms at the median, and what still goes over now and then is the panel's.
+
+### Where the first load went
+
+Step 5 left 780 B of the 70,000. The first load is 4,682 B smaller now, with what step 6 added to it counted in, and nothing is gone from the playground. Four things moved:
+
+| What moved | Where it is now | Comes |
+|---|---|---|
+| The reader of files in the data worker: the byte scanner for GeoJSON, what tells the formats apart, the file reader of string lists | `open` and `scan`, two chunks inside the worker, 4.5 kB | with the first file. The scanner also with the first text in the GeoJSON box that isn't one JSON value |
+| Reading a file in the page: the progress in the summary, the question before a big one, the facts about an opened file, why one didn't open, the card of a drop, and their styles | `files`, 2.6 kB with its stylesheet | with the first file, a drag over the page, or the press on Open, so it is there before a file is picked |
+| Where a refusal is: the line, the characters, the string with the place marked, and their styles | `refusal`, 0.9 kB | with the panel's tools, a moment after the first screen. Until then a refusal is its code and its sentence |
+| MapLibre's controls in our colors | the map's stylesheet | with the map |
+
+Most visits never open a file, so the first two are code that those visits no longer fetch at all. What it costs: the first file waits for one more small request in the worker and one in the page. On the phone profile that is one round trip, 150 ms, and the press on Open and a drag over the page start the page's request before the file is there.
+
+### Browsers
+
+`npm run test:browsers` runs five projects, and CI runs the same on Linux (`.github/workflows/site.yml`). CI on the last code of the step, with no test run twice:
+
+| Project | What it is | Tests | Passed | Skipped |
+|---|---|--:|--:|--:|
+| `smoke` | Chromium, every spec | 132 | 132 | 0 |
+| `firefox` | Firefox, every spec | 132 | 130 | 2 |
+| `webkit` | WebKit, every spec | 132 | 129 | 3 |
+| `mobile-webkit` | WebKit as an iPhone 13: the sheet, the phone's screens, axe | 37 | 37 | 0 |
+| `mobile-chrome` | Chromium as a Pixel 7: the same | 37 | 37 | 0 |
+
+On this machine, Windows, the same tests pass in the three engines and as both phones, but not every time in one go. The machine was shared all day, and with two projects running side by side a run had from none to five tests that ran out of time or lost a race, different ones each time: axe taking over 30 s on a page, a chunk not there within 5 s, an export done before the test pressed Stop. Each passed when run again with the machine to itself. The one test that failed every time, in WebKit, had found a real fault, and it is below with what else those engines found.
+
+What is skipped, and why:
+
+- The table coming to rest at a column's edge after a finger let go, outside Chromium: a browser scrolls for a real touch only, and only Chromium has a protocol to make one. The other browsers get the events of a touch made in the page (`swipe` in `tests/helpers.ts`), which a sheet and a drawing tool answer to and a scroller doesn't.
+- A hand selection of a wrapped snippet copied with Ctrl+C, outside Chromium: reading the clipboard back needs a permission only Chromium gives.
+- A picked file written piece by piece, in WebKit: it has no `createWritable`. Safari has no picker either, and downloads.
+- The keyboard-only tests in WebKit on a Mac, where Tab goes to text fields only until a setting says otherwise. On Windows and Linux they run.
+
+One thing is left out without being skipped: in Firefox, axe doesn't go into CodeMirror's own elements. The page crashes while it does, every time with text that isn't JSON in the editor and about one time in three otherwise, on Windows. With those elements left out it never did in sixteen runs. The contrast rule isn't the one, and I didn't find which is. Firefox checks the page around the editor in those two states, and Chromium and WebKit check the editor's inside.
+
+What the other two engines found that Chromium hadn't:
+
+- A point that undo brought back was missing from the map, in WebKit every time and in Firefox when the machine was busy. Undo selects what it brings back, selecting a point sets the filter of the points' layers, and between a change to a filter and the next frame MapLibre holds the source back: a `refreshTiles` in that time is kept as "cut the tiles you have again", and the new tiles are never asked for. Step 6 had moved the request for tiles into a task of its own, which in a browser without `requestIdleCallback` runs at once, inside that time. In Chromium it ran after the frame, and before step 6 it ran before the filter was set. Now a request that comes while a filter waits for its frame waits with it (`map/engine.ts`). The point was back as soon as anything else asked for tiles, so a person would have seen it gone until the next edit or zoom.
+
+- WebKit gives a button no focus for a click, so the Share dialog had nothing to hand the focus back to when it closed. The button takes the focus itself now.
+- Safari's rule for the clipboard, which "Sharing" describes. Playwright's WebKit doesn't hold a page to it, so the test does.
+- WebKit says "Viewport argument key "interactive-widget" not recognized and ignored" in its console on every load. It's true and harmless, and the tests let that one line through.
+- Firefox makes a pasted event's clipboard from other members than the standard's, and has both ways to make a touch, of which the old one puts it at 0, 0. Both were the tests' to learn.
+- The map said it was at rest between two of the tasks step 6 had made of going to a document and asking for its tiles: tiles asked for, the move still waiting. A test that read the map in that moment found nothing drawn, once, in WebKit on a busy machine. The map isn't at rest now while it has one of those waiting. That was the tests' to trip over: a person sees the map go to the document a moment later either way.
+- Firefox on Linux makes a WebGL context only where there is a display, also when it runs headless. The first run of CI had no map in 124 of 132 tests. CI runs that project under `xvfb` now, where it draws with llvmpipe, and the project sets `webgl.force-enabled`.
+- Playwright's agent in Firefox reports a worker's request that a navigation cut off as a console error of the page, now and then. The tests let lines that name the agent through.
+- Playwright's Firefox has no phone to be (`isMobile`), so the phone's tests run there as a small screen with touch.
+
+One thing about a test, not about the page: Playwright's WebKit on Windows pastes from the machine's own clipboard. A test must never read that, so in WebKit the tests note what the page gives the clipboard and stop the write there.
+
+### Phones and tablets
+
+`tests/mobile.spec.ts` goes through the empty page, a document in each tab, and the four tabs of Share on six screens, and writes each into `shots/mobile/`:
+
+| Screen | Size | Layout |
+|---|---|---|
+| The narrowest the plan names | 360 by 640 | sheet |
+| iPhone SE | 375 by 667 | sheet |
+| A mid Android | 412 by 915 | sheet |
+| A phone on its side | 667 by 375 | panel beside the map, tools in a row |
+| A tablet | 768 by 1,024 | panel beside the map |
+| A tablet on its side | 1,024 by 768 | panel beside the map |
+
+I looked at the screenshots of every screen: all of the iPhone SE's and the phone on its side, and the empty page, a document and the dialog on the others. On each, by assertion: nothing is wider or taller than the screen, nothing scrolls sideways, the box to paste into is on the first screen, every button of the bar, the tabs and the map tools is at least 40 px both ways, and no tab of the dialog scrolls sideways. What that found:
+
+- The sheet under the keyboard on iOS, and the sheet at half of half a screen ("The bottom sheet").
+- A phone on its side with two lines of panel ("Layout").
+- The icon of Share at 34 px and the Table tab at 33 px wide, under a finger's 40. Both have a least width now.
+- The column of map tools 400 px high on a screen of 375. Where the map is under 520 px high the tools are a row, whatever the width.
+- Code running off the right edge, and the table's columns ("Code", "The table").
+
+Drawing a point and a line by tapping, Undo by its button, and Send handing the link to the system's sheet inside the tap run on both phone projects.
+
+What no test here can show: the cut-outs and the home bar of a real phone, since `env(safe-area-inset-*)` is 0 in every browser on a desktop. The bar, the sheet, the embed's strip and the dialog add those insets in their stylesheets, and that was read, not seen. A real keyboard, a real share sheet and a real finger are the other three.
+
+### Accessibility
+
+- axe-core 4.14 on eleven states, each in the light and the dark theme, in all five projects: the empty page, a geometry with its options, sizes and binary value open, a refused string, a list of strings with one selected and shown whole, a file that didn't open, the editor, the editor with text that isn't JSON, the table with a cell open and the columns listed, each of the four tabs of Share, the map tools with a feature held and a shape under way, and an embedded page. Nothing serious or critical is left. Color contrast is one of axe's rules, so both themes pass it in every state.
+- What axe found: the brand's and the refusal excerpt's names left their visible text out, the binary forms were a `dl` with a button in it, the table's row buttons had a label over their number, and the editor's scroller had nothing in it that axe counts as reachable by keyboard. All fixed. The rows are named by their content now ("Feature 1 Polygon").
+- The keyboard alone (`tests/keyboard.spec.ts`): a file opened with Tab and Enter, the tabs walked with the arrows, the list of strings walked with the arrows, an option changed, Share opened, its tabs walked, Escape, and the focus back on Share. A string typed, a tool picked, and Ctrl+Z and Ctrl+Shift+Z. A cell of the table opened with Enter, typed into and kept.
+- The focus is drawn at every one of those stops: the 2 px outline of the tokens. In the dialog Tab pressed forty times never reaches the page behind it.
+- Icon buttons have names: axe's `button-name` and `link-name` pass in every state.
+- With `prefers-reduced-motion` the transitions of the sheet, the tabs, the chips and the buttons are 0 s, and the sheet is at its new height in the frame it is asked for.
+
+### Lighthouse
+
+Lighthouse 13.7 on the built site, served as Pages would serve it, with the real basemap. `npm run lighthouse`, mobile settings, median of five runs:
+
+| | Score |
+|---|--:|
+| Performance | 68 |
+| Accessibility | 100 |
+| Best practices | 100 |
+| SEO | 100 |
+
+The times behind the first: first contentful paint 0.75 s, largest contentful paint 0.75 s, layout shift 0, speed index 4.3 s, and total blocking time 8.4 s. The aim was 95 for each, and performance isn't there. Nearly all of it is the blocking time, and nearly all of that is the map starting:
+
+- In Lighthouse's own run the two longest tasks are 5.2 s and 2.2 s after its multiplication by 4, so 1.3 s and 0.5 s as they ran. The first has no script named for it and starts when MapLibre's chunk has arrived, and the second is in that chunk. Lighthouse loads the page once at full speed and works out a phone from that, and it multiplies every task alike.
+- The same build loaded cold in the same Chromium with the same flags, without Lighthouse (a Playwright script with a `longtask` observer), has six tasks over 50 ms, 730 ms in all. The longest, 278 ms, is the one that runs when MapLibre's chunk has arrived and makes the map and its WebGL context. The others are the map's first frames, each making the programs of a kind of layer the first time it draws one, and the first tiles coming in. I didn't find why Lighthouse's run of that task is four times longer. Its tracing is what I'd look at first, and that is a guess.
+- With the CPU really slowed 4 times in that script the load has 1.7 s of long tasks, not four times 730 ms, and the 278 ms is 338 ms. That fits a task that waits for the graphics card more than it computes. I didn't profile it to see.
+- With the slow processor and line applied while the page loads (`node scripts/lighthouse.mjs --applied`), the blocking time is 1.0 s. The score is 48 then, because that mode gives every request 560 ms of latency and the first paint is at 4.1 s. `npm run perf`, with 150 ms a round trip, has it at 0.76 s, which is also what Lighthouse's default says.
+
+So the page is usable at 0.76 s on that profile and stays so while the map's chunk comes down, and then the map takes the main thread while it starts: for a second or more by the kinder of these measurements. Lighthouse counts that in full. To score 95 the map would have to start later than the first screen: after the first document, or at the first touch of the map. That's a change to what the first screen is, and the maintainer's to decide. Lighthouse's desktop settings give 64, with the same cause.
+
+The other finding it has, without weight: the built files have no source maps. I didn't build with them to see what they weigh. MapLibre's own, for its two files as it ships them, are 5.8 MB and 2.9 MB, so it is megabytes in the artifact, and nothing reads them but a debugger.
+
+### What a person still has to do
+
+- Turn Pages on, and look at the first deploy (`site/README.md`, "Deploy it").
+- Open the playground on a real iPhone and a real Android phone: the keyboard over the sheet, the safe areas, drawing, Send.
+- Press Copy on a cut value in a real Safari.
+- Run the PostgreSQL and DuckDB snippets against a real install.
 
 ## Working on it
 
@@ -1010,5 +1157,5 @@ For the steps that follow:
 - Lighthouse's performance score is 68 on its mobile settings, and the aim was 95 ("Lighthouse"). The map starting on the first screen is nearly all of it. Starting the map after the first document, or at the first touch, would be the way to 95, and it would make the first screen a panel next to a picture of a map. I didn't do it without being asked.
 - A task over 50 ms while a file opens on the phone profile. The map's first frame was the cause and isn't any more. What is left is the panel: the parts `useFrames` lays out and the task that takes the data worker's answer go over when the machine is busy, in 3 loads of 20.
 - axe in Firefox on the editor with text that isn't JSON. Firefox's page crashes while axe goes through it, every time, on Windows. Typing the same text without axe doesn't crash it. The test is skipped there with that reason. I didn't find which rule of axe does it.
-- Source maps. The build writes none, and Lighthouse notes it. They'd add 3 MB to what Pages serves.
+- Source maps. The build writes none, and Lighthouse notes it. They would add megabytes to what Pages serves ("Lighthouse").
 - `scripts/blob.mjs` leaves the 1 MB file out: its download never finished in Firefox and WebKit under the script, where the 17 MB one did. The same download passes in `tests/share.spec.ts` in both, so it's the script's, and I didn't find what.
