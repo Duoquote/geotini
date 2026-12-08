@@ -6,6 +6,8 @@
 //   node scripts/lighthouse.mjs              5 runs
 //   node scripts/lighthouse.mjs --runs 1
 //   node scripts/lighthouse.mjs --desktop    Lighthouse's desktop settings
+//   node scripts/lighthouse.mjs --applied    the slow CPU and line applied to the browser while it
+//                                            loads, not worked out afterwards from a fast load
 //   node scripts/lighthouse.mjs --keep       leaves the last report in .bench/lighthouse.html
 //
 // Lighthouse isn't a dependency of the playground: `npx` fetches it when
@@ -49,6 +51,7 @@ try {
         `--output-path=${out}`,
         '--only-categories=performance,accessibility,best-practices,seo',
         ...(flag('desktop') ? ['--preset=desktop'] : []),
+        ...(flag('applied') ? ['--throttling-method=devtools'] : []),
         // A GPU if there is one, as a phone has: drawn in software, the map
         // alone is seconds of main thread that no phone spends.
         '--chrome-flags=--headless=new --enable-gpu --ignore-gpu-blocklist --use-angle=default --enable-unsafe-swiftshader',

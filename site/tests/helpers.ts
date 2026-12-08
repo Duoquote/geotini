@@ -76,6 +76,10 @@ export function failOnErrors(page: Page): void {
     // `interactive-widget` is for Chromium on Android, where it makes the
     // keyboard shrink the page and not cover it. Safari has no such key.
     if (m.text().includes('"interactive-widget" not recognized')) return;
+    // Firefox's test agent (juggler, Playwright's own) says this when a page
+    // goes somewhere else while one of its workers is still being fetched.
+    // It isn't the page's: the address in it is the agent's.
+    if (m.text().includes('chrome://juggler/')) return;
     if (m.type() === 'error') throw new Error(`console error: ${m.text()}`);
   });
   page.on('pageerror', (e) => {

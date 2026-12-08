@@ -648,15 +648,20 @@ The theme switch passes the document's layers through `transformStyle`, so they 
 
 #### Dense points
 
-Step 2 drew every point at 2.5 px when zoomed out. 125,000 points spread over Europe were then a flat square of the data color, since the points a thinned tile keeps are 2 px apart and each was 5 px wide. Step 3 draws a point by how crowded it is.
+Step 2 drew every point at 2.5 px when zoomed out. 125,000 points spread over Europe were then a flat square of the data color. Step 3 drew a point by how crowded it was, and step 6 changed what that means and who works it out.
 
-- The tiler counts the points of a tile in blocks of 16 by 16 px, all of them, before thinning. The blocks line up across tile edges, because the tile's 64-unit margin is half a block. Each kept point gets a density class `d`: twice the binary logarithm of the count around it, read between the centers of the four nearest blocks, from 0 to 24. 1 is a point alone, 12 is one point in every 2 by 2 px, which is all a thinned tile can keep, and more than 12 means the tile left points out.
-- A lone point is 3 px in radius zoomed out and 5 px from zoom 13, solid, with a ring from zoom 7. A packed one is about 1 px in radius at its tile's zoom, with no ring, at 60% of the color. Between the two the radius and the opacity are interpolated on `d`. Above 12 the opacity goes up again, to 95% at 24, so a place with a hundred times the points is darker than one that is just full.
-- A thinned tile is shown from its own zoom to the next, and its points drift apart from 2 px to 4 px on the way. So a packed point's radius doubles over that zoom level too, and a dense patch stays covered and doesn't pulse while zooming.
+- The tiler counts two things in blocks of 16 by 16 px: all the points of a tile, before thinning, and the ones it kept. From them a kept point gets two classes, each twice a binary logarithm, read between the centers of the four nearest blocks. `crowd` is of the kept points per block: 0 is a point alone, 8 is sixteen of them, 4 px apart, and 12 is one in every 2 by 2 px, which is all a thinned tile keeps. `over` is of the points per kept point: 0 where nothing was left out, 4 where each stands for four, 12 for 64.
+- Step 3 had one class, of all the points per block. It couldn't tell a town seen from far away, a few kept points that each stand for hundreds, from a field that is evenly full, and drew both as its smallest dots. Now the first are big and solid and the second is a haze.
+- A point alone is 3 px in radius zoomed out and 5 px from zoom 13, solid, with a ring from zoom 7. One that stands apart and for others is up to half as big again. Closer points are smaller: two thirds of that at crowd 4, dots of 1.2 px at crowd 8, and 1.05 px at 12.
+- Dots that touch are hazy, and the haze carries the density: a tenth of it at crowd 4, half at 8, all at 12. Standing for more takes it away again: half at 16 points each, all at 64. A point has 95% of the color, less its haze times 49% on the light map and 65% on the dark one. So a field that is just full has 46% on light and 30% on dark, where step 3 had 60% on both. Coral on black is 8.1:1 and coral on the light basemap is 3.4:1, and on the dark map the data is drawn over the names.
+- Where the kept points fill the ground, a point that stands for others is drawn in the middle of its 2 by 2 px. Which point a square keeps depends on the order they're looked at, and a million points left where they were had rows and gaps in them. This way a full field is an even screen of dots.
+- Blocks with nothing in them are left out when the counts are read between blocks. With them in, a field had a frame of bigger points.
+- A thinned tile is shown from its own zoom to the next, and its points drift apart from 2 px to 4 px on the way. At the end a point looks the way the next tile will draw the same ground: points that each stood for four or more stay packed, at twice the radius and four classes less of `over`, and the others are four classes less crowded. So a dense patch doesn't pulse or jump while zooming.
 - That last rule is why the points are in two layers. MapLibre works out a size that depends on both the zoom and the feature at the tile's zoom and at the next one, and draws what's between. A tile of zoom 4 needs "small at 4, double at 5" and a tile of zoom 5 needs "small at 5". One expression can't say both, and a style can't ask a tile for its zoom. With the even and the odd zooms in a layer each, every layer has one answer per whole zoom.
-- From zoom 16 a tile has every point, at full size, and points on top of each other add up by themselves: there the opacity only goes from 95% down to 50% with `d`.
+- From zoom 16 a tile has every point at full size, and points on top of each other add up by themselves. There the haze stops at 60% of a full field's.
+- The tiler works the look out, not the style. A point carries four numbers: its radius and its haze at the tile's zoom and at the next, in steps of 1/32, and the paint reads them. The first try had the classes in the tile and the arithmetic in the style, and opening a file got slower: MapLibre sends a layer's expressions with every tile, and reading them back is main-thread time. Messages from MapLibre's worker while the 10 MB file opened on the phone profile, median of 8 loads: 40 ms with step 3's expressions, 196 ms with the new look as expressions, and back to step 3's level with the look in the tile. A point is 19 bytes in a tile where it was 15.
 
-What it looks like, checked on the 125,000 points, the million points, the 30 MB mixed file, 237,728 GeoNames places and a month of USGS earthquakes (10,167): the uniform files are an even grain with the basemap showing through, and its names on top in the light theme. The real ones read as density: Europe and India are close to solid, Siberia is single dots, and every quake in the Pacific is a dot that can be seen. On the dark theme the dense files are still mostly coral, with the black of the map between the points. I'd call it a texture and not a slab, but it's the weaker of the two.
+Checked on the real basemap at zoom 1 to 15: 125,000 and a million points over Europe, the 10 MB mixed file, a month of USGS earthquakes (10,278), the fixture of significant ones, and five typed points. On the dark map the 125,000 are a veil with the coast and the names showing through it, where step 5 had a slab of coral, and a lone quake in the Pacific is a dot that can be seen. The 125,000 on the dark map, before and after, were looked at side by side for this file. The million and the light theme were looked at with the same curves before the look moved into the tiler, and not all of them again after.
 
 #### Selecting on the map
 
@@ -761,33 +766,39 @@ Sizes of what later steps will add, bundled alone, so the budgets below aren't g
 
 Sizes are gzipped at level 9 and checked in CI by `scripts/size.mjs` against `budgets.json`. The budgets of the entry, the stylesheet, the totals and the map are for the finished playground, not for today. The budgets of the workers and the readers were set from what step 2 measured, those of `tools`, `tools-css` and `inspect` from what step 3 measured, those of the nine chunks of editing from what step 4 measured, and those of the six chunks of sharing from what step 5 measured.
 
-| Group | Budget | Step 1 | Step 2 | Step 3 | Step 4 | Step 5 | What it is |
-|---|--:|--:|--:|--:|--:|--:|---|
-| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | 22,218 B | 22,686 B | the shell: everything in the first script |
-| data-worker | 43,000 B | | 40,674 B | 42,137 B | 42,466 B | 42,559 B | the codec, the model, the GeoJSON and string readers, options, sizes |
-| css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | 3,904 B | 3,975 B | the first stylesheet |
-| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | 68,588 B | 69,220 B | entry, data worker and css: what the panel needs to convert a string |
-| tools | 5,750 B | | | 5,489 B | 5,482 B | 5,505 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
-| tools-css | 1,850 B | | | 1,737 B | 1,737 B | 1,737 B | their stylesheet |
-| inspect | 2,250 B | | | 2,145 B | 2,145 B | 2,144 B | `data/inspect.ts`, in the data worker |
-| edit | 4,650 B | | | | 4,343 B | 4,358 B | `data/edit.ts`, in the data worker: splices, undo, the table's columns and order |
-| export | 3,850 B | | | | | 3,644 B | `data/export.ts`, in the data worker: the eight writers |
-| tiler-worker | 17,000 B | | 16,108 B | 16,397 B | 16,707 B | 16,707 B | geojson-vt, vt-pbf, the point tiler, and patches |
-| edit-ui | 1,550 B | | | | 1,493 B | 1,492 B | what the map tools and the table share: `ui/Glyph.tsx`, `state/edits.ts`, `state/drawing.ts` |
-| maptools, maptools-css | 2,200 B, 700 B | | | | 2,083 B, 644 B | 2,079 B, 644 B | `ui/MapTools.tsx`: the buttons on the map |
-| draw | 43,750 B | | | | 41,692 B | 41,693 B | `map/draw.ts` and `map/leaves.ts` with terra-draw and its MapLibre adapter |
-| editor, editor-css | 105,750 B, 600 B | | | | 100,723 B, 499 B | 100,720 B, 499 B | `ui/Editor.tsx` with CodeMirror |
-| table, table-css | 4,400 B, 1,400 B | | | | 4,174 B, 1,317 B | 4,168 B, 1,317 B | `ui/Table.tsx` and `ui/cells.ts` |
-| share, share-css | 10,750 B, 1,600 B | | | | | 10,225 B, 1,509 B | `ui/Share.tsx` with `share/qr.ts` and `share/snippets.ts` |
-| url | 1,350 B | | | | | 1,280 B | `state/url.ts` and `share/link.ts` |
-| embed, embed-css | 650 B, 460 B | | | | | 621 B, 436 B | `ui/Embed.tsx`: the strip of an embedded page |
-| ten format readers, total | 16,000 B | | 13,835 B | 13,836 B | 13,848 B | 13,874 B | each has its own group too, 1,000 to 3,000 B |
-| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | 296,189 B | 296,208 B | MapLibre and `map/engine.ts` |
-| map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
-| map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | MapLibre's stylesheet |
-| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | 457,861 B | |
+| Group | Budget | Step 1 | Step 2 | Step 3 | Step 4 | Step 5 | Step 6 | What it is |
+| --- | --: | --: | --: | --: | --: | --: | --: | --- |
+| entry | 30,000 B | 16,277 B | 19,142 B | 21,392 B | 22,218 B | 22,686 B | 21,586 B | the shell: everything in the first script |
+| data-worker | 43,000 B |  | 40,674 B | 42,137 B | 42,466 B | 42,559 B | 39,627 B | the codec, the model, the GeoJSON and string readers, options, sizes |
+| open | 2,650 B | | | | | | 2,516 B | `data/open.ts`, `data/detect.ts`, `data/header.ts`, in the data worker: what a file is. Out of the worker's first file in step 6 |
+| scan | 2,060 B | | | | | | 1,962 B | `data/scan.ts`, in the data worker: GeoJSON read a piece at a time. Out of the worker's first file in step 6 |
+| css | 8,000 B | 3,068 B | 3,608 B | 3,888 B | 3,904 B | 3,975 B | 3,326 B | the first stylesheet |
+| first load, total | 70,000 B | 49,765 B | 63,424 B | 67,417 B | 68,588 B | 69,220 B | 64,539 B | entry, data worker and css: what the panel needs to convert a string |
+| tools | 5,750 B |  |  | 5,489 B | 5,482 B | 5,505 B | 5,551 B | `ui/Tools.tsx`: the list, the options, Sizes, Binary value |
+| tools-css | 1,850 B |  |  | 1,737 B | 1,737 B | 1,737 B | 1,742 B | their stylesheet |
+| refusal, refusal-css | 600 B, 400 B | | | | | | 557 B, 363 B | `ui/Refusal.tsx`: where a refusal is. Out of the entry in step 6 |
+| files, files-css | 2,000 B, 800 B | | | | | | 1,864 B, 756 B | `ui/Files.tsx`: reading a file, its facts, why one didn't open, the card of a drop. Out of the entry in step 6 |
+| inspect | 2,250 B |  |  | 2,145 B | 2,145 B | 2,144 B | 2,143 B | `data/inspect.ts`, in the data worker |
+| edit | 4,650 B |  |  |  | 4,343 B | 4,358 B | 4,355 B | `data/edit.ts`, in the data worker: splices, undo, the table's columns and order |
+| export | 3,850 B |  |  |  |  | 3,644 B | 3,788 B | `data/export.ts`, in the data worker: the eight writers |
+| tiler-worker | 17,750 B |  | 16,108 B | 16,397 B | 16,707 B | 16,707 B | 17,249 B | geojson-vt, vt-pbf, the point tiler, and patches |
+| edit-ui | 1,550 B |  |  |  | 1,493 B | 1,492 B | 1,497 B | what the map tools and the table share: `ui/Glyph.tsx`, `state/edits.ts`, `state/drawing.ts` |
+| maptools, maptools-css | 2,200 B, 700 B |  |  |  | 2,083 B, 644 B | 2,079 B, 644 B | 2,079 B, 673 B | `ui/MapTools.tsx`: the buttons on the map |
+| draw | 43,750 B |  |  |  | 41,692 B | 41,693 B | 41,696 B | `map/draw.ts` and `map/leaves.ts` with terra-draw and its MapLibre adapter |
+| editor, editor-css | 105,750 B, 600 B |  |  |  | 100,723 B, 499 B | 100,720 B, 499 B | 100,734 B, 499 B | `ui/Editor.tsx` with CodeMirror |
+| table, table-css | 4,720 B, 1,575 B |  |  |  | 4,174 B, 1,317 B | 4,168 B, 1,317 B | 4,515 B, 1,534 B | `ui/Table.tsx` and `ui/cells.ts` |
+| share, share-css | 10,750 B, 1,600 B |  |  |  |  | 10,225 B, 1,509 B | 10,451 B, 1,567 B | `ui/Share.tsx` with `share/qr.ts` and `share/snippets.ts` |
+| url | 1,350 B |  |  |  |  | 1,280 B | 1,282 B | `state/url.ts` and `share/link.ts` |
+| embed, embed-css | 650 B, 460 B |  |  |  |  | 621 B, 436 B | 619 B, 436 B | `ui/Embed.tsx`: the strip of an embedded page |
+| ten format readers, total | 16,000 B |  | 13,835 B | 13,836 B | 13,848 B | 13,874 B | 13,888 B | each has its own group too, 1,000 to 3,000 B |
+| map | 305,000 B | 294,179 B | 294,839 B | 295,688 B | 296,189 B | 296,208 B | 296,486 B | MapLibre and `map/engine.ts` |
+| map-worker | 156,000 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | 151,589 B | MapLibre's worker file |
+| map-css | 11,000 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | 10,064 B | 10,446 B | MapLibre's stylesheet, and since step 6 the styles of its controls in our colors |
+| map, total | 470,000 B | 455,832 B | 456,492 B | 457,341 B | 457,842 B | 457,861 B | 458,521 B | |
 
-Step 5 put 0.6 kB into the first load: 69,220 B of the 70,000. 0.47 kB is in the entry: the Share button with its icon, the doors to the three chunks, the embed's branch in `ui/App.tsx`, and a progress callback in the worker's client. 0.09 kB is in the worker, the door to `export.ts` and the `#` lines of a list. 0.07 kB is CSS for the bar and the embed's grid. Everything else it built is 17.7 kB in six chunks that come later. The first load has 0.8 kB left, which is one small feature. Step 6 should move something out before it adds anything: what step 3 says below about the refusal's view still holds.
+Step 6 took the first load from 69,220 B to 64,539 B, which leaves 5,461 B of the 70,000. It moved four things out, the refusal's view that step 3 had named among them, and "Where the first load went" under "Step 6: what was checked" says which and what it costs. The tiler's budget went from 17,000 to 17,750 B: the look of a point is worked out there now, 542 B ("Dense points"). The table's went from 4,400 and 1,400 B to 4,720 and 1,575 B for the columns that stay in place and the names of the rows.
+
+Step 5 put 0.6 kB into the first load: 69,220 B of the 70,000. 0.47 kB is in the entry: the Share button with its icon, the doors to the three chunks, the embed's branch in `ui/App.tsx`, and a progress callback in the worker's client. 0.09 kB is in the worker, the door to `export.ts` and the `#` lines of a list. 0.07 kB is CSS for the bar and the embed's grid. Everything else it built is 17.7 kB in six chunks that come later. The first load had 0.8 kB left then, which is one small feature.
 
 The share chunk is 10.2 kB where step 1 allowed 25. Built alone with the same settings, the QR encoder is 2.7 kB of it and the snippets are 2.7 kB, and the rest is the dialog. `share/link.ts` is 0.9 kB and sits in the `url` chunk, which the dialog shares.
 
@@ -830,17 +841,17 @@ For chunks that don't exist yet, the step that adds one sets its budget in `budg
 
 Times, as medians from `npm run perf`:
 
-| What | Budget | Step 1 | Step 2 | Step 3 | Step 3 again, on step 4's evening | Step 4 | Step 5 |
-|---|--:|--:|--:|--:|--:|--:|--:|
-| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s | 0.70 s | 0.74 s | 0.76 s | 0.76 s |
-| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s | 0.95 s | 0.95 s | 0.95 s | 0.96 s |
-| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s | 2.73 s | 2.77 s | 2.83 s | 2.84 s |
-| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s | 7.5 s | 7.5 s | 7.7 s | 7.7 s |
-| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms | 45 ms | 66 ms | 59 ms | 63 ms |
-| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms | 101 ms | 151 ms | 143 ms | 144 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms | 5 ms | 6 ms | 5 ms | 5 ms |
-| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms | 21 ms | 23 ms | 24 ms on one line, 16 ms over many | 24 ms and 13 ms |
-| The same in 947 kB, the most the editor takes: desktop, and CPU slowed 4 times | 16 ms, 50 ms | | | | | 5 ms, 44 ms | 5 ms, 39 ms |
+| What | Budget | Step 1 | Step 2 | Step 3 | Step 3 again, on step 4's evening | Step 4 | Step 5 | Step 6 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Phone profile: the text box is on screen | 1.0 s | 0.57 s | 0.63 s | 0.70 s | 0.74 s | 0.76 s | 0.76 s | 0.76 s |
+| Phone profile: a string put in at that moment shows its result | 1.5 s | 0.93 s | 0.92 s | 0.95 s | 0.95 s | 0.95 s | 0.96 s | 0.94 s |
+| Phone profile: the map exists and takes gestures | 3.5 s | 2.44 s | 2.58 s | 2.73 s | 2.77 s | 2.83 s | 2.84 s | 2.86 s |
+| Phone profile: the basemap is drawn | 9 s | 7.2 s | 7.3 s | 7.5 s | 7.5 s | 7.7 s | 7.7 s | 7.7 s |
+| Desktop: the text box is on screen | 100 ms | 31 ms | 42 ms | 45 ms | 66 ms | 59 ms | 63 ms | 61 ms |
+| Desktop: the map takes gestures | 300 ms | 97 ms | 98 ms | 101 ms | 151 ms | 143 ms | 144 ms | 134 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, desktop | 16 ms | 4 ms | 6 ms | 5 ms | 6 ms | 5 ms | 5 ms | 5 ms |
+| A keystroke in 100 kB of GeoJSON holds the main thread, CPU slowed 4 times | 50 ms | 21 ms | 21 ms | 21 ms | 23 ms | 24 ms on one line, 16 ms over many | 24 ms and 13 ms | 24 ms and 13 ms |
+| The same in 947 kB, the most the editor takes: desktop, and CPU slowed 4 times | 16 ms, 50 ms | | | | | 5 ms, 44 ms | 5 ms, 39 ms | 11 ms, 40 ms |
 
 Step 5's column is the same as step 4's within the noise of one run. Nothing it built is asked for on the first screen, and the 0.6 kB it put into the first load is a few milliseconds on the phone profile's line.
 
@@ -858,30 +869,30 @@ Big files, from `npm run bench` (median of 3 runs each). The files come from `sc
 
 Step 5 measured the 100 MB file only, one run, and its rows are after the table.
 
-| What | Budget | Step 2 | Step 3 | Step 4 |
-|---|--:|--:|--:|--:|
-| 10 MB of GeoJSON: on the map | 1.5 s | 0.32 s | 0.35 s | 0.50 s |
-| 10 MB of GeoJSON: on the map, CPU slowed 4 times | 6 s | 0.37 s, or about 1.0 s if the workers were slowed too | 0.58 s, or about 1.3 s | 0.70 s, or about 1.8 s |
-| 100 MB: on the map | 8 s | 2.01 s | 2.27 s | 3.34 to 3.56 s. Step 3's code that evening: 3.09 to 3.58 s |
-| 1M points: on the map | 8 s | 2.13 s | 2.43 s | 3.22 s |
-| 100 MB: counts complete, then sizes | 20 s | 1.26 s, 1.89 s | 1.39 s, 2.17 s | 2.36 s, 3.63 s |
-| 1M points: counts complete, then sizes | 20 s | 1.88 s, 2.28 s | 2.12 s, 2.73 s | 2.72 s, 3.67 s |
-| 100 MB: the sizes through gzip too | | | 4.45 s | 6.6 s |
-| 100 MB: an option changes, until every string is written again and counted | | | 0.63 s to 0.93 s over three runs of the benchmark, with 20 to 30 reports of progress | 1.08 s, 35 reports |
-| 1M points: the same | | | 0.51 s to 0.71 s | 0.86 s |
-| Main-thread tasks over 50 ms while an option's change is written | 0 | | 0, also with the CPU slowed 4 times | 0, also with the CPU slowed |
-| Main-thread tasks over 50 ms while any file loads | 0 | 0, also with the CPU slowed 4 times | 0 on desktop. With the CPU slowed 4 times, 0 in about three runs of four, and one task of 50 to 70 ms in the others | 0 on desktop and in the one run of each file with the CPU slowed. One of four more runs of the 100 MB file had a task of 62 ms, with step 3's code |
-| 100 MB: a position dragged, until the panel has the document with it | 300 ms | | | 15 ms: 10 ms in the data worker, 0.1 ms in the tiler |
-| 100 MB: the same, until the map has drawn it from its tiles | | | | 30 ms. Until then the tools draw it, so nothing is seen to wait |
-| 100 MB: the same two, CPU slowed 4 times | | | | 21 ms and 70 ms |
-| 1M points: a point dragged, the same two | 300 ms | | | 20 ms and 31 ms (21 ms and 94 ms with the CPU slowed) |
-| 100 MB: an undo of that, the same two | | | | 15 ms and 31 ms (11 ms and 111 ms) |
-| Main-thread tasks over 50 ms during those edits | 0 | | | 0, also with the CPU slowed. The longest gap between two frames was 19 ms on desktop and 36 ms slowed |
-| 100 MB: a cell of the table edited, until the panel has it | 300 ms | | | 18 to 22 ms, the map untouched |
-| Frame time while zooming and panning the 100 MB file, 95th percentile | 33 ms | 17.8 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.6 ms) | 17.7 ms (18.9 ms) |
-| Frame time while zooming and panning 1M points, 95th percentile | 33 ms | 17.7 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.4 ms) | 17.8 ms (18.6 ms) |
-| Peak memory of the tab for the 100 MB file | 1.5 GB | 597 MB | 742 MB | 818 MB. Step 3's code that evening: 798 to 854 MB |
-| Peak memory of the tab for 1M points | 1.5 GB | 613 MB | 503 MB | 555 MB |
+| What | Budget | Step 2 | Step 3 | Step 4 | Step 6 |
+|---|--:|--:|--:|--:|--:|
+| 10 MB of GeoJSON: on the map | 1.5 s | 0.32 s | 0.35 s | 0.50 s | 0.55 s |
+| 10 MB of GeoJSON: on the map, CPU slowed 4 times | 6 s | 0.37 s, or about 1.0 s if the workers were slowed too | 0.58 s, or about 1.3 s | 0.70 s, or about 1.8 s | 0.69 s, or about 1.7 s |
+| 100 MB: on the map | 8 s | 2.01 s | 2.27 s | 3.34 to 3.56 s. Step 3's code that evening: 3.09 to 3.58 s | 3.45 s |
+| 1M points: on the map | 8 s | 2.13 s | 2.43 s | 3.22 s | 3.22 s |
+| 100 MB: counts complete, then sizes | 20 s | 1.26 s, 1.89 s | 1.39 s, 2.17 s | 2.36 s, 3.63 s | 2.10 s, 3.50 s |
+| 1M points: counts complete, then sizes | 20 s | 1.88 s, 2.28 s | 2.12 s, 2.73 s | 2.72 s, 3.67 s | 2.78 s, 3.75 s |
+| 100 MB: the sizes through gzip too | | | 4.45 s | 6.6 s | 6.3 s |
+| 100 MB: an option changes, until every string is written again and counted | | | 0.63 s to 0.93 s over three runs of the benchmark, with 20 to 30 reports of progress | 1.08 s, 35 reports | 0.91 s, 30 reports |
+| 1M points: the same | | | 0.51 s to 0.71 s | 0.86 s | 0.71 s |
+| Main-thread tasks over 50 ms while an option's change is written | 0 | | 0, also with the CPU slowed 4 times | 0, also with the CPU slowed | 0, also with the CPU slowed |
+| Main-thread tasks over 50 ms while any file loads | 0 | 0, also with the CPU slowed 4 times | 0 on desktop. With the CPU slowed 4 times, 0 in about three runs of four, and one task of 50 to 70 ms in the others | 0 on desktop and in the one run of each file with the CPU slowed. One of four more runs of the 100 MB file had a task of 62 ms, with step 3's code | 0 in the one run of each file, on desktop and with the CPU slowed. Over 20 loads of the 10 MB file with the CPU slowed, 3 had one of 51 to 85 ms, where step 5's code had 7 ("Step 6 profiled that frame" below) |
+| 100 MB: a position dragged, until the panel has the document with it | 300 ms | | | 15 ms: 10 ms in the data worker, 0.1 ms in the tiler | 16 ms: 9 ms in the data worker, 0.1 ms in the tiler |
+| 100 MB: the same, until the map has drawn it from its tiles | | | | 30 ms. Until then the tools draw it, so nothing is seen to wait | 47 ms. A frame more than step 4: the map asks for its tiles in a task of its own now |
+| 100 MB: the same two, CPU slowed 4 times | | | | 21 ms and 70 ms | 15 ms and 103 ms |
+| 1M points: a point dragged, the same two | 300 ms | | | 20 ms and 31 ms (21 ms and 94 ms with the CPU slowed) | 20 ms and 47 ms (21 ms and 92 ms with the CPU slowed) |
+| 100 MB: an undo of that, the same two | | | | 15 ms and 31 ms (11 ms and 111 ms) | 13 ms and 47 ms (10 ms and 145 ms) |
+| Main-thread tasks over 50 ms during those edits | 0 | | | 0, also with the CPU slowed. The longest gap between two frames was 19 ms on desktop and 36 ms slowed | 0, also with the CPU slowed. The longest gap between two frames was 18 ms on desktop and 29 ms slowed |
+| 100 MB: a cell of the table edited, until the panel has it | 300 ms | | | 18 to 22 ms, the map untouched | not measured again |
+| Frame time while zooming and panning the 100 MB file, 95th percentile | 33 ms | 17.8 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.6 ms) | 17.7 ms (18.9 ms) | 17.7 ms (18.6 ms) |
+| Frame time while zooming and panning 1M points, 95th percentile | 33 ms | 17.7 ms (18.1 ms with the CPU slowed) | 17.8 ms (18.4 ms) | 17.8 ms (18.6 ms) | 17.9 ms (18.7 ms) |
+| Peak memory of the tab for the 100 MB file | 1.5 GB | 597 MB | 742 MB | 818 MB. Step 3's code that evening: 798 to 854 MB | 790 MB |
+| Peak memory of the tab for 1M points | 1.5 GB | 613 MB | 503 MB | 555 MB | 617 MB |
 
 Step 4's column is one run of each file, not the median of three, and it's from an evening when the machine was slower: step 3's code, built and run in between step 4's runs, took 3.09 to 3.58 s to put the 100 MB file on the map where it had taken 2.27 s the day before, and step 4's took 3.34 to 3.42 s in the same four runs. So step 4 didn't make opening a file slower, and the load times of its column are a third to a half higher than they'd be on the day step 3 was measured. The edit rows are new and have nothing to be compared with. They're small enough that a third doesn't matter.
 
@@ -916,7 +927,13 @@ The main-thread row took three fixes to reach 0 with the CPU slowed in step 2. T
 
 Step 3 put a list, a form and two folds into that frame, and it was one task of 117 ms on the phone profile for the 10 MB file. Most of it was layout. A part of the panel that is laid out for the first time costs about ten times what it costs after: the list 49 ms against 7, Sizes 25 against 3, the facts 14 against 1, with the CPU slowed. I didn't find a way to make that cheaper, so the parts come a frame apart: summary, facts, list, the first six rows' strings, the other rows', the selects, their hint and the limits, Sizes, Binary value. That's nine frames, about 150 ms, until the last fold is there. Each part is laid out in the task that made it and not in the frame after it, because a frame also has the map's drawing in it. Every one of those tasks is about 40 ms or less on the phone profile now.
 
-The task that still goes over is the map's own: the frame in which MapLibre first draws the new tiles. It's 33 to 36 ms on the phone profile for the 10 MB file, and in about one run of four something else lands on it and it's 50 to 70 ms. Taking `feature-state` out of the point layers brought it down from 45 to 54 ms for the million points (see "Selecting on the map"). Taking it out of the lines and polygons too changed nothing. Step 2 measured 0 here, and I can't say whether its runs were as noisy as mine.
+The task that went over after that was the map's own: the frame in which MapLibre first draws the new tiles. It was 33 to 36 ms on the phone profile for the 10 MB file in step 3, and in about one run of four something else landed on it and it was 50 to 70 ms. Taking `feature-state` out of the point layers brought it down from 45 to 54 ms for the million points (see "Selecting on the map").
+
+Step 6 profiled that frame. It was 31 to 51 ms on the phone profile for the 10 MB file, and about 20 ms of that was `getProgramParameter`: WebGL makes a layer's program the first time the layer has something to draw, and the page waits for the four of a document (fill, its outline, line, circle). 2 to 7 ms was `bufferData`, and the rest, about 10 ms, MapLibre's frame. So the map now makes those programs when it starts, with the same layers once more over a polygon and a point that nothing shows of, and takes them out after a frame. Going to a new document and asking for its tiles are tasks of their own, run when the page has a moment or after 200 ms. The first used to be 12 ms of the 40 ms task that puts a document into the panel.
+
+Twenty loads of the 10 MB file each, before and after in turns, on a machine that was doing other things: the map's longest frame was 41 ms at the median before (32 to 70) and is 13 ms (8 to 51). A task over 50 ms was in 7 runs of 20 before and in 3 after, 51 to 85 ms, all three while the machine was busy. Two of those were the panel's, a part of the tools being laid out and the task of the data worker's answer, and one was the map's frame. For the million points the frame went from 38 ms to 12 ms in six loads each. For the 100 MB file it isn't shown: that session was too noisy to say more than 47 ms before and 25 to 41 ms after.
+
+So the map's frame is no longer what goes over, and "under 50 ms reliably" is still not what a busy machine shows. What is left is the panel: the parts of `useFrames` are 25 to 45 ms each on the phone profile and 55 to 85 ms when the machine has other work, and the task that takes the data worker's answer is 40 ms with its layout. Splitting those further is the next thing to try. A page opened with a link goes to its document at once, and if that is before the warm-up has drawn, the circles' program is made late as before.
 
 On a phone a 100 MB file isn't promised. Above 50 MB on a coarse-pointer device the summary asks first: "name is 104 MB. That may be more than a phone can hold.", with "Open it" and "Cancel".
 
@@ -931,6 +948,10 @@ npm run test:unit  # the model, the importers, the tiler and the edits, in Node
 npm run shots      # screenshots into shots/, three sizes, both themes
 npm run perf       # the load and typing times above
 npm run bench      # the big-file numbers above; writes its files into .bench/
+npm run test:browsers  # every test in Chromium, Firefox and WebKit, and the phone's as two phones
+npm run lighthouse     # Lighthouse's four scores, median of five runs; fetched with npx
+node scripts/blob.mjs  # what a download costs as a Blob and through the picker, in three browsers
+node scripts/social.mjs  # the social image and the manifest's icons, from the logo
 ```
 
 `SHARE_MB=100 npx playwright test --project=smoke share.spec.ts -g "is written"` runs the export test with the 100 MB document instead of 10 MB.
@@ -955,6 +976,11 @@ For the steps that follow:
 - A paint property that reads `feature-state` is paid for by every feature of the layer. Fine for the `shape` layer, not for the points (see "Selecting on the map").
 - Chromium's CPU throttling slows the page's main thread and not its workers ("Operation is only supported for pages, not workers"). So a "CPU slowed 4 times" number is honest for typing, rendering and long tasks, and flatters everything a worker does. `npm run bench` prints a second line for the phone profile with the workers' share multiplied by 4. It's an estimate, not a measurement.
 - MapLibre's stylesheet loads after ours. A rule that restyles something of MapLibre's starts with `.app .mapview` to outweigh it. The map once had zero height because of exactly this, and every test still passed.
+- A new state of the UI gets a test in `tests/a11y.spec.ts`, in both themes, and a new screen-sized thing a line in `tests/mobile.spec.ts`.
+- A test that touches goes through `swipe` in `tests/helpers.ts`: a real touch in Chromium, the events of one elsewhere. A test that copies goes through `watchCopies` and `clipboard` there. In WebKit they never write or read the machine's clipboard, and no test may paste from it.
+- `?pick=N` sets how many positions a document has before the file picker is offered (a million without it). `?pick=0` is how the benchmark and `scripts/blob.mjs` get the picker for every file.
+- Anything new on the first screen is weighed against the first load. Step 6 moved four things out to get 5 kB back ("Where the first load went"), and a file with no budget group fails `npm run size`.
+- Never build while a test run or a measurement is serving `dist/`. Two runs at once need a `PORT` and an `--output` each.
 - A new dependency in the entry chunk needs a size measurement in the commit message. Prefer a lazy chunk.
 - Text a person reads follows the repository's style: plain, short, no hype, no exclamation marks. Say what happened and what to do.
 - Don't touch `src/js`. If the playground needs something from the library, write it down for the maintainer.
@@ -968,17 +994,21 @@ For the steps that follow:
 - Strings that look like base64. A pasted token with `+`, `/` or `=` in it is read as a binary value in base64, since step 2. So a string with one of those typed into it by mistake is reported as a bad value and not as `BAD_CHARACTER` at that character.
 - Several strings in a URL. Settled in step 5: a dot between them, and a file above 32,000 characters ("Links"). Not a GeometryCollection: one string for a whole collection would be shorter by the headers, a few characters each, and it would open as one feature where the document had many.
 - The limits of a link are a desktop's. The 32,000 comes from Windows, the 2,000 and 4,096 from the API references of Discord and Telegram ("Links" says which pages), and nothing was sent through a chat app or opened on a phone. If iOS or Android cut a link earlier on the way from one app to the browser, the playground would write links that don't arrive, and the reader would see "The link didn't open" with the place it was cut.
-- The header of a `.geotini` file. The playground writes `crs=EPSG:4326` and `checksum=required` and reads neither back: a line that starts with `#` is passed over. A file whose header names another CRS opens as if it were WGS84, without the note the other readers give. Reading the header belongs with the GDAL driver's rules for it, and the JavaScript library has no function for those.
-- CSV has no column for a feature's id, and a property named `geotini` would be a second column of that name. Neither has come up in a real file yet.
-- PostgreSQL and DuckDB snippets haven't been run ("Code"). Step 6, or the maintainer, should run both once against a real install.
-- Copy of a cut value in Safari. Where a value is shown by its start, Copy asks the worker for all of it and writes the clipboard when the answer is there. Safari wants the clipboard written inside the press itself, so I expect that copy to fail there, and nothing says so. A `ClipboardItem` made from a promise is the way around it. The list's Copy has done the same since step 3. It's untested, and step 6 is the one with WebKit.
-- The file picker starts at 200,000 positions, which is a guess at where a Blob in memory starts to matter. I didn't measure the Blob path's memory.
-- The Share dialog on a phone is a sheet that the keyboard never opens over, since nothing in it is typed into. It's tested in Chromium's emulation only, like the rest. The QR code of a long link is wider than a phone at three pixels to a module, so there it's drawn as wide as the sheet, at about two.
-- A real phone. Everything about phones here is Chromium's emulation. iOS Safari with the keyboard open is the part I trust least. Since step 2, also: how much memory a phone's tab really gets. The question before a file over 50 MB is a guess at that.
+- The header of a `.geotini` file. Step 6 reads it ("The formats"): a CRS that isn't WGS84 gets the note the other readers give, and `checksum=required` is held to. Two things are left. A download always writes `crs=EPSG:4326`, also for a document that came from a file naming another CRS, since the numbers are written as they are and nothing reprojects. And the rules for the header are the GDAL driver's, copied into `data/header.ts`: the JavaScript library has no function for them, and one there would keep the two from drifting.
+- PostgreSQL and DuckDB snippets haven't been run ("Code"). Step 6 had no install of either. The maintainer should run both once.
+- Copy in a real Safari. Every Copy hands the clipboard a promise inside the press now ("Downloads"), which is what Safari asks for. Playwright's WebKit doesn't hold a page to that rule, so the tests show that the right call is made in the press and not that Safari takes it. Someone has to press Copy on a cut value in Safari once.
+- The Share dialog on a phone is a sheet that the keyboard never opens over, since nothing in it is typed into. The QR code of a long link is wider than a phone at three pixels to a module, so there it's drawn as wide as the sheet, at about two.
+- A real phone. Everything about phones here is Chromium's and WebKit's emulation on a desktop: the screen's size, touch, and a keyboard made by shrinking the visual viewport. iOS Safari with the keyboard open is the part I trust least, and the safe areas are read from the stylesheets, not seen. Since step 2, also: how much memory a phone's tab really gets. The question before a file over 50 MB is a guess at that.
 - Reprojection. Files that aren't WGS84 are read as numbers and get a note. Reprojecting properly means proj4 and a table of EPSG definitions, which is far more than every reader together. I'd leave it out unless people ask.
 - Replacing a big document can't be undone. Undo keeps a replaced document whole only up to 250,000 coordinate numbers ("Edits"). Opening a second file over a 100 MB one, or Clear, is final, and nothing asks first. A question before it, or keeping the one last document whatever its size, are the two ways out. The second doubles the memory of the biggest case.
 - terra-draw. It has no holes, no multi-geometries and no Z, and `map/leaves.ts` is 300 lines to work around that. It's also 41.7 kB where step 1 allowed 40. Drawing by hand on MapLibre events would be smaller, and I don't think it would be better: the handles, the midpoints, the snapping distance and the touch handling are the part that takes long to get right.
 - The editor on a phone. CodeMirror in a bottom sheet with the on-screen keyboard open is untested on a real device, like everything else about phones here.
 - Shared worker memory. The tiler gets a copy of the coordinates (16 MB for a million points). `SharedArrayBuffer` would save the copy but needs cross-origin isolation headers, which GitHub Pages can't set.
 - Out-of-range coordinates. A coordinate beyond 180 or 90 degrees gets a note and lands nowhere useful on the map. The codec still encodes it, so step 3 counts it: the sizes are of every feature that has a string. Only a feature the encoder refuses is left out, on both sides of the comparison, and the panel says how many.
-- The dark theme with dense points. It reads as a texture, and the light one reads better (see "Dense points"). A heatmap layer below some zoom would be the next thing to try, at the cost of a second way to draw the same points.
+- Dense points. The dark theme reads as density now (see "Dense points"). Two things are left. A field with a sharp edge has a thin frame of bigger points where its edge cuts through a block of 16 px, since a block that is half empty counts half the points. And the middle of a small dense cluster, one that fills a block or two, is an even faint screen while the points around it are solid dots, so at some zooms the densest part of a cluster is the quietest. Telling a small patch from a wide field needs a count over more ground than the four nearest blocks, and a tile can't count past its margin of 4 px. A heatmap layer below some zoom is still the other way.
+
+- Lighthouse's performance score is 68 on its mobile settings, and the aim was 95 ("Lighthouse"). The map starting on the first screen is nearly all of it. Starting the map after the first document, or at the first touch, would be the way to 95, and it would make the first screen a panel next to a picture of a map. I didn't do it without being asked.
+- A task over 50 ms while a file opens on the phone profile. The map's first frame was the cause and isn't any more. What is left is the panel: the parts `useFrames` lays out and the task that takes the data worker's answer go over when the machine is busy, in 3 loads of 20.
+- axe in Firefox on the editor with text that isn't JSON. Firefox's page crashes while axe goes through it, every time, on Windows. Typing the same text without axe doesn't crash it. The test is skipped there with that reason. I didn't find which rule of axe does it.
+- Source maps. The build writes none, and Lighthouse notes it. They'd add 3 MB to what Pages serves.
+- `scripts/blob.mjs` leaves the 1 MB file out: its download never finished in Firefox and WebKit under the script, where the 17 MB one did. The same download passes in `tests/share.spec.ts` in both, so it's the script's, and I didn't find what.

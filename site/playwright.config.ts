@@ -37,6 +37,10 @@ const firefox = {
     firefoxUserPrefs: {
       'dom.events.asyncClipboard.readText': true,
       'dom.events.testing.asyncClipboard': true,
+      // On Linux without a graphics card Firefox draws WebGL with llvmpipe
+      // only when told to, and only where there is a display: CI runs this
+      // project under xvfb (.github/workflows/site.yml).
+      'webgl.force-enabled': true,
     },
   },
 };

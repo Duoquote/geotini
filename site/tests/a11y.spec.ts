@@ -12,9 +12,17 @@ import { BUILDING_STRING, fixture, mapSettled, pick, stubBasemap } from './helpe
 
 const THEMES = ['light', 'dark'] as const;
 
+// Firefox's page crashes while axe goes through CodeMirror's own elements:
+// every time with text that isn't JSON in it, about one time in three
+// otherwise, and never with those elements left out. Which rule does it
+// wasn't found (not the contrast one). So in Firefox the editor's states are
+// checked around the editor, and its inside in Chromium and WebKit.
+const EDITOR = '.cm-editor';
+
 /** Fails with what axe found, if any of it is serious or critical. */
-async function check(page: Page): Promise<void> {
-  const { violations } = await new AxeBuilder({ page }).analyze();
+async function check(page: Page, without?: string): Promise<void> {
+  const axe = new AxeBuilder({ page });
+  const { violations } = await (without ? axe.exclude(without) : axe).analyze();
   const bad = violations
     .filter((v) => v.impact === 'serious' || v.impact === 'critical')
     .map(
@@ -100,18 +108,14 @@ for (const theme of THEMES) {
       await check(page);
     });
 
-    test('the GeoJSON editor', async ({ page }) => {
+    test('the GeoJSON editor', async ({ page, browserName }) => {
       await building(page);
       await page.getByRole('tab', { name: 'GeoJSON' }).click();
       await expect(page.locator('.editor .cm-content')).toBeVisible();
-      await check(page);
+      await check(page, browserName === 'firefox' ? EDITOR : undefined);
     });
 
     test('the GeoJSON editor, with text that is not JSON', async ({ page, browserName }) => {
-      test.skip(
-        browserName === 'firefox',
-        "Firefox's page crashes while axe goes through this state, every time. Without axe it doesn't: the tests of the editor type the same text there",
-      );
       await building(page);
       await page.getByRole('tab', { name: 'GeoJSON' }).click();
       const box = page.locator('.editor .cm-content');
@@ -120,7 +124,7 @@ for (const theme of THEMES) {
       await page.keyboard.press('ControlOrMeta+End');
       await page.keyboard.type(' x');
       await expect(page.locator('#problem')).toBeVisible();
-      await check(page);
+      await check(page, browserName === 'firefox' ? EDITOR : undefined);
     });
 
     test('the table, with a cell being edited and the columns listed', async ({ page }) => {

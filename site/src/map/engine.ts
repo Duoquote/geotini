@@ -469,7 +469,14 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     );
   };
   mark(false);
-  map.on('idle', () => mark(true));
+  // What the map has been asked for and hasn't started on (`later` below).
+  // It isn't at rest while there is any: a frame between two of them is
+  // drawn and loaded, and a test that looked then saw the document's tiles
+  // asked for and the map not yet gone to them.
+  let queued = 0;
+  map.on('idle', () => {
+    if (queued === 0) mark(true);
+  });
   map.on('movestart', () => mark(false));
   map.on('dataloading', () => mark(false));
 
@@ -623,13 +630,47 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
     const job = jobs.shift();
     if (gone || !job) return;
     job();
+    queued--;
     // A frame follows, and tells whoever waits that the map is at rest
     // again if the job moved nothing.
     map.triggerRepaint();
     if (jobs.length > 0) whenIdle(next);
   };
   const later = (job: () => void): void => {
+    queued++;
+    mark(false);
     if (jobs.push(job) === 1) whenIdle(next);
+  };
+
+  // Between a change to a layer's filter and the next frame, MapLibre holds
+  // the layer's source back (TileManager.pause), and a refreshTiles in that
+  // time is kept as "cut the tiles you have again": the new tiles are never
+  // asked for. An undo that brings a point back selects it, which sets the
+  // points' filter, and its tiles are asked for a moment later. Where that
+  // moment was the same frame the point was missing from the map until
+  // something else asked: every time in WebKit, now and then in Firefox. So
+  // a refresh that comes while a filter waits for its frame waits with it.
+  let filtering = false;
+  let held: { revision: number; reload: boolean } | null = null;
+  const ask = (revision: number, reload: boolean): void => {
+    awaited = revision;
+    // Before the first style is in there is no source yet, and its tiles
+    // will be asked for when there is. After that the tiles on screen
+    // are asked for again, and stay up until the new ones are in.
+    if (reload && map.getSource(SOURCE)) map.refreshTiles(SOURCE);
+  };
+  const filterSet = (): void => {
+    if (filtering) return;
+    filtering = true;
+    void map.once('render', () => {
+      filtering = false;
+      const wanted = held;
+      held = null;
+      if (gone || !wanted) return;
+      queued--;
+      ask(wanted.revision, wanted.reload);
+      map.triggerRepaint();
+    });
   };
 
   // The map can be used as soon as it exists. Waiting for the basemap's
@@ -637,11 +678,12 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
   return {
     refresh(revision, reload = true) {
       later(() => {
-        awaited = revision;
-        // Before the first style is in there is no source yet, and its tiles
-        // will be asked for when there is. After that the tiles on screen
-        // are asked for again, and stay up until the new ones are in.
-        if (reload && map.getSource(SOURCE)) map.refreshTiles(SOURCE);
+        if (!filtering) {
+          ask(revision, reload);
+          return;
+        }
+        if (!held) queued++;
+        held = { revision, reload: reload || (held?.reload ?? false) };
       });
     },
     raw: () => map,
@@ -655,7 +697,9 @@ export function createMap(container: HTMLElement, options: MapOptions): MapEngin
         const filter =
           filtered.length > 0 ? (['!', ['in', ['id'], ['literal', filtered]]] as Expression) : null;
         for (const id of ['doc-point-0', 'doc-point-1']) {
-          if (map.getLayer(id)) map.setFilter(id, filter);
+          if (!map.getLayer(id)) continue;
+          map.setFilter(id, filter);
+          filterSet();
         }
       }
       void map.getSource<GeoJSONSource>(MARKER)?.setData(marker());

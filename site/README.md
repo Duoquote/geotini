@@ -43,7 +43,7 @@ Then open http://localhost:5173/geotini/. The codec is imported from `../src/js/
 | `npm run shots` | Screenshots into `shots/`: phone, tablet and desktop, light and dark. These use the real basemap. The phone's tests write theirs into `shots/mobile/`. |
 | `npm run size` | Gzipped size of each built chunk against `budgets.json`. |
 
-Playwright needs its browsers once: `npx playwright install chromium firefox webkit`.
+Playwright needs its browsers once: `npx playwright install chromium firefox webkit`. On Linux, Firefox makes a WebGL context only where there is a display, also headless, so its tests run under one: `xvfb-run -a npx playwright test --project=firefox`. CI does the same.
 
 What the tests cover besides the features: axe-core on every main state in both themes (`tests/a11y.spec.ts`), the page used with the keyboard alone (`tests/keyboard.spec.ts`), and six screens from 360 px wide to a tablet on its side, with a keyboard up and with a finger (`tests/mobile.spec.ts`).
 
@@ -74,7 +74,7 @@ The workflow asks GitHub where Pages serves the site and builds for that address
 
 ## What it's made of
 
-It's Preact with signals, plain CSS and MapLibre GL JS, built with Vite. The document lives in a worker, and a second worker cuts it into vector tiles for the map. The basemap is [OpenFreeMap](https://openfreemap.org/), which needs no key. The map chunk is about 450 kB gzipped and loads after the panel is already usable; the rest of the first load is about 65 kB. Drawing is [terra-draw](https://github.com/JamesLMilner/terra-draw) and the editor is [CodeMirror](https://codemirror.net/), 42 kB and 101 kB, and neither is loaded until its tool or its tab is used. The Share dialog is 12 kB with its QR encoder, which is written here and not a library. What opens a file is a chunk too, and comes with the first file. The logo and the colors are the ones in [assets/](../assets/), and `node scripts/social.mjs` makes the social picture and the manifest's icons from them.
+It's Preact with signals, plain CSS and MapLibre GL JS, built with Vite. The document lives in a worker, and a second worker cuts it into vector tiles for the map. The basemap is [OpenFreeMap](https://openfreemap.org/), which needs no key. The map chunk is about 460 kB gzipped and loads after the panel is already usable; the rest of the first load is about 65 kB. Drawing is [terra-draw](https://github.com/JamesLMilner/terra-draw) and the editor is [CodeMirror](https://codemirror.net/), 42 kB and 101 kB, and neither is loaded until its tool or its tab is used. The Share dialog is 12 kB with its QR encoder, which is written here and not a library. What opens a file is a chunk too, and comes with the first file. The logo and the colors are the ones in [assets/](../assets/), and `node scripts/social.mjs` makes the social picture and the manifest's icons from them.
 
 The files the tests read are in `tests/fixtures/`, and [SOURCES.md](tests/fixtures/SOURCES.md) there says where each came from and under which license.
 

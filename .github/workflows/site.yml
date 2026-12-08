@@ -74,8 +74,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Firefox on Linux makes a WebGL context only where there is a
+          # display, also when it runs headless. A run of this job without
+          # one had no map in 124 of 132 tests. With xvfb it draws with
+          # llvmpipe, and the project sets webgl.force-enabled for that.
           - browser: firefox
             projects: --project=firefox
+            wrap: xvfb-run -a
           - browser: webkit
             projects: --project=webkit --project=mobile-webkit
     steps:
@@ -90,14 +95,8 @@ jobs:
         run: npm run build
       - name: The browser for Playwright
         run: npx playwright install --with-deps ${{ matrix.browser }}
-      - name: Which way has WebGL (here for one run)
-        if: matrix.browser == 'firefox'
-        run: |
-          node scripts/gl-probe.mjs || true
-          xvfb-run -a node scripts/gl-probe.mjs --headed || true
-          exit 1
       - name: Tests
-        run: npx playwright test ${{ matrix.projects }}
+        run: ${{ matrix.wrap }} npx playwright test ${{ matrix.projects }}
       - name: Keep the traces of failed tests
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
