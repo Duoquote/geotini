@@ -61,10 +61,10 @@ One DOM for every size: `.bar`, `.panel`, `.mapview` inside `.app`, placed by a 
 |---|---|
 | 1024 px and up | Panel column 400 px on the left with the bar on top of it. The map takes the rest, full height. |
 | 720 to 1023 px | The same, with a 340 px panel. |
-| 560 to 719 px, wider than high | The same, with a 320 px panel: a phone on its side. |
+| 560 to 719 px, wider than high | The same again: a phone on its side. |
 | under 720 px and higher than wide, or under 560 px | Bar across the top (48 px plus the top safe area), the map under it, the panel as a bottom sheet over the map. |
 
-The third row is step 6's. Before it every screen under 720 px had the sheet, and a phone on its side, 667 by 375 px, had a sheet 163 px high at half: the summary, the tabs and one line of the body, with the box to paste into below the fold. Beside the map the panel has 327 px of height for its body there. The query is `(max-width: 559px), (max-width: 719px) and (orientation: portrait)`, the same text in every stylesheet that asks, and `PHONE` in `state/ui.ts` for the scripts. A phone of 844 px or more on its side was a tablet to the page already.
+The third row is step 6's. Before it every screen under 720 px had the sheet, and a phone on its side, 667 by 375 px, had a sheet 163 px high at half: the summary, the tabs and one line of the body, with the box to paste into below the fold. Beside the map the panel has 215 px of height for its body there, and the map is 327 px wide. A panel narrower than the tablet's 340 px has no room for the bar's two buttons. The query is `(max-width: 559px), (max-width: 719px) and (orientation: portrait)`, the same text in every stylesheet that asks, and `PHONE` in `state/ui.ts` for the scripts. A phone of 844 px or more on its side was a tablet to the page already.
 
 The map has zoom buttons top right on desktop and tablet and none on phones, where two fingers do it. The attribution is bottom right, always: full text when the map is 640 px wide or more, MapLibre's compact form below that. The map is flat and north-up: rotation and tilt are off.
 

@@ -19,9 +19,11 @@
     "size": "node scripts/size.mjs",
     "test:unit": "node --test \"tests/unit/*.test.ts\"",
     "test": "npm run test:unit && npm run build && playwright test --project=smoke",
+    "test:browsers": "npm run build && playwright test --project=smoke --project=firefox --project=webkit --project=mobile-webkit --project=mobile-chrome",
     "bench": "npm run build && node scripts/bench.mjs",
     "shots": "npm run build && playwright test --project=shots",
     "perf": "npm run build && node scripts/perf.mjs",
+    "lighthouse": "npm run build && node scripts/lighthouse.mjs",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run size"
   },
   "dependencies": {

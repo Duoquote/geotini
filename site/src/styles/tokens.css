@@ -104,15 +104,6 @@
   }
 }
 
-/* A phone on its side: the panel is beside the map there too, and the map
-   needs what room there is. Upright, and under 560 px, the panel is the
-   sheet, and this width is not used. */
-@media (max-width: 719px) {
-  :root {
-    --panel-w: 320px;
-  }
-}
-
 /* Fingers need bigger targets than a mouse does. */
 @media (pointer: coarse) {
   :root {

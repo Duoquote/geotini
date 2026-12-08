@@ -100,10 +100,28 @@ test('a file is opened, the list walked, an option set and the link shared', asy
   const dialog = page.locator('dialog.share');
   await expect(dialog).toBeVisible();
   await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  // The tabs of the dialog are one stop, and take the arrows.
+  await tabTo(page, dialog.locator('#share-tab-link'), 6);
+  await ringed(page);
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.locator('#share-tab-file')).toBeFocused();
+  await expect(dialog.locator('#share-tab-file')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(dialog.locator('#share-tab-link')).toBeFocused();
+  // Escape closes it, and the focus is back on the button that opened it.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(share).toBeFocused();
+
+  // Open again, and Tab pressed forty times never reaches the page behind.
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   const stops = new Set<string>();
   for (let i = 0; i < 40; i++) {
     await page.keyboard.press('Tab');
-    // The browser's own bar may take a turn. The page behind never does.
+    // The browser's own bar may take a turn, and in Firefox it keeps the
+    // focus once it has it. The page behind the dialog never gets it.
     const where = await page.evaluate(() => {
       const el = document.activeElement;
       if (!el || el === document.body) return 'outside the page';
@@ -113,18 +131,8 @@ test('a file is opened, the list walked, an option set and the link shared', asy
     expect(where).not.toBe('BEHIND THE DIALOG');
     stops.add(where);
   }
-  // It went around: the tabs, the link, its buttons.
+  // It went through the dialog: its tabs, the link, the buttons.
   expect(stops.size).toBeGreaterThan(3);
-  // The tabs of the dialog take the arrows too.
-  await tabTo(page, dialog.locator('#share-tab-link'));
-  await ringed(page);
-  await page.keyboard.press('ArrowRight');
-  await expect(dialog.locator('#share-tab-file')).toBeFocused();
-  await expect(dialog.locator('#share-tab-file')).toHaveAttribute('aria-selected', 'true');
-  // Escape closes it, and the focus is back on the button that opened it.
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(share).toBeFocused();
 });
 
 test('a string is typed, a tool picked and the document taken back, without a mouse', async ({
